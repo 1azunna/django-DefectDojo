@@ -3,7 +3,43 @@ entries:
   defectdojo:
   - apiVersion: v2
     appVersion: 2.21.2
-    created: "2023-05-26T21:07:35.126488+01:00"
+    created: "2023-05-26T21:37:07.001285+01:00"
+    dependencies:
+    - condition: mysql.enabled
+      name: mysql
+      repository: '@bitnami'
+      version: ~9.1.7
+    - condition: postgresql.enabled
+      name: postgresql
+      repository: '@bitnami'
+      version: ~11.6.5
+    - alias: postgresqlha
+      condition: postgresqlha.enabled
+      name: postgresql-ha
+      repository: '@bitnami'
+      version: ~9.1.5
+    - condition: rabbitmq.enabled
+      name: rabbitmq
+      repository: '@bitnami'
+      version: ~11.2.0
+    - condition: redis.enabled
+      name: redis
+      repository: '@bitnami'
+      version: ~16.12.0
+    description: A Helm chart for Kubernetes to install DefectDojo
+    digest: 430d58e95c8b293acc527d0e945131a1723160b21131c43d43affe6bfca3766e
+    icon: https://www.defectdojo.org/img/favicon.ico
+    maintainers:
+    - email: defectdojo-project@owasp.org
+      name: madchap
+      url: https://github.com/DefectDojo/django-DefectDojo
+    name: defectdojo
+    urls:
+    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.0/defectdojo-1.7.1.tgz
+    version: 1.7.1
+  - apiVersion: v2
+    appVersion: 2.21.2
+    created: "2023-05-26T21:37:06.977177+01:00"
     dependencies:
     - condition: mysql.enabled
       name: mysql
@@ -37,4 +73,4 @@ entries:
     urls:
     - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.0/defectdojo-1.7.0.tgz
     version: 1.7.0
-generated: "2023-05-26T21:07:35.096302+01:00"
+generated: "2023-05-26T21:37:06.949577+01:00"
