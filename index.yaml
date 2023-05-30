@@ -3,7 +3,7 @@ entries:
   defectdojo:
   - apiVersion: v2
     appVersion: 2.21.2
-    created: "2023-05-26T21:51:37.388832+01:00"
+    created: "2023-05-30T10:37:08.707612+01:00"
     dependencies:
     - condition: mysql.enabled
       name: mysql
@@ -35,11 +35,11 @@ entries:
       url: https://github.com/DefectDojo/django-DefectDojo
     name: defectdojo
     urls:
-    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.1/defectdojo-1.7.1.tgz
+    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.0-dev/defectdojo-1.7.1.tgz
     version: 1.7.1
   - apiVersion: v2
     appVersion: 2.21.2
-    created: "2023-05-26T21:51:37.367255+01:00"
+    created: "2023-05-30T10:37:08.689003+01:00"
     dependencies:
     - condition: mysql.enabled
       name: mysql
@@ -71,6 +71,42 @@ entries:
       url: https://github.com/DefectDojo/django-DefectDojo
     name: defectdojo
     urls:
-    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.1/defectdojo-1.7.0.tgz
+    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.0-dev/defectdojo-1.7.0.tgz
     version: 1.7.0
-generated: "2023-05-26T21:51:37.339794+01:00"
+  - apiVersion: v2
+    appVersion: 2.23.0-dev
+    created: "2023-05-30T10:37:08.66647+01:00"
+    dependencies:
+    - condition: mysql.enabled
+      name: mysql
+      repository: '@bitnami'
+      version: ~9.1.7
+    - condition: postgresql.enabled
+      name: postgresql
+      repository: '@bitnami'
+      version: ~11.6.5
+    - alias: postgresqlha
+      condition: postgresqlha.enabled
+      name: postgresql-ha
+      repository: '@bitnami'
+      version: ~9.1.5
+    - condition: rabbitmq.enabled
+      name: rabbitmq
+      repository: '@bitnami'
+      version: ~11.2.0
+    - condition: redis.enabled
+      name: redis
+      repository: '@bitnami'
+      version: ~16.12.0
+    description: A Helm chart for Kubernetes to install DefectDojo
+    digest: e53f495e20eca74eaa2d99624a0b85187d578db9a3d43fbd7d7afab8f81ad1c7
+    icon: https://www.defectdojo.org/img/favicon.ico
+    maintainers:
+    - email: defectdojo-project@owasp.org
+      name: madchap
+      url: https://github.com/DefectDojo/django-DefectDojo
+    name: defectdojo
+    urls:
+    - https://github.com/1azunna/django-DefectDojo/releases/download/v1.7.0-dev/defectdojo-1.7.0-dev.tgz
+    version: 1.7.0-dev
+generated: "2023-05-30T10:37:08.639729+01:00"
