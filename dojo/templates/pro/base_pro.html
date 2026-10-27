@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+Page frame for every Pro page. Fill the blocks you need:
+  pro_icon        Font Awesome classes for the 44px header tile, e.g. "fa-solid fa-screwdriver-wrench"
+  pro_title       page title (plain text)
+  pro_subtitle    one-line description under the title (optional)
+  pro_tag         lifecycle tag next to the title, e.g. <span class="dd-tag dd-tag--beta">Beta</span> (optional)
+  pro_actions     right-aligned header actions (buttons / segmented controls) (optional)
+  pro_toolbar     a full-width row under the header for filters / tabs (optional)
+  pro_content     the page body
+  pro_scripts     page JS (loaded after DDPro core)
+{% endcomment %}
+{% block content %}
+<div class="dd-page" data-pro-page="{% block pro_page_key %}{% endblock %}">
+    <header class="dd-page-header">
+        <div class="dd-page-header__icon" aria-hidden="true"><i class="{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}"></i></div>
+        <div class="dd-page-header__text">
+            <h1 class="dd-page-header__title">{% block pro_title %}{% endblock %}{% block pro_tag %}{% endblock %}</h1>
+            <p class="dd-page-header__subtitle">{% block pro_subtitle %}{% endblock %}</p>
+        </div>
+        <div class="dd-page-header__actions">{% block pro_actions %}{% endblock %}</div>
+    </header>
+    {% block pro_toolbar %}{% endblock %}
+    <div class="dd-page-body">
+        {% block pro_content %}{% endblock %}
+    </div>
+</div>
+{% endblock %}
+{% block postscript %}
+    {{ block.super }}
+    <script src="{% static "chart.js/dist/chart.umd.js" %}"></script>
+    <script src="{% static "dojo/js/pro/core.js" %}?v={% static_v "dojo/js/pro/core.js" %}"></script>
+    {% block pro_scripts %}{% endblock %}
+{% endblock %}
