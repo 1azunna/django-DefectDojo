@@ -26,6 +26,7 @@ from dojo.filters import (
     labels,
 )
 from dojo.models import Finding, Finding_Template
+from dojo.pro.prioritization.filters import risk_band_filter  # Pro: risk band
 
 
 class ApiFindingFilter(DojoFilter):
@@ -163,6 +164,7 @@ class ApiFindingFilter(DojoFilter):
         exclude="True")
     has_tags = BooleanFilter(field_name="tags", lookup_expr="isnull", exclude=True, label="Has tags")
     outside_of_sla = extend_schema_field(OpenApiTypes.NUMBER)(FindingSLAFilter())
+    risk = risk_band_filter()  # Pro
 
     # found_by / reviewers are to-many; aggregate them on sort so ordering does not re-multiply rows
     # now that the blanket .distinct() is gone (see MultivaluedOrderingFilter / get_queryset).

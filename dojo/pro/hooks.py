@@ -9,6 +9,7 @@ A failing handler is logged and skipped; it never breaks the import that fired i
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class ImportEvent:
     closed_finding_ids: tuple[int, ...] = field(default_factory=tuple)
     reactivated_finding_ids: tuple[int, ...] = field(default_factory=tuple)
     untouched_finding_ids: tuple[int, ...] = field(default_factory=tuple)
+    started_at: datetime | None = None
 
 
 _post_import_handlers: list[Callable[[ImportEvent], None]] = []
@@ -51,6 +53,7 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
         closed_finding_ids=tuple(_ids(closed_finding_ids)),
         reactivated_finding_ids=tuple(_ids(reactivated_finding_ids)),
         untouched_finding_ids=tuple(_ids(untouched_finding_ids)),
+        started_at=getattr(importer, "now", None),
     )
     for handler in _post_import_handlers:
         try:

@@ -1,0 +1,169 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_prioritization %}
+{% block pro_page_key %}prioritization-engine{% endblock %}
+{% block pro_icon %}fa-solid fa-calculator{% endblock %}
+{% block pro_title %}{{ engine.name }}{% endblock %}
+{% block pro_tag %}{% if engine.is_default %} <span class="dd-tag dd-tag--neutral">{% trans "Default" %}</span>{% endif %}{% if engine.async_updating %} <span class="dd-tag dd-tag--accent"><i class="fa-solid fa-arrows-rotate fa-spin" aria-hidden="true"></i> {% trans "Recalculating" %}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if engine.last_recalculated_at %}{% blocktrans with when=engine.last_recalculated_at|date:"DATETIME_FORMAT" %}Last recalculated {{ when }}{% endblocktrans %}{% else %}{% trans "Not recalculated since it was created." %}{% endif %}{% endblock %}
+{% block pro_actions %}{% include "pro/prioritization/_engine_actions.html" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-engine-desc">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-desc"><i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Description" %}</h2></div>
+    <div class="dd-card__body">
+        {% if engine.description %}<p class="whitespace-pre-line">{{ engine.description }}</p>{% else %}<p class="text-text-muted italic">{% trans "Not specified" %}</p>{% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-engine-fm">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-fm"><i class="fa-solid fa-table" aria-hidden="true"></i> {% trans "Finding Multipliers" %}</h2></div>
+        <div class="dd-card__body">
+            <dl class="divide-y divide-border">
+                {% for row in finding_scalars %}
+                    <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                        <dt class="font-semibold">{% blocktrans with label=row.label %}{{ label }} Multiplier{% endblocktrans %}</dt>
+                        <dd class="{% if row.excluded %}text-text-muted{% endif %}">{{ row.value|multiplier }}</dd>
+                    </div>
+                {% endfor %}
+            </dl>
+        </div>
+    </section>
+<section class="dd-card" aria-labelledby="pro-engine-am">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-am"><i class="fa-solid fa-table" aria-hidden="true"></i> {% trans "Asset Multipliers" %}</h2></div>
+        <div class="dd-card__body">
+            <dl class="divide-y divide-border">
+                {% for row in asset_scalars %}
+                    <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                        <dt class="font-semibold">{% blocktrans with label=row.label %}{{ label }} Multiplier{% endblocktrans %}</dt>
+                        <dd class="{% if row.excluded %}text-text-muted{% endif %}">{{ row.value|multiplier }}</dd>
+                    </div>
+                {% endfor %}
+            </dl>
+        </div>
+    </section>
+
+<section class="dd-card" aria-labelledby="pro-engine-thr">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-thr"><i class="fa-solid fa-table" aria-hidden="true"></i> {% trans "Risk Thresholds" %}</h2></div>
+        <div class="dd-card__body">
+            <dl class="divide-y divide-border">
+                {% for band, value in thresholds %}
+                    <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                        <dt class="font-semibold">{% blocktrans %}{{ band }} Risk Threshold{% endblocktrans %}</dt>
+                        <dd>{% blocktrans with value=value|floatformat:2 %}{{ value }} priority and below{% endblocktrans %}</dd>
+                    </div>
+                {% endfor %}
+            </dl>
+            <p class="text-sm text-text-muted mt-2">{% blocktrans with na=engine.needs_action_risk_threshold|floatformat:2 urgent=engine.urgent_risk_threshold|floatformat:2 %}A priority above {{ na }} is Urgent. The risk score is the priority as a percentage of {{ urgent }}, capped at 100.{% endblocktrans %}</p>
+        </div>
+    </section>
+<section class="dd-card" aria-labelledby="pro-engine-ti">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-ti"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> {% trans "Threat Intelligence" %}</h2></div>
+        <div class="dd-card__body">
+            <dl class="divide-y divide-border">
+                <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                    <dt class="font-semibold">{% trans "Actively-Exploited Risk Floor" %}</dt>
+                    <dd>{% if engine.actively_exploited_risk_floor %}{% blocktrans with band=engine.actively_exploited_risk_floor %}{{ band }} at minimum when active exploitation is reported{% endblocktrans %}{% else %}<span class="text-text-muted">{% trans "No floor" %}</span>{% endif %}</dd>
+                </div>
+            </dl>
+            <p class="text-sm text-text-muted mt-2">{% trans "Active exploitation means a CISA Known Exploited Vulnerabilities entry for one of the finding's CVEs (see Finding Enrichment settings)." %}</p>
+        </div>
+    </section>
+
+<section class="dd-card" aria-labelledby="pro-engine-reach">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-engine-reach"><i class="fa-solid fa-route" aria-hidden="true"></i> {% trans "Reachability Risk Rules" %}</h2></div>
+    <div class="dd-card__body">
+        <dl class="divide-y divide-border">
+            <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                <dt class="font-semibold">{% trans "Reachable Risk Floor" %}</dt>
+                <dd>{% if engine.reachable_risk_floor %}{% blocktrans with band=engine.reachable_risk_floor %}{{ band }} at minimum when the vulnerable code is confirmed reachable{% endblocktrans %}{% else %}<span class="text-text-muted">{% trans "No floor" %}</span>{% endif %}</dd>
+            </div>
+            <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2.5">
+                <dt class="font-semibold">{% trans "Unreachable Risk Ceiling" %}</dt>
+                <dd>{% if engine.unreachable_risk_ceiling %}{% blocktrans with band=engine.unreachable_risk_ceiling confidence=engine.unreachable_ceiling_min_confidence|pct:0 %}{{ band }} at most when reported unreachable with at least {{ confidence }} confidence (never for actively-exploited findings){% endblocktrans %}{% else %}<span class="text-text-muted">{% trans "No ceiling" %}</span>{% endif %}</dd>
+            </div>
+        </dl>
+        <div class="dd-alert dd-alert--info mt-3" role="note">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            <div>{% trans "This instance does not record reachability evidence yet, so every finding's reachability is Unknown: the Reachability multiplier and these rules do not change any score until a scanner reports reachability." %}</div>
+        </div>
+    </div>
+</section>
+
+<div class="dd-grid dd-grid--2">
+    <section class="dd-card" aria-labelledby="pro-engine-scored">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-engine-scored"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> {% trans "Active Findings Scored by this Engine" %}</h2>
+            <p class="dd-card__subtitle">{% trans "Findings you can view; counted from their last calculation." %}</p>
+        </div>
+        <div class="dd-card__body">
+            {% if scored_total %}
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {% for band, count in band_counts %}
+                        <a class="dd-kpi no-underline" href="{% url 'open_findings' %}?risk={{ band|urlencode }}">
+                            <span class="dd-kpi__label">{{ band }}</span>
+                            <span class="dd-kpi__value">{{ count }}</span>
+                        </a>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <div class="dd-empty">
+                    <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+                    <p class="dd-empty__title">{% trans "No scored findings" %}</p>
+                    <p class="dd-empty__text">{% trans "Findings are scored in the background after imports, edits and recalculations." %}</p>
+                </div>
+            {% endif %}
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="pro-engine-assets">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-engine-assets"><i class="fa-solid fa-cubes" aria-hidden="true"></i> {% blocktrans with n=asset_total %}Assets ({{ n }}){% endblocktrans %}</h2>
+            <p class="dd-card__subtitle">{% if engine.is_default %}{% trans "Assets without an explicit engine use this one." %}{% else %}{% trans "Change an asset's engine from its Prioritization Engine setting." %}{% endif %}</p>
+        </div>
+        <div class="dd-card__body">
+            {% if assets %}
+                <ul class="divide-y divide-border">
+                    {% for asset in assets %}
+                        <li class="flex items-center justify-between py-2"><a href="{% url 'view_product' asset.id %}">{{ asset.name }}</a><a class="text-sm" href="{% url 'pro_prioritization_asset_engine' asset.id %}">{% trans "Change" %}</a></li>
+                    {% endfor %}
+                </ul>
+                {% if asset_total > assets|length %}<p class="text-sm text-text-muted mt-2">{% blocktrans with n=asset_total|add:0 shown=assets|length %}Showing {{ shown }} of {{ n }} assets.{% endblocktrans %}</p>{% endif %}
+            {% else %}
+                <p class="text-text-muted">{% trans "No assets use this engine." %}</p>
+            {% endif %}
+        </div>
+    </section>
+</div>
+
+<section class="dd-card" aria-labelledby="pro-engine-formula">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-engine-formula"><i class="fa-solid fa-square-root-variable" aria-hidden="true"></i> {% trans "How Priority is Calculated" %}</h2>
+        <p class="dd-card__subtitle">{% trans "DefectDojo Pro's formula is proprietary; this engine follows its structure with the formula below, so values are not comparable with Pro's." %}</p>
+    </div>
+    <div class="dd-card__body">
+        <p class="font-mono text-sm mb-3">{% trans "Priority = (Severity + Exploitability + Endpoints + Reachability) × Asset context" %}</p>
+        <dl class="divide-y divide-border">
+            {% for row in formula %}
+                <div class="grid grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)] gap-1 md:gap-3 py-2.5">
+                    <dt class="font-semibold">{{ row.term }}</dt>
+                    <dd><code class="font-mono text-sm">{{ row.expression }}</code><p class="text-sm text-text-muted mt-1">{{ row.note }}</p></dd>
+                </div>
+            {% endfor %}
+        </dl>
+        <p class="text-sm text-text-muted mt-3">{% trans "Severity weight: Critical 5, High 4, Medium 3, Low 2, Info 1. Then, in order: a manual override is kept as set; the actively-exploited floor and the reachable floor raise the priority to their band's threshold; the unreachable ceiling caps it at its band's threshold." %}</p>
+        <div class="dd-table-wrap mt-4">
+            <table class="dd-table">
+                <caption class="text-left text-sm text-text-muted pb-2">{% trans "Minimum: severity alone on an asset with no attributes. Medium: every evidence term and asset attribute at half strength. Maximum: all at full strength." %}</caption>
+                <thead><tr><th scope="col">{% trans "Severity" %}</th><th scope="col" class="num">{% trans "Minimum Priority" %}</th><th scope="col" class="num">{% trans "Medium Priority" %}</th><th scope="col" class="num">{% trans "Maximum Priority" %}</th></tr></thead>
+                <tbody>
+                    {% for severity, row in table_rows %}
+                        <tr><td class="font-semibold">{{ severity }}</td><td class="num">{{ row.min_priority|floatformat:2 }}</td><td class="num">{{ row.mid_priority|floatformat:2 }}</td><td class="num">{{ row.max_priority|floatformat:2 }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="text-sm text-text-muted mt-2">{% blocktrans with low=recommended.low_risk_threshold|floatformat:2 medium=recommended.medium_risk_threshold|floatformat:2 na=recommended.needs_action_risk_threshold|floatformat:2 urgent=recommended.urgent_risk_threshold|floatformat:2 %}Recommended thresholds for these multipliers (10 / 47 / 66 / 100 % of the Critical maximum): {{ low }} / {{ medium }} / {{ na }} / {{ urgent }}.{% endblocktrans %}</p>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/prioritization-engine.js" %}?v={% static_v "dojo/js/pro/prioritization-engine.js" %}"></script>
+{% endblock %}

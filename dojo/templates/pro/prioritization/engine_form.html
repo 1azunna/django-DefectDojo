@@ -1,0 +1,132 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}prioritization-engine-form{% endblock %}
+{% block pro_icon %}fa-solid fa-calculator{% endblock %}
+{% block pro_title %}{% if engine %}{% blocktrans with name=engine.name %}Edit "{{ name }}" Prioritization Engine{% endblocktrans %}{% else %}{% trans "New Prioritization Engine" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Multipliers weight each factor of the priority; thresholds turn the priority into a Risk band." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-engine-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-engine-form-title">{% if engine %}{% blocktrans with name=engine.name %}Edit "{{ name }}" Prioritization Engine{% endblocktrans %}{% else %}{% trans "New Prioritization Engine" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-5" data-pro-engine-form
+              data-preview-url="{% url 'pro_prioritization_engine_preview' %}"
+              data-follow-recommendation="{% if engine %}false{% else %}true{% endif %}">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+
+            {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.name.id_for_label }}">{{ form.name.label }}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span>
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.name.help_text }}" aria-hidden="true"></i></label>
+                <input type="text" name="name" id="{{ form.name.id_for_label }}" value="{{ form.name.value|default:'' }}" maxlength="100" required class="dd-input w-full" aria-describedby="pro-name-help">
+                <p id="pro-name-help" class="sr-only">{{ form.name.help_text }}</p>
+                {% for error in form.name.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.description.id_for_label }}">{{ form.description.label }}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.description.help_text }}" aria-hidden="true"></i></label>
+                <input type="text" name="description" id="{{ form.description.id_for_label }}" value="{{ form.description.value|default:'' }}" class="dd-input w-full">
+            </div>
+
+            <fieldset>
+                <div class="flex items-center justify-between gap-3 mb-2">
+                    <legend class="font-semibold">{% trans "Prioritization Multipliers" %}
+                        <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'Multipliers used to adjust the impact of various factors on finding priority calculations.' %}" aria-hidden="true"></i></legend>
+                    <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-reset><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> {% trans "Reset Multipliers" %}</button>
+                </div>
+                <div class="rounded-lg border border-border p-3 flex flex-col gap-4">
+                    <div class="dd-table-wrap">
+                        <table class="dd-table" data-pro-preview-table aria-live="polite">
+                            <thead><tr><th scope="col">{% trans "Severity" %}</th><th scope="col" class="num">{% trans "Minimum Priority" %}</th><th scope="col" class="num">{% trans "Medium Priority" %}</th><th scope="col" class="num">{% trans "Maximum Priority" %}</th></tr></thead>
+                            <tbody>
+                                {% for severity in severities %}
+                                    <tr data-severity="{{ severity|lower }}"><td class="font-semibold">{{ severity }}</td><td class="num" data-col="min_priority">&hellip;</td><td class="num" data-col="mid_priority">&hellip;</td><td class="num" data-col="max_priority">&hellip;</td></tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div>
+                        <p class="text-sm font-semibold mb-1" id="pro-fm-label">{% trans "Finding Multipliers" %}</p>
+                        <div class="dd-segmented w-full" role="tablist" aria-labelledby="pro-fm-label">
+                            {% for name, label in finding_scalars %}
+                                <button type="button" role="tab" class="dd-segmented__item flex-1{% if forloop.first %} is-active{% endif %}" style="justify-content: center; text-align: center;" aria-selected="{% if forloop.first %}true{% else %}false{% endif %}" data-pro-scalar="{{ name }}" data-label="{{ label }}">{{ label }}</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div>
+                        <p class="text-sm font-semibold mb-1" id="pro-am-label">{% trans "Asset Multipliers" %}</p>
+                        <div class="dd-segmented w-full" role="tablist" aria-labelledby="pro-am-label">
+                            <button type="button" role="tab" class="dd-segmented__item flex-1 opacity-50 cursor-not-allowed" style="justify-content: center; text-align: center;" aria-disabled="true" disabled title="{% trans 'Not available: correlation needs cross-tool correlation data, which this instance does not record.' %}">{% trans "Correlation" %}</button>
+                            {% for name, label in asset_scalars %}
+                                <button type="button" role="tab" class="dd-segmented__item flex-1" style="justify-content: center; text-align: center;" aria-selected="false" data-pro-scalar="{{ name }}" data-label="{{ label }}">{{ label }}</button>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div>
+                        <label class="sr-only" for="pro-scalar-slider">{% trans "Multiplier value" %}</label>
+                        <input id="pro-scalar-slider" type="range" min="0" max="200" step="1" value="100" class="w-full accent-[color:var(--color-dd-primary-500)]" data-pro-slider>
+                        <p class="text-sm font-semibold mt-1" data-pro-slider-caption aria-live="polite" data-template="{% trans '__LABEL__ Multiplier Value: __VALUE__%' %}">&nbsp;</p>
+                    </div>
+                </div>
+                {% if scalar_errors %}<p class="text-sm mt-2" style="color: var(--dd-danger, #b3261e);">{% trans "Every multiplier must be between 0% and 200%." %}</p>{% endif %}
+            </fieldset>
+
+            <fieldset>
+                <legend class="font-semibold mb-1">{% trans "Recommended Risk Thresholds" %}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'Threshold values used to determine the risk level of findings based on their calculated priority. These values are recommendations and can be adjusted.' %}" aria-hidden="true"></i></legend>
+                <p class="text-sm text-text-muted mb-2">
+                    {% trans "Recommended for these multipliers:" %} <span data-pro-recommended class="tabular-nums">&nbsp;</span>
+                    <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-use-recommended>{% trans "Use recommended" %}</button>
+                </p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {% for field in threshold_bound_fields %}
+                        <div>
+                            <label class="block text-sm font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}<span style="color: var(--dd-danger, #b3261e);">*</span>
+                                <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i></label>
+                            <input type="number" step="0.01" min="0" name="{{ field.name }}" id="{{ field.id_for_label }}" value="{{ field.value|default_if_none:'' }}" required class="dd-input w-full" data-pro-threshold="{{ field.name }}">
+                            {% for error in field.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+                        </div>
+                    {% endfor %}
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend class="font-semibold mb-1">{% trans "Threat Intelligence" %}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'Controls how threat intelligence evidence influences Priority and Risk for findings scored by this engine.' %}" aria-hidden="true"></i></legend>
+                <label class="block text-sm font-semibold mb-1" for="{{ form.actively_exploited_risk_floor.id_for_label }}">{{ form.actively_exploited_risk_floor.label }}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.actively_exploited_risk_floor.help_text }}" aria-hidden="true"></i></label>
+                <select name="actively_exploited_risk_floor" id="{{ form.actively_exploited_risk_floor.id_for_label }}" class="dd-select w-full">
+                    {% for value, label in form.actively_exploited_risk_floor.field.choices %}<option value="{{ value }}"{% if form.actively_exploited_risk_floor.value|default_if_none:'' == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </fieldset>
+
+            <fieldset>
+                <legend class="font-semibold mb-1">{% trans "Reachability Risk Rules" %}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'Categorical rules the Reachability multiplier cannot express. The multiplier scales with a finding’s severity, so a low-severity finding whose code is confirmed reachable still lands in a low band, and a Critical reported unreachable can still sit at the top. These set a band directly. Both are optional: leave them empty for no rule.' %}" aria-hidden="true"></i></legend>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {% for field in form %}{% if field.name == "reachable_risk_floor" or field.name == "unreachable_risk_ceiling" %}
+                        <div>
+                            <label class="block text-sm font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}
+                                <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i></label>
+                            <select name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-select w-full">
+                                {% for value, label in field.field.choices %}<option value="{{ value }}"{% if field.value|default_if_none:'' == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                            </select>
+                        </div>
+                    {% endif %}{% endfor %}
+                </div>
+                <p class="text-sm text-text-muted mt-2">{% trans "This instance does not record reachability evidence yet: these rules take effect once a scanner reports reachability." %}</p>
+            </fieldset>
+
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/prioritization-engine.js" %}?v={% static_v "dojo/js/pro/prioritization-engine.js" %}"></script>
+{% endblock %}

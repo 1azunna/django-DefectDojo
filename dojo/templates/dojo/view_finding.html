@@ -450,6 +450,9 @@
         </div>
     </div>
 
+    {# Pro: Risk and Priority + Threat Intelligence cards #}
+    {% include "pro/prioritization/finding_risk_panel.html" %}
+
     {% with finding|additional_vulnerability_ids as additional_vulnerability_ids %}
     {% if additional_vulnerability_ids %}
     <div class="panel panel-default">

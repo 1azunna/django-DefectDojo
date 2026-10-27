@@ -1148,6 +1148,22 @@ CELERY_BEAT_SCHEDULE = {
 
 }
 
+# Pro feature apps (fork): periodic jobs, kept in one block so upstream merges stay trivial.
+CELERY_BEAT_SCHEDULE.update({
+    "pro-enrichment-sync-nightly": {
+        "task": "dojo.pro.prioritization.tasks.sync_enrichment",
+        "schedule": crontab(hour=2, minute=0),
+    },
+    "pro-priority-recalculate-nightly": {
+        "task": "dojo.pro.prioritization.tasks.recalculate_all",
+        "schedule": crontab(hour=3, minute=30),
+    },
+    "pro-diagnostics-purge-daily": {
+        "task": "dojo.pro.diagnostics.tasks.purge_diagnostic_events",
+        "schedule": crontab(hour=4, minute=15),
+    },
+})
+
 # ------------------------------------
 # Monitoring Metrics
 # ------------------------------------

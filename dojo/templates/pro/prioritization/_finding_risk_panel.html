@@ -1,0 +1,108 @@
+{% load i18n static pro_prioritization %}
+<div class="dd-grid dd-grid--2 pro-finding-risk my-3" data-pro-finding-risk>
+    <section class="dd-card" aria-labelledby="pro-risk-title-{{ finding.id }}">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-risk-title-{{ finding.id }}"><i class="fa-solid fa-gauge-high" aria-hidden="true"></i> {% trans "Risk and Priority" %}</h2>
+            {% if can_edit %}
+                <div class="dd-card__actions"><a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_prioritization_finding_override' finding.id %}"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Override" %}</a></div>
+            {% endif %}
+        </div>
+        <div class="dd-card__body">
+            {% if fp %}
+                <dl class="divide-y divide-border">
+                    <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2 items-center">
+                        <dt class="font-semibold">{% trans "Risk" %}</dt>
+                        <dd>{% if gauge %}{% include "pro/prioritization/_risk_gauge.html" with unscored=False size="lg" chunks=gauge.chunks current=gauge.current score=gauge.score risk=gauge.risk overridden=gauge.overridden %}{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</dd>
+                    </div>
+                    <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2">
+                        <dt class="font-semibold">{% trans "Priority" %}</dt>
+                        <dd class="tabular-nums">{{ fp.priority|floatformat:2 }} <span class="text-text-muted text-sm">({% blocktrans with score=fp.risk_score %}risk score {{ score }}{% endblocktrans %})</span></dd>
+                    </div>
+                    <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2">
+                        <dt class="font-semibold">{% trans "Engine" %}</dt>
+                        <dd>{% if engine %}{% if can_view_engine %}<a href="{% url 'pro_prioritization_engine' engine.id %}">{{ engine.name }}</a>{% else %}{{ engine.name }}{% endif %}{% else %}<span class="text-text-muted">{% trans "Engine deleted" %}</span>{% endif %}</dd>
+                    </div>
+                    <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2">
+                        <dt class="font-semibold">{% if fp.overridden %}{% trans "Set by hand" %}{% else %}{% trans "Calculated" %}{% endif %}</dt>
+                        <dd title="{{ fp.calculated_at|date:'DATETIME_FORMAT' }}">{% blocktrans with when=fp.calculated_at|timesince %}{{ when }} ago{% endblocktrans %}{% if override.by %} {% blocktrans with who=override.by %}by {{ who }}{% endblocktrans %}{% endif %}{% if not is_active %} <span class="text-text-muted text-sm">&middot; {% trans "frozen while the finding is inactive" %}</span>{% endif %}</dd>
+                    </div>
+                </dl>
+                {% if why %}
+                    <details class="mt-3">
+                        <summary class="cursor-pointer font-semibold text-sm">{% trans "Why this priority" %}</summary>
+                        <div class="dd-table-wrap mt-2">
+                            <table class="dd-table">
+                                <thead><tr><th scope="col">{% trans "Factor" %}</th><th scope="col">{% trans "Input" %}</th><th scope="col" class="num">{% trans "Multiplier" %}</th><th scope="col" class="num">{% trans "Points" %}</th></tr></thead>
+                                <tbody>
+                                    {% for row in why %}
+                                        <tr{% if row.strong %} class="font-semibold"{% endif %}>
+                                            <td>{{ row.factor }}</td>
+                                            <td class="text-sm">{{ row.input }}</td>
+                                            <td class="num">{% if row.scalar is not None %}{{ row.scalar|floatformat:2 }}x{% endif %}</td>
+                                            <td class="num">{% if row.points is not None %}{{ row.points|floatformat:2 }}{% endif %}</td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                {% endif %}
+            {% elif scoring_available %}
+                <div class="dd-empty">
+                    <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+                    <p class="dd-empty__title">{% trans "Not scored yet" %}</p>
+                    <p class="dd-empty__text">{% if is_active %}{% trans "Priority is calculated in the background after imports and edits." %}{% else %}{% trans "Only active findings are scored." %}{% endif %}</p>
+                </div>
+            {% else %}
+                <div class="dd-empty">
+                    <i class="fa-solid fa-calculator" aria-hidden="true"></i>
+                    <p class="dd-empty__title">{% trans "Risk scoring is not configured" %}</p>
+                    <p class="dd-empty__text">{% trans "No finding has been scored yet. An administrator can run the backfill (manage.py pro_recalculate_priority) or recalculate a prioritization engine." %}</p>
+                </div>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="pro-ti-title-{{ finding.id }}">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-ti-title-{{ finding.id }}"><i class="fa-solid fa-crosshairs" aria-hidden="true"></i> {% trans "Threat Intelligence" %}</h2>
+        </div>
+        <div class="dd-card__body text-sm">
+            {% if ti.has_signal %}
+                <div class="flex flex-wrap items-center gap-2 mb-3">
+                    {% if ti.known_exploited %}<span class="dd-tag dd-tag--critical"><i class="fa-solid fa-fire" aria-hidden="true"></i> {% trans "Active" %}</span>{% endif %}
+                    {% if ti.top %}<span class="text-text-muted">{% blocktrans with id=ti.top %}Highest-threat ID <strong>{{ id }}</strong>.{% endblocktrans %}</span>{% endif %}
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mb-2">
+                    {% if ti.known_exploited %}
+                        <a class="no-underline" href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer"><span class="dd-tag dd-tag--critical"><i class="fa-solid fa-landmark" aria-hidden="true"></i> {% if ti.kev_date %}{% blocktrans with when=ti.kev_date|date:"DATE_FORMAT" %}CISA KEV ({{ when }}){% endblocktrans %}{% else %}{% trans "CISA KEV" %}{% endif %}</span></a>
+                    {% endif %}
+                    {% if ti.ransomware_used %}<span class="dd-tag dd-tag--high"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Ransomware campaign use" %}</span>{% endif %}
+                    {% if ti.kev_due_date %}<span class="dd-tag dd-tag--neutral" title="{% trans 'Remediation due date set by CISA for federal agencies' %}"><i class="fa-regular fa-calendar" aria-hidden="true"></i> {% blocktrans with when=ti.kev_due_date|date:"DATE_FORMAT" %}KEV due {{ when }}{% endblocktrans %}</span>{% endif %}
+                </div>
+                {% if raised_by_kev %}
+                    <p class="mb-1"><i class="fa-solid fa-circle-info text-text-muted" aria-hidden="true"></i> {% if ti.kev_date %}{% blocktrans with when=ti.kev_date|date:"DATE_FORMAT" %}Threat intel raised this finding's priority: CISA KEV ({{ when }}).{% endblocktrans %}{% else %}{% trans "Threat intel raised this finding's priority: CISA KEV." %}{% endif %}</p>
+                {% endif %}
+                {% if ti.epss_score is not None %}
+                    <p class="text-text-muted mb-1">{% blocktrans with p=ti.epss_score|pct:2 %}EPSS probability {{ p }}.{% endblocktrans %}{% if ti.epss_percentile is not None %} {% blocktrans with pc=ti.epss_percentile|pct:2 %}Higher than {{ pc }} of scored CVEs.{% endblocktrans %}{% endif %}</p>
+                {% endif %}
+                {% if ti.updated %}
+                    <p class="text-xs text-text-muted mb-0"><i class="fa-regular fa-clock" aria-hidden="true"></i> {% blocktrans with when=ti.updated|date:"DATE_FORMAT" %}Intel as of {{ when }}.{% endblocktrans %}</p>
+                {% else %}
+                    <p class="text-xs text-text-muted mb-0"><i class="fa-regular fa-clock" aria-hidden="true"></i> {% trans "Values reported by the scanner or set by hand; not from an enrichment sync." %}</p>
+                {% endif %}
+            {% elif not ti.cves %}
+                <p class="text-text-muted">{% trans "No threat intelligence: this finding references no CVE, and EPSS and CISA KEV only cover CVEs." %}</p>
+            {% elif not enrichment_enabled %}
+                <p class="text-text-muted">{% trans "No threat intelligence: EPSS and KEV lookups are disabled." %}{% if is_superuser %} <a href="{% url 'pro_finding_enrichment' %}">{% trans "Finding Enrichment Settings" %}</a>{% endif %}</p>
+            {% elif ti.updated %}
+                <p>{% trans "Not in the CISA Known Exploited Vulnerabilities catalog, and no EPSS score is published for its CVEs." %}</p>
+                <p class="text-xs text-text-muted mt-1"><i class="fa-regular fa-clock" aria-hidden="true"></i> {% blocktrans with when=ti.updated|date:"DATE_FORMAT" %}Intel as of {{ when }}.{% endblocktrans %}</p>
+            {% else %}
+                <p class="text-text-muted">{% trans "Enrichment pending: this finding's CVEs have not been looked up yet. They are included in the next sync." %}</p>
+            {% endif %}
+            {% if ti.cves %}<p class="text-xs text-text-muted mt-2">{% trans "CVEs" %}: {{ ti.cves|join:", " }}</p>{% endif %}
+        </div>
+    </section>
+</div>
+<script src="{% static 'dojo/js/pro/prioritization-risk.js' %}" defer></script>

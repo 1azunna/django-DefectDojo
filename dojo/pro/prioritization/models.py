@@ -1,0 +1,230 @@
+"""
+Prioritization models.
+
+``PrioritizationEngine``  named, shared scoring configuration (Pro's field names, so a JSON API maps 1:1).
+``ProductPrioritization`` side table: asset -> engine (no row = the Default engine). No column on dojo_product.
+``FindingPriority``       side table: the scored result per finding (``Finding.pro_priority``). No column on
+                          dojo_finding, so the hot table is never rewritten or locked by this app.
+``FindingEnrichmentSettings`` singleton: EPSS / CISA KEV lookup switches, feed URLs and last-run status.
+"""
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator, URLValidator
+from django.db import models
+from django.db.models import ProtectedError
+from django.utils.translation import gettext_lazy as _
+
+from dojo.pro.prioritization.constants import (
+    DEFAULT_EPSS_URL,
+    DEFAULT_KEV_URL,
+    SCALAR_MAX,
+    SCALAR_MIN,
+    RiskBand,
+)
+
+https_only = URLValidator(schemes=["https"], message=_("Enter a valid https:// URL."))
+
+
+def _scalar(verbose_name, help_text):
+    return models.FloatField(
+        default=1.0,
+        validators=[MinValueValidator(SCALAR_MIN), MaxValueValidator(SCALAR_MAX)],
+        verbose_name=verbose_name,
+        help_text=help_text,
+    )
+
+
+def _band(verbose_name, help_text, default=None):
+    return models.CharField(
+        max_length=16, choices=RiskBand.choices, null=True, blank=True, default=default,
+        verbose_name=verbose_name, help_text=help_text,
+    )
+
+
+class PrioritizationEngine(models.Model):
+    name = models.CharField(max_length=100, unique=True, verbose_name=_("Prioritization Engine Name"),
+                            help_text=_("The unique name for this prioritization engine."))
+    description = models.TextField(blank=True, default="", verbose_name=_("Description"),
+                                   help_text=_("The description of this prioritization engine."))
+    is_default = models.BooleanField(default=False, editable=False,
+                                     help_text=_("The engine used by every asset without an explicit engine. It cannot be deleted."))
+
+    finding_severity_scalar = _scalar(_("Severity Multiplier"), _("Scales the severity base of the priority."))
+    finding_external_score_scalar = _scalar(_("Exploitability Multiplier"),
+                                            _("Scales the exploitability term (EPSS probability; CISA KEV counts as the maximum)."))
+    finding_endpoints_ratio_scalar = _scalar(_("Endpoint Multiplier"), _("Scales the term for the number of affected endpoints."))
+    finding_reachability_scalar = _scalar(_("Reachability Multiplier"), _("Scales the term for reachability evidence."))
+    product_business_criticality_scalar = _scalar(_("Business Criticality Multiplier"), _("Weight of the asset's business criticality."))
+    product_user_records_ratio_scalar = _scalar(_("User Records Multiplier"), _("Weight of the asset's user record count."))
+    product_revenue_ratio_scalar = _scalar(_("Revenue Multiplier"), _("Weight of the asset's revenue."))
+    product_external_audience_scalar = _scalar(_("External Audience Multiplier"), _("Weight of the asset serving an external audience."))
+    product_internet_accessible_scalar = _scalar(_("Internet Accessible Multiplier"), _("Weight of the asset being reachable from the internet."))
+
+    low_risk_threshold = models.FloatField(validators=[MinValueValidator(0.0)], verbose_name=_("Low Risk Threshold"),
+                                           help_text=_("Highest value Priority for Low risk findings."))
+    medium_risk_threshold = models.FloatField(validators=[MinValueValidator(0.0)], verbose_name=_("Medium Risk Threshold"),
+                                              help_text=_("Highest value Priority for Medium risk findings."))
+    needs_action_risk_threshold = models.FloatField(validators=[MinValueValidator(0.0)], verbose_name=_("Needs Action Risk Threshold"),
+                                                    help_text=_("Highest value Priority for Needs Action risk findings."))
+    urgent_risk_threshold = models.FloatField(validators=[MinValueValidator(0.0)], verbose_name=_("Urgent Risk Threshold"),
+                                              help_text=_("Highest value Priority for Urgent risk findings."))
+
+    actively_exploited_risk_floor = _band(
+        _("Actively-Exploited Risk Floor"),
+        _("Minimum Risk for findings whose threat intelligence reports active exploitation in the wild. Priority is "
+          "raised to the floor band's threshold when it would otherwise fall below it: it is never lowered. Select "
+          "No floor to disable."),
+        default=RiskBand.NEEDS_ACTION,
+    )
+    reachable_risk_floor = _band(
+        _("Reachable Risk Floor"),
+        _("Minimum Risk band for findings whose vulnerable code is confirmed reachable (observed at runtime, or a "
+          "static call path from an entry point). Only ever raises a band."),
+    )
+    unreachable_risk_ceiling = _band(
+        _("Unreachable Risk Ceiling"),
+        _("Maximum Risk band for findings reported unreachable. Only ever lowers a band, and never closes or hides a "
+          "finding: it caps where it sorts. A finding whose CVE is actively exploited in the wild is never capped."),
+    )
+    unreachable_ceiling_min_confidence = models.FloatField(
+        default=0.8, validators=[MinValueValidator(0.0), MaxValueValidator(1.0)],
+        verbose_name=_("Unreachable Ceiling Minimum Confidence"),
+        help_text=_("The ceiling only applies when the unreachable verdict has at least this confidence."),
+    )
+
+    async_updating = models.BooleanField(default=False, editable=False,
+                                         help_text=_("True while a recalculation for this engine is queued or running."))
+    last_recalculated_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("id",)
+        verbose_name = _("Prioritization Engine")
+        verbose_name_plural = _("Prioritization Engines")
+        constraints = [
+            models.UniqueConstraint(fields=["is_default"], condition=models.Q(is_default=True),
+                                    name="pro_prio_single_default_engine"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def clean(self):
+        super().clean()
+        values = [self.low_risk_threshold, self.medium_risk_threshold, self.needs_action_risk_threshold,
+                  self.urgent_risk_threshold]
+        if None in values:
+            return
+        if not (0 < values[0] < values[1] < values[2] < values[3]):
+            raise ValidationError(_("Risk thresholds must be positive and strictly increasing: "
+                                    "Low < Medium < Needs Action < Urgent."))
+
+    def delete(self, *args, **kwargs):
+        if self.is_default:
+            msg = "The Default prioritization engine cannot be deleted."
+            raise ProtectedError(msg, {self})
+        return super().delete(*args, **kwargs)
+
+    def threshold_for(self, band):
+        return {
+            RiskBand.LOW: self.low_risk_threshold,
+            RiskBand.MEDIUM: self.medium_risk_threshold,
+            RiskBand.NEEDS_ACTION: self.needs_action_risk_threshold,
+            RiskBand.URGENT: self.urgent_risk_threshold,
+        }[band]
+
+
+class ProductPrioritization(models.Model):
+
+    """Asset -> engine. An asset without a row uses the Default engine."""
+
+    product = models.OneToOneField("dojo.Product", on_delete=models.CASCADE, primary_key=True,
+                                   related_name="pro_prioritization")
+    # Deleting an engine deletes these rows, so its assets fall back to the Default engine.
+    engine = models.ForeignKey(PrioritizationEngine, on_delete=models.CASCADE, related_name="assignments")
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Asset Prioritization Engine")
+
+    def __str__(self):
+        return f"{self.product_id} -> {self.engine_id}"
+
+
+class FindingPriority(models.Model):
+
+    """
+    The scored result for one finding. A finding without a row is *unscored*: show it as such, never as Low.
+
+    ``factors`` explains every term of the calculation (see services.compute_priority) so the UI can say why.
+    """
+
+    finding = models.OneToOneField("dojo.Finding", on_delete=models.CASCADE, primary_key=True,
+                                   related_name="pro_priority")
+    priority = models.FloatField()
+    risk = models.CharField(max_length=16, choices=RiskBand.choices, null=True, blank=True)
+    risk_score = models.PositiveSmallIntegerField(validators=[MaxValueValidator(100)])
+    factors = models.JSONField(default=dict, blank=True)
+    engine = models.ForeignKey(PrioritizationEngine, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="finding_priorities")
+    overridden = models.BooleanField(default=False, help_text=_("Priority and Risk were set by hand; recalculation skips this finding."))
+    calculated_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = _("Finding Priority")
+        verbose_name_plural = _("Finding Priorities")
+        indexes = [
+            models.Index(fields=["risk"], name="pro_prio_fp_risk"),
+            models.Index(fields=["-priority"], name="pro_prio_fp_priority"),
+            models.Index(fields=["engine"], name="pro_prio_fp_engine"),
+        ]
+
+    def __str__(self):
+        return f"{self.finding_id}: {self.priority:.2f} ({self.risk})"
+
+
+class FindingEnrichmentSettings(models.Model):
+
+    """Singleton (pk=1). Both lookups are off until an administrator turns them on."""
+
+    epss_lookup_enabled = models.BooleanField(
+        default=False, verbose_name=_("EPSS Lookup Enabled"),
+        help_text=_("Specifies if EPSS data will be added to Findings from the FIRST database."))
+    epss_url = models.CharField(
+        max_length=1000, default=DEFAULT_EPSS_URL, validators=[https_only], verbose_name=_("EPSS Lookup URL"),
+        help_text=_("Specifies the URL to use for EPSS lookups."))
+    kev_lookup_enabled = models.BooleanField(
+        default=False, verbose_name=_("KEV Lookup Enabled"),
+        help_text=_("Specifies if KEV data will be added to Findings from the CISA database."))
+    kev_url = models.CharField(
+        max_length=1000, default=DEFAULT_KEV_URL, validators=[https_only], verbose_name=_("KEV Lookup URL"),
+        help_text=_("Specifies the URL to use for KEV lookups."))
+
+    # Last-run status per source. "success" stamps *_last_success_at; a failure never touches feed data.
+    epss_last_attempt_at = models.DateTimeField(null=True, blank=True, editable=False)
+    epss_last_success_at = models.DateTimeField(null=True, blank=True, editable=False)
+    epss_last_status = models.CharField(max_length=16, blank=True, default="", editable=False)
+    epss_last_detail = models.TextField(blank=True, default="", editable=False)
+    epss_last_records = models.PositiveIntegerField(null=True, blank=True, editable=False)
+    kev_last_attempt_at = models.DateTimeField(null=True, blank=True, editable=False)
+    kev_last_success_at = models.DateTimeField(null=True, blank=True, editable=False)
+    kev_last_status = models.CharField(max_length=16, blank=True, default="", editable=False)
+    kev_last_detail = models.TextField(blank=True, default="", editable=False)
+    kev_last_records = models.PositiveIntegerField(null=True, blank=True, editable=False)
+    sync_queued_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        verbose_name = _("Finding Enrichment Settings")
+        verbose_name_plural = _("Finding Enrichment Settings")
+
+    def __str__(self):
+        return "Finding Enrichment Settings"
+
+    @classmethod
+    def load(cls):
+        """The singleton, or unsaved defaults when the row is missing (reading never writes)."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @property
+    def any_enabled(self):
+        return self.epss_lookup_enabled or self.kev_lookup_enabled
