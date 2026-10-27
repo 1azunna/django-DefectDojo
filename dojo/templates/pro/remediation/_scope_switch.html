@@ -1,0 +1,10 @@
+{% load i18n %}
+<nav class="dd-segmented" aria-label="{% trans 'Whose work to show' %}">
+    {% for key, label in scopes %}
+        {% if key == "my_teams" %}
+            <a class="dd-segmented__item{% if key == scope %} is-active{% endif %}" href="{% querystring scope=key page=None assigned_to_me=None my_teams=None %}" title="{{ teams_hint }}"{% if key == scope %} aria-current="true"{% endif %}>{{ label }}</a>
+        {% else %}
+            <a class="dd-segmented__item{% if key == scope %} is-active{% endif %}" href="{% querystring scope=key page=None assigned_to_me=None my_teams=None %}"{% if key == scope %} aria-current="true"{% endif %}>{{ label }}</a>
+        {% endif %}
+    {% endfor %}
+</nav>

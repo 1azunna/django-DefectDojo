@@ -1,0 +1,44 @@
+{% load i18n pro_remediation %}
+{# Column filter popover. Params: param, kind (select|multi|date|text|product|assignee), choices, title #}
+<details class="relative inline-block align-middle" data-pro-menu>
+    <summary class="list-none cursor-pointer inline-flex items-center px-1 {% if applied|get_item:param or param == 'assignee' and applied.unassigned %}text-[color:var(--dd-accent)]{% else %}opacity-50 hover:opacity-100{% endif %}" aria-label="{% blocktrans %}Filter by {{ title }}{% endblocktrans %}" title="{% blocktrans %}Filter by {{ title }}{% endblocktrans %}"><i class="fa-solid fa-filter text-[10px]" aria-hidden="true"></i></summary>
+    <div class="dd-menu absolute left-0 mt-1 w-64 normal-case tracking-normal font-normal text-sm" style="font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);">
+        <form method="get" class="m-0 p-2 flex flex-col gap-2">
+            {% if kind == "multi" %}{% hidden_params param %}{% elif kind == "assignee" %}{% hidden_params "assignee,unassigned" %}{% else %}{% hidden_params param %}{% endif %}
+            {% if kind == "select" %}
+                <select name="{{ param }}" class="dd-select dd-select--sm" aria-label="{{ title }}">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in choices %}<option value="{{ value }}"{% if applied|get_item:param == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            {% elif kind == "multi" %}
+                <fieldset class="m-0 p-0 border-0 flex flex-col gap-1">
+                    <legend class="sr-only">{{ title }}</legend>
+                    {% for value, label in choices %}
+                        <label class="inline-flex items-center gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox" data-rem-multi="{{ param }}" value="{{ value }}"{% if value in sources_selected %} checked{% endif %}> {{ label }}</label>
+                    {% endfor %}
+                </fieldset>
+                <input type="hidden" name="{{ param }}" value="{{ applied|get_item:param|default:'' }}" data-rem-multi-target="{{ param }}">
+            {% elif kind == "date" %}
+                <label class="m-0 font-normal text-text-muted text-xs" for="rem-f-{{ param }}">{% trans "Due on or after" %}</label>
+                <input id="rem-f-{{ param }}" type="date" name="{{ param }}" class="dd-input dd-input--sm" value="{{ applied|get_item:param|default:'' }}">
+            {% elif kind == "text" %}
+                <input type="search" name="{{ param }}" class="dd-input dd-input--sm" value="{{ applied|get_item:param|default:'' }}" placeholder="{% trans 'Keyword Search' %}" aria-label="{{ title }}">
+            {% elif kind == "product" %}
+                <select name="{{ param }}" class="dd-select dd-select--sm" aria-label="{{ title }}">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for p in options.products %}<option value="{{ p.id }}"{% if applied.product == p.id %} selected{% endif %}>{{ p.name }}</option>{% endfor %}
+                </select>
+            {% elif kind == "assignee" %}
+                <select name="assignee" class="dd-select dd-select--sm" aria-label="{{ title }}">
+                    <option value="">{% trans "Anyone" %}</option>
+                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if applied.assignee == u.id %} selected{% endif %}>{{ u.get_full_name|default:u.username }} ({{ u.username }})</option>{% endfor %}
+                </select>
+                <label class="inline-flex items-center gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox" name="unassigned" value="true"{% if applied.unassigned %} checked{% endif %}> {% trans "Unassigned only" %}</label>
+            {% endif %}
+            <div class="flex justify-end gap-2 pt-1">
+                <a class="dd-btn dd-btn--text dd-btn--sm" href="{{ clear_urls|get_item:param }}">{% trans "Clear" %}</a>
+                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button>
+            </div>
+        </form>
+    </div>
+</details>

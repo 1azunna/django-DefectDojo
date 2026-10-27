@@ -1,0 +1,228 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_remediation pro_prioritization %}
+{% block pro_page_key %}remediation-action{% endblock %}
+{% block pro_icon %}fa-solid fa-screwdriver-wrench{% endblock %}
+{% block pro_title %}<span class="break-words">{{ action.title }}</span>{% endblock %}
+{% block pro_tag %}
+    {% if action.sla_state %}{% sla_tag action.sla_state %}{% endif %}
+    <span class="dd-tag dd-tag--sm {{ action.status|status_tag }}">{{ action.get_status_display }}</span>
+    {% if action.suppressed %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Suppressed" %}</span>{% endif %}
+    <span class="dd-tag dd-tag--sm" style="{{ action.source_category|source_tag }}">{{ action.get_source_category_display }}</span>
+    <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ action.get_action_type_display }}</span>
+    {% if action.max_severity %}<span class="dd-tag dd-tag--sm {{ action.max_severity|severity_tag }}">{{ action.max_severity }}</span>{% endif %}
+    <span class="font-normal">{% action_risk action %}</span>
+{% endblock %}
+{% block pro_subtitle %}<span class="inline-flex flex-wrap items-center gap-x-4 gap-y-1 text-sm"><span><i class="fa-solid fa-location-dot" aria-hidden="true"></i> {{ action.scope_label }}{% if action.scope_detail %} <span class="font-mono text-xs">{{ action.scope_detail }}</span>{% endif %}</span><span><i class="fa-solid fa-cube" aria-hidden="true"></i> <a href="{% url 'view_product' action.product_id %}" style="color: var(--dd-link);">{{ action.product.name }}</a></span></span>{% endblock %}
+{% block pro_actions %}
+    {% if can_work %}
+        <details class="relative" data-pro-menu>
+            <summary class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Options' %}" title="{% trans 'Options' %}"><i class="fa-solid fa-gear" aria-hidden="true"></i></summary>
+            <div class="dd-menu absolute right-0 mt-1 w-max">
+                {% if action.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-status"><i class="fa-solid fa-arrow-right-arrow-left fa-fw" aria-hidden="true"></i> {% trans "Change Status" %}</button>{% endif %}
+                <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-assign"><i class="fa-solid fa-user-plus fa-fw" aria-hidden="true"></i> {% trans "Assign" %}</button>
+                {% if action.suppressed %}
+                    <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-unsuppress"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Restore to Queue" %}</button>
+                {% else %}
+                    <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-suppress"><i class="fa-solid fa-eye-slash fa-fw" aria-hidden="true"></i> {% trans "Suppress" %}</button>
+                {% endif %}
+            </div>
+        </details>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+{% if action.suppressed %}
+    <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-eye-slash" aria-hidden="true"></i><span>{% trans "This action is suppressed: it is left out of the queue and the counts." %}{% if action.suppressed_reason %} {% trans "Reason:" %} {{ action.suppressed_reason }}{% endif %}</span></div>
+{% endif %}
+{% if action.status == "blocked" and action.blocked_reason %}
+    <div class="dd-alert dd-alert--danger"><i class="fa-solid fa-ban" aria-hidden="true"></i><span>{% trans "Blocked:" %} {{ action.blocked_reason }}</span></div>
+{% endif %}
+<div class="dd-grid dd-grid--12 items-start">
+    <div class="dd-col-8 flex flex-col gap-4 min-w-0">
+        <section class="dd-card" aria-labelledby="rem-steps-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-steps-title"><i class="fa-solid fa-wrench text-text-muted" aria-hidden="true"></i> {% trans "Remediation Steps" %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if action.action_type == "upgrade" %}
+                    <div class="flex flex-wrap items-center gap-6">
+                        <div>
+                            <div class="dd-kpi__label">{% trans "Current" %}</div>
+                            {% if action.current_versions %}
+                                <div class="font-mono text-base text-text" title="{{ action.current_versions|join:', ' }}">{{ action.current_versions|first }}</div>
+                                {% if action.current_versions|length > 1 %}<div class="text-xs text-text-muted">{% blocktrans count n=action.current_versions|length %}{{ n }} version installed{% plural %}{{ n }} versions installed{% endblocktrans %}</div>{% endif %}
+                            {% else %}<div class="text-text-muted">{% trans "Not reported" %}</div>{% endif %}
+                        </div>
+                        <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+                        <div>
+                            <div class="dd-kpi__label">{% trans "Target" %}</div>
+                            {% if action.target_version %}<div class="font-mono text-base text-text">{{ action.target_version }}{% if action.major_upgrade %} <span class="dd-tag dd-tag--sm dd-tag--warn">{% trans "Major upgrade" %}</span>{% endif %}</div>
+                            {% else %}<div class="font-bold text-text" title="{% trans 'The scanners did not report a fixed version for every finding.' %}">{% trans "To Be Decided" %}</div>{% endif %}
+                        </div>
+                    </div>
+                    {% if action.target_alternatives|length > 1 %}
+                        <div class="text-sm text-text-muted">{% trans "Fixed versions reported:" %} {% for alt in action.target_alternatives %}<span class="font-mono text-text">{{ alt.version }}</span> ({% blocktrans count n=alt.resolves %}resolves {{ n }}{% plural %}resolves {{ n }}{% endblocktrans %}){% if not forloop.last %}, {% endif %}{% endfor %}</div>
+                    {% endif %}
+                {% endif %}
+                <div>
+                    <div class="dd-kpi__label mb-1">{% trans "How to Fix" %}</div>
+                    {% if action.solution %}<div class="text-sm text-text whitespace-pre-line break-words max-h-64 overflow-auto">{{ action.solution }}</div>
+                    {% else %}<p class="text-sm text-text-muted m-0">{% trans "The scanners gave no fix guidance for these findings." %}</p>{% endif %}
+                </div>
+                <p class="text-sm text-text-muted m-0"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {{ validation_step }}</p>
+            </div>
+        </section>
+
+        <section class="dd-card" aria-labelledby="rem-findings-title">
+            <div class="dd-card__header items-center">
+                <h2 class="dd-card__title" id="rem-findings-title"><i class="fa-solid fa-flag text-text-muted" aria-hidden="true"></i> {% trans "Findings This Action Resolves" %}</h2>
+                <div class="dd-card__actions">
+                    <nav class="dd-segmented" aria-label="{% trans 'Which findings to show' %}">
+                        {% for key, label in finding_states %}<a class="dd-segmented__item{% if key == finding_state %} is-active{% endif %}" href="{% querystring findings=key fpage=None %}"{% if key == finding_state %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+                    </nav>
+                    <span class="text-sm text-text-muted whitespace-nowrap">{% blocktrans count n=finding_total %}{{ n }} finding{% plural %}{{ n }} findings{% endblocktrans %}</span>
+                </div>
+            </div>
+            <div class="dd-card__body">
+                {% pro_prefetch_risk findings %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead><tr>
+                            <th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Risk" %}</th>
+                            <th scope="col">{% trans "SLA Due" %}</th><th scope="col">{% trans "Vulnerability IDs" %}</th><th scope="col">{% trans "Component" %}</th>
+                            <th scope="col">{% trans "Fixed In" %}</th><th scope="col">{% trans "Scanner" %}</th>
+                        </tr></thead>
+                        <tbody>
+                            {% for f in findings %}
+                                <tr>
+                                    <td class="min-w-[14rem] max-w-[24rem]">
+                                        <a href="{% url 'view_finding' f.id %}" style="color: var(--dd-link);">{{ f.title }}</a>
+                                        {% if f.id == action.driving_finding_id %}<div><span class="dd-tag dd-tag--sm dd-tag--warn mt-1"><i class="fa-solid fa-stopwatch" aria-hidden="true"></i> {% trans "Sets the Deadline" %}</span></div>{% endif %}
+                                        {% if not f.is_open_member %}<div class="text-xs text-text-muted">{{ f.status }}</div>{% endif %}
+                                    </td>
+                                    <td><span class="dd-tag dd-tag--sm {{ f.severity|severity_tag }}">{{ f.severity }}</span></td>
+                                    <td>{% risk_gauge f %}</td>
+                                    <td class="whitespace-nowrap">{% if f.sla_expiration_date %}<div>{{ f.sla_expiration_date|date:"M j, Y" }}</div>{% if f.is_open_member %}<div class="text-xs{% if f.days_left < 0 %} font-semibold{% else %} text-text-muted{% endif %}"{% if f.days_left < 0 %} style="color: var(--dd-danger);"{% endif %}>{{ f.days_left|days_phrase }}</div>{% endif %}{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</td>
+                                    <td class="max-w-[14rem] break-words text-xs">{{ f.vulnerability_ids|join:", " }}</td>
+                                    <td class="whitespace-nowrap">{% if f.component_name %}{{ f.component_name }} {{ f.component_version|default:"" }}{% endif %}</td>
+                                    <td class="font-mono text-xs">{{ f.fix_version|default:"" }}</td>
+                                    <td class="whitespace-nowrap">{{ f.test.test_type.name }}</td>
+                                </tr>
+                            {% empty %}
+                                <tr><td colspan="8"><div class="dd-empty"><p class="dd-empty__title">{% if finding_state == "resolved" %}{% trans "Nothing resolved yet" %}{% elif finding_state == "open" %}{% trans "No open findings" %}{% else %}{% trans "No findings you can view" %}{% endif %}</p></div></td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if finding_page.paginator.num_pages > 1 %}
+                    <nav class="flex items-center justify-end gap-2 pt-2 text-sm text-text-muted" aria-label="{% trans 'Findings pages' %}">
+                        {% if finding_page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% querystring fpage=finding_page.previous_page_number %}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+                        <span>{% blocktrans with n=finding_page.number total=finding_page.paginator.num_pages %}Page {{ n }} of {{ total }}{% endblocktrans %}</span>
+                        {% if finding_page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% querystring fpage=finding_page.next_page_number %}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+                    </nav>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="dd-card" aria-labelledby="rem-activity-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-activity-title">{% trans "Activity" %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if can_work %}
+                    <form method="post" action="{% url 'pro_remediation_action_update' action.id 'comment' %}" class="m-0 flex flex-col gap-2">
+                        {% csrf_token %}
+                        <label class="sr-only" for="rem-comment">{% trans "Comment" %}</label>
+                        <textarea id="rem-comment" name="body" rows="3" maxlength="5000" required class="dd-input" placeholder="{% trans 'Add a comment for the people working this action' %}"></textarea>
+                        <div class="flex justify-end"><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Comment" %}</button></div>
+                    </form>
+                {% endif %}
+                <ol class="m-0 p-0 list-none flex flex-col gap-3">
+                    {% for item in activities %}
+                        <li class="flex gap-3">
+                            <span class="flex-none w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-bold" style="background: var(--dd-tint-neutral-bg); color: var(--dd-tint-neutral-text);" aria-hidden="true">{% if item.actor %}{{ item.actor.username|slice:":2"|upper }}{% else %}<i class="fa-solid fa-gears"></i>{% endif %}</span>
+                            <div class="min-w-0">
+                                <div class="text-sm"><strong class="text-text">{% if item.actor %}{{ item.actor.get_full_name|default:item.actor.username }}{% else %}DefectDojo{% endif %}</strong> <span class="text-text-muted">{{ item.created_at|date:"M j, Y, g:i A" }}</span></div>
+                                <div class="text-sm text-text">{{ item.message }}</div>
+                                {% if item.body %}<div class="text-sm text-text whitespace-pre-line break-words mt-1 p-2 rounded-md" style="background: var(--dd-tint-neutral-bg);">{{ item.body }}</div>{% endif %}
+                            </div>
+                        </li>
+                    {% empty %}
+                        <li class="text-sm text-text-muted">{% trans "No activity yet." %}</li>
+                    {% endfor %}
+                </ol>
+            </div>
+        </section>
+    </div>
+
+    <div class="dd-col-4 flex flex-col gap-4 min-w-0">
+        <section class="dd-card" aria-labelledby="rem-deadline-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-deadline-title"><i class="fa-solid fa-stopwatch text-text-muted" aria-hidden="true"></i> {% trans "Deadline" %} <i class="fa-solid fa-circle-question text-text-muted text-xs cursor-help" tabindex="0" title="{% trans 'The earliest SLA among the open findings. It moves when findings are added, closed, reopened or risk accepted.' %}" aria-label="{% trans 'The earliest SLA among the open findings. It moves when findings are added, closed, reopened or risk accepted.' %}"></i></h2></div>
+            <div class="dd-card__body">
+                {% if action.due_date %}
+                    <div class="text-2xl font-bold"{% if action.days_left < 0 %} style="color: var(--dd-danger);"{% endif %}>{{ action.due_date|date:"M j, Y" }}</div>
+                    <div class="text-sm{% if action.days_left < 0 %} font-semibold{% else %} text-text-muted{% endif %}"{% if action.days_left < 0 %} style="color: var(--dd-danger);"{% endif %}>{{ action.days_left|days_phrase }}</div>
+                    {% if driving_label %}<div class="text-sm text-text-muted mt-1">{% blocktrans %}Set by {{ driving_label }}{% endblocktrans %}</div>{% endif %}
+                {% elif action.status == "complete" %}
+                    <div class="text-lg font-bold text-text">{% trans "Complete" %}</div>
+                    {% if action.completed_at %}<div class="text-sm text-text-muted">{{ action.completed_at|date:"M j, Y" }}</div>{% endif %}
+                {% else %}
+                    <div class="text-lg font-bold text-text">{% trans "No due date" %}</div>
+                    <div class="text-sm text-text-muted">{% trans "None of the open findings has an SLA." %}</div>
+                {% endif %}
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="rem-progress-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-progress-title">{% trans "Progress" %}</h2></div>
+            <div class="dd-card__body">
+                <div class="h-2 rounded-full overflow-hidden" style="background: var(--dd-tint-neutral-bg);" role="progressbar" aria-valuemin="0" aria-valuemax="{{ action.total_findings }}" aria-valuenow="{{ action.resolved_findings }}" aria-label="{% trans 'Findings resolved' %}">
+                    <div class="h-full" style="width: {% widthratio action.resolved_findings action.total_findings|default:1 100 %}%; background: var(--dd-ok);"></div>
+                </div>
+                <div class="flex justify-between text-sm mt-2"><span>{% blocktrans count n=action.open_findings %}{{ n }} open finding{% plural %}{{ n }} open findings{% endblocktrans %}</span><span class="text-text-muted">{% blocktrans with n=action.resolved_findings %}{{ n }} resolved{% endblocktrans %}</span></div>
+                <div class="text-sm text-text-muted mt-1">{% blocktrans count n=action.cve_count %}{{ n }} distinct CVE{% plural %}{{ n }} distinct CVEs{% endblocktrans %}{% if action.kev_count %} &middot; <span style="color: var(--dd-danger);">{% blocktrans count n=action.kev_count %}{{ n }} known exploited{% plural %}{{ n }} known exploited{% endblocktrans %}</span>{% endif %}</div>
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="rem-owner-title">
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="rem-owner-title">{% trans "Ownership" %}</h2>
+                {% if can_work %}<div class="dd-card__actions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rem-dialog="rem-dialog-assign" aria-label="{% trans 'Change ownership' %}" title="{% trans 'Change ownership' %}"><i class="fa-solid fa-pen" aria-hidden="true"></i></button></div>{% endif %}
+            </div>
+            <div class="dd-card__body">
+                <dl class="m-0 grid grid-cols-[7rem_minmax(0,1fr)] gap-y-2 text-sm">
+                    <dt class="text-text-muted">{% trans "Assignee" %}</dt><dd class="m-0">{{ action.assignee_label|default:_("Unassigned") }}</dd>
+                    <dt class="text-text-muted">{% trans "Team" %}</dt><dd class="m-0"><span title="{% trans 'Actions have no owning team in this edition.' %}">{% trans "No team" %}</span></dd>
+                    <dt class="text-text-muted">{% trans "Asset" %}</dt><dd class="m-0"><a href="{% url 'view_product' action.product_id %}" style="color: var(--dd-link);">{{ action.product.name }}</a></dd>
+                    <dt class="text-text-muted">{% trans "Organization" %}</dt><dd class="m-0">{{ action.product.prod_type.name }}</dd>
+                    {% if action.campaign %}<dt class="text-text-muted">{% trans "Campaign" %}</dt><dd class="m-0"><a href="{% url 'pro_remediation_campaign' action.campaign_id %}" style="color: var(--dd-link);">{{ action.campaign.title }}</a></dd>{% endif %}
+                </dl>
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="rem-ticket-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-ticket-title">{% trans "Ticket" %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-2">
+                <p class="text-sm text-text-muted m-0">{% trans "One ticket per action: copy the ready-made description into the tracker, then link the ticket here." %}</p>
+                {% if action.ticket_url %}<a class="text-sm break-all" style="color: var(--dd-link);" href="{{ action.ticket_url }}" target="_blank" rel="noopener noreferrer">{{ action.ticket_url }} <i class="fa-solid fa-arrow-up-right-from-square text-[10px]" aria-hidden="true"></i></a>{% endif %}
+                <label class="sr-only" for="rem-ticket-text">{% trans "Ticket description" %}</label>
+                <textarea id="rem-ticket-text" class="dd-input font-mono text-xs" rows="6" readonly>{{ ticket_description }}</textarea>
+                <div class="flex justify-end"><button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rem-copy="rem-ticket-text" data-rem-copied="{% trans 'Description copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy Description" %}</button></div>
+                {% if can_work %}
+                    <form method="post" action="{% url 'pro_remediation_action_update' action.id 'ticket' %}" class="m-0 flex gap-2">
+                        {% csrf_token %}
+                        <label class="sr-only" for="rem-ticket-url">{% trans "Ticket URL" %}</label>
+                        <input id="rem-ticket-url" type="url" name="ticket_url" class="dd-input dd-input--sm" value="{{ action.ticket_url }}" placeholder="https://" maxlength="1000">
+                        <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm">{% trans "Link" %}</button>
+                    </form>
+                {% endif %}
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="rem-why-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="rem-why-title">{% trans "Grouping Rationale" %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-2 text-sm">
+                <p class="m-0">{{ action.rationale_text }}</p>
+                <div><span class="dd-tag dd-tag--sm {% if action.confidence == 'exact' %}dd-tag--ok{% else %}dd-tag--warn{% endif %}">{{ action.get_confidence_display }}</span>{% if action.is_manual %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Manual" %}</span>{% endif %}</div>
+                {% if action.scanners %}<p class="m-0 text-text-muted">{% blocktrans with names=action.scanners|join:", " %}Reported by {{ names }}{% endblocktrans %}</p>{% endif %}
+                {% if action.last_computed_at %}<p class="m-0 text-xs text-text-muted">{% blocktrans with when=action.last_computed_at|naturaltime %}Grouped {{ when }}{% endblocktrans %}</p>{% endif %}
+            </div>
+        </section>
+    </div>
+</div>
+{% if can_work %}{% include "pro/remediation/_dialogs.html" with bulk=False %}{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+{% endblock %}

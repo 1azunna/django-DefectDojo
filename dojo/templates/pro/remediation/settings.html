@@ -1,0 +1,47 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}remediation-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-screwdriver-wrench{% endblock %}
+{% block pro_title %}{% trans "Remediation Center" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'The SLA windows the Remediation Center pills use and when due-date alerts go out.' %}" aria-label="{% trans 'The SLA windows the Remediation Center pills use and when due-date alerts go out.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
+{% block pro_subtitle %}{% trans "The SLA windows the Remediation Center pills use and when due-date alerts go out." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="rem-settings-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="rem-settings-title">{% trans "Remediation Center" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-5" novalidate>
+            {% csrf_token %}
+            {% for error in form.non_field_errors %}<div class="dd-alert dd-alert--danger"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i><span>{{ error }}</span></div>{% endfor %}
+            <fieldset class="m-0 p-0 border-0">
+                <legend class="font-bold text-text mb-2">{% trans "SLA Windows" %}</legend>
+                <div class="grid gap-4 md:grid-cols-2">
+                    {% for field in form %}{% if field.name == "at_risk_days" or field.name == "due_soon_days" %}
+                        <div>
+                            <label class="block font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}<span aria-hidden="true">*</span>
+                                <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i></label>
+                            <input type="number" min="0" max="365" required name="{{ field.name }}" id="{{ field.id_for_label }}" value="{{ field.value|default_if_none:'' }}" class="dd-input w-full" aria-describedby="{{ field.id_for_label }}-help">
+                            <p class="sr-only" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+                            {% for error in field.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger);">{{ error }}</p>{% endfor %}
+                        </div>
+                    {% endif %}{% endfor %}
+                </div>
+            </fieldset>
+            <fieldset class="m-0 p-0 border-0 flex flex-col gap-3">
+                <legend class="font-bold text-text mb-2">{% trans "Due-Date Alerts" %}</legend>
+                <label class="flex items-center gap-2 m-0" for="{{ form.alerts_enabled.id_for_label }}">
+                    <input type="checkbox" name="alerts_enabled" id="{{ form.alerts_enabled.id_for_label }}" class="dd-checkbox"{% if form.alerts_enabled.value %} checked{% endif %}>
+                    <span class="font-semibold">{{ form.alerts_enabled.label }}</span>
+                </label>
+                <div>
+                    <label class="block font-semibold mb-1" for="{{ form.alert_days.id_for_label }}">{{ form.alert_days.label }}
+                        <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.alert_days.help_text }}" aria-hidden="true"></i></label>
+                    <input type="text" name="alert_days" id="{{ form.alert_days.id_for_label }}" value="{{ form.alert_days.value|default:'' }}" class="dd-input w-full" placeholder="{% trans 'Add a number of days' %}" inputmode="numeric" aria-describedby="rem-alert-days-help">
+                    <p class="text-sm text-text-muted mt-1 mb-0" id="rem-alert-days-help">{% trans "Comma-separated, e.g. 30, 14, 7, 3, 1. Overdue actions are always escalated once." %}</p>
+                    {% for error in form.alert_days.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger);">{{ error }}</p>{% endfor %}
+                </div>
+                <p class="text-sm text-text-muted m-0">{% trans "A daily job alerts the assignee of each open action (or, when it has none, the asset's owners) on those days and once when it becomes overdue. Alerts use each person's notification settings for Other events: in-app alerts always, email, Slack or Teams only where those channels are configured." %}</p>
+            </fieldset>
+            {% if can_change %}<button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>{% endif %}
+        </form>
+    </div>
+</section>
+{% endblock %}

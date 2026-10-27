@@ -1,0 +1,65 @@
+{% load i18n %}
+{# Workflow dialogs. bulk=True: post to the bulk endpoint with ids filled in by remediation.js; otherwise detail=action. #}
+<dialog class="dd-dialog m-auto" id="rem-dialog-status" aria-labelledby="rem-dialog-status-title">
+    <form method="post" action="{% if bulk %}{% url 'pro_remediation_actions_bulk' %}{% else %}{% url 'pro_remediation_action_update' action.id 'status' %}{% endif %}" class="m-0">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        {% if bulk %}<input type="hidden" name="op" value="status"><input type="hidden" name="ids" value="">{% endif %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="rem-dialog-status-title">{% trans "Change Status" %}{% if bulk %} <span class="text-text-muted font-normal">(<span data-rem-dialog-count>0</span>)</span>{% endif %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Status" %}</span>
+                <select name="status" class="dd-select" data-rem-status-select required>
+                    {% for value, label in options.manual_statuses %}<option value="{{ value }}"{% if not bulk and action.status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </label>
+            <label class="m-0 flex flex-col gap-1 font-normal" data-rem-reason{% if bulk or action.status != "blocked" %} hidden{% endif %}><span class="text-sm font-semibold">{% trans "What is blocking it?" %}</span>
+                <textarea name="reason" rows="3" class="dd-input" maxlength="2000">{% if not bulk %}{{ action.blocked_reason }}{% endif %}</textarea>
+            </label>
+            <p class="text-xs text-text-muted m-0">{% trans "Complete is set by the grouping engine when every finding the action resolves is closed." %}</p>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button></div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-assign" aria-labelledby="rem-dialog-assign-title">
+    <form method="post" action="{% if bulk %}{% url 'pro_remediation_actions_bulk' %}{% else %}{% url 'pro_remediation_action_update' action.id 'assign' %}{% endif %}" class="m-0">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        {% if bulk %}<input type="hidden" name="op" value="assign"><input type="hidden" name="ids" value="">{% endif %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="rem-dialog-assign-title">{% trans "Assign" %}{% if bulk %} <span class="text-text-muted font-normal">(<span data-rem-dialog-count>0</span>)</span>{% endif %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Assignee" %}</span>
+                <select name="assignee" class="dd-select">
+                    <option value="">{% trans "Unassigned" %}</option>
+                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if not bulk and action.assignee_id == u.id %} selected{% endif %}>{{ u.get_full_name|default:u.username }} ({{ u.username }})</option>{% endfor %}
+                </select>
+            </label>
+            <p class="text-xs text-text-muted m-0">{% trans "Only people who can view an action's asset can be assigned to it." %}</p>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Assign" %}</button></div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-suppress" aria-labelledby="rem-dialog-suppress-title">
+    <form method="post" action="{% if bulk %}{% url 'pro_remediation_actions_bulk' %}{% else %}{% url 'pro_remediation_action_update' action.id 'suppress' %}{% endif %}" class="m-0">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        {% if bulk %}<input type="hidden" name="op" value="suppress"><input type="hidden" name="ids" value="">{% endif %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="rem-dialog-suppress-title">{% trans "Suppress" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm">{% trans "A suppressed action leaves the queue and the counts. Its findings stay open: suppressing does not close or accept them." %}</p>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Reason" %}</span>
+                <textarea name="reason" rows="3" class="dd-input" maxlength="2000"></textarea>
+            </label>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Suppress" %}</button></div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-unsuppress" aria-labelledby="rem-dialog-unsuppress-title">
+    <form method="post" action="{% if bulk %}{% url 'pro_remediation_actions_bulk' %}{% else %}{% url 'pro_remediation_action_update' action.id 'unsuppress' %}{% endif %}" class="m-0">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        {% if bulk %}<input type="hidden" name="op" value="unsuppress"><input type="hidden" name="ids" value="">{% endif %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="rem-dialog-unsuppress-title">{% trans "Restore to Queue" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body"><p class="m-0 text-sm">{% trans "The action returns to the queue and the counts." %}</p></div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Restore" %}</button></div>
+    </form>
+</dialog>

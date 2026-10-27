@@ -1,0 +1,273 @@
+"""The grouping engine and the action workflow services (database)."""
+import datetime
+from unittest.mock import patch
+
+from django.utils import timezone
+
+from dojo.models import Finding, Test_Type
+from dojo.pro.hooks import ImportEvent
+from dojo.pro.prioritization.models import FindingPriority
+from dojo.pro.remediation import services, signals
+from dojo.pro.remediation.constants import ActionStatus, ActivityKind, Rule
+from dojo.pro.remediation.models import (
+    RemediationAction,
+    RemediationActionFinding,
+    RemediationActivity,
+    RemediationCampaign,
+    RemediationSettings,
+)
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_prioritization_fixtures import ProWorldMixin
+
+TODAY = timezone.localdate()
+
+
+def days(n):
+    return TODAY + datetime.timedelta(days=n)
+
+
+class RemediationWorldMixin(ProWorldMixin):
+
+    """Asset A: three SCA findings on lodash, two SAST findings in one file, one generic finding. Asset B: lodash."""
+
+    @classmethod
+    def build_remediation_world(cls):
+        cls.build_world()
+        cls.snyk = Test_Type.objects.get_or_create(name="Snyk Scan")[0]
+        cls.semgrep = Test_Type.objects.get_or_create(name="Semgrep JSON Report")[0]
+        cls.test_sca_a = cls.make_typed_test(cls.asset_a, cls.snyk)
+        cls.test_sast_a = cls.make_typed_test(cls.asset_a, cls.semgrep)
+        cls.test_sca_b = cls.make_typed_test(cls.asset_b, cls.snyk)
+        cls.lodash = [
+            cls.sla(cls.make_finding(cls.test_sca_a, "High", title="Prototype pollution", component_name="lodash",
+                                     component_version="4.17.15", fix_version="4.17.21", cves=["CVE-2020-8203"]), 20),
+            cls.sla(cls.make_finding(cls.test_sca_a, "Critical", title="Command injection", component_name="lodash",
+                                     component_version="4.17.19", fix_version="4.17.21", known_exploited=True,
+                                     cves=["CVE-2021-23337"]), 5),
+            cls.sla(cls.make_finding(cls.test_sca_a, "Medium", title="ReDoS", component_name="lodash",
+                                     component_version="4.17.19", fix_version="4.17.21", cves=["CVE-2020-28500"]), 60),
+        ]
+        cls.sast = [
+            cls.sla(cls.make_finding(cls.test_sast_a, "Medium", title="md5 used", file_path="tools/parser.py", line=3,
+                                     cwe=327), 30),
+            cls.sla(cls.make_finding(cls.test_sast_a, "Low", title="sha1 used", file_path="tools/parser.py", line=40,
+                                     cwe=327), 90),
+        ]
+        cls.generic = cls.sla(cls.make_finding(cls.test_a, "Low", title="Weak cipher suites"), 100)
+        cls.lodash_b = cls.sla(cls.make_finding(cls.test_sca_b, "High", title="Prototype pollution",
+                                                component_name="lodash", component_version="4.17.15",
+                                                fix_version="4.17.21"), -3)
+
+    @classmethod
+    def make_typed_test(cls, product, test_type):
+        test = cls.make_test(product)
+        test.test_type = test_type
+        test.scan_type = test_type.name
+        test.save()
+        return test
+
+    @staticmethod
+    def sla(finding, offset):
+        Finding.objects.filter(id=finding.id).update(sla_expiration_date=days(offset))
+        finding.sla_expiration_date = days(offset)
+        return finding
+
+    @staticmethod
+    def action_of(finding):
+        return RemediationActionFinding.objects.select_related("action").get(finding=finding).action
+
+    @staticmethod
+    def close(finding, **flags):
+        values = {"active": False, **flags}
+        Finding.objects.filter(id=finding.id).update(**values)
+
+
+class GroupingEngineTest(RemediationWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+
+    def test_regroup_builds_one_action_per_change_and_location(self):
+        stats = services.regroup([self.asset_a.id, self.asset_b.id])
+        self.assertEqual(7, stats["findings"])
+        self.assertEqual(4, stats["created"])
+        upgrade = self.action_of(self.lodash[0])
+        self.assertEqual({upgrade.id}, {self.action_of(f).id for f in self.lodash})
+        self.assertEqual((Rule.COMPONENT, "Upgrade lodash to 4.17.21", "4.17.21"),
+                         (upgrade.rule, upgrade.title, upgrade.target_version))
+        self.assertEqual(["4.17.15", "4.17.19"], upgrade.current_versions)
+        self.assertEqual((3, 3, 3, 1), (upgrade.open_findings, upgrade.total_findings, upgrade.cve_count, upgrade.kev_count))
+        self.assertEqual((days(5), self.lodash[1].id, "Critical"),
+                         (upgrade.due_date, upgrade.driving_finding_id, upgrade.max_severity))
+        code = self.action_of(self.sast[0])
+        self.assertEqual(code.id, self.action_of(self.sast[1]).id)
+        self.assertEqual((Rule.CODE_CWE, "tools/parser.py", days(30)), (code.rule, code.scope_detail, code.due_date))
+        self.assertEqual(Rule.TITLE, self.action_of(self.generic).rule)
+        self.assertNotEqual(upgrade.id, self.action_of(self.lodash_b).id)
+        campaign = RemediationCampaign.objects.get(subject="component:lodash")
+        self.assertEqual(2, campaign.actions.count())
+        self.assertEqual("Upgrade lodash to 4.17.21", campaign.title)
+        self.assertEqual("lodash", campaign.short_title)
+        created = RemediationActivity.objects.filter(action=upgrade, kind=ActivityKind.CREATED).get()
+        self.assertEqual("Created by the grouping engine", created.message)
+        self.assertIsNone(created.actor)
+
+    def test_regroup_is_idempotent(self):
+        services.regroup([self.asset_a.id])
+        before = (RemediationAction.objects.count(), RemediationActivity.objects.count(),
+                  RemediationActionFinding.objects.count())
+        stats = services.regroup([self.asset_a.id])
+        self.assertEqual((0, 0, 0, 0), (stats["created"], stats["completed"], stats["reopened"], stats["deleted"]))
+        self.assertEqual(before, (RemediationAction.objects.count(), RemediationActivity.objects.count(),
+                                  RemediationActionFinding.objects.count()))
+
+    def test_completion_when_every_finding_is_fixed(self):
+        services.regroup([self.asset_a.id])
+        for finding in self.sast:
+            self.close(finding, is_mitigated=True, mitigated=timezone.now())
+        stats = services.regroup([self.asset_a.id])
+        self.assertEqual(1, stats["completed"])
+        action = self.action_of(self.sast[0])
+        self.assertEqual((ActionStatus.COMPLETE, 0, 2, None), (action.status, action.open_findings,
+                                                                action.total_findings, action.due_date))
+        self.assertIsNotNone(action.completed_at)
+        event = RemediationActivity.objects.get(action=action, kind=ActivityKind.VALIDATED)
+        self.assertEqual("Completed: the 2 findings it resolves are closed", event.message)
+        self.assertEqual((2, 2, 0), (event.data["fixed"], event.data["resolved"], event.data["not_fixed"]))
+
+    def test_closed_without_a_fix(self):
+        services.regroup([self.asset_a.id])
+        self.close(self.generic, risk_accepted=True)
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.generic)
+        self.assertEqual(ActionStatus.COMPLETE, action.status)
+        event = RemediationActivity.objects.get(action=action, kind=ActivityKind.STATUS)
+        self.assertTrue(event.data["closed_without_fix"])
+        self.assertEqual({"risk_accepted": 1}, event.data["closures"])
+        self.assertTrue(event.message.startswith("Closed without a fix: its 1 finding was closed for another reason"))
+
+    def test_partial_close_moves_the_deadline_and_reopen_restores_status(self):
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.lodash[0])
+        services.set_status(action, ActionStatus.PLANNED, user=self.admin)
+        self.close(self.lodash[1], is_mitigated=True)
+        services.regroup([self.asset_a.id])
+        action.refresh_from_db()
+        self.assertEqual((days(20), self.lodash[0].id, 2, 3), (action.due_date, action.driving_finding_id,
+                                                                action.open_findings, action.total_findings))
+        for finding in (self.lodash[0], self.lodash[2]):
+            self.close(finding, is_mitigated=True)
+        services.regroup([self.asset_a.id])
+        action.refresh_from_db()
+        self.assertEqual(ActionStatus.COMPLETE, action.status)
+        Finding.objects.filter(id=self.lodash[2].id).update(active=True, is_mitigated=False)
+        stats = services.regroup([self.asset_a.id])
+        action.refresh_from_db()
+        self.assertEqual((1, ActionStatus.PLANNED, 1, None), (stats["reopened"], action.status, action.reopen_count,
+                                                               action.completed_at))
+        self.assertTrue(RemediationActivity.objects.filter(action=action, kind=ActivityKind.REOPENED).exists())
+
+    def test_new_finding_joins_the_existing_action(self):
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.lodash[0])
+        newer = self.sla(self.make_finding(self.test_sca_a, "Critical", title="New lodash issue", component_name="lodash",
+                                           component_version="4.17.15", fix_version="4.17.21"), 1)
+        services.regroup([self.asset_a.id])
+        self.assertEqual(action.id, self.action_of(newer).id)
+        action.refresh_from_db()
+        self.assertEqual((days(1), newer.id, 4), (action.due_date, action.driving_finding_id, action.open_findings))
+
+    def test_action_without_findings_is_deleted(self):
+        services.regroup([self.asset_a.id])
+        action_id = self.action_of(self.generic).id
+        Finding.objects.filter(id=self.generic.id).delete()
+        stats = services.regroup([self.asset_a.id])
+        self.assertEqual(1, stats["deleted"])
+        self.assertFalse(RemediationAction.objects.filter(id=action_id).exists())
+
+    def test_risk_comes_from_the_prioritization_engine(self):
+        FindingPriority.objects.create(finding=self.lodash[2], priority=80.0, risk="Needs Action", risk_score=70,
+                                       factors={"bands": [10, 47, 66, 100]}, calculated_at=timezone.now())
+        FindingPriority.objects.create(finding=self.lodash[0], priority=20.0, risk="Medium", risk_score=30,
+                                       calculated_at=timezone.now())
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.lodash[0])
+        self.assertEqual(("Needs Action", 70, 80.0, [10, 47, 66, 100]),
+                         (action.max_risk, action.max_risk_score, action.max_priority, action.risk_bands))
+        self.assertIsNone(self.action_of(self.generic).max_risk)  # unscored: no default band
+
+    def test_regroup_keeps_user_workflow_fields(self):
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.generic)
+        services.assign(action, self.reader, user=self.admin)
+        services.suppress(action, "Handled elsewhere", user=self.admin)
+        services.regroup([self.asset_a.id])
+        action.refresh_from_db()
+        self.assertEqual((self.reader.id, True, "Handled elsewhere"),
+                         (action.assignee_id, action.suppressed, action.suppressed_reason))
+
+
+class WorkflowServicesTest(RemediationWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+        services.regroup([cls.asset_a.id])
+
+    def test_status_change_is_logged_and_complete_is_engine_owned(self):
+        action = self.action_of(self.generic)
+        self.assertTrue(services.set_status(action, ActionStatus.BLOCKED, user=self.admin, reason="Change freeze"))
+        event = RemediationActivity.objects.filter(action=action, kind=ActivityKind.STATUS).latest("id")
+        self.assertEqual(("new", "blocked"), (event.data["from"], event.data["to"]))
+        self.assertEqual("Change freeze", action.blocked_reason)
+        with self.assertRaises(ValueError):
+            services.set_status(action, ActionStatus.COMPLETE, user=self.admin)
+
+    def test_comment_assign_and_ticket(self):
+        action = self.action_of(self.generic)
+        services.add_comment(action, "Patch window is Friday", user=self.admin)
+        services.assign(action, self.reader, user=self.admin)
+        services.set_ticket(action, "https://tracker.example/ISSUE-1", user=self.admin)
+        kinds = list(RemediationActivity.objects.filter(action=action).values_list("kind", flat=True))
+        for kind in (ActivityKind.COMMENT, ActivityKind.ASSIGN, ActivityKind.TICKET):
+            self.assertIn(kind, kinds)
+        with self.assertRaises(ValueError):
+            services.add_comment(action, "   ", user=self.admin)
+
+    def test_due_date_alerts_go_out_once(self):
+        services.regroup([self.asset_b.id])
+        RemediationSettings.objects.create(alert_days=[5])
+        upgrade = self.action_of(self.lodash[0])  # due in 5 days
+        overdue = self.action_of(self.lodash_b)  # 3 days overdue
+        services.assign(upgrade, self.reader, user=self.admin)
+        services.assign(overdue, self.admin, user=self.admin)
+        with patch("dojo.notifications.helper.create_notification") as notify:
+            stats = services.due_date_alerts()
+            again = services.due_date_alerts()
+        self.assertEqual((1, 1), (stats["due"], stats["overdue"]))
+        self.assertEqual((0, 0), (again["due"], again["overdue"]))
+        self.assertEqual(2, notify.call_count)
+        recipients = sorted(tuple(call.kwargs["recipients"]) for call in notify.call_args_list)
+        self.assertEqual([("pro-admin",), ("pro-reader",)], recipients)
+        self.assertEqual(2, RemediationActivity.objects.filter(kind=ActivityKind.ALERT).count())
+
+    def test_alerts_can_be_turned_off(self):
+        RemediationSettings.objects.create(alerts_enabled=False)
+        with patch("dojo.notifications.helper.create_notification") as notify:
+            services.due_date_alerts()
+        notify.assert_not_called()
+
+
+class PostImportHookTest(RemediationWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+
+    def test_import_schedules_a_debounced_regroup(self):
+        event = ImportEvent(test_id=self.test_sca_a.id, product_id=self.asset_a.id, test_import_id=None, reimport=False,
+                            user_id=None)
+        with patch("dojo.pro.remediation.tasks.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            signals.on_import(event)
+            signals.on_import(event)
+        dispatch.assert_called_once()
+        self.assertEqual(self.asset_a.id, dispatch.call_args.args[1])
