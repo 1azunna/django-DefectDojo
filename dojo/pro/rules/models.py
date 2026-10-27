@@ -1,0 +1,237 @@
+"""
+Triage Engine (Rules Engine v2) data model.
+
+A Rule stores a Pro-compatible graph (trigger -> logic -> actions / egress) as JSON:
+``{"nodes": [{"id", "type", "name", "config", "position"}], "edges": [{"id", "source", "target",
+"sourceHandle"}]}``. Every save is validated (graph.validate_graph) and snapshotted as a RuleVersion.
+A RuleRun is one execution with a per-node trace (RuleRunNode); every outbound side effect is written to
+the RuleDelivery ledger before it is sent.
+"""
+from datetime import timedelta
+
+from django.db import models
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
+
+from dojo.pro.rules.constants import (
+    MAX_ATTEMPTS,
+    OVERDUE_MINUTES,
+    RETENTION_DAYS,
+    Channel,
+    DeliveryStatus,
+    Fidelity,
+    Mode,
+    NodeStatus,
+    RunStatus,
+)
+
+
+class Rule(models.Model):
+    name = models.CharField(max_length=255, unique=True)
+    description = models.TextField(blank=True, default="")
+    # A rule runs as its owner and only sees what the owner may edit. Saving a rule makes the saver its owner,
+    # so a rule always acts with the authority of whoever last decided what it does.
+    owner = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    enabled = models.BooleanField(default=False)
+    mode = models.CharField(max_length=16, choices=Mode.choices, default=Mode.SIMULATE)
+    graph = models.JSONField(default=dict, blank=True)
+    # Denormalised from the trigger node so lists and event dispatch need no JSON parsing.
+    trigger_type = models.CharField(max_length=64, blank=True, default="")
+    trigger_event = models.CharField(max_length=32, blank=True, default="")
+    node_count = models.PositiveIntegerField(default=0)
+    version = models.PositiveIntegerField(default=1)
+    # {"frequency": "hourly"|"daily"|"weekly", "minute": 0|15|30|45, "hour": 0-23, "weekday": 0-6}
+    schedule = models.JSONField(default=dict, blank=True)
+    next_run_at = models.DateTimeField(null=True, blank=True)
+    template_slug = models.CharField(max_length=100, blank=True, default="")
+    last_run = models.ForeignKey("pro_rules.RuleRun", null=True, blank=True, on_delete=models.SET_NULL,
+                                 related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-id",)
+        verbose_name = _("Rule")
+        verbose_name_plural = _("Rules")
+        indexes = [
+            models.Index(fields=["enabled", "trigger_type"], name="pro_rules_enabled_trigger"),
+            models.Index(fields=["next_run_at"], name="pro_rules_next_run"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def trigger_label(self):
+        if not self.trigger_type:
+            return ""
+        kind = self.trigger_type.removeprefix("trigger.")
+        return f"{kind}: {self.trigger_event}" if self.trigger_event else kind
+
+    @property
+    def is_scheduled(self):
+        return self.trigger_type == "trigger.schedule" and bool(self.schedule)
+
+    @property
+    def overdue(self):
+        """Enabled, scheduled and more than OVERDUE_MINUTES past its expected run (Pro's red Overdue chip)."""
+        return bool(self.enabled and self.is_scheduled and self.next_run_at
+                    and self.next_run_at < timezone.now() - timedelta(minutes=OVERDUE_MINUTES))
+
+
+class RuleVersion(models.Model):
+    rule = models.ForeignKey(Rule, on_delete=models.CASCADE, related_name="versions")
+    version = models.PositiveIntegerField()
+    name = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    mode = models.CharField(max_length=16, choices=Mode.choices, default=Mode.SIMULATE)
+    graph = models.JSONField(default=dict, blank=True)
+    schedule = models.JSONField(default=dict, blank=True)
+    saved_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    saved_at = models.DateTimeField(auto_now_add=True)
+    note = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        ordering = ("-version",)
+        constraints = [models.UniqueConstraint(fields=["rule", "version"], name="pro_rules_unique_version")]
+
+    def __str__(self):
+        return f"{self.name} v{self.version}"
+
+    @property
+    def node_count(self):
+        return len((self.graph or {}).get("nodes") or [])
+
+
+class RuleRun(models.Model):
+    rule = models.ForeignKey(Rule, null=True, blank=True, on_delete=models.SET_NULL, related_name="runs")
+    rule_name = models.CharField(max_length=255)
+    rule_version = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=1, choices=RunStatus.choices, default=RunStatus.RUNNING)
+    mode = models.CharField(max_length=16, choices=Mode.choices, default=Mode.SIMULATE)
+    trigger = models.CharField(max_length=64)
+    event = models.JSONField(default=dict, blank=True)
+    triggered_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    depth = models.PositiveSmallIntegerField(default=0)
+    source_run = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    started = models.DateTimeField(default=timezone.now)
+    finished = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True, default="")
+    # {"entity", "scanned", "changed", "left_alone", "cascaded_events": [], "changed_ids": [...]}
+    stats = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ("-started", "-id")
+        indexes = [
+            models.Index(fields=["rule", "-started"], name="pro_rules_run_rule_started"),
+            models.Index(fields=["-started"], name="pro_rules_run_started"),
+            models.Index(fields=["status"], name="pro_rules_run_status"),
+        ]
+
+    def __str__(self):
+        return f"#{self.id} {self.rule_name}"
+
+    @property
+    def changed(self):
+        return int((self.stats or {}).get("changed") or 0)
+
+    @property
+    def left_alone(self):
+        stats = self.stats or {}
+        return max(0, int(stats.get("scanned") or 0) - int(stats.get("changed") or 0))
+
+    @property
+    def retention_expires(self):
+        return self.started + timedelta(days=RETENTION_DAYS)
+
+
+class RuleRunNode(models.Model):
+    run = models.ForeignKey(RuleRun, on_delete=models.CASCADE, related_name="nodes")
+    order = models.PositiveSmallIntegerField(default=0)
+    node_id = models.CharField(max_length=100)
+    node_type = models.CharField(max_length=64)
+    label = models.CharField(max_length=255, blank=True, default="")
+    status = models.CharField(max_length=1, choices=NodeStatus.choices, default=NodeStatus.SUCCESS)
+    input_count = models.PositiveIntegerField(default=0)
+    output_counts = models.JSONField(default=dict, blank=True)
+    summary = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ("run", "order")
+
+    def __str__(self):
+        return f"{self.run_id}:{self.node_id}"
+
+
+class RuleDelivery(models.Model):
+    rule = models.ForeignKey(Rule, null=True, blank=True, on_delete=models.SET_NULL, related_name="deliveries")
+    rule_name = models.CharField(max_length=255, blank=True, default="")
+    run = models.ForeignKey(RuleRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="deliveries")
+    node_id = models.CharField(max_length=100, blank=True, default="")
+    channel = models.CharField(max_length=16, choices=Channel.choices)
+    target = models.CharField(max_length=500, blank=True, default="")
+    # Where to send it: {"endpoint_id": n} | {"url": "..."} | {"recipients": [...]}. Never holds a credential.
+    destination = models.JSONField(default=dict, blank=True)
+    # Encrypted (dojo_crypto_encrypt) HMAC signing secret for webhooks; never rendered.
+    signing_secret = models.TextField(blank=True, default="")
+    title = models.CharField(max_length=500, blank=True, default="")
+    payload = models.JSONField(default=dict, blank=True)
+    mode = models.CharField(max_length=16, choices=Mode.choices, default=Mode.SIMULATE)
+    status = models.CharField(max_length=16, choices=DeliveryStatus.choices, default=DeliveryStatus.PENDING)
+    payload_fidelity = models.CharField(max_length=16, choices=Fidelity.choices, default=Fidelity.EXACT)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=MAX_ATTEMPTS)
+    last_error = models.TextField(blank=True, default="")
+    response = models.JSONField(default=dict, blank=True)
+    external_ref = models.CharField(max_length=255, blank=True, default="")
+    external_url = models.URLField(max_length=1000, blank=True, default="")
+    finding = models.ForeignKey("dojo.Finding", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    finding_title = models.CharField(max_length=511, blank=True, default="")
+    product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    replayed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    replayed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        verbose_name_plural = _("Rule deliveries")
+        indexes = [
+            models.Index(fields=["-created_at"], name="pro_rules_delivery_created"),
+            models.Index(fields=["status"], name="pro_rules_delivery_status"),
+        ]
+
+    def __str__(self):
+        return f"#{self.id} {self.channel} {self.status}"
+
+    @property
+    def can_replay(self):
+        return self.mode == Mode.LIVE and self.status in {DeliveryStatus.FAILED, DeliveryStatus.DEAD}
+
+    @property
+    def retention_expires(self):
+        return self.created_at + timedelta(days=RETENTION_DAYS)
+
+
+class RuleSecret(models.Model):
+
+    """
+    A write-only credential of one node (a webhook signing secret), kept out of the graph JSON.
+
+    The graph is sent to the builder and stored in every version, so it only carries ``secret_set: true``;
+    the value lives here encrypted with ``dojo_crypto_encrypt`` and is never rendered back.
+    """
+
+    rule = models.ForeignKey(Rule, on_delete=models.CASCADE, related_name="secrets")
+    node_id = models.CharField(max_length=100)
+    value = models.TextField(blank=True, default="")
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["rule", "node_id"], name="pro_rules_unique_secret")]
+
+    def __str__(self):
+        return f"{self.rule_id}:{self.node_id}"

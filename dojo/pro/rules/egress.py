@@ -1,0 +1,254 @@
+"""
+Egress: In-App Alert, Email and Webhook deliveries.
+
+Every outbound side effect is written to the RuleDelivery ledger first. In simulate mode the row is
+``simulated`` and nothing is ever sent; in live mode it is ``pending`` and ``tasks.dispatch_delivery``
+sends it after the run commits. Sending goes through the OSS notification machinery:
+
+* alerts: ``AlertNotificationManger`` (one Alerts row per recipient);
+* email: the OSS mail template (``notifications/mail/other.tpl``) rendered by ``EmailNotificationManger`` and
+  sent with the instance's mail settings;
+* webhooks: an OSS ``Notification_Webhooks`` endpoint (its URL and auth header) or a URL, posted only through
+  ``dojo.utils_ssrf.make_ssrf_safe_session`` with the instance's webhook timeout, signed with HMAC-SHA256
+  when the node has a signing secret.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+
+from django.conf import settings
+from django.core.mail import EmailMessage
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import gettext as _
+
+from dojo import __version__ as dd_version
+from dojo.models import Dojo_User, System_Settings
+from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
+from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.rules.conditions import render_template, token_values
+from dojo.pro.rules.constants import MAX_ITEM_DELIVERIES, MAX_PAYLOAD_ITEMS, Channel, DeliveryStatus, Fidelity, Mode
+from dojo.pro.rules.models import RuleDelivery, RuleSecret
+from dojo.utils import dojo_crypto_encrypt, prepare_for_view
+from dojo.utils_ssrf import SSRFError, make_ssrf_safe_session, validate_url_for_ssrf
+
+logger = logging.getLogger(__name__)
+EVENT_NAME = "rules_engine"
+
+
+class PermanentError(Exception):
+
+    """
+    The delivery can never succeed as configured. ``skip`` marks reasons that are about this instance's
+    setup (a channel switched off, nobody to send to): the row becomes Skipped. Otherwise (a blocked
+    destination, a 4xx answer) it becomes Dead without further retries.
+    """
+
+    def __init__(self, message, *, skip=False):
+        super().__init__(message)
+        self.skip = skip
+
+
+def finding_entry(finding):
+    product = finding.test.engagement.product
+    return {
+        "id": finding.id, "title": finding.title, "severity": finding.severity,
+        "url": settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,)),
+        "asset": product.name, "asset_id": product.id, "vulnerability_ids": list(finding.vulnerability_ids),
+    }
+
+
+def record(node, findings, ctx, *, rule, run, mode):
+    """
+    Write the deliveries one egress node produces for ``findings`` and return (rows, summary).
+
+    Batch nodes write one row covering every finding (the payload lists at most MAX_PAYLOAD_ITEMS); a
+    webhook with "One Message per Item" writes one row per finding, up to MAX_ITEM_DELIVERIES.
+    """
+    type_, config = node["type"], node["config"]
+    channel = {"notify.alert": Channel.ALERT, "notify.email": Channel.EMAIL, "notify.webhook": Channel.WEBHOOK}[type_]
+    status = DeliveryStatus.SIMULATED if mode == Mode.SIMULATE else DeliveryStatus.PENDING
+    destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None))
+    secret = ""
+    if type_ == "notify.webhook" and rule is not None and getattr(rule, "pk", None):
+        secret = RuleSecret.objects.filter(rule=rule, node_id=node["id"]).values_list("value", flat=True).first() or ""
+    common = {
+        "rule": rule if getattr(rule, "pk", None) else None, "rule_name": ctx["rule_name"], "run": run,
+        "node_id": node["id"], "channel": channel, "target": target[:500], "destination": destination,
+        "signing_secret": secret, "mode": mode, "status": status,
+    }
+    rows = []
+    if type_ == "notify.webhook" and config.get("per_item"):
+        for finding in findings[:MAX_ITEM_DELIVERIES]:
+            values = token_values(finding, ctx)
+            payload = _webhook_payload(ctx, [finding_entry(finding)], len(findings))
+            rows.append(RuleDelivery(**common, title=render_template("{{ finding.title }}", values)[:500],
+                                     payload=payload, payload_fidelity=Fidelity.EXACT, finding=finding,
+                                     finding_title=finding.title[:511], product=finding.test.engagement.product))
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    else:
+        values = token_values(None, ctx)
+        entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
+        first = findings[0] if len(findings) == 1 else None
+        if type_ == "notify.alert":
+            title = render_template(config["title"], values)
+            payload = {"title": title, "description": render_template(config["description"], values),
+                       "url": _runs_url(run), "count": len(findings), "findings": entries}
+            fidelity = Fidelity.RENDERED
+        elif type_ == "notify.email":
+            title = render_template(config["subject"], values)
+            payload = {"subject": title, "body": render_template(config["body"], values), "url": _runs_url(run),
+                       "count": len(findings), "findings": entries}
+            fidelity = Fidelity.RENDERED
+        else:
+            title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+            payload = _webhook_payload(ctx, entries, len(findings))
+            fidelity = Fidelity.EXACT
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=fidelity,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
+    if run is not None and rows:
+        RuleDelivery.objects.bulk_create(rows)
+    summary = {"recorded": len(rows)}
+    if skipped:
+        summary["skipped_limit"] = skipped
+    return rows, summary
+
+
+def _runs_url(run):
+    path = reverse("pro_rule_runs")
+    return f"{settings.SITE_URL.rstrip('/')}{path}?run={run.id}" if run is not None else settings.SITE_URL
+
+
+def _webhook_payload(ctx, entries, count):
+    return {
+        "event": EVENT_NAME, "rule": {"id": ctx.get("rule_id"), "name": ctx["rule_name"]},
+        "run": {"id": ctx.get("run_id"), "trigger": ctx.get("trigger"), "mode": ctx.get("mode")},
+        "count": count, "findings": entries,
+    }
+
+
+def _destination(type_, config, run_owner=None):
+    if type_ == "notify.alert":
+        users = list(Dojo_User.objects.filter(id__in=config.get("recipients") or [], is_active=True)
+                     .values_list("username", flat=True))
+        if not users:
+            return {"recipients": [], "superusers": True}, _("All superusers")
+        return {"recipients": users}, ", ".join(users)
+    if type_ == "notify.email":
+        addresses = list(config.get("recipients") or [])
+        if not addresses and run_owner is not None and run_owner.email:
+            addresses = [run_owner.email]
+        return {"recipients": addresses}, ", ".join(addresses)
+    endpoint_id = config.get("endpoint")
+    if endpoint_id:
+        endpoint = Notification_Webhooks.objects.filter(id=endpoint_id).values("id", "name").first()
+        return {"endpoint_id": endpoint_id}, (endpoint["name"] if endpoint else _("Deleted endpoint"))
+    return {"url": config.get("url", "")}, config.get("url", "")
+
+
+# --------------------------------------------------------------------------------------------------
+# Sending (called by tasks.dispatch_delivery, never in a request)
+# --------------------------------------------------------------------------------------------------
+
+def send(delivery, system_settings=None):
+    """Send one delivery. Returns a dict for ``response``; raises PermanentError or another exception."""
+    system_settings = system_settings or System_Settings.objects.get()
+    if delivery.channel == Channel.ALERT:
+        return _send_alert(delivery)
+    if delivery.channel == Channel.EMAIL:
+        return _send_email(delivery, system_settings)
+    return _send_webhook(delivery, system_settings)
+
+
+def _send_alert(delivery):
+    destination = delivery.destination or {}
+    users = Dojo_User.objects.filter(is_active=True)
+    users = users.filter(is_superuser=True) if destination.get("superusers") else \
+        users.filter(username__in=destination.get("recipients") or [])
+    users = list(users)
+    if not users:
+        raise PermanentError(_("No active recipient to alert."), skip=True)
+    manager = AlertNotificationManger()
+    payload = delivery.payload or {}
+    for user in users:
+        manager.send_alert_notification("other", user=user, title=payload.get("title") or delivery.title,
+                                        description=payload.get("description", ""), url=payload.get("url"),
+                                        icon="diagram-project")
+    return {"alerted": len(users)}
+
+
+def _send_email(delivery, system_settings):
+    if not system_settings.enable_mail_notifications:
+        raise PermanentError(_("Email notifications are switched off for this instance."), skip=True)
+    addresses = [a for a in (delivery.destination or {}).get("recipients") or [] if "@" in a]
+    if not addresses:
+        raise PermanentError(_("No email address to send to."), skip=True)
+    payload = delivery.payload or {}
+    manager = EmailNotificationManger(system_settings=system_settings)
+    body = manager._create_notification_message(
+        "other", None, "mail", {"title": payload.get("subject"), "description": payload.get("body", ""),
+                                "url": payload.get("url")})
+    subject = f"{system_settings.team_name} notification: {payload.get('subject') or delivery.title}"
+    email = EmailMessage(subject, body, system_settings.email_from, addresses,
+                         headers={"From": f"{system_settings.email_from}"})
+    email.content_subtype = "html"
+    email.send(fail_silently=False)
+    return {"recipients": len(addresses)}
+
+
+def _send_webhook(delivery, system_settings):
+    if not system_settings.enable_webhooks_notifications:
+        raise PermanentError(_("Outbound webhooks are switched off for this instance. Turn them on under System "
+                               "Settings."), skip=True)
+    destination = delivery.destination or {}
+    headers = {
+        "User-Agent": f"DefectDojo-{dd_version}", "Content-Type": "application/json", "Accept": "application/json",
+        "X-DefectDojo-Event": EVENT_NAME, "X-DefectDojo-Instance": settings.SITE_URL,
+        "X-DefectDojo-Delivery": str(delivery.id),
+    }
+    if destination.get("endpoint_id"):
+        endpoint = Notification_Webhooks.objects.filter(id=destination["endpoint_id"]).first()
+        if endpoint is None:
+            raise PermanentError(_("The webhook endpoint was deleted."), skip=True)
+        url = endpoint.url
+        if endpoint.header_name:
+            headers[endpoint.header_name] = endpoint.header_value or ""
+    else:
+        url = destination.get("url") or ""
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    body = json.dumps(delivery.payload or {}, sort_keys=True, separators=(",", ":")).encode()
+    if delivery.signing_secret:
+        secret = prepare_for_view(delivery.signing_secret)
+        digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        headers["X-DefectDojo-Signature"] = f"sha256={digest}"
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=body, headers=headers, timeout=system_settings.webhooks_notifications_timeout,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    finally:
+        session.close()
+    result = {"status_code": response.status_code}
+    if 200 <= response.status_code < 300:
+        return result
+    if 400 <= response.status_code < 500 and response.status_code not in {408, 429}:
+        raise PermanentError(_("The endpoint answered HTTP %(code)s.") % {"code": response.status_code})
+    msg = f"The endpoint answered HTTP {response.status_code}."
+    raise RuntimeError(msg)
+
+
+def store_secret(rule, node_id, value):
+    RuleSecret.objects.update_or_create(rule=rule, node_id=node_id, defaults={"value": dojo_crypto_encrypt(value)})
+
+
+def now():
+    return timezone.now()

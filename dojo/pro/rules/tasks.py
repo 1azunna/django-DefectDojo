@@ -1,0 +1,160 @@
+"""
+Celery tasks of the Triage Engine.
+
+Beat entries this app needs (CELERY_BEAT_SCHEDULE):
+  pro-rules-schedule-tick   dojo.pro.rules.tasks.schedule_tick         timedelta(minutes=15)  (or crontab(minute="*/15"))
+  pro-rules-prune-history   dojo.pro.rules.tasks.prune_rule_history    crontab(hour=4, minute=15)
+"""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from dojo.celery import app
+from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.models import Test
+from dojo.pro.rules import egress, services
+from dojo.pro.rules.constants import (
+    FINDING_TRIGGER,
+    IMPORT_TRIGGER,
+    QUEUE_MAX_WAITS,
+    QUEUE_RETRY_SECONDS,
+    RETENTION_DAYS,
+    RETRY_BACKOFF_SECONDS,
+    SCHEDULE_TRIGGER,
+    DeliveryStatus,
+    Mode,
+)
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
+
+logger = logging.getLogger(__name__)
+
+
+@app.task
+def run_rule_task(rule_id, trigger="manual", event=None, triggered_by_id=None, waits=0, **kwargs):
+    """Run one rule. When the rule already has a run in progress this run queues behind it."""
+    rule, run = services.claim_run(rule_id, trigger=trigger, event=event or {}, triggered_by_id=triggered_by_id)
+    if rule is None:
+        return None
+    if run is None:
+        if waits >= QUEUE_MAX_WAITS:
+            logger.warning("Triage Engine rule %s: dropped a queued %s run after %s waits", rule_id, trigger, waits)
+            return None
+        dojo_dispatch_task(run_rule_task, rule_id, trigger=trigger, event=event, triggered_by_id=triggered_by_id,
+                           waits=waits + 1, countdown=QUEUE_RETRY_SECONDS, force_async=True)
+        return None
+    services.execute_run(rule, run)
+    return run.id
+
+
+def event_finding_ids(rule, payload):
+    """The finding ids an import event hands to ``rule``, or None when the event does not wake it."""
+    trigger = rule.graph and next((n for n in rule.graph.get("nodes", []) if n["type"] == rule.trigger_type), None)
+    if trigger is None:
+        return None
+    config = trigger["config"]
+    if rule.trigger_type == FINDING_TRIGGER:
+        wanted = {"created": ("new",), "closed": ("closed",), "reopened": ("reactivated",),
+                  "any": ("new", "closed", "reactivated")}[config.get("on", "created")]
+        ids = [i for key in wanted for i in payload.get(f"{key}_finding_ids") or []]
+        return ids or None
+    if rule.trigger_type == IMPORT_TRIGGER:
+        scan_types = {s.lower() for s in config.get("scan_types") or []}
+        if scan_types and (payload.get("scan_type") or "").lower() not in scan_types:
+            return None
+        keys = ("new",) if config.get("findings") == "new" else ("new", "reactivated", "untouched")
+        ids = [i for key in keys for i in payload.get(f"{key}_finding_ids") or []]
+        return ids or None
+    return None
+
+
+@app.task
+def run_rules_for_import(payload, **kwargs):
+    """Fan an import out to every enabled rule whose trigger it wakes (one run task per rule)."""
+    rules = list(Rule.objects.filter(enabled=True, trigger_type__in=(FINDING_TRIGGER, IMPORT_TRIGGER)).only(
+        "id", "graph", "trigger_type", "trigger_event"))
+    if not rules:
+        return 0
+    if "scan_type" not in payload:
+        payload = {**payload, "scan_type": Test.objects.filter(id=payload.get("test_id"))
+                   .values_list("test_type__name", flat=True).first() or ""}
+    started = 0
+    for rule in rules:
+        finding_ids = event_finding_ids(rule, payload)
+        if not finding_ids:
+            continue
+        kind = f"finding.{rule.trigger_event}" if rule.trigger_type == FINDING_TRIGGER else "import.landed"
+        event = {"type": kind, "source": "import", "test_id": payload.get("test_id"),
+                 "product_ids": [payload.get("product_id")], "scan_types": [payload.get("scan_type") or ""],
+                 "finding_ids": finding_ids, "occurred_at": payload.get("occurred_at"),
+                 "actor_user_id": payload.get("user_id"), "hand_started": False, "depth": 0, "rule_path": []}
+        dojo_dispatch_task(run_rule_task, rule.id, trigger=kind, event=event,
+                           triggered_by_id=payload.get("user_id"), force_async=True)
+        started += 1
+    return started
+
+
+@app.task
+def schedule_tick(**kwargs):
+    """Every 15 minutes: start each enabled scheduled rule whose slot has come, and book its next slot."""
+    now = timezone.now()
+    due = list(Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER, next_run_at__lte=now)
+               .values_list("id", "schedule"))
+    for rule_id, schedule in due:
+        Rule.objects.filter(id=rule_id).update(next_run_at=services.next_run(schedule, now))
+        event = {"type": "schedule", "source": "schedule", "occurred_at": now.isoformat(), "hand_started": False,
+                 "depth": 0, "rule_path": []}
+        dojo_dispatch_task(run_rule_task, rule_id, trigger="schedule", event=event, force_async=True)
+    return len(due)
+
+
+@app.task
+def dispatch_delivery(delivery_id, **kwargs):
+    """Send one live delivery; retry with backoff up to max_attempts, then mark it dead."""
+    with transaction.atomic():
+        delivery = RuleDelivery.objects.select_for_update().filter(id=delivery_id).first()
+        if delivery is None or delivery.mode != Mode.LIVE or delivery.status not in {
+                DeliveryStatus.PENDING, DeliveryStatus.FAILED}:
+            return None
+        delivery.status = DeliveryStatus.DISPATCHED
+        delivery.attempts += 1
+        delivery.save(update_fields=["status", "attempts"])
+    try:
+        response = egress.send(delivery)
+    except egress.PermanentError as exc:
+        _finish(delivery, DeliveryStatus.SKIPPED if exc.skip else DeliveryStatus.DEAD, str(exc))
+        return delivery.status
+    except Exception as exc:
+        logger.warning("Triage Engine delivery %s attempt %s failed: %s", delivery.id, delivery.attempts, exc)
+        if delivery.attempts >= delivery.max_attempts:
+            _finish(delivery, DeliveryStatus.DEAD, str(exc))
+        else:
+            _finish(delivery, DeliveryStatus.FAILED, str(exc))
+            backoff = RETRY_BACKOFF_SECONDS[min(delivery.attempts, len(RETRY_BACKOFF_SECONDS)) - 1]
+            dojo_dispatch_task(dispatch_delivery, delivery.id, countdown=backoff, force_async=True)
+        return delivery.status
+    delivery.response = response
+    _finish(delivery, DeliveryStatus.SENT, "", sent=True)
+    return delivery.status
+
+
+def _finish(delivery, status, error, *, sent=False):
+    delivery.status = status
+    delivery.last_error = (error or "")[:2000]
+    fields = ["status", "last_error", "response"]
+    if sent:
+        delivery.sent_at = timezone.now()
+        fields.append("sent_at")
+    delivery.save(update_fields=fields)
+
+
+@app.task
+def prune_rule_history(**kwargs):
+    """Delete runs (with their node traces) and deliveries older than the retention window."""
+    cutoff = timezone.now() - timedelta(days=RETENTION_DAYS)
+    deliveries, _ = RuleDelivery.objects.filter(created_at__lt=cutoff).delete()
+    runs, _ = RuleRun.objects.filter(started__lt=cutoff).delete()
+    return {"runs": runs, "deliveries": deliveries}
