@@ -1162,6 +1162,30 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.diagnostics.tasks.purge_diagnostic_events",
         "schedule": crontab(hour=4, minute=15),
     },
+    "pro-posture-ledger-daily": {
+        "task": "dojo.pro.command_center.tasks.snapshot_posture_ledger",
+        "schedule": crontab(hour=23, minute=50),
+    },
+    "pro-remediation-regroup-nightly": {
+        "task": "dojo.pro.remediation.tasks.regroup_all",
+        "schedule": crontab(hour=4, minute=0),  # after the 03:30 priority recalculation
+    },
+    "pro-remediation-due-date-alerts": {
+        "task": "dojo.pro.remediation.tasks.send_due_date_alerts",
+        "schedule": crontab(hour=7, minute=0),
+    },
+    "pro-rules-schedule-tick": {
+        "task": "dojo.pro.rules.tasks.schedule_tick",
+        "schedule": timedelta(minutes=15),
+    },
+    "pro-rules-prune-history": {
+        "task": "dojo.pro.rules.tasks.prune_rule_history",
+        "schedule": crontab(hour=4, minute=30),
+    },
+    "pro-connectors-dispatch-due": {
+        "task": "dojo.pro.connectors.tasks.dispatch_due_connectors",
+        "schedule": timedelta(minutes=5),
+    },
 })
 
 # ------------------------------------

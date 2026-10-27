@@ -7,8 +7,12 @@ class RulesConfig(AppConfig):
     verbose_name = "Pro: Rules Engine"
 
     def ready(self):
+        from dojo.pro.command_center.automation import register_automation_provider  # noqa: PLC0415
         from dojo.pro.hooks import register_post_import  # noqa: PLC0415 -- app registry must be ready
         from dojo.pro.rules import admin  # noqa: F401, PLC0415 -- registers the admin
+        from dojo.pro.rules.automation import rule_actions  # noqa: PLC0415
         from dojo.pro.rules.signals import on_import  # noqa: PLC0415
 
         register_post_import(on_import)
+        # Home's Automation card and "removed by rules" receipts read live rule actions from here.
+        register_automation_provider(rule_actions)

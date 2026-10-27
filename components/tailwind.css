@@ -2019,7 +2019,8 @@ input[type="radio"] {
     box-shadow: var(--dd-overlay-shadow); color: var(--dd-text); font-size: .875rem;
   }
   .dd-dialog {
-    border: 1px solid var(--dd-card-border); border-radius: .75rem; padding: 0; width: min(36rem, calc(100vw - 2rem));
+    /* margin:auto restores native centring for showModal(); preflight resets dialog margins to 0 */
+    margin: auto; border: 1px solid var(--dd-card-border); border-radius: .75rem; padding: 0; width: min(36rem, calc(100vw - 2rem));
     background: var(--dd-card-bg); color: var(--dd-text); box-shadow: var(--dd-shadow);
   }
   .dd-dialog::backdrop { background: rgba(0, 0, 0, .6); }

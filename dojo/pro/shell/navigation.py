@@ -145,6 +145,8 @@ def _sensei() -> NavSection:
         NavItem("sensei", _("Sensei"), "fa-robot", locked=True),
         NavItem("threat_modeling", _("Threat Modeling"), "fa-diagram-project", locked=True),
         NavItem("advisor", _("Advisor"), "fa-wand-magic-sparkles", locked=True),
+        NavItem("mcp", _("MCP"), "fa-plug", ("pro_mcp_service",), keywords=("model context protocol", "ai", "claude"),
+                description=_("Let AI assistants read DefectDojo through the Model Context Protocol.")),
         NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", locked=True),
     ))
 
@@ -158,10 +160,10 @@ def _connect() -> NavSection:
                 hub_label=_("Downstream Connectors"), hub_elsewhere=True,
                 description=_("The issue trackers findings are pushed out to.")),
         NavItem("authorization", _("Authorization"), "fa-key", children=(
-            NavItem("authorization.providers", _("Providers"), "fa-list", ("pro_authorization_providers",), visible=_admin,
+            NavItem("authorization.providers", _("Providers"), "fa-list", ("pro_authorization_providers",), visible=_superuser,
                     hub_label=_("Authorization Providers"), hub_elsewhere=True, keywords=("sso", "saml", "oidc"),
                     description=_("SAML, OIDC, LDAP, and OAuth sign-in providers.")),
-            NavItem("authorization.login", _("Login Settings"), "fa-right-to-bracket", ("pro_login_settings",), visible=_admin,
+            NavItem("authorization.login", _("Login Settings"), "fa-right-to-bracket", ("pro_login_settings",), visible=_superuser,
                     hub_elsewhere=True, description=_("Session length, password sign-in, and SSO redirection.")),
         )),
         # The diagnostics view lists the events the user is authorized for, so every signed-in user may open it.
@@ -195,9 +197,14 @@ def _act() -> NavSection:
     )
     return NavSection("act", _("Act"), (
         NavItem("triage", _("Triage Engine"), "fa-diagram-project", tag=TAG_BETA, keywords=("rules",), children=(
-            NavItem("triage.rules", _("Rules"), "fa-list", ("pro_rules",), active_for=("pro_rule", "pro_rule_add")),
-            NavItem("triage.runs", _("Runs"), "fa-list-check", ("pro_rule_runs",)),
-            NavItem("triage.deliveries", _("Deliveries"), "fa-paper-plane", ("pro_rule_deliveries",)),
+            NavItem("triage.rules", _("Rules"), "fa-list", ("pro_rules",), active_for=("pro_rule", "pro_rule_add"),
+                    visible=lambda ctx: ctx.config("pro_rules.view_rule")),
+            NavItem("triage.runs", _("Runs"), "fa-list-check", ("pro_rule_runs",),
+                    visible=lambda ctx: ctx.config("pro_rules.view_rule")),
+            NavItem("triage.deliveries", _("Deliveries"), "fa-paper-plane", ("pro_rule_deliveries",),
+                    visible=lambda ctx: ctx.config("pro_rules.view_rule")),
+            # The export is scoped to the viewer's findings, so any signed-in user may use it.
+            NavItem("triage.openvex", _("Export OpenVEX"), "fa-file-export", ("pro_openvex_export",), keywords=("vex",)),
         )),
         NavItem("vulnerability_explorer", _("Vulnerability Explorer"), "fa-bug", ("pro_vulnerability_explorer",),
                 active_for=("pro_vulnerability_detail",), keywords=("cve", "vulnerabilities")),

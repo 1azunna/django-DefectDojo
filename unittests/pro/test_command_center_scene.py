@@ -10,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from dojo.models import Finding
-from dojo.pro.command_center import queries, services
+from dojo.pro.command_center import automation, queries, services
 from dojo.pro.command_center.models import PostureLedgerDay
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority
@@ -91,6 +91,7 @@ class SceneNumbersTest(CommandCenterWorld, DojoTestCase):
                          {"severity_burden", "sla_posture", "coverage_confidence", "exploit_pressure", "automation_health"})
         json.dumps(scene)  # serialisable
 
+    @patch.object(automation, "_providers", [])  # the no-rules-ledger path
     def test_flow_numbers(self):
         flow = self.scene(self.admin)["flow"]
         self.assertEqual(flow["ingested"]["value"], 7)  # the High discovered 40 days ago is outside the window
@@ -128,6 +129,7 @@ class SceneNumbersTest(CommandCenterWorld, DojoTestCase):
         self.assertIn("outside_of_sla=1", drill["url"])
         self.assertIn("severity=Critical", drill["url"])
 
+    @patch.object(automation, "_providers", [])  # the no-rules-ledger path
     def test_strip_numbers(self):
         strip = self.scene(self.admin)["strip"]
         self.assertEqual((strip["vulnerable_assets"]["value"], strip["vulnerable_assets"]["total"]), (2, 2))
@@ -283,13 +285,15 @@ class CommandCenterViewsTest(CommandCenterWorld, DojoTestCase):
         services.build_scene(self.admin, use_cache=False)  # warm lazy imports and the URLconf
         with CaptureQueriesContext(connection) as ctx:
             services.build_scene(self.admin, use_cache=False)
-        self.assertLessEqual(len(ctx.captured_queries), 14, [q["sql"][:120] for q in ctx.captured_queries])
+        # 13 scene queries + 2 for the rules automation ledger (current and previous window)
+        self.assertLessEqual(len(ctx.captured_queries), 16, [q["sql"][:120] for q in ctx.captured_queries])
         with CaptureQueriesContext(connection) as ctx:
             services.build_scene(self.admin)
             services.build_scene(self.admin)  # second call is served from the 60 s cache
         cached_run = len(ctx.captured_queries)
-        self.assertLessEqual(cached_run, 14 + 3)
+        self.assertLessEqual(cached_run, 16 + 3)
 
+    @patch.object(automation, "_providers", [])  # the no-rules-ledger path
     def test_why_drawer(self):
         self.client.force_login(self.admin)
         response = self.client.get(reverse("pro_home_why"))
@@ -324,3 +328,23 @@ class CommandCenterViewsTest(CommandCenterWorld, DojoTestCase):
         response = self.client.get(reverse("pro_kiosk"), {"refresh": "1", "theme": "<x>"})
         self.assertEqual(response.context["config"]["refresh"], 300)
         self.assertEqual(response.context["theme"], "dark")
+
+
+class SceneAutomationLedgerTest(CommandCenterWorld, DojoTestCase):
+
+    """With the rules app installed, automation is read from its ledger instead of being unavailable."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_cc_world()
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+
+    def test_rules_ledger_makes_automation_live(self):
+        self.assertTrue(automation.available())
+        scene = services.build_scene(self.admin, use_cache=False)
+        self.assertEqual(scene["flow"]["gaps"]["rules_removed"]["availability"], "live")
+        self.assertEqual(scene["flow"]["gaps"]["rules_removed"]["value"], 0)
+        self.assertEqual(scene["strip"]["auto_handled"]["availability"], "live")
