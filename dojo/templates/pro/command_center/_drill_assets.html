@@ -1,0 +1,20 @@
+{% load i18n %}
+<div class="cc-drill">
+    <p class="cc-drill__lead">{% blocktrans count n=total %}{{ n }} asset{% plural %}{{ n }} assets{% endblocktrans %}{% if kind == "never_scanned" %} &middot; {% trans "no test or import has ever been recorded" %}{% elif kind == "scanned_30d" %} &middot; {% trans "a test or import in the last 30 days" %}{% else %} &middot; {% trans "with at least one open finding" %}{% endif %}</p>
+    {% if rows %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{{ labels.ASSET_LABEL|default:_("Asset") }}</th><th scope="col" class="num">{% trans "Open Findings" %}</th><th scope="col">{% trans "Last Scanned" %}</th></tr></thead>
+            <tbody>
+                {% for row in rows %}
+                    <tr><td><a href="{% url 'view_product' row.product.id %}">{{ row.product.name }}</a></td>
+                        <td class="num">{% if row.open %}<a href="{% url 'product_open_findings' row.product.id %}">{{ row.open }}</a>{% else %}0{% endif %}</td>
+                        <td>{% if row.last_scanned %}<span title="{{ row.last_scanned|date:'DATETIME_FORMAT' }}">{{ row.last_scanned|timesince }} {% trans "ago" %}</span>{% else %}<span class="text-text-muted">{% trans "Never" %}</span>{% endif %}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table></div>
+        {% if more %}<p class="cc-drill__lead">{% blocktrans %}and {{ more }} more{% endblocktrans %}</p>{% endif %}
+    {% else %}
+        <div class="dd-empty"><p class="dd-empty__title">{% trans "Nothing to show" %}</p></div>
+    {% endif %}
+</div>
+<style>.cc-drill { display: flex; flex-direction: column; gap: .75rem; } .cc-drill__lead { margin: 0; color: var(--dd-muted); font-size: .875rem; }</style>

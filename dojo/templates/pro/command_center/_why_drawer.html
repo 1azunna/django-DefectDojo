@@ -1,0 +1,61 @@
+{% load i18n humanize %}
+{# Score Breakdown: rendered from the same formula constants and inputs as the scene. #}
+<div class="cc-why" data-cc-why>
+    {% if score.value is None %}
+        <div class="dd-empty"><p class="dd-empty__title">{% trans "No ledger for this day" %}</p>
+            <p class="dd-empty__text">{% trans "The posture ledger has no rows for this day, so there is no score to break down." %}</p></div>
+    {% else %}
+        <p class="cc-why__score"><strong>{{ score.value }}</strong> / 1000 &middot; <span class="cc-score-text--{{ score.band }}">{{ score.band_label }}</span>
+            {% if score.availability == "ledger" %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% if score.reconstructed %}{% trans "Reconstructed" %}{% else %}{% trans "From the ledger" %}{% endif %}</span>{% endif %}</p>
+        <ul class="cc-why__list">
+            {% for c in score.components %}
+                <li class="cc-why__item">
+                    <div class="cc-why__row"><span class="cc-why__label">{{ c.label }}</span><span class="cc-why__points">{{ c.points|floatformat:0 }} / {{ c.weight }}</span></div>
+                    <div class="cc-why__meta"><span>{% blocktrans with w=c.weight %}weight {{ w }}{% endblocktrans %}</span>
+                        {% if c.basis_label %}<span class="dd-tag dd-tag--warn dd-tag--sm">{{ c.basis_label }}</span>{% endif %}</div>
+                    <div class="cc-bar" role="presentation"><span style="width: {% widthratio c.points c.weight 100 %}%;"></span></div>
+                    <p class="cc-why__sentence">{{ c.sentence }}</p>
+                    {% if c.basis == "no_rules_ledger" %}<p class="cc-why__sentence cc-why__note">{% trans "DefectDojo keeps no ledger of rule actions, so this component takes the published neutral value until a rules engine records its actions." %}</p>{% endif %}
+                    {% if c.basis == "no_epss_data" %}<p class="cc-why__sentence cc-why__note">{% trans "No open finding has an EPSS score, so only the known-exploited term applies." %}</p>{% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+        <h3 class="cc-why__heading">{% trans "Top Improvement Levers" %}</h3>
+        {% if score.levers %}
+            <ol class="cc-why__levers">
+                {% for lever in score.levers %}
+                    <li><strong>{{ lever.text }}</strong><br><span class="text-text-muted">{% blocktrans with d=lever.delta p=lever.projected_score %}+{{ d }} points at least, projected {{ p }}{% endblocktrans %}</span></li>
+                {% endfor %}
+            </ol>
+        {% else %}
+            <p class="text-text-muted">{% trans "No single change would raise the score right now." %}</p>
+        {% endif %}
+        <details class="cc-why__inputs">
+            <summary>{% trans "Raw Inputs (the Receipt)" %}</summary>
+            <table class="dd-table cc-why__table"><tbody>
+                {% for key, value in inputs %}<tr><th scope="row">{{ key }}</th><td class="num">{{ value }}</td></tr>{% endfor %}
+            </tbody></table>
+        </details>
+    {% endif %}
+    <p class="cc-why__foot">{% trans "Formula v1, scale 0 to 1000, published weights. Full formula:" %} <a href="{{ formula_url }}" target="_blank" rel="noopener">{{ formula_url }}</a></p>
+</div>
+<style>
+    .cc-why { display: flex; flex-direction: column; gap: .9rem; font-size: .9rem; }
+    .cc-why__score { margin: 0; font-size: 1rem; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+    .cc-why__score strong { font-size: 1.5rem; font-weight: 600; }
+    .cc-score-text--strong { color: var(--dd-ok); } .cc-score-text--needs_attention { color: var(--dd-warn); } .cc-score-text--at_risk { color: var(--dd-danger); }
+    .cc-why__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1rem; }
+    .cc-why__row { display: flex; justify-content: space-between; gap: 1rem; font-weight: 600; }
+    .cc-why__points { font-variant-numeric: tabular-nums; }
+    .cc-why__meta { display: flex; align-items: center; gap: .5rem; font-size: .75rem; color: var(--dd-muted); margin: .15rem 0 .35rem; }
+    .cc-why .cc-bar { height: 4px; border-radius: 2px; background: var(--dd-elev-2); overflow: hidden; }
+    .cc-why .cc-bar > span { display: block; height: 100%; background: var(--dd-accent); }
+    .cc-why__sentence { margin: .4rem 0 0; color: var(--dd-muted); line-height: 1.45; }
+    .cc-why__note { font-size: .8rem; }
+    .cc-why__heading { margin: .25rem 0 0; font-size: .95rem; font-weight: 700; }
+    .cc-why__levers { margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: .5rem; }
+    .cc-why__inputs summary { cursor: pointer; font-size: .875rem; }
+    .cc-why__table th { font-family: var(--font-family-label, ui-monospace, monospace); text-transform: none; letter-spacing: 0; font-size: .75rem; }
+    .cc-why__table td, .cc-why__table th { height: auto; padding: .35rem .6rem; }
+    .cc-why__foot { margin: 0; font-size: .78rem; color: var(--dd-muted); word-break: break-all; }
+</style>

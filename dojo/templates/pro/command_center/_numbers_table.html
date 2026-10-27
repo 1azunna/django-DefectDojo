@@ -1,0 +1,21 @@
+{% load i18n %}
+<section class="cc-a11y dd-card" aria-labelledby="cc-table-title" data-cc-table>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="cc-table-title">{% trans "Command Center numbers as a table" %}</h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Section" %}</th><th scope="col">{% trans "Number" %}</th>
+                    <th scope="col" class="num">{% trans "Value" %}</th><th scope="col">{% trans "Change" %}</th><th scope="col">{% trans "Source" %}</th>
+                </tr></thead>
+                <tbody data-cc-table-body>
+                    {% for row in table %}
+                        <tr><td>{{ row.section }}</td><td>{{ row.number }}</td>
+                            <td class="num">{% if row.reason %}<span class="dd-unavailable" title="{{ row.reason }}">{{ row.value }}</span>{% else %}{{ row.value }}{% endif %}</td>
+                            <td>{{ row.change }}</td><td>{{ row.source }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>

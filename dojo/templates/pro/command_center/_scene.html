@@ -1,0 +1,9 @@
+{% load i18n %}
+{# The scene stage: the SVG and its HTML overlays are drawn by command_center.js from the scene JSON. #}
+<div class="cc-stage" data-cc-stage>
+    <svg class="cc-stage__svg" viewBox="0 0 1108 518" role="img" data-cc-svg
+         aria-label="{% trans 'Sources flow through ingested, unique and actionable findings, wrapped in the posture score, into five outcomes' %}"></svg>
+    <div class="cc-layer" data-cc-sources></div>
+    <div class="cc-layer" data-cc-outcomes></div>
+    <div class="cc-layer" data-cc-receipts-layer></div>
+</div>

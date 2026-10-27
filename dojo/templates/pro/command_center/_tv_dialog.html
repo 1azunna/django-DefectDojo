@@ -1,0 +1,43 @@
+{% load i18n %}
+<dialog class="dd-dialog cc-tv" id="cc-tv" aria-labelledby="cc-tv-title">
+    <form method="dialog">
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="cc-tv-title">{% trans "Present on TV" %}</h2>
+            <button type="submit" class="dd-btn dd-btn--text dd-btn--icon" aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body">
+            <fieldset>
+                <legend class="sr-only">{% trans "Layouts" %}</legend>
+                <label>{% trans "Layouts" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Scenes shown on the wall, in rotation order.' %}" aria-hidden="true"></i></label>
+                <span class="dd-chip is-active"><input type="checkbox" class="dd-checkbox" checked disabled aria-label="{% trans 'Command Center' %}"> {% trans "Command Center" %}</span>
+            </fieldset>
+            <div>
+                <label for="cc-tv-rotate">{% trans "Rotation" %}</label>
+                <select id="cc-tv-rotate" class="dd-select" data-cc-tv-field="rotate">
+                    {% for value, label in rotations %}<option value="{{ value }}"{% if value == default_rotate %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <p class="cc-tv__help">{% trans "Rotation moves between the selected layouts; with one layout the wall stays on it." %}</p>
+            </div>
+            <div>
+                <label for="cc-tv-refresh">{% trans "Data Refresh" %}</label>
+                <select id="cc-tv-refresh" class="dd-select" data-cc-tv-field="refresh">
+                    {% for value, label in refreshes %}<option value="{{ value }}"{% if value == default_refresh %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="cc-tv-theme">{% trans "Theme" %}</label>
+                <select id="cc-tv-theme" class="dd-select" data-cc-tv-field="theme">
+                    {% for value, label in themes %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div>
+                <label for="cc-tv-url">{% trans "Wall URL" %}</label>
+                <input id="cc-tv-url" class="dd-input" type="text" readonly data-cc-tv-url>
+            </div>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--secondary" data-cc-tv-copy><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy Link" %}</button>
+            <a class="dd-btn dd-btn--primary" href="#" target="_blank" rel="noopener" data-cc-tv-open><i class="fa-solid fa-tv" aria-hidden="true"></i> {% trans "Open TV View" %}</a>
+        </div>
+    </form>
+</dialog>
