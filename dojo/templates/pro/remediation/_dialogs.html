@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n pro_remediation %}
 {# Workflow dialogs. bulk=True: post to the bulk endpoint with ids filled in by remediation.js; otherwise detail=action. #}
 <dialog class="dd-dialog m-auto" id="rem-dialog-status" aria-labelledby="rem-dialog-status-title">
     <form method="post" action="{% if bulk %}{% url 'pro_remediation_actions_bulk' %}{% else %}{% url 'pro_remediation_action_update' action.id 'status' %}{% endif %}" class="m-0">
@@ -30,7 +30,7 @@
             <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Assignee" %}</span>
                 <select name="assignee" class="dd-select">
                     <option value="">{% trans "Unassigned" %}</option>
-                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if not bulk and action.assignee_id == u.id %} selected{% endif %}>{{ u.get_full_name|default:u.username }} ({{ u.username }})</option>{% endfor %}
+                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if not bulk and action.assignee_id == u.id %} selected{% endif %}>{{ u|user_label }}</option>{% endfor %}
                 </select>
             </label>
             <p class="text-xs text-text-muted m-0">{% trans "Only people who can view an action's asset can be assigned to it." %}</p>

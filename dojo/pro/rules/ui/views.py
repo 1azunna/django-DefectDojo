@@ -3,7 +3,8 @@ Triage Engine pages: Rules, the rule builder, Rule History, Runs, Deliveries, an
 
 Rules are instance configuration: every page needs the ``pro_rules.*_rule`` configuration permission
 (superuser / staff in OSS legacy authorization), and a rule scoped to assets also needs edit access to each
-of them (``services.check_scope_permission``). GET handlers never write; every change is a CSRF-protected POST.
+of them (``services.check_scope_permission``); switching a rule on or off, running it and deleting it need the
+same reach (``services.check_control_permission``). GET handlers never write; every change is a CSRF-protected POST.
 """
 import json
 import logging
@@ -265,6 +266,7 @@ def rule_preview(request):
 def rule_toggle(request, rule_id):
     _require(request, "change")
     rule = get_object_or_404(Rule, id=rule_id)
+    services.check_control_permission(request.user, rule)
     enable = request.POST.get("enabled") == "true"
     try:
         services.set_enabled(rule, enable)
@@ -280,6 +282,7 @@ def rule_toggle(request, rule_id):
 def rule_run_now(request, rule_id):
     _require(request, "change")
     rule = get_object_or_404(Rule, id=rule_id)
+    services.check_control_permission(request.user, rule)
     event = {"type": "manual", "source": "manual", "hand_started": True, "actor_user_id": request.user.id,
              "occurred_at": timezone.now().isoformat(), "depth": 0, "rule_path": []}
     if rule.trigger_type not in {MANUAL_TRIGGER, "trigger.schedule"}:
@@ -299,6 +302,7 @@ def rule_run_now(request, rule_id):
 def rule_delete(request, rule_id):
     _require(request, "delete")
     rule = get_object_or_404(Rule, id=rule_id)
+    services.check_control_permission(request.user, rule)
     name = rule.name
     rule.delete()
     messages.success(request, _("Rule %(rule)s deleted. Its runs and deliveries are kept until they expire.")
@@ -431,7 +435,7 @@ def run_list(request):
 @require_GET
 def delivery_list(request):
     _require(request, "view")
-    deliveries = RuleDelivery.objects.select_related("run", "rule").order_by("-created_at", "-id")
+    deliveries = RuleDelivery.objects.select_related("run", "rule", "replayed_by").order_by("-created_at", "-id")
     rule_id, run_id = _int(request.GET.get("rule")), _int(request.GET.get("run"))
     status = request.GET.get("status") if request.GET.get("status") in DeliveryStatus.values else ""
     channel = request.GET.get("channel") if request.GET.get("channel") in Channel.values else ""

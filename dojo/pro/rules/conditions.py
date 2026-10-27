@@ -30,7 +30,13 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.rules.constants import MAX_TEMPLATE_LENGTH, REGEX_MAX_LENGTH, REGEX_MAX_SUBJECT
+from dojo.pro.rules.constants import (
+    MAX_TEMPLATE_LENGTH,
+    REGEX_MAX_COMBINATIONS,
+    REGEX_MAX_COMBINATIONS_OPEN,
+    REGEX_MAX_LENGTH,
+    REGEX_MAX_SUBJECT,
+)
 
 STRING, SELECT, NUMBER, DATE, DATETIME, BOOLEAN, LIST = "string", "select", "number", "date", "datetime", "boolean", "list"
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
@@ -181,9 +187,101 @@ def check_regex(pattern):
     if _BACKREFERENCE.search(pattern):
         raise ConditionError(_("Backreferences are not allowed in patterns."))
     try:
-        return re.compile(pattern, re.IGNORECASE)
+        compiled = re.compile(pattern, re.IGNORECASE)
     except re.error as exc:
         raise ConditionError(_("Invalid pattern: %(error)s") % {"error": exc}) from exc
+    if _too_costly(pattern):
+        raise ConditionError(_("This pattern can take too long on long text. Use at most one open-ended repeat (*, + "
+                               "or {n,}), two when the pattern starts with ^, and bounded counts such as \\d{1,10} "
+                               "for the rest."))
+    return compiled
+
+
+_BRACE = re.compile(r"\{(\d*)(,?)(\d*)\}")
+
+
+def _class_end(pattern, index):
+    """The index just past the character class that opens at ``index``."""
+    index += 1
+    if index < len(pattern) and pattern[index] == "^":
+        index += 1
+    if index < len(pattern) and pattern[index] == "]":
+        index += 1
+    while index < len(pattern):
+        if pattern[index] == "\\":
+            index += 2
+            continue
+        if pattern[index] == "]":
+            return index + 1
+        index += 1
+    return index
+
+
+def _shape(pattern):
+    """
+    (open-ended repeats, combinations, anchored) of a compiled-clean pattern.
+
+    Groups are never quantified around other repeats here (``_nested_repetition`` refuses that), so the work a
+    failed search can do is about subject length to the power of the open-ended repeats (one more unless the
+    pattern is anchored with ^), times the product of the bounded repeats' ranges and of the alternatives.
+    """
+    open_ended, combinations, branches = 0, 1, [1]
+    anchored = pattern.startswith(("^", "\\A"))
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            index = _class_end(pattern, index)
+            continue
+        if char == "(":
+            if pattern.startswith("(?#", index):
+                end = pattern.find(")", index)
+                index = len(pattern) if end < 0 else end + 1
+                continue
+            branches.append(1)
+            index += 2 if pattern.startswith("(?", index) else 1
+            continue
+        if char == ")":
+            if len(branches) > 1:
+                combinations *= branches.pop()
+            index += 1
+            continue
+        if char == "|":
+            branches[-1] += 1
+            anchored = anchored and len(branches) > 1
+            index += 1
+            continue
+        brace = _BRACE.match(pattern, index) if char == "{" else None
+        if char in "*+?" or (brace and (brace.group(1) or brace.group(3))):
+            if char in "*+":
+                open_ended += 1
+            elif char == "?":
+                combinations *= 2
+            else:
+                low, comma, high = brace.groups()
+                if comma and not high:
+                    open_ended += 1
+                elif comma:
+                    combinations *= max(int(high) - int(low or 0) + 1, 1)
+            index = brace.end() if brace else index + 1
+            if index < len(pattern) and pattern[index] in "?+":
+                index += 1  # a lazy or possessive modifier, not another repeat
+            continue
+        index += 1
+    for count in branches:
+        combinations *= count
+    return open_ended, combinations, anchored
+
+
+def _too_costly(pattern):
+    open_ended, combinations, anchored = _shape(pattern)
+    if open_ended > (2 if anchored else 1):
+        return True
+    cap = {0: REGEX_MAX_COMBINATIONS, 1: REGEX_MAX_COMBINATIONS_OPEN}.get(open_ended, 1)
+    return combinations > cap
 
 
 def _as_list(value):

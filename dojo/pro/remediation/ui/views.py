@@ -26,7 +26,6 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
-from dojo.models import Dojo_User
 from dojo.pro.diagnostics.constants import Trigger
 from dojo.pro.prioritization.constants import BAND_ORDER
 from dojo.pro.prioritization.services import risk_scoring_available
@@ -43,7 +42,7 @@ from dojo.pro.remediation.constants import (
     SourceCategory,
     View,
 )
-from dojo.pro.remediation.models import RemediationAction, RemediationCampaign, RemediationSettings
+from dojo.pro.remediation.models import RemediationAction, RemediationSettings
 from dojo.pro.remediation.ui.forms import (
     AssignForm,
     BulkForm,
@@ -117,10 +116,7 @@ def _can_work(user, action):
 
 
 def _user_label(user):
-    if user is None:
-        return ""
-    full = user.get_full_name()
-    return f"{full} ({user.username})" if full else user.username
+    return services.user_label(user)
 
 
 def _assignable_users(request):
@@ -210,7 +206,9 @@ def _filter_chips(applied, options, request):
         if name == "source_category":
             shown = ", ".join(str(lookups[name].get(v, v)) for v in str(value).split(","))
         elif name == "assignee":
-            user = Dojo_User.objects.filter(id=value).only("username", "first_name", "last_name").first()
+            # Only name users the viewer may see: the chip must not become a lookup of any account by id.
+            user = (get_authorized_users(Permissions.Product_View, user=request.user).filter(id=value)
+                    .only("username", "first_name", "last_name").first())
             shown = _user_label(user) if user else value
         elif name in {"unassigned", "known_exploited"}:
             shown = _("Unassigned") if name == "unassigned" else _("Yes")
@@ -510,6 +508,9 @@ def action_detail(request, action_id):
                                   and not finding.out_of_scope and not finding.risk_accepted and not finding.is_mitigated)
     activities = list(action.activities.select_related("actor")[:ACTIVITY_LIMIT])
     driving = action.driving_finding
+    if driving is not None and not (get_authorized_findings(Permissions.Finding_View, request.user)
+                                    .filter(id=driving.id).exists()):
+        driving = None  # cached by the engine; it can sit on another asset until the next regroup
     driving_label = ""
     if driving is not None:
         vuln_ids = driving.vulnerability_ids
@@ -643,8 +644,7 @@ def campaign_detail(request, campaign_id):
     qs, _include_all = queries.campaigns(request.user, {"include_all": "true"}, day=day)
     campaign = qs.filter(id=campaign_id).first()
     if campaign is None:
-        if RemediationCampaign.objects.filter(id=campaign_id).exists():
-            raise PermissionDenied
+        # Campaigns span assets: one with no action the viewer can see answers like one that does not exist.
         raise Http404
     _campaign_display(campaign, day)
     context = _queue_context(request, campaign=campaign)

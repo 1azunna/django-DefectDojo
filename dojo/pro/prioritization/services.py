@@ -173,11 +173,21 @@ def risk_bands(thresholds: list[float]) -> list[int]:
     return [risk_score_for(t, urgent) for t in thresholds[:3]] + [100]
 
 
+def finite_or_none(value) -> float | None:
+    """A float, or None for a missing, non-numeric, NaN or infinite input: garbage is "no data", never a maximum."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def exploit_evidence(epss_score: float | None, *, known_exploited: bool) -> tuple[float, str]:
     if known_exploited:
         return 1.0, "kev"
-    if epss_score is not None:
-        return math.sqrt(max(0.0, min(1.0, float(epss_score)))), "epss"
+    score = finite_or_none(epss_score)
+    if score is not None:
+        return math.sqrt(max(0.0, min(1.0, score))), "epss"
     return 0.0, "none"
 
 
@@ -194,18 +204,19 @@ def revenue_ratio(revenue) -> float | None:
 
 
 def asset_factor(asset: AssetInputs, engine) -> tuple[float, dict]:
+    revenue = finite_or_none(asset.revenue)
     values = {
         "business_criticality": (CRITICALITY_VALUE.get((asset.business_criticality or "").lower())
                                  if asset.business_criticality else None),
         "user_records": user_records_ratio(asset.user_records),
-        "revenue": revenue_ratio(asset.revenue),
+        "revenue": revenue_ratio(revenue),
         "external_audience": 1.0 if asset.external_audience else 0.0,
         "internet_accessible": 1.0 if asset.internet_accessible else 0.0,
     }
     raw = {
         "business_criticality": asset.business_criticality,
         "user_records": asset.user_records,
-        "revenue": float(asset.revenue) if asset.revenue is not None else None,
+        "revenue": revenue,
         "external_audience": bool(asset.external_audience),
         "internet_accessible": bool(asset.internet_accessible),
     }
@@ -245,7 +256,8 @@ def compute_priority(finding: FindingInputs, asset: AssetInputs, engine) -> Prio
     s_reach = float(engine.finding_reachability_scalar)
 
     severity_points = s_sev * SEVERITY_BASE[severity]
-    x, x_source = exploit_evidence(finding.epss_score, known_exploited=finding.known_exploited)
+    epss = finite_or_none(finding.epss_score)
+    x, x_source = exploit_evidence(epss, known_exploited=finding.known_exploited)
     exploit_points = s_exp * EXPLOIT_MAGNITUDE * weight * x
     endpoint_count = max(0, int(finding.endpoint_count or 0))
     endpoint_ratio = min(endpoint_count, ENDPOINT_CAP) / ENDPOINT_CAP
@@ -288,7 +300,7 @@ def compute_priority(finding: FindingInputs, asset: AssetInputs, engine) -> Prio
         "v": FACTORS_VERSION,
         "severity": {"value": severity, "base": SEVERITY_BASE[severity], "scalar": _r(s_sev, 2),
                      "points": _r(severity_points)},
-        "exploitability": {"source": x_source, "epss": finding.epss_score, "kev": actively_exploited,
+        "exploitability": {"source": x_source, "epss": epss, "kev": actively_exploited,
                            "kev_date": finding.kev_date.isoformat() if finding.kev_date else None,
                            "evidence": _r(x), "weight": weight, "scalar": _r(s_exp, 2),
                            "points": _r(exploit_points)},

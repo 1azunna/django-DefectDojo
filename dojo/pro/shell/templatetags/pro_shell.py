@@ -90,9 +90,22 @@ def toast_severity(message) -> str:
     return _LEVELS.get(getattr(message, "level", message_constants.INFO), "info")
 
 
+# OSS rendered messages as ``alert alert-<level>``; the toast keeps that class so the selenium
+# helpers (and anything else selecting on it) still find the message. The dd-toast styles win.
+_ALERT_CLASSES = {"success": "alert-success", "info": "alert-info", "warn": "alert-warning", "error": "alert-danger"}
+
+
+def toast_alert_class(severity: str) -> str:
+    return _ALERT_CLASSES.get(severity, "alert-info")
+
+
 @register.simple_tag(takes_context=True)
 def shell_toasts(context):
     """Django messages with a toast severity (success, info, warn, error) for the toast stack."""
     # Keep the Message object: {{ toast.message }} renders exactly like the old inline
     # alerts (escaped, unless a view deliberately marked the message safe).
-    return [{"severity": toast_severity(message), "message": message} for message in context.get("messages") or []]
+    toasts = []
+    for message in context.get("messages") or []:
+        severity = toast_severity(message)
+        toasts.append({"severity": severity, "alert_class": toast_alert_class(severity), "message": message})
+    return toasts

@@ -1,7 +1,8 @@
 """
 Upstream connector business logic (no request, form or HTTP concerns).
 
-Every pull goes through the OSS import pipeline: a sync imports each mapped record with
+Every pull goes through the OSS import pipeline, as the user who started it (the connector's creator for scheduled
+runs) and only into assets that user may import into: a sync imports each mapped record with
 ``dojo.importers.services.import_scan`` the first time and reimports into the same test afterwards
 (``reimport_scan``), passing the record's ``Product_API_Scan_Configuration`` so the OSS API parser
 (``dojo/tools/api_*``) fetches the findings. Deduplication, close-old-findings, Test_Import history,
@@ -26,6 +27,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
+from dojo.authorization.authorization import user_has_permission
+from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.importers.services import import_scan, reimport_scan
 from dojo.models import Engagement, Product_API_Scan_Configuration, Test, Tool_Configuration, Tool_Type
@@ -211,11 +214,15 @@ def request_operation(connector: UpstreamConnector, operation: str, *, user=None
         raise ConnectorError(_("No secret is stored for this connector. Edit the configuration to add one."))
     if operation == OperationType.SYNC and not syncable_records(connector).exists():
         raise ConnectorError(_("There are no mapped records to sync. Map a record to an asset first."))
-    if connector.operations.filter(operation=operation, status__in=UNFINISHED_STATUSES,
-                                   queued_at__gte=timezone.now() - STALLED_AFTER).exists():
-        raise ConnectorError(_("A run of this kind is already queued or in progress."))
-    op = UpstreamOperation.objects.create(connector=connector, operation=operation, trigger=trigger,
-                                          requested_by=user if getattr(user, "pk", None) else None)
+    # Lock the connector row so two overlapping requests (a beat and a click, or two beats) cannot both pass
+    # the "already queued" check and queue the same sync twice.
+    with transaction.atomic():
+        UpstreamConnector.objects.select_for_update().only("pk").get(pk=connector.pk)
+        if connector.operations.filter(operation=operation, status__in=UNFINISHED_STATUSES,
+                                       queued_at__gte=timezone.now() - STALLED_AFTER).exists():
+            raise ConnectorError(_("A run of this kind is already queued or in progress."))
+        op = UpstreamOperation.objects.create(connector=connector, operation=operation, trigger=trigger,
+                                              requested_by=user if getattr(user, "pk", None) else None)
     transaction.on_commit(lambda: dojo_dispatch_task(tasks.run_operation, op.id, force_async=True))
     return op
 
@@ -312,6 +319,10 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
     for record in records:
         outcome = UpstreamOperationImport(operation=op, record=record, record_label=record.display_name[:500])
         try:
+            # The import runs as this user: it may only write where they could import by hand
+            if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
+                raise ConnectorError(_("%(user)s is not allowed to import findings into %(asset)s.")
+                                     % {"user": user.username, "asset": record.product.name})
             with crum.impersonate(user):
                 result = _import_record(connector, spec, record, tool, user)
         except SoftTimeLimitExceeded:

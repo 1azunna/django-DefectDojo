@@ -4,11 +4,11 @@
 {% block pro_subtitle %}{% trans "How quickly findings are fixed, what is past its SLA, and where." %}{% endblock %}
 {% block insights_content %}
 <div class="dd-ins-stack dd-col-3">
-    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ open_findings_url }}">
+    <a class="dd-card dd-card--small dd-ins-kpi"{% if open_findings_url %} href="{{ open_findings_url }}"{% endif %}>
         <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Total Open Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
         <span class="dd-ins-kpi__value">{{ summary.open_count }}</span>
     </a>
-    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ critical_high_url }}">
+    <a class="dd-card dd-card--small dd-ins-kpi"{% if critical_high_url %} href="{{ critical_high_url }}"{% endif %}>
         <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Critical & High Open Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
         <span class="dd-ins-kpi__value">{{ summary.open_critical_high_count }}</span>
     </a>
@@ -17,7 +17,7 @@
         <span class="dd-ins-kpi__value">{% if summary.mitigated_within_sla is None %}<span class="dd-unavailable" title="{% trans 'No mitigated finding with an SLA in this scope' %}"></span>{% else %}{{ summary.mitigated_within_sla|floatformat:2 }}%{% endif %}</span>
         <span class="dd-ins-kpi__sub">{% blocktrans count n=summary.mitigated_with_sla_count %}Of {{ n }} mitigated finding with an SLA{% plural %}Of {{ n }} mitigated findings with an SLA{% endblocktrans %}</span>
     </div>
-    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ high_epss_url }}">
+    <a class="dd-card dd-card--small dd-ins-kpi"{% if high_epss_url %} href="{{ high_epss_url }}"{% endif %}>
         <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Highly Exploitable Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
         <span class="dd-ins-kpi__value">{{ summary.epss_score_count }}</span>
         <span class="dd-ins-kpi__sub">{% blocktrans with pct=high_epss_pct %}Open findings with an EPSS Score &ge; {{ pct }}%{% endblocktrans %}</span>

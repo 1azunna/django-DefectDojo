@@ -26,8 +26,10 @@ from __future__ import annotations
 
 from operator import itemgetter
 
+from django.contrib.postgres.aggregates import ArrayAgg
 from django.db.models import Case, Count, Exists, IntegerField, Max, Min, OuterRef, Q, Value, When
 from django.db.models.functions import Coalesce, Concat, Lower
+from packaging.version import InvalidVersion, Version
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
@@ -120,6 +122,28 @@ def _no_component_q(prefix=""):
     return Q(**{f"{prefix}component_name__isnull": True}) | Q(**{f"{prefix}component_name": ""})
 
 
+def _fixed_versions(prefix=""):
+    """Every distinct fix version the members report (the highest is picked in Python: SQL MAX compares text)."""
+    field = f"{prefix}fix_version"
+    return ArrayAgg(field, distinct=True, filter=Q(**{f"{field}__isnull": False}) & ~Q(**{field: ""}))
+
+
+def _version(text):
+    try:
+        return Version(str(text).strip())
+    except (InvalidVersion, TypeError):
+        return None
+
+
+def highest_version(values):
+    """The highest of the reported fix versions in version order (``4.17.21`` above ``4.17.9``), or None."""
+    values = [v for v in (values or []) if v]
+    parsed = [(version, raw) for raw in values if (version := _version(raw)) is not None]
+    if parsed:
+        return max(parsed, key=itemgetter(0))[1]
+    return max(values) if values else None
+
+
 def active_findings(user):
     """The user's active findings (the population root causes explain)."""
     return get_authorized_findings(Permissions.Finding_View, user=user).filter(active=True).order_by()
@@ -167,7 +191,7 @@ def component_groups(findings, *, products=None, organizations=None):
                 risk_score=Max("pro_priority__risk_score"),
                 risk_rank=Max(_risk_rank_expression()),
                 worst=Min("numerical_severity"),
-                fixed_version=Max("fix_version"),
+                fixed_versions=_fixed_versions(""),
                 cve_count=Count("vulnerability_references__vulnerability_id", distinct=True,
                                 filter=Q(vulnerability_references__vulnerability__vulnerability_id_type="CVE")),
                 **_scope_annotations("", products, organizations),
@@ -192,7 +216,7 @@ def cve_groups(findings, *, products=None, organizations=None):
                 risk_score=Max("finding__pro_priority__risk_score"),
                 risk_rank=Max(_risk_rank_expression("finding__")),
                 worst=Min("finding__numerical_severity"),
-                fixed_version=Max("finding__fix_version"),
+                fixed_versions=_fixed_versions("finding__"),
                 without_component=Count("finding_id", distinct=True, filter=_no_component_q("finding__")),
                 component_keys=Count(_component_key_expression("finding__"), distinct=True,
                                      filter=~_no_component_q("finding__")),
@@ -215,6 +239,8 @@ def _finish(row):
     row["severity"] = SEVERITY_BY_NUMERICAL.get(row.get("worst"))
     row["severity_score"] = severity_score(row.get("worst"))
     row["score_basis"] = "priority" if row.get("max_priority") is not None else "severity"
+    if "fixed_versions" in row:
+        row["fixed_version"] = highest_version(row.pop("fixed_versions"))
     return row
 
 
@@ -280,6 +306,9 @@ def _sort(rows, order):
 
     def value(row):
         v = row[field]
+        if field == "fixed_version":  # version order; unparsable versions below parsable ones, by text
+            version = _version(v)
+            return (1, version, "") if version is not None else (0, None, v.lower())
         return v.lower() if isinstance(v, str) else v
 
     # Stable tie-breaks: most active findings, then name.

@@ -87,6 +87,10 @@ MAX_LIMIT_COUNT = 100_000
 # Guards for user supplied regular expressions (validated on save, bounded at run time).
 REGEX_MAX_LENGTH = 200
 REGEX_MAX_SUBJECT = 5000
+# Python's re cannot be interrupted, so a pattern's backtracking is bounded by its shape: at most one open-ended
+# repeat (two when anchored with ^), and few combinations of bounded repeats and alternatives besides.
+REGEX_MAX_COMBINATIONS = 1000
+REGEX_MAX_COMBINATIONS_OPEN = 4
 
 # Delivery retry backoff in seconds, indexed by the attempt that just failed (1-based).
 RETRY_BACKOFF_SECONDS = (60, 300, 900, 3600, 7200)

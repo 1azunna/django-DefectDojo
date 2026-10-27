@@ -15,7 +15,6 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -315,10 +314,10 @@ def add_findings(request):
             source_code_management_uri=data.get("source_code_management_uri") or None)
         options = {**data, "endpoints_to_add_list": form.endpoints_to_add_list}
         try:
-            # A failed import leaves no half-created organization, asset or engagement behind
-            with transaction.atomic():
-                result = imports.add_findings(request.user, target, scan_file=request.FILES.get("file"),
-                                              scan_type=data["scan_type"], options=options)
+            # Not in a transaction (the OSS importer dispatches tasks that must see committed rows); a failed
+            # import removes the organization, asset or engagement it created itself
+            result = imports.add_findings(request.user, target, scan_file=request.FILES.get("file"),
+                                          scan_type=data["scan_type"], options=options)
         except imports.AddFindingsError as exc:
             form.add_error(None, str(exc))
         except Exception as exc:

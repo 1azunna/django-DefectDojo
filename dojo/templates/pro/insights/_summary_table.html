@@ -18,7 +18,7 @@
                 <tbody>
                     {% for row in rows %}
                         <tr>
-                            <th scope="row" class="dd-ins-rowhead">{% if kind == "org" %}<a href="{% url 'view_product_type' row.dptid %}">{{ row.dpt }}</a>{% elif kind == "asset" %}<a href="{% url 'view_product' row.dpid %}">{{ row.dp }}</a>{% else %}{% trans "Total" %}{% endif %}</th>
+                            <th scope="row" class="dd-ins-rowhead">{% if kind == "org" %}{% if row.can_open %}<a href="{% url 'view_product_type' row.dptid %}">{{ row.dpt }}</a>{% else %}{{ row.dpt }}{% endif %}{% elif kind == "asset" %}<a href="{% url 'view_product' row.dpid %}">{{ row.dp }}</a>{% else %}{% trans "Total" %}{% endif %}</th>
                             {% for key, label in columns %}
                                 {% with value=row|ins_get:key href=row.links|ins_get:key %}
                                     <td class="num">{% if value is None %}<span class="dd-unavailable" title="{% trans 'Risk scoring is not configured' %}"></span>{% elif href %}<a class="dd-ins-link" href="{{ href }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</td>

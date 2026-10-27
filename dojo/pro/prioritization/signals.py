@@ -10,12 +10,12 @@ Keep priorities current without touching OSS code paths.
 Nothing here computes in the request; each handler costs one cache operation.
 """
 import logging
-from functools import lru_cache
 
 from django.core.cache import cache
 from django.db import transaction
 
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro.hooks import import_in_progress
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +34,9 @@ def on_import(event):
         transaction.on_commit(lambda chunk=chunk: dojo_dispatch_task(process_import, chunk))
 
 
-@lru_cache(maxsize=4096)
 def _product_id_for_test(test_id):
-    # A test never moves to another asset, so the mapping is cached per process (one query per test).
+    # Not cached: an engagement can move to another asset, and a per-process cache would go stale in
+    # the other workers. Imports never reach here (see import_in_progress), so this is one query per edit.
     from dojo.models import Test  # noqa: PLC0415 -- app registry
 
     return Test.objects.filter(id=test_id).values_list("engagement__product_id", flat=True).first()
@@ -53,6 +53,8 @@ def _product_id_of(finding):
 
 def finding_saved(sender, instance, created, **kwargs):
     if kwargs.get("raw") or not instance.test_id:
+        return
+    if import_in_progress():  # the post-import hook schedules this asset once the import is done
         return
     from dojo.pro.prioritization.tasks import schedule_product_recalculation  # noqa: PLC0415
 

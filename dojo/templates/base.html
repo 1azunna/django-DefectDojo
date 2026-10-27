@@ -699,7 +699,7 @@
                         {# Server-rendered so safe HTML in a message keeps working; shell.js lifts these into the bottom-right toast stack. Without JS they stay inline here. #}
                         <div class="dd-toast-stack" id="dd-toasts" role="region" aria-label="{% trans 'Notifications' %}" aria-live="polite">
                             {% for toast in toasts %}
-                                <div class="dd-toast dd-toast--{{ toast.severity }}" role="{% if toast.severity == 'error' %}alert{% else %}status{% endif %}" data-severity="{{ toast.severity }}">
+                                <div class="dd-toast dd-toast--{{ toast.severity }} {{ toast.alert_class }}" role="{% if toast.severity == 'error' %}alert{% else %}status{% endif %}" data-severity="{{ toast.severity }}">
                                     <i class="dd-toast__icon fa-solid {% if toast.severity == 'success' %}fa-circle-check{% elif toast.severity == 'warn' %}fa-triangle-exclamation{% elif toast.severity == 'error' %}fa-circle-xmark{% else %}fa-circle-info{% endif %}" aria-hidden="true"></i>
                                     <div class="dd-toast__body">{{ toast.message }}</div>
                                     <button type="button" class="dd-toast__close" data-dd-toast-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>

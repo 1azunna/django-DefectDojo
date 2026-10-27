@@ -187,7 +187,9 @@ def _search_findings(user, args, build_url):
     if title := (args.get("title_contains") or "").strip():
         findings = findings.filter(title__icontains=title)
     if vuln_id := (args.get("vulnerability_id") or "").strip():
-        findings = findings.filter(Q(vulnerability_id__vulnerability_id__iexact=vuln_id) | Q(cve__iexact=vuln_id))
+        # The entity store (vulnerability_references) plus the legacy cve column; one row per finding
+        findings = findings.filter(Q(vulnerability_references__vulnerability__vulnerability_id__iexact=vuln_id)
+                                   | Q(cve__iexact=vuln_id)).distinct()
     if args.get("known_exploited") is True:
         findings = findings.filter(known_exploited=True)
     total = findings.count()
@@ -198,7 +200,8 @@ def _search_findings(user, args, build_url):
 
 def _get_finding(user, args, build_url):
     finding_id = _int_arg(args, "finding_id", required=True)
-    finding = _findings_queryset(user).filter(pk=finding_id).prefetch_related("vulnerability_id_set").first()
+    finding = (_findings_queryset(user).filter(pk=finding_id)
+               .prefetch_related("vulnerability_references__vulnerability").first())
     if finding is None:
         msg = f"Finding {finding_id} does not exist or is not visible to you."
         raise ToolError(msg)
@@ -207,8 +210,7 @@ def _get_finding(user, args, build_url):
         "description": _text(finding.description), "mitigation": _text(finding.mitigation),
         "impact": _text(finding.impact), "references": _text(finding.references),
         "steps_to_reproduce": _text(finding.steps_to_reproduce), "cvssv3": finding.cvssv3 or None,
-        "cvssv3_score": finding.cvssv3_score, "vulnerability_ids": [v.vulnerability_id for v in
-                                                                     finding.vulnerability_id_set.all()],
+        "cvssv3_score": finding.cvssv3_score, "vulnerability_ids": finding.vulnerability_ids,
         "duplicate": finding.duplicate, "under_review": finding.under_review,
         "mitigated_date": finding.mitigated.isoformat() if finding.mitigated else None,
         "sla_expiration_date": finding.sla_expiration_date.isoformat() if finding.sla_expiration_date else None,

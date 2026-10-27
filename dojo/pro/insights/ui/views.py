@@ -122,6 +122,8 @@ def _executive_context(request, scope):
         row["links"] = summary_links(scope, row)
     for row in summary["product_type_summary"]:
         row["links"] = summary_links(scope, row, **{PRODUCT_TYPE_PARAM: row["dptid"]})
+        # Seeing an asset does not grant its organization's page (403): link only organizations the user may view.
+        row["can_open"] = row["dptid"] not in scope.unlisted_org_assets
     for row in summary["product_summary"]:
         row["links"] = summary_links(scope, row, **{PRODUCT_PARAM: row["dpid"]})
     return {"summary": summary, "columns": SUMMARY_COLUMNS}

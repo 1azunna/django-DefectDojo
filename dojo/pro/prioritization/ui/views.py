@@ -70,11 +70,15 @@ def _safe_next(request, fallback):
     return fallback
 
 
-def _asset_counts(engines):
-    """Assets per engine; the Default engine also counts every asset without an assignment (2 queries)."""
-    assigned = dict(ProductPrioritization.objects.values("engine_id").annotate(n=Count("product_id"))
-                    .values_list("engine_id", "n"))
-    unassigned = Product.objects.filter(pro_prioritization__isnull=True).count()
+def _asset_counts(engines, user):
+    """
+    Assets the user may view, per engine; the Default engine also counts every such asset without an
+    assignment (2 queries).
+    """
+    authorized = get_authorized_products(Permissions.Product_View, user).values("id")
+    assigned = dict(ProductPrioritization.objects.filter(product_id__in=authorized)
+                    .values("engine_id").annotate(n=Count("product_id")).values_list("engine_id", "n"))
+    unassigned = Product.objects.filter(id__in=authorized, pro_prioritization__isnull=True).count()
     return {e.id: assigned.get(e.id, 0) + (unassigned if e.is_default else 0) for e in engines}
 
 
@@ -93,7 +97,7 @@ def engine_list(request):
     query = (request.GET.get("q") or "").strip()
     engines = list(PrioritizationEngine.objects.filter(Q(name__icontains=query) | Q(description__icontains=query))
                    if query else PrioritizationEngine.objects.all())
-    counts = _asset_counts(engines)
+    counts = _asset_counts(engines, request.user)
     for engine in engines:
         engine.asset_count = counts.get(engine.id, 0)
     order = request.GET.get("o") or "id"
@@ -216,8 +220,10 @@ def engine_preview(request):
     """Compute only: Pro's calculate_normalization_thresholds for the posted multipliers. Writes nothing."""
     try:
         data = json.loads(request.body or b"{}") if request.content_type == "application/json" else request.POST
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({"error": "invalid JSON"}, status=400)
+    if not isinstance(data, dict):  # request.POST (a QueryDict) is a dict too
+        return JsonResponse({"error": "expected a JSON object of multipliers"}, status=400)
     form = PreviewForm(data)
     if not form.is_valid():
         return JsonResponse({"error": "invalid multipliers", "fields": list(form.errors)}, status=400)
@@ -243,20 +249,24 @@ def engine_delete(request, engine_id):
         messages.error(request, _("The Default prioritization engine cannot be deleted."))
         return redirect("pro_prioritization_engine", engine_id=engine.id)
     product_ids = list(ProductPrioritization.objects.filter(engine=engine).values_list("product_id", flat=True))
+    # Every affected asset is recalculated; the user is only told about the assets they may view.
+    visible_assets = get_authorized_products(Permissions.Product_View, request.user).filter(id__in=product_ids).count()
     if request.method == "POST":
         name = engine.name
         engine.delete()
         if product_ids:
             dojo_dispatch_task(tasks.recalculate_products_task, product_ids, force_async=True)
         messages.success(request, _('Prioritization engine "%(name)s" deleted. %(count)s assets now use the Default '
-                                    "engine.") % {"name": name, "count": len(product_ids)})
+                                    "engine.") % {"name": name, "count": visible_assets})
         return redirect("pro_prioritization_engines")
     add_breadcrumb(title=_("All Prioritization Engines"), top_level=True, request=request,
                    url=reverse("pro_prioritization_engines"))
     add_breadcrumb(title=_("Delete %(name)s") % {"name": engine.name}, top_level=False, request=request)
+    findings = get_authorized_findings(Permissions.Finding_View, request.user)
     return render(request, "pro/prioritization/engine_delete.html", {
-        "engine": engine, "asset_count": len(product_ids),
-        "scored_count": FindingPriority.objects.filter(engine=engine).count(),
+        "engine": engine,
+        "asset_count": visible_assets,
+        "scored_count": FindingPriority.objects.filter(engine=engine, finding__in=findings).count(),
     })
 
 

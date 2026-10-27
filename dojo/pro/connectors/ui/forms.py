@@ -47,6 +47,14 @@ def join_time(hour: int, minute: int, ampm: str) -> time:
     return time((hour % 12) + (12 if ampm == "PM" else 0), minute)
 
 
+def _origin(url: str | None) -> tuple:
+    try:
+        parsed = urlparse(url or "")
+        return parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port
+    except ValueError:
+        return ("", "", None)
+
+
 def format_time(value: time) -> str:
     hour, minute, ampm = split_time(value)
     return f"{hour}:{minute:02d} {ampm}"
@@ -160,6 +168,11 @@ class UpstreamConnectorForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        location = cleaned.get("location")
+        if (self.connector is not None and self.connector.has_secret and location and not cleaned.get("secret")
+                and _origin(location) != _origin(self.connector.tool_configuration.url)):
+            # The stored secret is write-only: it may not follow the connector to another host unseen
+            self.add_error("secret", _("Enter the secret again to send it to a different location host."))
         for prefix, _noun in self.schedules:
             parts = [cleaned.get(f"{prefix}_{name}") for name in ("hour", "minute", "ampm")]
             if None not in parts and "" not in parts:

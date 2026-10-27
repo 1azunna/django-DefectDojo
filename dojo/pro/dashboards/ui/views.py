@@ -177,13 +177,18 @@ def layout_action(request, layout_id, action):
     raise Http404
 
 
+def _reject_constant(name):
+    raise ValueError(name)
+
+
 @login_required
 @require_POST
 def layout_save(request, layout_id):
     """Edit mode: save widgets and positions (JSON body). Owner only."""
     layout = _owned_or_403(request, layout_id)
     try:
-        body = json.loads(request.body or b"{}")
+        # NaN / Infinity are not JSON and the database refuses them: a 400, not a 500 on save.
+        body = json.loads(request.body or b"{}", parse_constant=_reject_constant)
     except ValueError:
         return JsonResponse({"ok": False, "message": _("The layout is malformed.")}, status=400)
     if not isinstance(body, dict):

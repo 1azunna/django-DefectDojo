@@ -266,11 +266,15 @@ def _previous_status(action):
 
 
 def regroup_product(product_id, *, now=None) -> dict:
-    """Regroup one asset's findings into actions. Returns counters."""
+    """
+    Regroup one asset's findings into actions. Returns counters, plus ``also_regroup``: the other assets whose
+    actions gained or lost findings here (an engagement moved between assets), which need a regroup too.
+    """
     from dojo.models import Finding, Product  # noqa: PLC0415 -- app registry
 
     now = now or timezone.now()
-    stats = {"findings": 0, "created": 0, "updated": 0, "completed": 0, "reopened": 0, "deleted": 0}
+    stats = {"findings": 0, "created": 0, "updated": 0, "completed": 0, "reopened": 0, "deleted": 0,
+             "also_regroup": []}
     product = Product.objects.filter(id=product_id).values("id", "name").first()
     if product is None:
         return stats
@@ -288,6 +292,8 @@ def regroup_product(product_id, *, now=None) -> dict:
         by_key = {a.grouping_key: a for a in actions.values() if not a.is_manual}
         memberships = {m.finding_id: m for m in RemediationActionFinding.objects.filter(
             Q(action__product_id=product_id) | Q(finding_id__in=open_ids))}
+        # Open findings of this asset still filed under another asset's action (their engagement moved here).
+        foreign_action_ids = {m.action_id for m in memberships.values() if m.action_id not in actions}
 
         groups = defaultdict(list)
         for finding_id, (row, cls) in classified.items():
@@ -328,8 +334,19 @@ def regroup_product(product_id, *, now=None) -> dict:
             if member.action_id in actions:
                 members_by_action[member.action_id].append(member.finding_id)
         closed_ids = [fid for ids in members_by_action.values() for fid in ids if fid not in classified]
-        closed = {row["id"]: row for row in Finding.objects.filter(id__in=closed_ids).order_by().values(
-            "id", "severity", "active", "is_mitigated", "false_p", "risk_accepted", "out_of_scope", "duplicate")}
+        closed, departed, also = {}, [], set()
+        for row in Finding.objects.filter(id__in=closed_ids).order_by().values(
+                "id", "severity", "active", "is_mitigated", "false_p", "risk_accepted", "out_of_scope", "duplicate",
+                "test__engagement__product_id"):
+            if row["test__engagement__product_id"] == product_id:
+                closed[row["id"]] = row
+            else:  # no longer on this asset (its engagement moved): neither open nor closed here
+                departed.append(row["id"])
+                also.add(row["test__engagement__product_id"])
+        if departed:
+            RemediationActionFinding.objects.filter(finding_id__in=departed, action_id__in=list(actions)).delete()
+        if foreign_action_ids:
+            also.update(RemediationAction.objects.filter(id__in=foreign_action_ids).values_list("product_id", flat=True))
         cves = _cves_for(open_ids)
         priorities = _priorities_for(open_ids)
 
@@ -371,6 +388,7 @@ def regroup_product(product_id, *, now=None) -> dict:
         stats["updated"] = len({a.id for a in engine_updates} - new_ids)
         stats["deleted"] = len(to_delete)
         sync_campaigns(product_id=product_id)
+    stats["also_regroup"] = sorted(also - {product_id, None})
     return stats
 
 
@@ -450,16 +468,32 @@ def refresh_campaign_titles(campaign_ids) -> None:
 
 
 def regroup(product_ids=None) -> dict:
-    """Regroup the given assets (default: every asset). One transaction per asset."""
+    """
+    Regroup the given assets (default: every asset). One transaction per asset. An asset another asset's regroup
+    reports (findings moved between them) is regrouped as well, at most twice per run.
+    """
+    from collections import deque  # noqa: PLC0415
+
     from dojo.models import Product  # noqa: PLC0415 -- app registry
 
     ids = list(product_ids) if product_ids is not None else list(Product.objects.order_by("id").values_list("id", flat=True))
     totals = defaultdict(int)
-    totals["assets"] = 0
-    for product_id in ids:
-        for key, value in regroup_product(product_id).items():
+    runs = defaultdict(int)
+    pending, queued = deque(ids), set(ids)
+    while pending:
+        product_id = pending.popleft()
+        queued.discard(product_id)
+        stats = regroup_product(product_id)
+        for other in stats.pop("also_regroup", ()):
+            if other not in queued and runs[other] < 2:
+                pending.append(other)
+                queued.add(other)
+        if runs[product_id]:
+            stats.pop("findings", None)  # counted on the first pass
+        runs[product_id] += 1
+        for key, value in stats.items():
             totals[key] += value
-        totals["assets"] += 1
+    totals["assets"] = len(runs)
     return dict(totals)
 
 
@@ -467,11 +501,16 @@ def regroup(product_ids=None) -> dict:
 # Workflow (every mutation writes an activity row)
 # --------------------------------------------------------------------------------------------------
 
-def _user_label(user):
+def user_label(user) -> str:
+    """'First Last (username)', or the username alone. OSS ``get_full_name()`` already appends the username."""
     if user is None:
-        return _("Unassigned")
-    full = user.get_full_name()
-    return f"{full} ({user.username})" if full else user.username
+        return ""
+    name = f"{user.first_name or ''} {user.last_name or ''}".strip()
+    return f"{name} ({user.username})" if name else user.username
+
+
+def _user_label(user):
+    return user_label(user) if user is not None else _("Unassigned")
 
 
 def set_status(action, status, *, user, reason="") -> bool:

@@ -51,12 +51,16 @@ def regroup_product_task(product_id, **kwargs):
     cache.delete(_product_key(product_id))
     _recently_scheduled.pop(product_id, None)
     try:
-        return services.regroup_product(product_id)
+        stats = services.regroup_product(product_id)
     except Exception as exc:
         record_event(source=Source.SYSTEM, provider=PROVIDER, operation="regroup", status=Status.FAILED,
                      trigger=Trigger.AUTO, product=product_id, summary="Regrouping the asset's findings failed",
                      detail_message=f"{type(exc).__name__}: {exc}")
         raise
+    # Findings moved between assets (an engagement changed asset): the other asset's actions changed too.
+    for other in stats.get("also_regroup", ()):
+        schedule_product_regroup(other)
+    return stats
 
 
 @app.task

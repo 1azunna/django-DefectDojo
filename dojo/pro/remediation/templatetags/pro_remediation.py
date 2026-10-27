@@ -107,6 +107,14 @@ def hidden_params(context, exclude=""):
 
 
 @register.filter
+def user_label(user):
+    """'First Last (username)' or the username (``get_full_name()`` would repeat the username)."""
+    from dojo.pro.remediation.services import user_label as label  # noqa: PLC0415 -- keep tag loading light
+
+    return label(user)
+
+
+@register.filter
 def get_item(mapping, key):
     try:
         return mapping.get(key)

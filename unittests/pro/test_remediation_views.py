@@ -171,7 +171,7 @@ class RemediationPagesTest(RemediationWorldMixin, DojoTestCase):
         self.assertEqual(0, self.client.get(reverse("pro_remediation_summary")).json()["kpis"]["open_actions"])
         self.assertEqual(0, self.client.get(reverse("pro_remediation_campaigns"), {"include_all": "true"}).context["total"])
         assert_denied(self, self.client.get(reverse("pro_remediation_action", args=[self.upgrade.id])))
-        assert_denied(self, self.client.get(reverse("pro_remediation_campaign", args=[self.campaign.id])))
+        self.assertEqual(404, self.client.get(reverse("pro_remediation_campaign", args=[self.campaign.id])).status_code)
         rows = json.loads(self.client.get(reverse("pro_remediation_actions_export"), {"format": "json"}).content)
         self.assertEqual([], rows)
 

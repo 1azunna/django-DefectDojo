@@ -483,7 +483,9 @@ class _SceneBuilder:
         outcomes = {
             "needs_attention": needs_attention,
             "in_progress": in_progress,
-            "mitigated_with_controls": metric(ra["controls"], findings=ra["controls_finding_count"], drill=accepted_drill),
+            # No OSS list shows only Mitigate-decision acceptances ("Risk accepted findings" mixes in every
+            # Accept decision), so this number has no drill rather than one that contradicts it.
+            "mitigated_with_controls": metric(ra["controls"], findings=ra["controls_finding_count"], drill=None),
             "resolved": resolved,
             "accepted_risk": metric(ra["accepted"], findings=ra["accepted_finding_count"], drill=accepted_drill,
                                     expiring_30d=metric(ra["expiring_30d"], drill=accepted_drill),

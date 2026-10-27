@@ -177,6 +177,7 @@ def _why_rows(factors):
 def _threat_intel(finding):
     """Single source of truth: the finding's projected EPSS/KEV columns, plus registry freshness."""
     from dojo.pro.prioritization.enrichment import CVE_REGEX  # noqa: PLC0415
+    from dojo.pro.prioritization.services import finite_or_none  # noqa: PLC0415
     from dojo.vulnerability.models import FindingVulnerabilityReference  # noqa: PLC0415
 
     refs = (FindingVulnerabilityReference.objects
@@ -190,12 +191,13 @@ def _threat_intel(finding):
            else max(scored, key=lambda v: v.epss_score) if scored else None)
     updated = max((v.enrichment_updated for v in vulns if v.enrichment_updated), default=None)
     kev_due = min((v.kev_due_date for v in listed if v.kev_due_date), default=None)
+    epss_score = finite_or_none(finding.epss_score)  # a scanner's NaN / Infinity is no data, not "nan%"
     return {
         "cves": [v.vulnerability_id for v in vulns], "top": top.vulnerability_id if top else None,
         "known_exploited": bool(finding.known_exploited), "kev_date": finding.kev_date, "kev_due_date": kev_due,
-        "ransomware_used": bool(finding.ransomware_used), "epss_score": finding.epss_score,
-        "epss_percentile": finding.epss_percentile, "updated": updated,
-        "has_signal": bool(finding.known_exploited or finding.epss_score is not None),
+        "ransomware_used": bool(finding.ransomware_used), "epss_score": epss_score,
+        "epss_percentile": finite_or_none(finding.epss_percentile), "updated": updated,
+        "has_signal": bool(finding.known_exploited or epss_score is not None),
     }
 
 

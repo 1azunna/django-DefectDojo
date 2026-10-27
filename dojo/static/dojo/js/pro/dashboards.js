@@ -170,6 +170,11 @@
         canvas.setAttribute('aria-label', (widget.title || 'Chart') + ': ' + labels.map(function (l, i) { return l + ' ' + values[i]; }).join(', '));
         wrap.appendChild(canvas);
         body.appendChild(wrap);
+        if (data.truncated) {
+            body.appendChild(el('p', 'dd-dash-foot', data.time_bucket
+                ? 'Showing the most recent ' + plural(labels.length, data.time_bucket, data.time_bucket + 's') + (data.omitted ? '; ' + plural(data.omitted, 'older finding is', 'older findings are') + ' not shown.' : '.')
+                : 'Showing the top ' + plural(labels.length, 'group', 'groups') + ' only.'));
+        }
         w.chart = DD.chart(canvas, function (tk) {
             var colors = labels.map(function (l, i) { return round || data.palette ? labelColor(tk, data.palette, l, i) : tk.chart[2]; });
             return {

@@ -56,7 +56,7 @@
                             <td><span class="dd-tag dd-tag--neutral dd-tag--sm">{{ delivery.get_channel_display }}</span></td>
                             <td class="max-w-[200px] truncate" title="{{ delivery.target }}">{{ delivery.target|default:"" }}</td>
                             <td class="max-w-[280px]">
-                                <div class="truncate" title="{{ delivery.title }}">{{ delivery.title }}</div>
+                                {% if delivery.redacted %}<div class="text-text-muted">{% trans "Hidden" %}</div>{% else %}<div class="truncate" title="{{ delivery.title }}">{{ delivery.title }}</div>{% endif %}
                                 {% if delivery.finding_title and not delivery.redacted %}<div class="truncate text-xs text-text-muted" title="{{ delivery.finding_title }}">{{ delivery.finding_title }}</div>{% endif %}
                             </td>
                             <td>{% include "pro/rules/_delivery_status.html" %}</td>

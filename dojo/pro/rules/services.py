@@ -36,6 +36,7 @@ from dojo.pro.rules.constants import (
 from dojo.pro.rules.engine import Executor, RunError
 from dojo.pro.rules.graph import scoped_product_ids, trigger_node, validate_graph
 from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion
+from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,23 @@ def check_scope_permission(user, graph):
     for product in products:
         if not user_has_permission(user, product, Permissions.Product_Edit):
             raise PermissionDenied
+
+
+def check_control_permission(user, rule):
+    """
+    Raise PermissionDenied unless ``user`` may switch ``rule`` on or off, run it by hand or delete it.
+
+    A rule acts with its owner's authority, so this needs what saving it would need: edit access to every asset
+    it is scoped to, or, for an unscoped rule someone else owns, to every asset that owner can edit.
+    """
+    if scoped_product_ids(rule.graph or {}):
+        check_scope_permission(user, rule.graph)
+        return
+    if user.is_superuser or rule.owner_id in {None, user.id}:
+        return
+    reachable = get_authorized_products(Permissions.Product_Edit, user).order_by().values("id")
+    if get_authorized_products(Permissions.Product_Edit, rule.owner).exclude(id__in=reachable).exists():
+        raise PermissionDenied
 
 
 def _extract_secrets(graph):

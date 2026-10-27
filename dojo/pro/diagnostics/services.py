@@ -63,7 +63,11 @@ _SENSITIVE_VALUE = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
     re.compile(r"(?i)\b(gh[pousr]_[a-z0-9]{20,}|glpat-[a-z0-9\-_]{20,}|xox[abpr]-[a-z0-9\-]{10,})"),  # forge/Slack
     re.compile(r"(?i)(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                     # user:pass@host
-    re.compile(r"(?i)\b(password|passwd|secret|token|api[_\-]?key|apikey|client_secret)\s*[=:]\s*[^\s&,;\"']+"),
+    # key=value / key: value, including prefixed names (access_token, X-Auth-Token, aws_secret_access_key).
+    # Name segments are bounded and separator-delimited, so matching stays linear on long messages.
+    re.compile(r"(?i)\b(?:[a-z0-9]{1,32}[_\-]){0,4}(?:password|passwd|passphrase|secret|token|api[_\-]?key|"
+               r"apikey|access[_\-]?key|private[_\-]?key|session[_\-]?id|credentials?)[a-z0-9]{0,16}"
+               r"(?:[_\-][a-z0-9]{1,32}){0,4}\s*[=:]\s*[^\s&,;\"']+"),
 )
 MAX_SUMMARY = 500
 MAX_DETAIL_MESSAGE = 20_000

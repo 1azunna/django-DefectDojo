@@ -137,7 +137,7 @@
                         <li class="flex gap-3">
                             <span class="flex-none w-8 h-8 rounded-full inline-flex items-center justify-center text-xs font-bold" style="background: var(--dd-tint-neutral-bg); color: var(--dd-tint-neutral-text);" aria-hidden="true">{% if item.actor %}{{ item.actor.username|slice:":2"|upper }}{% else %}<i class="fa-solid fa-gears"></i>{% endif %}</span>
                             <div class="min-w-0">
-                                <div class="text-sm"><strong class="text-text">{% if item.actor %}{{ item.actor.get_full_name|default:item.actor.username }}{% else %}DefectDojo{% endif %}</strong> <span class="text-text-muted">{{ item.created_at|date:"M j, Y, g:i A" }}</span></div>
+                                <div class="text-sm"><strong class="text-text">{% if item.actor %}{{ item.actor|user_label }}{% else %}DefectDojo{% endif %}</strong> <span class="text-text-muted">{{ item.created_at|date:"M j, Y, g:i A" }}</span></div>
                                 <div class="text-sm text-text">{{ item.message }}</div>
                                 {% if item.body %}<div class="text-sm text-text whitespace-pre-line break-words mt-1 p-2 rounded-md" style="background: var(--dd-tint-neutral-bg);">{{ item.body }}</div>{% endif %}
                             </div>

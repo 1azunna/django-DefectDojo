@@ -20,15 +20,24 @@ from django.urls import reverse
 from dojo.pro.shell.constants import SEARCH_TYPES
 
 _SEPARATOR = " \u203a "  # single right-pointing angle quotation mark, as Pro
+_MAX_ID = 2**31 - 1  # Finding.id is a 32-bit AutoField
 
 
-def _rank_annotation(field: str, q: str, *, id_match: bool = False):
+def _as_id(q: str) -> int | None:
+    """``q`` as a row id, or None. ASCII digits only: "²".isdigit() is True but int("²") raises."""
+    if not (q.isascii() and q.isdigit()):
+        return None
+    value = int(q)
+    return value if 0 < value <= _MAX_ID else None
+
+
+def _rank_annotation(field: str, q: str, *, match_id: int | None = None):
     whens = [
         When(**{f"{field}__iexact": q}, then=Value(1.0)),
         When(**{f"{field}__istartswith": q}, then=Value(0.8)),
     ]
-    if id_match:
-        whens.insert(0, When(id=int(q), then=Value(1.0)))
+    if match_id is not None:
+        whens.insert(0, When(id=match_id, then=Value(1.0)))
     return Case(*whens, default=Value(0.5), output_field=FloatField())
 
 
@@ -50,12 +59,13 @@ def _search_findings(q: str, per_type: int):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.finding.queries import get_authorized_findings  # noqa: PLC0415 -- lazy import, avoids circular dependency
     match = Q(title__icontains=q) | Q(cve__iexact=q) | Q(vuln_id_from_tool__iexact=q)
-    if q.isdigit():
-        match |= Q(id=int(q))
+    finding_id = _as_id(q)
+    if finding_id is not None:
+        match |= Q(id=finding_id)
     qs = (
         get_authorized_findings(Permissions.Finding_View)
         .filter(match)
-        .annotate(dd_rank=_rank_annotation("title", q, id_match=q.isdigit()))
+        .annotate(dd_rank=_rank_annotation("title", q, match_id=finding_id))
         .select_related("test__engagement__product", "test__test_type")
         .prefetch_related("tags")
         .order_by("-dd_rank", "numerical_severity", "-id")

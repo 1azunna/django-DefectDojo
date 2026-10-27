@@ -5,13 +5,37 @@ Each hook has exactly one call site in OSS code, so upstream merges stay trivial
 Handlers are registered from an app's ``AppConfig.ready()`` and must be cheap:
 dispatch a Celery task (``dojo_dispatch_task``) rather than doing the work inline.
 A failing handler is logged and skipped; it never breaks the import that fired it.
+
+Handlers run once the import's data is committed (``transaction.on_commit``: at once
+under autocommit, which is how the importers run), each in its own atomic block, so a
+handler's database error is rolled back alone and can never poison the import's
+transaction or the next handler.
 """
+import contextvars
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from django.db import transaction
+
 logger = logging.getLogger(__name__)
+
+# Set while an importer is writing findings (BaseImporter.import_lock_scope). Finding-save signal handlers skip
+# their per-save scheduling then: the post-import hook covers every finding the import touched, once.
+_import_in_progress = contextvars.ContextVar("pro_import_in_progress", default=False)
+
+
+def mark_import_in_progress() -> contextvars.Token:
+    return _import_in_progress.set(True)
+
+
+def unmark_import_in_progress(token: contextvars.Token) -> None:
+    _import_in_progress.reset(token)
+
+
+def import_in_progress() -> bool:
+    return _import_in_progress.get()
 
 
 @dataclass(frozen=True)
@@ -41,25 +65,36 @@ def register_post_import(handler: Callable[[ImportEvent], None]) -> None:
 
 def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_finding_ids=(),
                     reactivated_finding_ids=(), untouched_finding_ids=(), reimport=False) -> None:
-    test = importer.test
-    user = getattr(importer, "user", None)
-    event = ImportEvent(
-        test_id=test.id,
-        product_id=test.engagement.product_id,
-        test_import_id=getattr(test_import, "id", None),
-        reimport=reimport,
-        user_id=getattr(user, "id", None),
-        new_finding_ids=tuple(_ids(new_finding_ids)),
-        closed_finding_ids=tuple(_ids(closed_finding_ids)),
-        reactivated_finding_ids=tuple(_ids(reactivated_finding_ids)),
-        untouched_finding_ids=tuple(_ids(untouched_finding_ids)),
-        started_at=getattr(importer, "now", None),
-    )
-    for handler in _post_import_handlers:
+    if not _post_import_handlers:
+        return
+    try:
+        test = importer.test
+        user = getattr(importer, "user", None)
+        event = ImportEvent(
+            test_id=test.id,
+            product_id=test.engagement.product_id,
+            test_import_id=getattr(test_import, "id", None),
+            reimport=reimport,
+            user_id=getattr(user, "id", None),
+            new_finding_ids=tuple(_ids(new_finding_ids)),
+            closed_finding_ids=tuple(_ids(closed_finding_ids)),
+            reactivated_finding_ids=tuple(_ids(reactivated_finding_ids)),
+            untouched_finding_ids=tuple(_ids(untouched_finding_ids)),
+            started_at=getattr(importer, "now", None),
+        )
+    except Exception:
+        logger.exception("Pro post-import event could not be built; handlers skipped")
+        return
+    transaction.on_commit(lambda: _run_handlers(event))
+
+
+def _run_handlers(event: ImportEvent) -> None:
+    for handler in tuple(_post_import_handlers):
         try:
-            handler(event)
+            with transaction.atomic():
+                handler(event)
         except Exception:
-            logger.exception("Pro post-import handler %r failed for test %s", handler, test.id)
+            logger.exception("Pro post-import handler %r failed for test %s", handler, event.test_id)
 
 
 def _ids(items):

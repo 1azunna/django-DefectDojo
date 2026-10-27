@@ -21,6 +21,7 @@ from dojo.pro.prioritization import enrichment, services
 logger = logging.getLogger(__name__)
 
 PRODUCT_DEBOUNCE_SECONDS = 30
+MEMO_SAFETY_SECONDS = 5  # the memo ends before the queued task may start (clock skew between web and worker)
 ENRICHMENT_DEBOUNCE_SECONDS = 3600
 SYNC_LOCK_KEY = "pro_prio_enrichment_sync_running"
 SYNC_LOCK_SECONDS = 1800
@@ -37,19 +38,21 @@ def schedule_product_recalculation(product_id):
     """
     Queue one recalculation of an asset's findings per debounce window (finding/asset edits).
 
-    A per-process memo skips the shared-cache round trip while this process already queued the asset in
-    the current window, so a burst of saves (an import) costs one cache call per asset, not one per save.
+    A per-process memo skips the shared-cache round trip while *this process' own* queued task has not run
+    yet, so a burst of saves (an import) costs one cache call per asset, not one per save. The memo is only
+    set when this process queued the task, and it expires before that task's countdown: a save covered by
+    another process' task (whose run time this process does not know) always checks the shared marker.
     """
     if not product_id:
         return None
     now = time.monotonic()
     if _recently_scheduled.get(product_id, 0.0) > now:
         return None
-    _recently_scheduled[product_id] = now + PRODUCT_DEBOUNCE_SECONDS
-    if len(_recently_scheduled) > 10_000:
-        _recently_scheduled.clear()
     if not cache.add(_product_key(product_id), value=True, timeout=PRODUCT_DEBOUNCE_SECONDS):
         return None
+    if len(_recently_scheduled) > 10_000:
+        _recently_scheduled.clear()
+    _recently_scheduled[product_id] = now + PRODUCT_DEBOUNCE_SECONDS - MEMO_SAFETY_SECONDS
     return dojo_dispatch_task(recalculate_product_task, product_id, countdown=PRODUCT_DEBOUNCE_SECONDS,
                               force_async=True)
 
@@ -167,6 +170,8 @@ def sync_enrichment(trigger=Trigger.SCHEDULED, **kwargs):
         return {"skipped": "no lookup sources configured"}
     if not cache.add(SYNC_LOCK_KEY, value=True, timeout=SYNC_LOCK_SECONDS):
         logger.info("Enrichment sync already running")
+        # The running sync covers this request: never leave the page saying "queued, not started yet".
+        FindingEnrichmentSettings.objects.filter(pk=1).update(sync_queued_at=None)
         return {"skipped": "already running"}
     try:
         FindingEnrichmentSettings.objects.filter(pk=1).update(sync_queued_at=None)
@@ -176,6 +181,11 @@ def sync_enrichment(trigger=Trigger.SCHEDULED, **kwargs):
 
 
 def _run_sync(config, trigger):
+    """
+    Each source independently: download and parse first (a bad feed writes nothing), then update the
+    registry one batch per transaction, projecting and rescoring each batch inside it. Any failure, expected
+    (FeedError) or not (a database error part-way), is stamped and recorded, and the next source still runs.
+    """
     registry = enrichment.cve_registry()
     sources = []
     if config.epss_lookup_enabled:
@@ -185,22 +195,30 @@ def _run_sync(config, trigger):
     outcome = {}
     for key, provider, url, runner in sources:
         started = timezone.now()
+        findings_updated: set[int] = set()
+        rescored = {"changed": 0}
+
+        def on_batch(changed_ids, key=key, findings_updated=findings_updated, rescored=rescored):
+            changed_findings = enrichment.project_to_findings(enrichment.findings_referencing(changed_ids),
+                                                              epss=(key == "epss"), kev=(key == "kev"))
+            if changed_findings:
+                findings_updated.update(changed_findings)
+                rescored["changed"] += services.recalculate_finding_ids(changed_findings)["changed"]
+
         try:
-            result = runner(url, registry=registry)
-        except enrichment.FeedError as exc:
-            _stamp(config, key, ok=False, detail=str(exc))
+            result = runner(url, registry=registry, on_batch=on_batch)
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, enrichment.FeedError) else f"{type(exc).__name__}: {exc}"
+            if not isinstance(exc, enrichment.FeedError):
+                logger.exception("%s enrichment sync failed", provider)
+            _stamp(config, key, ok=False, detail=detail)
             record_event(source=Source.SYSTEM, provider=provider, operation="sync", status=Status.FAILED,
                          actor=get_current_user(),
-                         trigger=trigger, started_at=started, summary=f"{provider} sync failed: {exc}"[:500],
-                         detail={"url": url})
-            outcome[key] = {"ok": False, "detail": str(exc)}
+                         trigger=trigger, started_at=started, summary=f"{provider} sync failed: {detail}"[:500],
+                         detail={"url": url, "findings_updated_before_failure": len(findings_updated)})
+            outcome[key] = {"ok": False, "detail": detail}
             continue
-        changed_findings = enrichment.project_to_findings(
-            enrichment.findings_referencing(result.changed_vulnerability_ids),
-            epss=(key == "epss"), kev=(key == "kev"),
-        )
-        rescored = services.recalculate_finding_ids(changed_findings) if changed_findings else {"changed": 0}
-        result.findings_updated = len(changed_findings)
+        result.findings_updated = len(findings_updated)
         _stamp(config, key, ok=True, records=result.records, detail=result.detail)
         record_event(
             source=Source.SYSTEM, provider=provider, operation="sync", status=Status.SUCCESS, trigger=trigger,
@@ -211,7 +229,7 @@ def _run_sync(config, trigger):
                      f"{result.findings_updated:,} findings updated"),
             detail={"url": url, "records": result.records, "registry_cves": len(registry),
                     "vulnerabilities_updated": result.vulnerabilities_updated,
-                    "findings_updated": result.findings_updated, "priorities_changed": rescored.get("changed", 0),
+                    "findings_updated": result.findings_updated, "priorities_changed": rescored["changed"],
                     "feed": result.detail},
         )
         outcome[key] = {"ok": True, "records": result.records, "vulnerabilities_updated": result.vulnerabilities_updated,

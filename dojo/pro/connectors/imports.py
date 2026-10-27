@@ -10,12 +10,14 @@ so deduplication, Test_Import history, notifications, Jira pushes and the Pro po
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import pghistory
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import PermissionDenied as DRFPermissionDenied
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -30,7 +32,11 @@ from dojo.location.utils import save_locations_to_add
 from dojo.utils import get_system_setting
 
 if TYPE_CHECKING:
+    from django.db.models import Model
+
     from dojo.models import Engagement
+
+logger = logging.getLogger(__name__)
 
 TARGET_ERROR = "Need organization_name, asset_name and engagement_name to perform import"
 
@@ -65,8 +71,13 @@ def _message(exc: Exception) -> str:
     return str(detail or exc)
 
 
-def resolve_engagement(user, target: Target) -> Engagement:
-    """Find or create the target engagement after checking the user's permissions on it (or its parents)."""
+def resolve_engagement(user, target: Target) -> tuple[Engagement, Model | None]:
+    """
+    Find or create the target engagement after checking the user's permissions on it (or its parents).
+
+    Returns the engagement and the outermost object this call created (the organization, the asset or the
+    engagement; None when everything existed), so a failed import can remove what it created.
+    """
     auto = AutoCreateContextManager()
     context: dict[str, Any] = {
         "product_name": target.asset_name,
@@ -91,9 +102,19 @@ def resolve_engagement(user, target: Target) -> Engagement:
     if target.source_code_management_uri:
         context["source_code_management_uri"] = target.source_code_management_uri
     try:
-        return auto.get_or_create_engagement(**context)
+        with transaction.atomic():
+            engagement = auto.get_or_create_engagement(**context)
     except (ValueError, TypeError) as exc:
         raise AddFindingsError(_message(exc)) from exc
+    if context.get("product_type") is None:
+        created = engagement.product.prod_type
+    elif context.get("product") is None:
+        created = engagement.product
+    elif context.get("engagement") is None:
+        created = engagement
+    else:
+        created = None
+    return engagement, created
 
 
 def _endpoints_to_add(engagement: Engagement, endpoints_to_add_list) -> list:
@@ -118,7 +139,21 @@ def add_findings(user, target: Target, *, scan_file, scan_type: str, options: di
     close_old_findings_product_scope, apply_tags_to_findings, apply_tags_to_endpoints, group_by,
     create_finding_groups_for_all_findings, and endpoints_to_add_list (validated by the form).
     """
-    engagement = resolve_engagement(user, target)
+    engagement, created = resolve_engagement(user, target)
+    try:
+        return _import(user, engagement, scan_file=scan_file, scan_type=scan_type, options=options)
+    except BaseException:
+        # The importer runs outside any transaction (it dispatches deduplication and hook tasks mid-import that
+        # must see committed rows), so a failed import is undone by deleting the context this call created.
+        if created is not None:
+            try:
+                created.delete()
+            except Exception:
+                logger.exception("Add Findings: could not remove the %s created for a failed import", created)
+        raise
+
+
+def _import(user, engagement: Engagement, *, scan_file, scan_type: str, options: dict) -> ImportResult:
     close_old_product_scope = bool(options.get("close_old_findings_product_scope"))
     push_to_jira = bool(get_system_setting("enable_jira") and jira_services.get_project(engagement)
                         and jira_services.is_push_all_issues(engagement))

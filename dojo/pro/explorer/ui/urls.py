@@ -3,11 +3,12 @@ from django.urls import path, re_path
 from dojo.pro.explorer.ui import views
 
 urlpatterns = [
-    # Vulnerability Explorer (identifiers never contain "/"; the trailing slash is optional, as on Pro)
+    # Vulnerability Explorer. Identifiers are free text from scanners and the finding form, so they may contain
+    # "/" (reverse() leaves it unescaped): the patterns accept it. The trailing slash is optional, as on Pro.
     path("vulnerability-explorer", views.vulnerability_explorer, name="pro_vulnerability_explorer"),
-    re_path(r"^vulnerability-explorer/(?P<vulnerability_id>[^/]+)/panel/(?P<panel>[a-z]+)$",
+    re_path(r"^vulnerability-explorer/(?P<vulnerability_id>.+)/panel/(?P<panel>[a-z]+)$",
             views.vulnerability_panel, name="pro_vulnerability_panel"),
-    re_path(r"^vulnerability-explorer/(?P<vulnerability_id>[^/]+)/?$", views.vulnerability_detail,
+    re_path(r"^vulnerability-explorer/(?P<vulnerability_id>.+?)/?$", views.vulnerability_detail,
             name="pro_vulnerability_detail"),
 ]
 urlpatterns += [

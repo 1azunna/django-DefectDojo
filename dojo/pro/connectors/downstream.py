@@ -11,12 +11,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from django.db.models import Count
+from django.db.models import Count, F, Q, Window
+from django.db.models.functions import RowNumber
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
+from dojo.product.queries import get_authorized_products
 from dojo.system_settings.models import System_Settings
 
 VIEW_PERMISSION = "dojo.view_jira_instance"
@@ -125,8 +128,13 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
                    .values("jira_project__jira_instance_id").annotate(n=Count("id"))
                    .values_list("jira_project__jira_instance_id", "n"))
     mappings: dict[int, list[dict]] = {}
-    for project in (JIRA_Project.objects.filter(jira_instance__in=instances)
-                    .select_related("product", "engagement__product").order_by("jira_instance_id", "id")):
+    # Only the assets the viewer may see are named, and at most MAPPINGS_SHOWN rows per instance are loaded.
+    visible = get_authorized_products(Permissions.Product_View, user).order_by().values("id")
+    shown = (JIRA_Project.objects.filter(jira_instance__in=instances)
+             .filter(Q(product__in=visible) | Q(engagement__product__in=visible))
+             .annotate(position=Window(RowNumber(), partition_by=[F("jira_instance_id")], order_by=F("id").asc()))
+             .filter(position__lte=MAPPINGS_SHOWN))
+    for project in shown.select_related("product", "engagement__product").order_by("jira_instance_id", "id"):
         rows = mappings.setdefault(project.jira_instance_id, [])
         if len(rows) >= MAPPINGS_SHOWN:
             continue

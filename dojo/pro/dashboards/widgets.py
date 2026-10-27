@@ -39,7 +39,9 @@ from dojo.pro.dashboards.filtering import (
     object_url,
     parse_bool,
     parse_int,
+    parse_items,
     parse_list,
+    parse_object,
     today,
 )
 from dojo.pro.dashboards.queries import QueryContext, grade_letter
@@ -96,17 +98,25 @@ def _bucket_start(value, bucket):
     return value
 
 
-def _next_bucket(value, bucket):
+def _previous_bucket(value, bucket):
     if bucket == "month":
-        return (value.replace(day=28) + timedelta(days=4)).replace(day=1)
-    return value + timedelta(days=7 if bucket == "week" else 1)
+        return (value - timedelta(days=1)).replace(day=1)
+    return value - timedelta(days=7 if bucket == "week" else 1)
+
+
+MAX_BUCKETS = 400
 
 
 def _bucket_range(start, end, bucket):
-    out, current = [], _bucket_start(start, bucket)
-    while current <= end and len(out) < 400:
+    """
+    Bucket starts from ``start`` to ``end``. A range longer than MAX_BUCKETS keeps the most recent buckets
+    (it is anchored at ``end``), so a chart over a long history never silently drops today's data.
+    """
+    first, current, out = _bucket_start(start, bucket), _bucket_start(end, bucket), []
+    while current >= first and len(out) < MAX_BUCKETS:
         out.append(current)
-        current = _next_bucket(current, bucket)
+        current = _previous_bucket(current, bucket)
+    out.reverse()
     return out
 
 
@@ -146,19 +156,23 @@ def aggregate_data(config, ctx):
         if counts:
             window = filters.get("date_past_days") if group_by == "date" else filters.get("mitigated_past_days")
             start = (today() - timedelta(days=parse_int(window, "window", 0, 3650))) if window else min(counts)
-            labels = _bucket_range(min(start, *counts), max(today(), *counts), bucket)
+            start = min(start, *counts)
+            labels = _bucket_range(start, max(today(), *counts), bucket)
         else:
-            labels = []
+            start, labels = None, []
+        truncated = bool(labels) and labels[0] > _bucket_start(start, bucket)
         payload.update({"time_bucket": bucket, "labels": [d.isoformat() for d in labels],
-                        "series": [{"name": "count", "data": [counts.get(d, 0) for d in labels]}], "drills": []})
+                        "series": [{"name": "count", "data": [counts.get(d, 0) for d in labels]}], "drills": [],
+                        "truncated": truncated, "omitted": sum(n for d, n in counts.items() if d < labels[0]) if truncated else 0})
         return payload
     values = [path, "test__engagement__product_id"] if group_by == "product" else [path]
     if group_by == "test_type":
         values = [path, "test__test_type_id"]
-    rows = list(qs.values(*values).annotate(n=Count("id")).order_by("-n", path))
-    limit = config.get("limit")
-    if limit:
-        rows = rows[:parse_int(limit, "limit", 1, MAX_LIMIT)]
+    # Never more than MAX_LIMIT groups (a pie of every asset is unbounded); the cut is reported, not hidden.
+    limit = parse_int(config.get("limit") or MAX_LIMIT, "limit", 1, MAX_LIMIT)
+    rows = list(qs.values(*values).annotate(n=Count("id")).order_by("-n", path)[:limit + 1])
+    truncated = len(rows) > limit
+    rows = rows[:limit]
     labels, data, drills = [], [], []
     for row in rows:
         name = row[path]
@@ -166,7 +180,7 @@ def aggregate_data(config, ctx):
         data.append(row["n"])
         drills.append(_group_drill(group_by, row, filters))
     payload.update({"time_bucket": None, "labels": labels, "series": [{"name": "count", "data": data}],
-                    "drills": drills})
+                    "drills": drills, "truncated": truncated, "omitted": None})
     return payload
 
 
@@ -375,7 +389,8 @@ def sla_burndown_data(config, ctx):
 
 
 def aging_data(config, ctx):
-    boundaries = sorted({parse_int(b, "boundaries", 1, 3650) for b in (config.get("boundaries") or [30, 90, 180])[:6]})
+    boundaries = sorted({parse_int(b, "boundaries", 1, 3650)
+                         for b in parse_items(config.get("boundaries"), "boundaries", (30, 90, 180))})
     date_field = config.get("date_field") or "created"
     if date_field not in {"created", "date"}:
         raise WidgetConfigError(_("Unsupported date field"))
@@ -417,7 +432,7 @@ def gauge_data(config, ctx):
     pass_q = ctx_q(ctx, model, config.get("pass_filters") or {})
     result = base.aggregate(denominator=Count("id", distinct=True), numerator=Count("id", filter=pass_q, distinct=True))
     denominator, numerator = result["denominator"], result["numerator"]
-    thresholds = config.get("thresholds") or {}
+    thresholds = parse_object(config.get("thresholds"), "thresholds")
     ok = parse_int(thresholds.get("ok", 80), "ok", 0, 100)
     warning = parse_int(thresholds.get("warning", 50), "warning", 0, 100)
     invert = parse_bool(config.get("invert", False), "invert")
@@ -489,7 +504,8 @@ def mttr_mttd_data(config, ctx):
         "mttr": {"days": _days(mttr["avg"]), "count": mttr["n"],
                  "help": str(_("Mean time to remediate (mitigated - discovered)."))},
         "mttd": {"days": _days(mttd["avg"]), "count": mttd["n"],
-                 "help": str(_("Mean time to first response (last status update - discovered)."))},
+                 "help": str(_("Mean time from discovery to the latest status change (last status update - "
+                               "discovered). DefectDojo does not record when a finding was first triaged."))},
         "series": {"periods": [p.isoformat() for p in periods], "mttr": [weekly.get(p) for p in periods]},
         "window_days": window,
     }
@@ -537,7 +553,8 @@ def rate_chart_data(config, ctx):
 def scan_coverage_data(config, ctx):
     from dojo.pro.dashboards.filtering import scanned_since_q  # noqa: PLC0415 -- shared helper
 
-    windows = sorted({parse_int(w, "windows", 1, MAX_WINDOW_DAYS) for w in (config.get("windows") or [30, 90, 180, 365])[:6]})
+    windows = sorted({parse_int(w, "windows", 1, MAX_WINDOW_DAYS)
+                      for w in parse_items(config.get("windows"), "windows", (30, 90, 180, 365))})
     qs = ctx.filtered("product", config.get("filters") or {})
     aggregates = {"total": Count("id")}
     for days in windows:

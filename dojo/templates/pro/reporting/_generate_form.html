@@ -35,6 +35,6 @@
     {% endif %}
     <div class="flex flex-wrap gap-2">
         {% if not preview_only %}<button type="submit" class="dd-btn dd-btn--primary flex-1 justify-center"><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Generate" %}</button>{% endif %}
-        <button type="submit" class="dd-btn dd-btn--secondary{% if preview_only %} flex-1 justify-center{% endif %}" formaction="{{ preview_url }}" formmethod="get"{% if not preview_only %} formtarget="_blank"{% endif %} formnovalidate><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
+        <button type="submit" class="dd-btn dd-btn--secondary{% if preview_only %} flex-1 justify-center{% endif %}" formaction="{{ preview_url }}"{% if not preview_only %} formtarget="_blank"{% endif %} formnovalidate><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
     </div>
 </form>

@@ -31,7 +31,7 @@
             {% elif kind == "assignee" %}
                 <select name="assignee" class="dd-select dd-select--sm" aria-label="{{ title }}">
                     <option value="">{% trans "Anyone" %}</option>
-                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if applied.assignee == u.id %} selected{% endif %}>{{ u.get_full_name|default:u.username }} ({{ u.username }})</option>{% endfor %}
+                    {% for u in assignable_users %}<option value="{{ u.id }}"{% if applied.assignee == u.id %} selected{% endif %}>{{ u|user_label }}</option>{% endfor %}
                 </select>
                 <label class="inline-flex items-center gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox" name="unassigned" value="true"{% if applied.unassigned %} checked{% endif %}> {% trans "Unassigned only" %}</label>
             {% endif %}

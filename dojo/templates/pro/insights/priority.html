@@ -8,7 +8,7 @@
 {% else %}
     <div class="dd-ins-stack dd-col-3">
         {% for band, slug, title, value in kpis %}
-            <a class="dd-card dd-card--small dd-ins-kpi" href="{{ risk_links|ins_get:band }}" aria-label="{% blocktrans %}{{ title }}: {{ value }}. Open the findings{% endblocktrans %}">
+            <a class="dd-card dd-card--small dd-ins-kpi"{% with href=risk_links|ins_get:band %}{% if href %} href="{{ href }}"{% endif %}{% endwith %} aria-label="{% blocktrans %}{{ title }}: {{ value }}. Open the findings{% endblocktrans %}">
                 <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{{ title }}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
                 <span class="dd-ins-kpi__row">
                     <span class="dd-ins-meter" aria-hidden="true">
@@ -46,7 +46,7 @@
                 <a class="dd-segmented__item{% if not soc %} is-active{% endif %}" href="{% querystring soc=None page=None %}#prioritized"{% if not soc %} aria-current="true"{% endif %}><i class="fa-solid fa-bug" aria-hidden="true"></i> {% trans "Prioritized Findings - AppSec" %}</a>
                 <a class="dd-segmented__item{% if soc %} is-active{% endif %}" href="{% querystring soc='true' page=None %}#prioritized"{% if soc %} aria-current="true"{% endif %}><i class="fa-solid fa-flag" aria-hidden="true"></i> {% trans "Prioritized Findings - SOC" %}</a>
             </nav>
-            {% if not soc %}<a class="dd-btn dd-btn--outlined dd-btn--sm dd-card__actions" href="{{ prioritized_url }}"><i class="fa-solid fa-list" aria-hidden="true"></i> {% trans "Open in Findings" %}</a>{% endif %}
+            {% if not soc and prioritized_url %}<a class="dd-btn dd-btn--outlined dd-btn--sm dd-card__actions" href="{{ prioritized_url }}"><i class="fa-solid fa-list" aria-hidden="true"></i> {% trans "Open in Findings" %}</a>{% endif %}
         </header>
         <div class="dd-card__body">
             {% if soc %}

@@ -330,8 +330,10 @@ def template_generate(request, template_id):
 
 
 @login_required
-@require_GET
+@require_http_methods(["GET", "POST"])
 def template_preview(request, template_id):
+    # POST is the Generate dialog's Preview button: it shares the dialog's form, so posting keeps that form's
+    # CSRF token out of the URL (a GET submission would put it in the address bar, history and access logs).
     template = get_object_or_404(ReportTemplate.objects.select_related("theme"), pk=template_id)
     blocks = services.template_blocks(template)
     variable = services.scope_variable(services.template_variables(blocks))

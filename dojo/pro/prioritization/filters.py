@@ -22,4 +22,4 @@ class ProOrderingFilter(OrderingFilter):
 
 def risk_band_filter():
     """The Risk filter (Pro's ``risk=<band>``); unscored findings never match a band."""
-    return MultipleChoiceFilter(field_name="pro_priority__risk", choices=RiskBand.choices, label="Risk")
+    return MultipleChoiceFilter(field_name="pro_priority__risk", choices=RiskBand.choices, label="Risk", distinct=False)

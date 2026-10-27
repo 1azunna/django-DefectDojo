@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import cached_property
 
+from crum import impersonate
 from django.db.models import (
     Avg,
     Count,
@@ -76,6 +77,7 @@ from dojo.pro.insights.constants import (
 )
 from dojo.pro.prioritization.constants import ACTIONABLE_BANDS
 from dojo.product.queries import get_authorized_products
+from dojo.product_type.queries import get_authorized_product_types
 
 ACTIVE = Q(active=True)
 ALL = Q()
@@ -165,6 +167,47 @@ class InsightScope:
         from dojo.pro.prioritization.services import risk_scoring_available  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
         return risk_scoring_available()
+
+    @cached_property
+    def unlisted_org_assets(self) -> dict[int, tuple[int, ...]]:
+        """
+        The assets the user may view, per organization the user may not view itself.
+
+        Viewing an asset does not grant its organization: the organization page answers 403 and the OSS finding
+        list rejects (and so silently drops) that organization as a filter. Drill links narrow such an
+        organization by these assets instead. One query; empty for users who may view every organization.
+        """
+        if not _is_authenticated(self.user):
+            return {}
+        with impersonate(self.user):  # the OSS organization query reads the current user
+            listable = get_authorized_product_types(Permissions.Product_Type_View).order_by().values("id")
+            rows = (authorized_products(self.user).exclude(prod_type_id__in=listable).order_by()
+                    .values_list("prod_type_id", "id"))
+            assets: dict[int, list[int]] = {}
+            for org_id, asset_id in rows:
+                assets.setdefault(org_id, []).append(asset_id)
+        return {org_id: tuple(sorted(set(ids))) for org_id, ids in assets.items()}
+
+    def assets_in_orgs(self, org_ids, limit: int, within=None) -> tuple[int, ...]:
+        """
+        The user's assets in ``org_ids`` (and in ``within`` when given), at most ``limit`` + 1 of them.
+        Memoised per arguments: summary rows ask for the same organizations many times.
+        """
+        orgs = tuple(sorted({int(i) for i in org_ids}))
+        only = None if within is None else tuple(sorted({int(i) for i in within}))
+        key = (orgs, only, limit)
+        memo = self.__dict__.setdefault("_assets_in_orgs", {})
+        if key not in memo:
+            unlisted = self.unlisted_org_assets
+            if all(org_id in unlisted for org_id in orgs):
+                ids = sorted({a for org_id in orgs for a in unlisted[org_id] if only is None or a in only})
+            else:
+                qs = authorized_products(self.user).filter(prod_type_id__in=orgs)
+                if only is not None:
+                    qs = qs.filter(id__in=only)
+                ids = sorted(qs.order_by().values_list("id", flat=True)[:limit + 1])
+            memo[key] = tuple(ids[:limit + 1])
+        return memo[key]
 
     def _tagged_finding_ids(self):
         return Finding.objects.filter(tags__name__in=self.filters.tags).values("pk")

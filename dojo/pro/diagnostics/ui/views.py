@@ -40,6 +40,7 @@ def diagnostics_list(request):
     source = request.GET.get("source") if request.GET.get("source") in Source.values else ""
     page_size = _int(request.GET.get("page_size"), 10, PAGE_SIZES)
     now = timezone.now()
+    technical = can_view_instance_events(request.user)
 
     windowed = in_window(get_authorized_events(request.user), window, now)
     summary = summarize(windowed, now)
@@ -47,11 +48,12 @@ def diagnostics_list(request):
     if source:
         events = events.filter(source=source)
     if query:
-        events = events.filter(Q(summary__icontains=query) | Q(provider__icontains=query)
-                               | Q(operation__icontains=query) | Q(detail_message__icontains=query))
+        match = Q(summary__icontains=query) | Q(provider__icontains=query) | Q(operation__icontains=query)
+        if technical:  # the message is technical detail: searching it would reveal it to other users
+            match |= Q(detail_message__icontains=query)
+        events = events.filter(match)
     events = events.select_related("actor", "product").order_by("-created_at", "-id")
     page = Paginator(events, page_size).get_page(request.GET.get("page"))
-    technical = can_view_instance_events(request.user)
     for event in page:
         event.detail_pretty = json.dumps(event.detail, indent=2, sort_keys=True, default=str) if technical else None
 

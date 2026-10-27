@@ -72,13 +72,38 @@ def parse_bool(value, key="value"):
 
 
 def parse_int(value, key="value", lo=-MAX_DAYS, hi=MAX_DAYS):
+    """A whole number clamped to [lo, hi]; huge values (10**400, "1e999", "inf") clamp instead of overflowing."""
     if isinstance(value, bool):
         raise WidgetConfigError(_("%(key)s must be a number") % {"key": key})
+    if isinstance(value, int):
+        return max(lo, min(hi, value))
     try:
-        number = int(float(value))
-    except (TypeError, ValueError):
+        number = float(str(value)[:MAX_TEXT] if isinstance(value, str) else value)
+    except (TypeError, ValueError, OverflowError):
         raise WidgetConfigError(_("%(key)s must be a number") % {"key": key}) from None
-    return max(lo, min(hi, number))
+    if math.isnan(number):
+        raise WidgetConfigError(_("%(key)s must be a number") % {"key": key})
+    if math.isinf(number):
+        return hi if number > 0 else lo
+    return max(lo, min(hi, int(number)))
+
+
+def parse_items(value, key="value", default=(), limit=6):
+    """A list setting (``[30, 90]``); anything else is a config error rather than a crash."""
+    if value is None or value in ("", []):
+        return list(default)
+    if not isinstance(value, (list, tuple)):
+        raise WidgetConfigError(_("%(key)s must be a list") % {"key": key})
+    return list(value[:limit])
+
+
+def parse_object(value, key="value"):
+    """An object setting (``{"ok": 80}``); anything else is a config error rather than a crash."""
+    if value is None or value in ("", [], {}):
+        return {}
+    if not isinstance(value, dict):
+        raise WidgetConfigError(_("%(key)s must be an object") % {"key": key})
+    return value
 
 
 def parse_float(value, key="value", lo=0.0, hi=1.0):
@@ -86,7 +111,7 @@ def parse_float(value, key="value", lo=0.0, hi=1.0):
         raise WidgetConfigError(_("%(key)s must be a number") % {"key": key})
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise WidgetConfigError(_("%(key)s must be a number") % {"key": key}) from None
     if math.isnan(number):
         raise WidgetConfigError(_("%(key)s must be a number") % {"key": key})

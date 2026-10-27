@@ -167,7 +167,8 @@ def render_tabular(block, ctx):
     qs = _queryset(block, model_spec, ctx, columns)
     limit = PREVIEW_TABLE_ROWS if ctx.preview else MAX_TABLE_ROWS
     rows, total = _rows(qs, model_spec, columns, limit, ctx.today)
-    return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type, header=block.header, kind="table",
+    return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                         header=fill_placeholders(block.header, ctx.scope), kind="table",
                          columns=[(s.key, str(s.label), s.kind) for s in columns], rows=[r for _rec, r in rows],
                          total=total, truncated=total > len(rows), model_label=str(model_spec.plural))
 
@@ -184,8 +185,9 @@ def render_detail(block, ctx):
         title = record.get(title_spec.value_path) or f"{model_spec.label} {record.get('id')}"
         items.append({"title": str(title), "id": record.get("id"),
                       "fields": [(str(spec.label), spec.kind, value) for spec, value in zip(columns, row, strict=True)]})
-    return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type, header=block.header,
-                         kind="detail", columns=[(s.key, str(s.label), s.kind) for s in columns], items=items,
+    return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                         header=fill_placeholders(block.header, ctx.scope), kind="detail",
+                         columns=[(s.key, str(s.label), s.kind) for s in columns], items=items,
                          total=total, truncated=total > len(items), model_label=str(model_spec.plural))
 
 
@@ -199,8 +201,8 @@ def render_chart(block, ctx):
                                     ctx.today, risk_available=ctx.risk_available)
     data = spec.build(chart_ctx)
     return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
-                         header=block.header, title=str(spec.label), kind="chart", chart=data,
-                         chart_svg=svg.layout(data))
+                         header=fill_placeholders(block.header, ctx.scope), title=str(spec.label), kind="chart",
+                         chart=data, chart_svg=svg.layout(data))
 
 
 def render_stock(block, ctx):

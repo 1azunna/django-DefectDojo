@@ -27,7 +27,8 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from django.contrib.postgres.aggregates import BoolOr
-from django.db.models import Max, Min, Q
+from django.db import transaction
+from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 
 from dojo.utils_ssrf import SSRFError, make_ssrf_safe_session, validate_url_for_ssrf
@@ -246,8 +247,15 @@ def cve_registry() -> dict[str, list[int]]:
     return registry
 
 
-def _apply(registry, new_values_for, fields, now) -> set[int]:
-    """Write ``fields`` for every registry row; stamp enrichment_updated on all of them. Returns changed pks."""
+def _apply(registry, new_values_for, fields, now, on_batch=None) -> set[int]:
+    """
+    Write ``fields`` for every registry row and stamp enrichment_updated, one transaction per batch.
+
+    ``on_batch(changed_pks)`` runs inside that batch's transaction (the sync task projects the batch onto
+    findings and rescores them there). A failure part-way therefore never commits registry rows whose
+    change was not projected: the failed batch rolls back, and the next sync sees it as changed again.
+    Returns the changed pks.
+    """
     from dojo.vulnerability.models import Vulnerability  # noqa: PLC0415 -- app registry
 
     pks = [pk for ids in registry.values() for pk in ids]
@@ -255,37 +263,42 @@ def _apply(registry, new_values_for, fields, now) -> set[int]:
     changed: set[int] = set()
     for start in range(0, len(pks), UPDATE_BATCH):
         chunk = pks[start:start + UPDATE_BATCH]
-        rows = list(Vulnerability.objects.filter(id__in=chunk).only("id", *fields))
-        to_update = []
-        unchanged = []
-        for vuln in rows:
-            values = new_values_for(upper_of[vuln.id])
-            if any(getattr(vuln, f) != v for f, v in values.items()):
-                for f, v in values.items():
-                    setattr(vuln, f, v)
-                vuln.enrichment_updated = now
-                to_update.append(vuln)
-                changed.add(vuln.id)
-            else:
-                unchanged.append(vuln.id)
-        if to_update:
-            Vulnerability.objects.bulk_update(to_update, [*fields, "enrichment_updated"], batch_size=UPDATE_BATCH)
-        if unchanged:
-            Vulnerability.objects.filter(id__in=unchanged).update(enrichment_updated=now)
+        with transaction.atomic():
+            rows = list(Vulnerability.objects.filter(id__in=chunk).only("id", *fields))
+            to_update = []
+            unchanged = []
+            for vuln in rows:
+                values = new_values_for(upper_of[vuln.id])
+                if any(getattr(vuln, f) != v for f, v in values.items()):
+                    for f, v in values.items():
+                        setattr(vuln, f, v)
+                    vuln.enrichment_updated = now
+                    to_update.append(vuln)
+                else:
+                    unchanged.append(vuln.id)
+            if to_update:
+                Vulnerability.objects.bulk_update(to_update, [*fields, "enrichment_updated"],
+                                                  batch_size=UPDATE_BATCH)
+            if unchanged:
+                Vulnerability.objects.filter(id__in=unchanged).update(enrichment_updated=now)
+            batch_changed = {vuln.id for vuln in to_update}
+            if on_batch is not None and batch_changed:
+                on_batch(batch_changed)
+        changed |= batch_changed
     return changed
 
 
-def apply_epss(scores: dict, registry: dict, now=None) -> set[int]:
+def apply_epss(scores: dict, registry: dict, now=None, on_batch=None) -> set[int]:
     now = now or timezone.now()
 
     def values(cve):
         score, percentile = scores.get(cve, (None, None))
         return {"epss_score": score, "epss_percentile": percentile}
 
-    return _apply(registry, values, ["epss_score", "epss_percentile"], now)
+    return _apply(registry, values, ["epss_score", "epss_percentile"], now, on_batch)
 
 
-def apply_kev(catalog: dict, registry: dict, now=None) -> set[int]:
+def apply_kev(catalog: dict, registry: dict, now=None, on_batch=None) -> set[int]:
     now = now or timezone.now()
 
     def values(cve):
@@ -295,7 +308,8 @@ def apply_kev(catalog: dict, registry: dict, now=None) -> set[int]:
         return {"known_exploited": True, "ransomware_used": entry["ransomware"], "kev_date": entry["date_added"],
                 "kev_due_date": entry["due_date"]}
 
-    return _apply(registry, values, ["known_exploited", "ransomware_used", "kev_date", "kev_due_date"], now)
+    return _apply(registry, values, ["known_exploited", "ransomware_used", "kev_date", "kev_due_date"], now,
+                  on_batch)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -319,7 +333,8 @@ def project_to_findings(finding_ids, *, epss=True, kev=True) -> list[int]:
     Copy registry EPSS/KEV onto findings as the worst value over their CVE references.
 
     EPSS: set to the highest feed score of the finding's CVEs; left alone when none of them has a score.
-    KEV: set (or cleared) only when the KEV lookup has evaluated at least one of the finding's CVEs.
+    KEV: set when the KEV lookup lists one of the finding's CVEs; cleared only when it has evaluated *every*
+    one of them (an unlooked CVE may be the one the scanner flagged); otherwise left alone.
     Returns the ids of findings whose columns changed.
     """
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
@@ -345,6 +360,7 @@ def project_to_findings(finding_ids, *, epss=True, kev=True) -> list[int]:
                     kev=BoolOr("vulnerability__known_exploited"),
                     ransomware=BoolOr("vulnerability__ransomware_used", filter=listed),
                     kev_date_min=Min("vulnerability__kev_date", filter=listed),
+                    kev_unknown=Count("id", filter=Q(vulnerability__known_exploited__isnull=True)),
                 )
             )
         }
@@ -357,7 +373,7 @@ def project_to_findings(finding_ids, *, epss=True, kev=True) -> list[int]:
             if epss and agg["epss"] is not None:
                 new["epss_score"] = agg["epss"]
                 new["epss_percentile"] = agg["pct"]
-            if kev and agg["kev"] is not None:
+            if kev and (agg["kev"] or (agg["kev"] is not None and not agg["kev_unknown"])):
                 new["known_exploited"] = bool(agg["kev"])
                 new["ransomware_used"] = bool(agg["kev"] and agg["ransomware"])
                 new["kev_date"] = agg["kev_date_min"] if agg["kev"] else None
@@ -375,26 +391,26 @@ def project_to_findings(finding_ids, *, epss=True, kev=True) -> list[int]:
 # One source end to end (called by tasks.sync_enrichment)
 # --------------------------------------------------------------------------------------------------
 
-def sync_epss(url, *, registry=None, fetch=None) -> SourceResult:
+def sync_epss(url, *, registry=None, fetch=None, on_batch=None) -> SourceResult:
     result = SourceResult(source="epss")
     registry = cve_registry() if registry is None else registry
     payload = (fetch or download_bytes)(url)
     scores, meta = parse_epss(payload, wanted=set(registry))
     result.records = meta["rows"]
-    result.changed_vulnerability_ids = apply_epss(scores, registry)
+    result.changed_vulnerability_ids = apply_epss(scores, registry, on_batch=on_batch)
     result.vulnerabilities_updated = len(result.changed_vulnerability_ids)
     result.ok = True
     result.detail = f"model {meta.get('model_version', '?')}, scores dated {meta.get('score_date', '?')[:10]}"
     return result
 
 
-def sync_kev(url, *, registry=None, fetch=None) -> SourceResult:
+def sync_kev(url, *, registry=None, fetch=None, on_batch=None) -> SourceResult:
     result = SourceResult(source="kev")
     registry = cve_registry() if registry is None else registry
     payload = (fetch or download_bytes)(url)
     catalog, meta = parse_kev(payload)
     result.records = meta["entries"]
-    result.changed_vulnerability_ids = apply_kev(catalog, registry)
+    result.changed_vulnerability_ids = apply_kev(catalog, registry, on_batch=on_batch)
     result.vulnerabilities_updated = len(result.changed_vulnerability_ids)
     result.ok = True
     result.detail = f"catalog {meta.get('catalog_version') or '?'}"

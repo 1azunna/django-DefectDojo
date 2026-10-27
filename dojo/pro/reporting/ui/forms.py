@@ -162,7 +162,8 @@ class ReportBlockForm(forms.ModelForm):
             "block_type": _("Tabular: a table of records. Detail: one entry per record with long fields. "
                             "Chart: an aggregate chart. Stock: cover page, table of contents, text, image or page "
                             "break."),
-            "header": _("The heading printed above the block in the report (also listed in the table of contents)."),
+            "header": _("The heading printed above the block in the report (also listed in the table of contents). "
+                        "May use {{asset.name}}-style variables."),
             "description": _("Notes for template authors; not printed."),
         }
 

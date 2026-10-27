@@ -87,7 +87,7 @@ class ShellToastTests(DojoTestCase):
         response = self.client.post(reverse("pro_settings_appearance"), {"theme": "light"}, follow=True)
         content = response.content.decode()
         self.assertIn('class="dd-toast-stack"', content)
-        self.assertIn('class="dd-toast dd-toast--success"', content)
+        self.assertIn('class="dd-toast dd-toast--success alert-success"', content)
         self.assertIn("Theme preference saved.", content)
 
     def test_severity_mapping(self):

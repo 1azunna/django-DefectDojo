@@ -102,13 +102,17 @@ def schedule_tick(**kwargs):
     """Every 15 minutes: start each enabled scheduled rule whose slot has come, and book its next slot."""
     now = timezone.now()
     due = list(Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER, next_run_at__lte=now)
-               .values_list("id", "schedule"))
-    for rule_id, schedule in due:
-        Rule.objects.filter(id=rule_id).update(next_run_at=services.next_run(schedule, now))
+               .values_list("id", "schedule", "next_run_at"))
+    started = 0
+    for rule_id, schedule, slot in due:
+        # Book the next slot only if no other tick booked it first: the tick that wins starts the run.
+        if not Rule.objects.filter(id=rule_id, next_run_at=slot).update(next_run_at=services.next_run(schedule, now)):
+            continue
         event = {"type": "schedule", "source": "schedule", "occurred_at": now.isoformat(), "hand_started": False,
                  "depth": 0, "rule_path": []}
         dojo_dispatch_task(run_rule_task, rule_id, trigger="schedule", event=event, force_async=True)
-    return len(due)
+        started += 1
+    return started
 
 
 @app.task
