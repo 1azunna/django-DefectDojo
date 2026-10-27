@@ -75,7 +75,8 @@ class ProductTest(BaseTestCase):
         driver = self.driver
         self.goto_product_overview(driver)
         driver.find_element(By.LINK_TEXT, "QA Test").click()
-        # The sidebar's Components entry, which lists components across all products.
+        # The sidebar's Components entry (Explore > Attack Surface), which lists components across all products.
+        driver.find_element(By.CSS_SELECTOR, '[data-key="attack_surface"] > .dd-nav-group').click()
         driver.find_element(By.ID, "product_component_view").click()
         self.assertTrue(self.is_element_by_css_selector_present("table"))
 

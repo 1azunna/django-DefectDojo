@@ -1,0 +1,517 @@
+"""
+Shell business logic: permission-filtered navigation, shell preferences,
+breadcrumb fallbacks and the settings hub. No request/response handling here;
+functions take a ``NavContext`` (or a user) and plain values.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+from functools import cached_property
+from urllib.parse import parse_qsl, urlsplit
+
+from django.db import transaction
+from django.urls import NoReverseMatch, Resolver404, get_script_prefix, resolve, reverse
+from django.utils.translation import gettext as _
+
+from dojo.pro.shell.constants import (
+    MAX_PIN_PATH_LENGTH,
+    MAX_PIN_QUERY_KEYS,
+    MAX_PIN_VALUE_LENGTH,
+    MAX_PINS,
+    PREFS_KEY,
+    TAG_DEPRECATED,
+    TAG_LOCKED,
+    THEME_SYSTEM,
+    THEMES,
+)
+from dojo.pro.shell.navigation import SECTION_KEYS, NavItem, registry
+
+logger = logging.getLogger(__name__)
+
+LOCKED_TITLE = "Not available in this edition"
+HOME_URL_NAMES = ("pro_home", "dashboard", "home")
+
+
+class ShellPrefsError(ValueError):
+
+    """A shell preference patch failed validation."""
+
+
+# ---------------------------------------------------------------------------
+# Context: who is asking, and what can they reach
+# ---------------------------------------------------------------------------
+
+class NavContext:
+
+    """Per-request permission and URL resolution cache used by the registry predicates."""
+
+    def __init__(self, request=None, user=None):
+        self.request = request
+        self.user = user if user is not None else getattr(request, "user", None)
+        self._reverse_cache: dict[str, str | None] = {}
+        self._config_cache: dict[str, bool] = {}
+
+    @property
+    def authenticated(self) -> bool:
+        return bool(self.user is not None and getattr(self.user, "is_authenticated", False))
+
+    @cached_property
+    def is_superuser(self) -> bool:
+        return self.authenticated and bool(getattr(self.user, "is_superuser", False))
+
+    @cached_property
+    def is_admin(self) -> bool:
+        return self.authenticated and bool(self.user.is_superuser or self.user.is_staff)
+
+    @cached_property
+    def system_settings(self):
+        from dojo.models import System_Settings  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        try:
+            return System_Settings.objects.get()
+        except Exception:
+            logger.debug("shell: system settings unavailable", exc_info=True)
+            return None
+
+    def setting(self, name: str):
+        return getattr(self.system_settings, name, None) if self.system_settings is not None else None
+
+    def config(self, permission: str) -> bool:
+        if permission not in self._config_cache:
+            from dojo.authorization.authorization import user_has_configuration_permission  # noqa: PLC0415 -- lazy import, avoids circular dependency
+            self._config_cache[permission] = self.authenticated and user_has_configuration_permission(self.user, permission)
+        return self._config_cache[permission]
+
+    def global_permission(self, permission: str) -> bool:
+        from dojo.authorization.authorization import user_has_global_permission  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        return self.authenticated and user_has_global_permission(self.user, permission)
+
+    def reverse(self, url_name: str) -> str | None:
+        if url_name not in self._reverse_cache:
+            try:
+                self._reverse_cache[url_name] = reverse(url_name)
+            except NoReverseMatch:
+                self._reverse_cache[url_name] = None
+        return self._reverse_cache[url_name]
+
+    def url_permitted(self, url_name: str) -> bool:
+        """Apply the global/config checks the authorization middleware runs for ``url_name``."""
+        from dojo.authorization.url_permissions import URL_PERMISSIONS  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        for check in URL_PERMISSIONS.get(url_name, ()):
+            kind = check[0]
+            if kind == "global" and not self.global_permission(check[1]):
+                return False
+            if kind == "config" and not self.config(check[1]):
+                return False
+            if kind == "object":
+                # Object-scoped routes need an id; they are never nav targets.
+                return False
+        return True
+
+    @cached_property
+    def current_url_name(self) -> str | None:
+        match = getattr(self.request, "resolver_match", None)
+        if match is None:
+            return None
+        return match.view_name or match.url_name
+
+
+# ---------------------------------------------------------------------------
+# Navigation
+# ---------------------------------------------------------------------------
+
+def _text(label) -> str:
+    return str(label() if callable(label) else label)
+
+
+def _query_dict(query: str) -> dict[str, str]:
+    return dict(parse_qsl(query, keep_blank_values=True))
+
+
+def pin_key(to: str, query: dict) -> str:
+    return to + ("?" + "&".join(f"{k}={v}" for k, v in sorted(query.items())) if query else "")
+
+
+def _tag_for(item: NavItem) -> tuple[str | None, str]:
+    if item.locked:
+        return TAG_LOCKED, _(LOCKED_TITLE)
+    if item.deprecation:
+        from dojo.deprecations import get_deprecation  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        notice = get_deprecation(item.deprecation)
+        if notice is not None and not notice.removed:
+            return TAG_DEPRECATED, notice.message()
+    return item.tag, ""
+
+
+def _build_node(item: NavItem, ctx: NavContext, path: tuple[str, ...], depth: int, section_key: str,
+                *, parent_locked: bool = False) -> dict | None:
+    if item.visible is not None and not item.locked and not item.visible(ctx):
+        return None
+    label = _text(item.label)
+    tag, tag_title = _tag_for(item)
+    if parent_locked:
+        # Inside a locked group the group's LOCKED tag already says it; keep the tooltip only.
+        tag = None
+    node = {
+        "key": item.key,
+        "label": label,
+        "icon": item.icon if " " in item.icon else f"fa-solid {item.icon}",
+        "tag": tag,
+        "tag_title": tag_title,
+        "locked": item.locked,
+        "depth": depth,
+        "path": path,
+        "section": section_key,
+        "dom_id": item.dom_id,
+        "keywords": item.keywords,
+        "description": _text(item.description) if item.description else "",
+        "hub_label": _text(item.hub_label) if item.hub_label else label,
+        "hub_elsewhere": item.hub_elsewhere,
+        "active": False,
+        "open": False,
+        "children": [],
+        "href": None,
+        "to": None,
+        "query": {},
+        "pin_key": None,
+        "pinned": False,
+    }
+    if item.is_group:
+        children = [
+            child for child in (
+                _build_node(c, ctx, (*path, label), depth + 1, section_key, parent_locked=item.locked)
+                for c in item.children
+            ) if child is not None
+        ]
+        if not children:
+            return None
+        node["children"] = children
+        node["open"] = any(c["active"] or c["open"] for c in children)
+        node["active"] = False
+        return node
+    if item.locked:
+        return node
+    for name in item.url_names:
+        to = ctx.reverse(name)
+        if to is None:
+            continue
+        if not ctx.url_permitted(name):
+            return None
+        query = _query_dict(item.query)
+        node["to"] = to
+        node["query"] = query
+        node["href"] = to + (f"?{item.query}" if item.query else "")
+        node["pin_key"] = pin_key(to, query)
+        node["url_name"] = name
+        current = ctx.current_url_name
+        node["active"] = current is not None and (current == name or current in item.active_for)
+        return node
+    return None
+
+
+def _walk(nodes):
+    for node in nodes:
+        yield node
+        yield from _walk(node["children"])
+
+
+def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
+    """
+    Resolve the registry for one user: visible sections and items, the current page,
+    the user's pins and collapsed sections. ``prefs`` defaults to the stored preferences.
+    """
+    ctx = NavContext(request=request, user=user)
+    if prefs is None:
+        prefs = get_shell_prefs(ctx.user)
+    sections = []
+    for section in registry():
+        section_label = _text(section.label)
+        nodes = [
+            n for n in (_build_node(item, ctx, (section_label,), 0, section.key) for item in section.items)
+            if n is not None
+        ]
+        if nodes:
+            sections.append({
+                "key": section.key,
+                "label": section_label,
+                "items": nodes,
+                "collapsed": section.key in prefs["collapsed_sections"],
+            })
+
+    # Exactly one current item: the first match in tree order.
+    seen_active = False
+    leaves_by_pin = {}
+    for section in sections:
+        for node in _walk(section["items"]):
+            if node["active"]:
+                if seen_active:
+                    node["active"] = False
+                seen_active = True
+            if node["pin_key"]:
+                leaves_by_pin.setdefault(node["pin_key"], node)
+    for section in sections:
+        _recompute_open(section["items"])
+
+    pinned = []
+    for pin in prefs["pins"]:
+        node = leaves_by_pin.get(pin_key(pin["to"], pin["query"]))
+        if node is not None and not node["pinned"]:
+            node["pinned"] = True
+            pinned.append(node)
+
+    return {"sections": sections, "pinned": pinned, "prefs": prefs}
+
+
+def _recompute_open(nodes) -> bool:
+    any_active = False
+    for node in nodes:
+        if node["children"]:
+            node["open"] = _recompute_open(node["children"])
+        any_active = any_active or node["active"] or node["open"]
+    return any_active
+
+
+def iter_leaves(nav: dict):
+    """Every linkable, visible leaf in tree order (locked items excluded)."""
+    for section in nav["sections"]:
+        for node in _walk(section["items"]):
+            if node["href"]:
+                yield section, node
+
+
+def active_node(nav: dict) -> dict | None:
+    for _section, node in iter_leaves(nav):
+        if node["active"]:
+            return node
+    return None
+
+
+def palette_entries(nav: dict) -> list[dict]:
+    """Compact Navigate-mode index for the command palette (embedded with json_script)."""
+    entries = []
+    for section in nav["sections"]:
+        for node in _walk(section["items"]):
+            if node["children"]:
+                continue
+            entries.append({
+                "k": node["key"],
+                "l": node["label"],
+                "i": node["icon"],
+                "h": node["href"],
+                "s": section["key"],
+                "p": list(node["path"]),
+                "t": node["tag"],
+                "w": list(node["keywords"]),
+                "to": node["to"],
+                "q": node["query"],
+            })
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# Shell preferences: UserContactInfo.user_state_details["shell"]
+# ---------------------------------------------------------------------------
+
+def default_prefs() -> dict:
+    return {"pins": [], "collapsed_sections": [], "rail_collapsed": False, "theme": THEME_SYSTEM}
+
+
+def _normalize_stored(raw) -> dict:
+    """Coerce whatever is stored into a well-formed prefs dict (never trusts stored shape)."""
+    prefs = default_prefs()
+    if not isinstance(raw, dict):
+        return prefs
+    pins = raw.get("pins")
+    if isinstance(pins, list):
+        prefs["pins"] = [
+            {"to": pin["to"], "query": {str(k): str(v) for k, v in pin.get("query", {}).items()}}
+            for pin in pins[:MAX_PINS]
+            if isinstance(pin, dict) and isinstance(pin.get("to"), str) and isinstance(pin.get("query", {}), dict)
+        ]
+    sections = raw.get("collapsed_sections")
+    if isinstance(sections, list):
+        prefs["collapsed_sections"] = [s for s in sections if s in SECTION_KEYS]
+    if isinstance(raw.get("rail_collapsed"), bool):
+        prefs["rail_collapsed"] = raw["rail_collapsed"]
+    if raw.get("theme") in THEMES:
+        prefs["theme"] = raw["theme"]
+    return prefs
+
+
+def get_shell_prefs(user) -> dict:
+    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "pk", None):
+        return default_prefs()
+    from dojo.models import UserContactInfo  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    state = UserContactInfo.objects.filter(user_id=user.pk).values_list("user_state_details", flat=True).first()
+    return _normalize_stored((state or {}).get(PREFS_KEY) if isinstance(state, dict) else None)
+
+
+def _validate_pin(pin, allowed: dict[str, dict]) -> dict:
+    if not isinstance(pin, dict):
+        raise ShellPrefsError(_("Each pin must be an object with 'to' and 'query'."))
+    to = pin.get("to")
+    query = pin.get("query", {}) or {}
+    if not isinstance(to, str) or not to or len(to) > MAX_PIN_PATH_LENGTH:
+        raise ShellPrefsError(_("A pin needs a 'to' path."))
+    parts = urlsplit(to)
+    if not to.startswith("/") or to.startswith("//") or parts.scheme or parts.netloc or parts.query or parts.fragment:
+        raise ShellPrefsError(_("A pin's 'to' must be a local path."))
+    if not isinstance(query, dict) or len(query) > MAX_PIN_QUERY_KEYS:
+        raise ShellPrefsError(_("A pin's 'query' must be an object."))
+    clean_query = {}
+    for key, value in query.items():
+        if not isinstance(key, str) or not isinstance(value, str | int) or len(key) > MAX_PIN_VALUE_LENGTH or len(str(value)) > MAX_PIN_VALUE_LENGTH:
+            raise ShellPrefsError(_("A pin's query values must be short strings."))
+        clean_query[key] = str(value)
+    prefix = get_script_prefix()
+    route = to[len(prefix) - 1:] if prefix != "/" and to.startswith(prefix) else to
+    try:
+        resolve(route)
+    except Resolver404:
+        raise ShellPrefsError(_("A pin points at a page that does not exist.")) from None
+    if pin_key(to, clean_query) not in allowed:
+        raise ShellPrefsError(_("Only pages in the navigation can be pinned."))
+    return {"to": to, "query": clean_query}
+
+
+def validate_prefs_patch(user, patch) -> dict:
+    """Validate a partial preferences object. Unknown keys are dropped; bad values raise ShellPrefsError."""
+    if not isinstance(patch, dict):
+        raise ShellPrefsError(_("Preferences must be a JSON object."))
+    clean: dict = {}
+    if "pins" in patch:
+        pins = patch["pins"]
+        if not isinstance(pins, list):
+            raise ShellPrefsError(_("'pins' must be a list."))
+        if len(pins) > MAX_PINS:
+            raise ShellPrefsError(_("You can pin at most %(max)d pages.") % {"max": MAX_PINS})
+        nav = build_nav(user=user, prefs=default_prefs())
+        allowed = {node["pin_key"]: node for _section, node in iter_leaves(nav)}
+        seen = set()
+        clean["pins"] = []
+        for pin in pins:
+            valid = _validate_pin(pin, allowed)
+            key = pin_key(valid["to"], valid["query"])
+            if key not in seen:
+                seen.add(key)
+                clean["pins"].append(valid)
+    if "collapsed_sections" in patch:
+        sections = patch["collapsed_sections"]
+        if not isinstance(sections, list) or any(not isinstance(s, str) for s in sections):
+            raise ShellPrefsError(_("'collapsed_sections' must be a list of section keys."))
+        unknown = [s for s in sections if s not in SECTION_KEYS]
+        if unknown:
+            raise ShellPrefsError(_("Unknown section."))
+        clean["collapsed_sections"] = list(dict.fromkeys(sections))
+    if "rail_collapsed" in patch:
+        if not isinstance(patch["rail_collapsed"], bool):
+            raise ShellPrefsError(_("'rail_collapsed' must be true or false."))
+        clean["rail_collapsed"] = patch["rail_collapsed"]
+    if "theme" in patch:
+        if patch["theme"] not in THEMES:
+            raise ShellPrefsError(_("'theme' must be one of system, light or dark."))
+        clean["theme"] = patch["theme"]
+    return clean
+
+
+def update_shell_prefs(user, patch) -> dict:
+    """Validate ``patch`` and merge it into the user's stored shell preferences. Returns the result."""
+    clean = validate_prefs_patch(user, patch)
+    from dojo.models import UserContactInfo  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    # user_state_details is shared by other per-user flags: read-modify-write under a
+    # row lock so a concurrent write to another key is not lost (same as OSS banners).
+    with transaction.atomic():
+        contact, _created = UserContactInfo.objects.get_or_create(user_id=user.pk)
+        contact = UserContactInfo.objects.select_for_update().get(pk=contact.pk)
+        state = contact.user_state_details if isinstance(contact.user_state_details, dict) else {}
+        prefs = _normalize_stored(state.get(PREFS_KEY))
+        prefs.update(clean)
+        state[PREFS_KEY] = prefs
+        contact.user_state_details = state
+        contact.save(update_fields=["user_state_details"])
+    return prefs
+
+
+# ---------------------------------------------------------------------------
+# Breadcrumbs
+# ---------------------------------------------------------------------------
+
+def build_breadcrumbs(request, nav: dict | None) -> list[dict]:
+    """
+    The breadcrumb trail for the card bar. Home is rendered as the house icon, so it is
+    dropped here. Uses the OSS session trail when it ends at the current page; otherwise
+    falls back to the registry path of the current nav item, then to the session trail.
+    """
+    if NavContext(request=request).current_url_name in HOME_URL_NAMES:
+        return []  # Pro shows no breadcrumb bar on Home
+    session = getattr(request, "session", None)
+    crumbs = []
+    try:
+        crumbs = list(session.get("dojo_breadcrumbs") or []) if session is not None else []
+    except Exception:
+        crumbs = []
+    home = None
+    with contextlib.suppress(NoReverseMatch):
+        home = reverse("home")
+    trail = [c for c in crumbs if isinstance(c, dict)]
+    if trail and trail[0].get("url") == home:
+        trail = trail[1:]
+    path = getattr(request, "path", None)
+    full_path = request.get_full_path() if hasattr(request, "get_full_path") else path
+    last_url = trail[-1].get("url") if trail else None
+    session_matches = bool(trail) and last_url in {path, full_path}
+    node = active_node(nav) if nav else None
+    if not session_matches and node is not None:
+        # Pro's trail for a page in the navigation is the page itself (house > All Settings).
+        return [{"title": node["label"], "url": None, "current": True}]
+    result = [{"title": c.get("title"), "url": c.get("url"), "current": False} for c in trail]
+    if result:
+        result[-1]["current"] = True
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Settings hub
+# ---------------------------------------------------------------------------
+
+def settings_hub(nav: dict) -> dict:
+    """Group the SETTINGS section (plus cross-links flagged ``hub_elsewhere``) into hub cards."""
+    groups = []
+    total = 0
+    settings_section = next((s for s in nav["sections"] if s["key"] == "settings"), None)
+    if settings_section is not None:
+        for node in settings_section["items"]:
+            if not node["children"]:
+                continue
+            tiles = [_tile(child) for child in _walk(node["children"]) if child["href"]]
+            if tiles:
+                groups.append({"key": node["key"], "label": node["label"], "icon": node["icon"], "tiles": tiles})
+                total += len(tiles)
+    elsewhere = []
+    for section, node in iter_leaves(nav):
+        if node["hub_elsewhere"]:
+            tile = _tile(node)
+            tile["section_tag"] = section["label"]
+            elsewhere.append(tile)
+    if elsewhere:
+        groups.append({
+            "key": "elsewhere",
+            "label": _("Elsewhere in the app"),
+            "icon": "fa-solid fa-arrow-up-right-from-square",
+            "tiles": elsewhere,
+        })
+        total += len(elsewhere)
+    return {"groups": groups, "total": total}
+
+
+def _tile(node: dict) -> dict:
+    return {
+        "key": node["key"],
+        "title": node["hub_label"],
+        "icon": node["icon"],
+        "href": node["href"],
+        "tag": node["tag"],
+        "tag_title": node["tag_title"],
+        "description": node["description"],
+        "section_tag": "",
+    }

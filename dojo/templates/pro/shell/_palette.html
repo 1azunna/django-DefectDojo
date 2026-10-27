@@ -1,0 +1,51 @@
+{% load i18n %}
+{# Command palette (Cmd/Ctrl+K). Search mode queries pro_shell_search; Navigate mode filters the embedded nav index. #}
+{# Without JS the form still submits to the legacy simple search. #}
+<dialog class="dd-palette" id="dd-palette" aria-label="{% trans 'Search and navigate' %}">
+  <div class="dd-palette__modes" role="radiogroup" aria-label="{% trans 'Search mode' %}">
+    <button type="button" role="radio" aria-checked="true" class="dd-palette__mode is-active" data-mode="search">{% trans "Search" %}</button>
+    <button type="button" role="radio" aria-checked="false" class="dd-palette__mode" data-mode="navigate">{% trans "Navigate" %}</button>
+    <kbd class="dd-kbd">Tab</kbd>
+    <span class="sr-only" data-dd-mode-desc data-desc-search="{% trans 'Search mode: data and pages.' %}" data-desc-navigate="{% trans 'Navigate mode: pages only.' %}">{% trans "Search mode: data and pages." %}</span>
+  </div>
+  <form class="dd-palette__panel" id="custom_search_form" method="get" action="{% url 'simple_search' %}" role="search">
+    <div class="dd-palette__header">
+      <i class="fa-solid fa-magnifying-glass dd-palette__glass" aria-hidden="true"></i>
+      <input id="simple_search" name="query" type="text" value="{{ clean_query|default:'' }}" class="dd-palette__input"
+             placeholder="{% trans 'Search' %}" aria-label="{% trans 'Search' %}" role="combobox" aria-expanded="true"
+             aria-controls="dd-palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" maxlength="200">
+      <button type="button" class="dd-palette__close" data-dd-palette-close aria-label="{% trans 'Close' %}">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="dd-palette__tabs" role="tablist" aria-label="{% trans 'Type' %}" data-dd-palette-tabs></div>
+    <div class="dd-palette__body">
+      <div class="dd-palette__caption" data-dd-palette-caption></div>
+      <ul class="dd-palette__list" id="dd-palette-list" role="listbox" aria-label="{% trans 'Results' %}"></ul>
+      <p class="dd-palette__empty" data-dd-palette-empty hidden></p>
+      <button type="submit" id="simple_search_submit" class="dd-palette__see-all" hidden>
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><span data-dd-see-all-label>{% trans "See all results" %}</span>
+      </button>
+    </div>
+    <div class="dd-palette__hints" aria-hidden="true">
+      <span>{% trans "Close" %} <kbd class="dd-kbd">Esc</kbd></span>
+      <span>{% trans "Change type" %} <kbd class="dd-kbd">&larr;</kbd> <kbd class="dd-kbd">&rarr;</kbd></span>
+      <span>{% trans "Switch mode" %} <kbd class="dd-kbd">Tab</kbd></span>
+      <span>{% trans "New tab" %} <kbd class="dd-kbd" data-dd-mod-key="short">&#8984;</kbd> <kbd class="dd-kbd">&crarr;</kbd></span>
+      <span>{% trans "Actions" %} <kbd class="dd-kbd" data-dd-alt-key>&#8997;</kbd> <kbd class="dd-kbd">&crarr;</kbd></span>
+      <span class="dd-palette__hints-end"><kbd class="dd-kbd" data-dd-mod-key>&#8984;K</kbd></span>
+    </div>
+    <div class="dd-menu dd-palette__actions" role="menu" aria-label="{% trans 'Actions' %}" data-dd-palette-actions hidden
+         data-label-open="{% trans 'Open' %}" data-label-newtab="{% trans 'Open in New Tab' %}" data-label-copy="{% trans 'Copy Link' %}"
+         data-label-pin="{% trans 'Pin to Sidebar' %}" data-label-unpin="{% trans 'Unpin from Sidebar' %}" data-label-copied="{% trans 'Link copied' %}"></div>
+  </form>
+  <div hidden data-dd-palette-i18n
+       data-recent="{% trans 'Recent' %}" data-results="{% trans 'Results' %}" data-pages="{% trans 'Pages' %}"
+       data-searching="{% trans 'Searching…' %}" data-type-more="{% trans 'Type at least 2 characters to search.' %}"
+       data-no-results="{% trans 'No results for' %}" data-no-recent="{% trans 'No recent destinations yet. Start typing to search.' %}"
+       data-see-all="{% trans 'See All %(n)s Results' %}" data-search-all="{% trans 'Search all fields' %}" data-error="{% trans 'Search is unavailable right now.' %}"
+       data-tab-all="{% trans 'All' %}" data-tab-finding="{% trans 'Findings' %}" data-tab-asset="{{ labels.ASSET_PLURAL_LABEL }}"
+       data-tab-organization="{{ labels.ORG_PLURAL_LABEL }}" data-tab-engagement="{% trans 'Engagements' %}" data-tab-test="{% trans 'Tests' %}"
+       data-type-finding="{% trans 'Finding' %}" data-type-asset="{% trans 'Asset' %}" data-type-organization="{% trans 'Organization' %}"
+       data-type-engagement="{% trans 'Engagement' %}" data-type-test="{% trans 'Test' %}"></div>
+</dialog>

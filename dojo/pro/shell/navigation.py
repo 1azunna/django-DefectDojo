@@ -1,0 +1,344 @@
+"""
+The navigation registry: one declarative tree that drives the rail, the command
+palette's Navigate mode, the settings hub and breadcrumb fallbacks.
+
+The tree mirrors Pro's information architecture (sections OVERVIEW, SENSEI + AI,
+CONNECT, ACT, EXPLORE, SETTINGS, with Pro's group and item labels), but an item
+only renders when it links to a page that exists in this fork:
+
+* Pro features are linked by their canonical URL name (``pro_*``). An item whose
+  name does not reverse is hidden, so pages appear in the rail as soon as the app
+  that serves them ships.
+* OSS pages are linked by their OSS URL name.
+* Pro features with no counterpart in this edition are ``locked``: rendered as a
+  non-link with a LOCKED tag and "Not available in this edition", never pointed
+  at an unrelated page.
+
+Every item is gated by the same check as the view it links to (see
+``services.NavContext``): the OSS ``URL_PERMISSIONS`` table that the
+authorization middleware enforces, plus each item's ``visible`` predicate for the
+checks a view performs itself (superuser-only pages, feature flags).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from django.utils.translation import gettext_lazy as _
+
+from dojo.pro.shell.constants import TAG_BETA, TAG_NEW
+
+if TYPE_CHECKING:
+    from dojo.pro.shell.services import NavContext
+
+Predicate = Callable[["NavContext"], bool]
+
+
+@dataclass(frozen=True)
+class NavItem:
+
+    """A leaf (``url_names`` set), a group (``children`` set) or a locked feature (``locked``)."""
+
+    key: str
+    label: object  # str, lazy translation, or a zero-arg callable returning one
+    icon: str  # Font Awesome class(es); "fa-house" implies "fa-solid fa-house"
+    url_names: tuple[str, ...] = ()  # the first name that reverses is the link
+    query: str = ""  # query string appended to the link, e.g. "date_range=90"
+    children: tuple[NavItem, ...] = ()
+    tag: str | None = None  # new | beta (lifecycle state shown next to the label)
+    deprecation: str | None = None  # key in dojo.deprecations: shows DEPRECATED while active
+    locked: bool = False
+    visible: Predicate | None = None  # extra check on top of URL_PERMISSIONS
+    active_for: tuple[str, ...] = ()  # other URL names under which this item is the current page
+    keywords: tuple[str, ...] = ()  # extra palette search terms
+    description: object = ""  # settings hub tile copy
+    dom_id: str = ""  # stable element id kept for existing integration tests
+    hub_label: object = ""  # settings hub title when it differs from the rail label
+    hub_elsewhere: bool = False  # list under "Elsewhere in the app" in the settings hub
+
+    @property
+    def is_group(self) -> bool:
+        return bool(self.children)
+
+
+@dataclass(frozen=True)
+class NavSection:
+    key: str
+    label: object
+    items: tuple[NavItem, ...] = field(default_factory=tuple)
+
+
+# ---------------------------------------------------------------------------
+# Predicates (each mirrors the check inside the linked view)
+# ---------------------------------------------------------------------------
+
+def _superuser(ctx: NavContext) -> bool:
+    return ctx.is_superuser
+
+
+def _admin(ctx: NavContext) -> bool:
+    # Instance-wide Pro configuration pages are guarded by
+    # user_is_configuration_authorized(...), which grants superusers and staff.
+    return ctx.is_admin
+
+
+def _setting(name: str) -> Predicate:
+    return lambda ctx: bool(ctx.setting(name))
+
+
+def _labels(attr: str) -> Callable[[], object]:
+    def resolve():
+        from dojo.labels import get_labels  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        return getattr(get_labels(), attr)
+    return resolve
+
+
+def _all(*predicates: Predicate) -> Predicate:
+    return lambda ctx: all(p(ctx) for p in predicates)
+
+
+def _pro_home_live(ctx: NavContext) -> bool:
+    return ctx.reverse("pro_home") is not None
+
+
+# ---------------------------------------------------------------------------
+# The tree
+# ---------------------------------------------------------------------------
+
+def _overview() -> NavSection:
+    return NavSection("overview", _("Overview"), (
+        NavItem("home", _("Home"), "fa-house", ("pro_home", "dashboard"), keywords=("dashboard",)),
+        NavItem("dashboards", _("Dashboards"), "fa-table-columns", ("pro_dashboards",), active_for=("pro_dashboard",)),
+        NavItem("insights", _("Insights"), "fa-chart-line", children=(
+            NavItem("insights.executive", _("Executive"), "fa-envelope-open-text", ("pro_insights_executive",), query="date_range=90"),
+            NavItem("insights.priority", _("Priority"), "fa-gauge-high", ("pro_insights_priority",), query="date_range=90"),
+            NavItem("insights.program", _("Program"), "fa-shop-lock", ("pro_insights_program",), query="date_range=90"),
+            NavItem("insights.remediation", _("Remediation"), "fa-circle-down", ("pro_insights_remediation",), query="date_range=90"),
+            NavItem("insights.tool", _("Tool"), "fa-toolbox", ("pro_insights_tool",), query="date_range=90"),
+        )),
+        NavItem("metrics", _("Metrics"), "fa-chart-column", keywords=("classic",), children=(
+            NavItem("metrics.dashboard_classic", _("Classic Dashboard"), "fa-gauge", ("dashboard",), visible=_pro_home_live),
+            NavItem("metrics.dashboard", _("Metrics Dashboard"), "fa-chart-pie", ("metrics",), query="date=5&view=dashboard"),
+            NavItem("metrics.critical", _labels("ASSET_METRICS_CRITICAL_LABEL"), "fa-triangle-exclamation", ("critical_product_metrics",)),
+            NavItem("metrics.organization", _labels("ORG_METRICS_LABEL"), "fa-bag-shopping", ("metrics_product_type",)),
+            NavItem("metrics.organization_counts", _labels("ORG_METRICS_COUNTS_LABEL"), "fa-table-list", ("product_type_counts",)),
+            NavItem("metrics.tag_counts", _labels("ASSET_METRICS_TAG_COUNTS_LABEL"), "fa-tags", ("product_tag_counts",)),
+            NavItem("metrics.simple", _("Simple Metrics"), "fa-chart-simple", ("simple_metrics",)),
+            NavItem("metrics.engineer", _("Engineer Metrics"), "fa-user-gear", ("engineer_metrics",)),
+        )),
+        NavItem("my_work", _("My Work"), "fa-user-check", ("pro_my_work",), tag=TAG_NEW),
+        NavItem("reporting", _("Reporting"), "fa-file-lines", children=(
+            NavItem("reporting.generated", _("Generated"), "fa-clock-rotate-left", ("pro_reporting_generated",)),
+            NavItem("reporting.templates", _("Templates"), "fa-diagram-predecessor", ("pro_reporting_templates",)),
+            NavItem("reporting.blocks", _("Blocks"), "fa-cube", ("pro_reporting_blocks",)),
+            NavItem("reporting.themes", _("Themes"), "fa-palette", ("pro_reporting_themes",)),
+            NavItem("reporting.builder", _("Report Builder"), "fa-file-pen", ("report_builder",)),
+        )),
+        NavItem("calendar", _("Calendar"), "fa-calendar", ("engagement_calendar",), active_for=("calendar",),
+                visible=_setting("enable_calendar")),
+    ))
+
+
+def _sensei() -> NavSection:
+    return NavSection("sensei", _("Sensei + AI"), (
+        NavItem("sensei", _("Sensei"), "fa-robot", locked=True),
+        NavItem("threat_modeling", _("Threat Modeling"), "fa-diagram-project", locked=True),
+        NavItem("advisor", _("Advisor"), "fa-wand-magic-sparkles", locked=True),
+        NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", locked=True),
+    ))
+
+
+def _connect() -> NavSection:
+    return NavSection("connect", _("Connect"), (
+        NavItem("upstream", _("Upstream"), "fa-cloud-arrow-down", ("pro_connectors_upstream",), visible=_admin,
+                hub_label=_("Upstream Connectors"), hub_elsewhere=True,
+                description=_("The scanners and tools findings are pulled in from.")),
+        NavItem("downstream", _("Downstream"), "fa-cloud-arrow-up", ("pro_connectors_downstream",), visible=_admin,
+                hub_label=_("Downstream Connectors"), hub_elsewhere=True,
+                description=_("The issue trackers findings are pushed out to.")),
+        NavItem("authorization", _("Authorization"), "fa-key", children=(
+            NavItem("authorization.providers", _("Providers"), "fa-list", ("pro_authorization_providers",), visible=_admin,
+                    hub_label=_("Authorization Providers"), hub_elsewhere=True, keywords=("sso", "saml", "oidc"),
+                    description=_("SAML, OIDC, LDAP, and OAuth sign-in providers.")),
+            NavItem("authorization.login", _("Login Settings"), "fa-right-to-bracket", ("pro_login_settings",), visible=_admin,
+                    hub_elsewhere=True, description=_("Session length, password sign-in, and SSO redirection.")),
+        )),
+        # The diagnostics view lists the events the user is authorized for, so every signed-in user may open it.
+        NavItem("diagnostics", _("Diagnostics"), "fa-stethoscope", ("pro_diagnostics",)),
+        NavItem("import", _("Import"), "fa-upload", children=(
+            NavItem("import.add_findings", _("Add Findings"), "fa-upload", ("pro_add_findings",), keywords=("import", "scan", "upload")),
+            NavItem("import.smart_upload", _("Smart Upload"), "fa-wand-magic-sparkles", locked=True),
+            NavItem("import.universal_parser", _("Universal Parser"), "fa-globe", locked=True),
+        )),
+    ))
+
+
+def _act() -> NavSection:
+    psirt_locked = (
+        NavItem("psirt.sources", _("Sources & Inventory"), "fa-rss", locked=True, children=(
+            NavItem("psirt.sources.sbom", _("Import SBOM"), "fa-file-import", locked=True),
+            NavItem("psirt.sources.feeds", _("Advisory Feeds"), "fa-rss", locked=True),
+            NavItem("psirt.sources.components", _("Components"), "fa-cubes", locked=True),
+            NavItem("psirt.sources.feed_rules", _("Feed Rules"), "fa-filter", locked=True),
+            NavItem("psirt.sources.matching_rules", _("Matching Rules"), "fa-filter-circle-dollar", locked=True),
+        )),
+        NavItem("psirt.triage", _("Triage"), "fa-shield-halved", locked=True, children=(
+            NavItem("psirt.triage.feed_findings", _("Feed Findings"), "fa-shield-halved", locked=True),
+            NavItem("psirt.triage.cases", _("Cases"), "fa-folder-open", locked=True),
+            NavItem("psirt.triage.advisories", _("Advisories"), "fa-file-shield", locked=True),
+        )),
+        NavItem("psirt.configuration", _("Configuration"), "fa-sliders", locked=True, children=(
+            NavItem("psirt.configuration.sla", _("SLA Policies"), "fa-stopwatch", locked=True),
+            NavItem("psirt.configuration.settings", _("PSIRT Settings"), "fa-sliders", locked=True),
+        )),
+    )
+    return NavSection("act", _("Act"), (
+        NavItem("triage", _("Triage Engine"), "fa-diagram-project", tag=TAG_BETA, keywords=("rules",), children=(
+            NavItem("triage.rules", _("Rules"), "fa-list", ("pro_rules",), active_for=("pro_rule", "pro_rule_add")),
+            NavItem("triage.runs", _("Runs"), "fa-list-check", ("pro_rule_runs",)),
+            NavItem("triage.deliveries", _("Deliveries"), "fa-paper-plane", ("pro_rule_deliveries",)),
+        )),
+        NavItem("vulnerability_explorer", _("Vulnerability Explorer"), "fa-bug", ("pro_vulnerability_explorer",),
+                active_for=("pro_vulnerability_detail",), keywords=("cve", "vulnerabilities")),
+        NavItem("root_causes", _("Root Causes"), "fa-share-nodes", ("pro_root_causes",)),
+        NavItem("remediation", _("Remediation Center"), "fa-screwdriver-wrench", tag=TAG_BETA, children=(
+            NavItem("remediation.overview", _("Overview"), "fa-chart-simple", ("pro_remediation_overview",)),
+            NavItem("remediation.actions", _("Action Queue"), "fa-list-check", ("pro_remediation_actions",),
+                    active_for=("pro_remediation_action",)),
+            NavItem("remediation.campaigns", _("Campaigns"), "fa-flag", ("pro_remediation_campaigns",),
+                    active_for=("pro_remediation_campaign",)),
+        )),
+        NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
+    ))
+
+
+def _explore() -> NavSection:
+    return NavSection("explore", _("Explore"), (
+        NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
+            NavItem("attack_surface.endpoints", _("Endpoints"), "fa-link", ("endpoint",), keywords=("urls", "locations")),
+            NavItem("attack_surface.hosts", _("Hosts"), "fa-server", ("endpoint_host",)),
+            NavItem("attack_surface.vulnerable_endpoints", _("Vulnerable Endpoints"), "fa-triangle-exclamation", ("vulnerable_endpoints",)),
+            NavItem("attack_surface.vulnerable_hosts", _("Vulnerable Hosts"), "fa-circle-exclamation", ("vulnerable_endpoint_hosts",)),
+            NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("components",),
+                    dom_id="product_component_view"),
+            NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),
+        )),
+        NavItem("organizations", _labels("ORG_PLURAL_LABEL"), "fa-bag-shopping", ("product_type",)),
+        NavItem("assets", _labels("ASSET_PLURAL_LABEL"), "fa-boxes-stacked", children=(
+            NavItem("assets.all", _("All"), "fa-list", ("product",)),
+            NavItem("assets.needs_attention", _("Needs Attention"), "fa-clipboard-check", ("pro_assets_needs_attention",)),
+        )),
+        NavItem("engagements", _("Engagements"), "fa-inbox", children=(
+            NavItem("engagements.active", _("Active"), "fa-circle-dot", ("active_engagements",)),
+            NavItem("engagements.all", _("All"), "fa-list", ("all_engagements",)),
+            NavItem("engagements.by_asset", _labels("ASSET_ENGAGEMENTS_BY_LABEL"), "fa-boxes-stacked", ("engagements_all",)),
+        )),
+        NavItem("findings", _("Findings"), "fa-flag", children=(
+            NavItem("findings.active", _("Active"), "fa-circle-dot", ("open_findings",), keywords=("open",)),
+            NavItem("findings.mitigated", _("Mitigated"), "fa-circle-xmark", ("closed_findings",), keywords=("closed",)),
+            NavItem("findings.all", _("All"), "fa-list", ("all_findings",)),
+            NavItem("findings.groups", _("Groups"), "fa-object-group", ("open_finding_groups",),
+                    active_for=("all_finding_groups", "closed_finding_groups")),
+            NavItem("findings.risk_accepted", _("Risk Accepted"), "fa-list-check", ("accepted_findings",)),
+            NavItem("findings.templates", _("Templates"), "fa-layer-group", ("templates",)),
+        )),
+        NavItem("surveys", _("Surveys"), "fa-square-poll-horizontal", visible=_setting("enable_questionnaires"),
+                keywords=("questionnaires",), children=(
+                    NavItem("surveys.surveys", _("Surveys"), "fa-list", ("questionnaire",)),
+                    NavItem("surveys.questions", _("Questions"), "fa-circle-question", ("questions",)),
+                )),
+    ))
+
+
+def _settings() -> NavSection:
+    return NavSection("settings", _("Settings"), (
+        NavItem("all_settings", _("All Settings"), "fa-grip", ("pro_settings_all",)),
+        NavItem("system", _("System"), "fa-gears", children=(
+            NavItem("system.settings", _("System Settings"), "fa-gear", ("system_settings",), visible=_superuser,
+                    description=_("Instance-wide defaults for deduplication, SLAs, integrations, and passwords.")),
+            NavItem("system.appearance", _("Appearance"), "fa-palette", ("pro_settings_appearance",), tag=TAG_NEW,
+                    keywords=("theme", "dark mode", "light mode"),
+                    description=_("Your theme preference: follow the system, or always light or dark.")),
+            NavItem("system.announcement", _("Announcement Banner"), "fa-bullhorn", ("configure_announcement",),
+                    description=_("The message shown across the top of the app to everyone signed in.")),
+            NavItem("system.login_banner", _("Login Banner"), "fa-sign-hanging", ("configure_banner",),
+                    description=_("The notice shown on the sign-in page before anyone authenticates.")),
+        )),
+        NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
+            NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),
+                    description=_("People with an account, their status, and what each can reach.")),
+        )),
+        NavItem("finding_workflow", _("Finding Workflow"), "fa-diagram-project", children=(
+            NavItem("finding_workflow.enrichment", _("Finding Enrichment"), "fa-lightbulb", ("pro_finding_enrichment",),
+                    visible=_superuser, keywords=("epss", "kev"),
+                    description=_("EPSS, KEV, and vulnerability-alias feeds that enrich imported findings.")),
+            NavItem("finding_workflow.sla", _("Service Level Agreements"), "fa-handshake", ("sla_config",),
+                    visible=_setting("enable_finding_sla"), keywords=("sla",),
+                    description=_("Remediation deadlines by severity, assignable per asset.")),
+            NavItem("finding_workflow.remediation", _("Remediation Center"), "fa-screwdriver-wrench", ("pro_remediation_settings",),
+                    tag=TAG_BETA, visible=_admin,
+                    description=_("The SLA windows the Remediation Center pills use and when due-date alerts go out.")),
+            NavItem("finding_workflow.prioritization", _("Prioritization Engines"), "fa-calculator", ("pro_prioritization_engines",),
+                    visible=lambda ctx: ctx.config("pro_prioritization.view_prioritizationengine"), active_for=("pro_prioritization_engine", "pro_prioritization_engine_add", "pro_prioritization_engine_edit"),
+                    keywords=("risk", "priority"),
+                    description=_("The scoring that decides which findings rise to the top.")),
+        )),
+        NavItem("configuration", _("Configuration"), "fa-wrench", dom_id="menu_configuration", children=(
+            NavItem("configuration.environments", _("Environments"), "fa-database", ("dev_env",),
+                    description=_("The deployment environments engagements and tests are tagged with.")),
+            NavItem("configuration.regulations", _("Regulations"), "fa-gavel", ("regulations",),
+                    description=_("Regulatory regimes assets can be marked as subject to.")),
+            NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),
+                    description=_("The kinds of note people can add, and which are mandatory.")),
+            NavItem("configuration.test_types", _("Test Types"), "fa-flask-vial", ("test_type",),
+                    description=_("The test categories imports and engagements are recorded against.")),
+            NavItem("configuration.cicd", _("CI/CD Infrastructure"), "fa-server", ("cicd_infrastructure",),
+                    visible=lambda ctx: ctx.config("dojo.view_cicdinfrastructure"),
+                    description=_("The build systems findings can be traced back to.")),
+            NavItem("configuration.jira", _("Jira"), "fa-brands fa-jira", ("jira",),
+                    visible=_all(_setting("enable_jira"), lambda ctx: ctx.config("dojo.view_jira_instance")),
+                    description=_("Jira instances that findings and engagements are pushed to.")),
+            NavItem("configuration.github", _("GitHub"), "fa-brands fa-github", ("github",),
+                    visible=_setting("enable_github"),
+                    description=_("GitHub instances that findings are pushed to as issues.")),
+            NavItem("configuration.tool_types", _("Tool Types"), "fa-hammer", ("tool_type",), deprecation="tool_type",
+                    description=_("Categories for the legacy tool configurations.")),
+            NavItem("configuration.tool_configurations", _("Tool Configurations"), "fa-screwdriver-wrench", ("tool_config",),
+                    deprecation="tool_configuration",
+                    description=_("Credentials for the legacy tool integrations.")),
+        )),
+        NavItem("notifications", _("Notifications"), "fa-bell", children=(
+            NavItem("notifications.personal", _("Personal Notifications"), "fa-user", ("notifications",),
+                    active_for=("personal_notifications",),
+                    description=_("Which events send a notification, and over which channel.")),
+            NavItem("notifications.system", _("System Notifications"), "fa-calendar-check", ("system_notifications",),
+                    visible=_superuser, description=_("Instance-wide defaults for events not tied to one user.")),
+            NavItem("notifications.template", _("Notification Template"), "fa-clone", ("template_notifications",),
+                    visible=_superuser, description=_("The settings every newly created user starts with.")),
+            NavItem("notifications.webhooks", _("Notification Webhooks"), "fa-tower-broadcast", ("notification_webhooks",),
+                    visible=_all(_setting("enable_webhooks_notifications"), _superuser),
+                    description=_("Endpoints that receive notification events as webhooks.")),
+        )),
+        NavItem("operations", _("Operations"), "fa-gauge-high", children=(
+            NavItem("operations.audit_logs", _("Audit Logs"), "fa-clipboard-check", ("pro_audit_log",), visible=_admin,
+                    description=_("Who changed what, and when.")),
+            NavItem("operations.usage_logs", _("Usage Logs"), "fa-chart-line", ("pro_usage_log",), visible=_admin,
+                    description=_("Usage recorded on this instance.")),
+            NavItem("operations.celery", _("Celery Status"), "fa-heart-pulse", ("celery_status",), visible=_superuser,
+                    keywords=("workers", "queue"),
+                    description=_("Whether the background workers are reachable and processing tasks.")),
+        )),
+        NavItem("license_support", _("License & Support"), "fa-headset", children=(
+            NavItem("license_support.support", _("Support"), "fa-life-ring", ("support",), keywords=("upgrade",),
+                    description=_("Community and commercial support options for DefectDojo.")),
+        )),
+    ))
+
+
+def registry() -> tuple[NavSection, ...]:
+    """The full tree, before permission filtering. Built per call: labels are lazy and cheap."""
+    return (_overview(), _sensei(), _connect(), _act(), _explore(), _settings())
+
+
+SECTION_KEYS = ("overview", "sensei", "connect", "act", "explore", "settings")

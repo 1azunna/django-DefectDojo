@@ -1,0 +1,61 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}settings-all{% endblock %}
+{% block pro_icon %}fa-solid fa-gears{% endblock %}
+{% block pro_title %}{% trans "All Settings" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans count total=hub.total %}Every available settings page: {{ total }} in total.{% plural %}Every available settings page: {{ total }} in total.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <label class="dd-input-icon" for="dd-settings-filter">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <span class="sr-only">{% trans "Search settings" %}</span>
+        <input type="search" id="dd-settings-filter" class="dd-input dd-input--sm" placeholder="{% trans 'Search settings' %}" autocomplete="off" data-dd-settings-filter>
+    </label>
+{% endblock %}
+{% block pro_content %}
+    {% for group in hub.groups %}
+        <section class="dd-card dd-card--small dd-settings-group" data-dd-settings-group aria-labelledby="dd-settings-group-{{ group.key }}">
+            <header class="dd-settings-group__header">
+                <i class="{{ group.icon }} fa-fw dd-settings-group__icon" aria-hidden="true"></i>
+                <h2 class="dd-settings-group__title" id="dd-settings-group-{{ group.key }}">{{ group.label }}</h2>
+                <span class="dd-tag dd-tag--neutral dd-tag--sm" data-dd-settings-count>{{ group.tiles|length }}</span>
+            </header>
+            <ul class="dd-settings-tiles">
+                {% for tile in group.tiles %}
+                    <li class="dd-settings-tile" data-dd-settings-tile data-search="{{ tile.title|lower }} {{ tile.description|lower }} {{ group.label|lower }}">
+                        <div class="dd-settings-tile__logo" aria-hidden="true"><i class="{{ tile.icon }}"></i></div>
+                        <div class="dd-settings-tile__text">
+                            <h3 class="dd-settings-tile__title">{{ tile.title }}</h3>
+                            {% if tile.description %}<p class="dd-settings-tile__desc">{{ tile.description }}</p>{% endif %}
+                            {% if tile.section_tag %}
+                                <span class="dd-tag dd-tag--neutral dd-tag--sm">{{ tile.section_tag }}</span>
+                            {% elif tile.tag %}
+                                {% with node=tile %}{% include "pro/shell/_nav_tag.html" %}{% endwith %}
+                            {% endif %}
+                        </div>
+                        <a class="dd-btn dd-btn--outlined dd-btn--sm dd-settings-tile__open" href="{{ tile.href }}"
+                           aria-label="{% blocktrans with title=tile.title %}Open {{ title }}{% endblocktrans %}">
+                            {% trans "Open" %} <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        </section>
+    {% empty %}
+        <div class="dd-card">
+            <div class="dd-empty">
+                <i class="fa-solid fa-gears dd-empty__icon" aria-hidden="true"></i>
+                <p class="dd-empty__title">{% trans "No settings pages are available to you" %}</p>
+                <p class="dd-empty__text">{% trans "Settings pages appear here when your account has permission to manage them." %}</p>
+            </div>
+        </div>
+    {% endfor %}
+    <div class="dd-card" data-dd-settings-none hidden>
+        <div class="dd-empty">
+            <i class="fa-solid fa-magnifying-glass dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "No settings match your search" %}</p>
+        </div>
+    </div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/shell-settings.js" %}?v={% static_v "dojo/js/pro/shell-settings.js" %}"></script>
+{% endblock %}
