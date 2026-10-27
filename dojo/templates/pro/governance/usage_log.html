@@ -1,0 +1,177 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_governance %}
+{% block pro_page_key %}usage-log{% endblock %}
+{% block pro_icon %}fa-solid fa-chart-line{% endblock %}
+{% block pro_title %}{% trans "Usage Log" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every import and reimport on this instance, and what it did to the findings." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Usage filters' %}">
+    <div class="dd-card__body">
+        <form method="get" class="flex flex-wrap items-end gap-x-6 gap-y-3" data-pro-usage-filters>
+            {% hidden_params "bucket,date_after,date_before,page_size" %}
+            <label class="flex flex-col gap-1 text-sm font-semibold">{% trans "Bucket" %}
+                <select name="bucket" class="dd-select dd-select--sm min-w-[8rem]" data-pro-gov-autosubmit>
+                    {% for value, label in buckets %}<option value="{{ value }}"{% if value == filters.bucket %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </label>
+            <fieldset class="flex flex-col gap-1 text-sm m-0 p-0 border-0 min-w-0 max-w-full">
+                <legend class="font-semibold mb-1 p-0">{% trans "Date Range" %}</legend>
+                <span class="flex flex-wrap items-center gap-1">
+                    <label class="sr-only" for="pro-usage-after">{% trans "From" %}</label>
+                    <input id="pro-usage-after" type="date" name="date_after" value="{{ filters.date_after|date:'Y-m-d' }}" class="dd-input dd-input--sm">
+                    <span aria-hidden="true">&ndash;</span>
+                    <label class="sr-only" for="pro-usage-before">{% trans "To" %}</label>
+                    <input id="pro-usage-before" type="date" name="date_before" value="{{ filters.date_before|date:'Y-m-d' }}" class="dd-input dd-input--sm">
+                    <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Apply" %}</button>
+                </span>
+            </fieldset>
+            <div class="flex flex-col gap-1 text-sm max-w-full">
+                <span class="font-semibold" id="pro-usage-breakdown">{% trans "Breakdown" %}</span>
+                <nav class="dd-segmented flex-wrap max-w-full" aria-labelledby="pro-usage-breakdown">
+                    {% for value, label in dimensions %}
+                        <a class="dd-segmented__item{% if value == filters.dimension %} is-active{% endif %}" href="{% querystring dimension=value page=None %}"{% if value == filters.dimension %} aria-current="true"{% endif %}>{{ label }}</a>
+                    {% endfor %}
+                </nav>
+            </div>
+            <div class="flex flex-col gap-1 text-sm">
+                <span class="font-semibold">{% trans "Event Types" %}</span>
+                <details class="relative" data-pro-gov-popover>
+                    <summary class="dd-select dd-select--sm list-none cursor-pointer min-w-[9rem] flex items-center">{% if filters.event_types %}{% for value, label in event_types %}{% if value in filters.event_types %}{{ label }}{% if not forloop.last %}, {% endif %}{% endif %}{% endfor %}{% else %}{% trans "All" %}{% endif %}</summary>
+                    <div class="dd-menu w-56 flex flex-col gap-1 p-3" data-pro-gov-panel>
+                        {% for value, label in event_types %}
+                            <label class="dd-menu__item"><input type="checkbox" class="dd-checkbox" name="event_type" value="{{ value }}" form="pro-usage-types"{% if value in filters.event_types %} checked{% endif %}> {{ label }}</label>
+                        {% endfor %}
+                        <div class="flex justify-end gap-2 mt-1"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring event_type=None page=None %}">{% trans "Clear" %}</a><button type="submit" form="pro-usage-types" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                    </div>
+                </details>
+            </div>
+            <div class="flex flex-col gap-1 text-sm">
+                <span class="font-semibold">{% trans "Show Errors" %}</span>
+                <span title="{% trans 'Failed imports are not recorded on this instance: usage is metered when a scan lands, so every record here is a completed import.' %}">
+                    <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" disabled aria-disabled="true"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {% trans "Errors" %}</button>
+                </span>
+            </div>
+        </form>
+        <form id="pro-usage-types" method="get" hidden>{% hidden_params "event_type" %}</form>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-usage-activity">
+    <header class="dd-card__header">
+        <div>
+            <h2 class="dd-card__title" id="pro-usage-activity">{% trans "Usage Activity" %}</h2>
+            <p class="dd-card__subtitle">{% blocktrans count n=summary.last_7_days_count %}{{ n }} usage record in the last 7 days{% plural %}{{ n }} usage records in the last 7 days{% endblocktrans %}</p>
+        </div>
+        <div class="dd-card__actions">
+            <details class="relative" data-pro-gov-popover>
+                <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Chart actions' %}" title="{% trans 'Chart actions' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                <div class="dd-menu w-48" data-pro-gov-panel role="menu">
+                    <button type="button" class="dd-menu__item" role="menuitem" data-pro-usage-download><i class="fa-solid fa-download" aria-hidden="true"></i> {% trans "Download PNG" %}</button>
+                    <a class="dd-menu__item" role="menuitem" href="{% url 'pro_usage_log_summary' %}?{{ request.GET.urlencode }}"><i class="fa-solid fa-code" aria-hidden="true"></i> {% trans "Summary JSON" %}</a>
+                </div>
+            </details>
+        </div>
+    </header>
+    <div class="dd-card__body">
+        <div class="relative h-80">
+            <canvas id="pro-usage-chart" role="img" data-y-title="{% trans 'Count' %}" aria-label="{% blocktrans with dimension=dimension_label|lower %}Usage {{ dimension }}, grouped bar chart{% endblocktrans %}"></canvas>
+        </div>
+        {% if filters.dimension == "action" %}
+            <p class="text-xs text-text-muted mt-2 mb-0"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> {% trans "Bulk finding deletes are not metered on this instance, so there is no Deleted series." %}</p>
+        {% endif %}
+        <div class="sr-only"><table>
+            <caption>{% trans "Usage per bucket" %}</caption>
+            <thead><tr><th scope="col">{% trans "Bucket" %}</th>{% for key in summary.series_keys %}<th scope="col">{{ key }}</th>{% endfor %}</tr></thead>
+            <tbody>{% for bucket in summary.buckets %}<tr><th scope="row">{{ bucket.bucket_start }}</th>{% for key, value in bucket.series.items %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+        </table></div>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-usage-log-title">
+    <header class="dd-card__header">
+        <div>
+            <h2 class="dd-card__title" id="pro-usage-log-title">{% trans "Usage Log" %}</h2>
+            <p class="dd-card__subtitle">{% trans "Import and reimport activity." %}</p>
+        </div>
+    </header>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-1">
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                {% hidden_params "q" %}
+                <label class="sr-only" for="pro-usage-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-usage-q" type="search" name="q" value="{{ filters.query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" title="{% trans 'Matches scan types, event types, user names, asset names and IDs' %}">
+                </span>
+            </form>
+            <details class="relative" data-pro-gov-popover>
+                <summary class="dd-btn dd-btn--outlined dd-btn--sm list-none cursor-pointer"><i class="fa-solid fa-table-columns" aria-hidden="true"></i> {% trans "Columns" %} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></summary>
+                <div class="dd-menu dd-menu--scroll w-64 flex flex-col gap-1" data-pro-gov-panel data-pro-gov-columns="dd.governance.usage.columns">
+                    <input type="search" class="dd-input dd-input--sm mb-1" placeholder="{% trans 'Search by Column Header' %}" aria-label="{% trans 'Search by Column Header' %}" data-pro-gov-list-filter>
+                    {% for key, label in columns %}
+                        <label class="dd-menu__item" data-pro-gov-list-item="{{ label|lower }}"><input type="checkbox" class="dd-checkbox" value="{{ key }}" checked data-pro-gov-col> {{ label }}</label>
+                    {% endfor %}
+                </div>
+            </details>
+            <a class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" href="{% url 'pro_usage_log' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/governance/_pager.html" with pager_id="usage-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-pro-gov-table="dd.governance.usage.columns">
+                <thead>
+                    <tr>
+                        <th scope="col" data-col="id">{% trans "ID" %}</th>
+                        <th scope="col" data-col="time">{% trans "Time" %}</th>
+                        <th scope="col" data-col="event">{% trans "Event" %}</th>
+                        <th scope="col" data-col="subtype">{% trans "Subtype" %}</th>
+                        <th scope="col" data-col="user">{% trans "User" %}</th>
+                        <th scope="col" data-col="asset">{{ labels.ASSET_LABEL|default:_("Asset") }}</th>
+                        <th scope="col" data-col="count" class="num">{% trans "Count" %}</th>
+                        <th scope="col" data-col="created" class="num">{% trans "Created" %}</th>
+                        <th scope="col" data-col="closed" class="num">{% trans "Closed" %}</th>
+                        <th scope="col" data-col="reactivated" class="num">{% trans "Reactivated" %}</th>
+                        <th scope="col" data-col="untouched" class="num">{% trans "Untouched" %}</th>
+                        <th scope="col" data-col="duration" class="num whitespace-nowrap">{% trans "Duration (ms)" %}</th>
+                        <th scope="col" data-col="error">{% trans "Error" %}</th>
+                        <th scope="col" data-col="metadata">{% trans "Metadata" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for record in page %}
+                        <tr>
+                            <td data-col="id" class="num">{{ record.id }}</td>
+                            <td data-col="time" class="whitespace-nowrap">{{ record.timestamp|date:"N j, Y h:i:s A" }}</td>
+                            <td data-col="event">{{ record.event_type }}</td>
+                            <td data-col="subtype" class="max-w-[16rem]">{% if record.test_id %}<a href="{% url 'view_test' record.test_id %}">{{ record.event_subtype }}</a>{% else %}{{ record.event_subtype }}{% endif %}</td>
+                            <td data-col="user" class="whitespace-nowrap">{% if record.user %}<a href="{% url 'view_user' record.user_id %}" title="{% blocktrans with id=record.user_id %}User ID {{ id }}{% endblocktrans %}">{{ record.user.username }}</a>{% else %}<span class="dd-unavailable" title="{% if record.metadata.backfilled %}{% trans 'Upstream did not record who ran this import' %}{% else %}{% trans 'Run without a signed-in user, or the user was deleted' %}{% endif %}">&mdash;</span>{% endif %}</td>
+                            <td data-col="asset" class="whitespace-nowrap">{% if record.product %}<a href="{% url 'view_product' record.product_id %}" title="{% blocktrans with id=record.product_id %}ID {{ id }}{% endblocktrans %}">{{ record.product.name }}</a>{% else %}<span class="dd-unavailable" title="{% trans 'The asset was deleted' %}">&mdash;</span>{% endif %}</td>
+                            <td data-col="count" class="num">{{ record.count|intcomma }}</td>
+                            <td data-col="created" class="num">{{ record.count_created|intcomma }}</td>
+                            <td data-col="closed" class="num">{{ record.count_closed|intcomma }}</td>
+                            <td data-col="reactivated" class="num">{{ record.count_reactivated|intcomma }}</td>
+                            <td data-col="untouched" class="num">{{ record.count_untouched|intcomma }}</td>
+                            <td data-col="duration" class="num">{% if record.duration_ms is not None %}{{ record.duration_ms }}{% else %}<span class="dd-unavailable" title="{% trans 'Not measured: this import ran before usage metering was enabled' %}">&mdash;</span>{% endif %}</td>
+                            <td data-col="error" class="max-w-[16rem] break-words">{{ record.error_message }}</td>
+                            <td data-col="metadata" class="max-w-[22rem] truncate font-mono text-xs" title="{{ record.metadata_json }}">{{ record.metadata_json|truncate_value:90 }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="14">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-chart-line dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No usage in this date range" %}</p>
+                                <p class="dd-empty__text">{% trans "Imports and reimports are recorded here as scans land." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/governance/_pager.html" with pager_id="usage-bottom" %}
+    </div>
+</section>
+{{ summary|json_script:"pro-usage-summary" }}
+{{ series_labels|json_script:"pro-usage-series-labels" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/governance.js" %}?v={% static_v "dojo/js/pro/governance.js" %}"></script>
+{% endblock %}

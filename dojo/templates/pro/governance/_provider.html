@@ -1,0 +1,62 @@
+{% load i18n %}
+<div class="flex flex-col gap-5" data-pro-gov-provider-detail="{{ provider.key }}">
+    <div class="flex items-center gap-3">
+        <span class="inline-flex items-center justify-center w-12 h-12 rounded-lg border border-border text-2xl text-text-muted" aria-hidden="true"><i class="{{ provider.icon }}"></i></span>
+        <div>
+            <p class="font-semibold m-0">{{ provider.name }}</p>
+            <p class="text-sm text-text-muted m-0">{{ provider.protocol }} &middot; {% if provider.kind == "provisioning" %}{% trans "Provisioning" %}{% else %}{% trans "Authentication" %}{% endif %}</p>
+        </div>
+    </div>
+
+    <dl class="divide-y divide-border text-sm m-0">
+        <div class="grid grid-cols-[150px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Status" %}</dt><dd class="m-0">
+            {% if provider.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>
+            {% elif provider.configured %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Disabled" %}</span>
+            {% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not configured" %}</span>{% endif %}
+        </dd></div>
+        <div class="grid grid-cols-[150px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Library" %}</dt><dd class="m-0"><span class="font-mono">{{ provider.package }}</span> &middot; {% if provider.installed %}{% trans "installed" %}{% else %}{% trans "not installed in this image" %}{% endif %}</dd></div>
+        <div class="grid grid-cols-[150px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% if provider.kind == "provisioning" %}{% trans "Django app" %}{% else %}{% trans "Backend" %}{% endif %}</dt><dd class="m-0 break-all"><span class="font-mono">{{ provider.backend }}</span> &middot; {% if provider.configured %}{% if provider.kind == "provisioning" %}{% trans "in INSTALLED_APPS" %}{% else %}{% trans "in AUTHENTICATION_BACKENDS" %}{% endif %}{% else %}{% if provider.kind == "provisioning" %}{% trans "not in INSTALLED_APPS" %}{% else %}{% trans "not in AUTHENTICATION_BACKENDS" %}{% endif %}{% endif %}</dd></div>
+        {% if callback_url %}
+            <div class="grid grid-cols-[150px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% if provider.key == "saml" %}{% trans "ACS URL" %}{% elif provider.kind == "provisioning" %}{% trans "SCIM base URL" %}{% else %}{% trans "Callback URL" %}{% endif %}</dt><dd class="m-0 break-all"><span class="font-mono">{{ callback_url }}</span></dd></div>
+        {% endif %}
+    </dl>
+
+    <section>
+        <h3 class="font-semibold mb-2">{% trans "Settings it reads" %}</h3>
+        <p class="text-sm text-text-muted mt-0 mb-2">{% trans "Whether each Django setting is present. Values are never shown." %}</p>
+        <ul class="list-none m-0 p-0 flex flex-col gap-1 text-sm">
+            {% for name, present in presence %}
+                <li class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-1.5">
+                    <span class="font-mono break-all">{{ name }}</span>
+                    {% if present %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Set" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not set" %}</span>{% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    {% if not provider.enabled %}
+        <section>
+            <h3 class="font-semibold mb-2">{% trans "Configure via the environment" %}</h3>
+            <ol class="text-sm flex flex-col gap-2 ps-5 m-0 list-decimal">
+                {% if not provider.installed %}<li>{% blocktrans with package=provider.package %}Add <span class="font-mono">{{ package }}</span> to the DefectDojo image (it is not installed in this one).{% endblocktrans %}</li>{% endif %}
+                {% if provider.kind == "provisioning" %}
+                    <li>{% blocktrans with backend=provider.backend %}Add <span class="font-mono">{{ backend }}</span> to INSTALLED_APPS in <span class="font-mono">dojo/settings/local_settings.py</span>.{% endblocktrans %}</li>
+                {% else %}
+                    <li>{% blocktrans with backend=provider.backend %}Add <span class="font-mono">{{ backend }}</span> to AUTHENTICATION_BACKENDS in <span class="font-mono">dojo/settings/local_settings.py</span>, keeping Django's ModelBackend as a fallback.{% endblocktrans %}{% if provider.module == "social_core" %} {% trans "Add social_django to INSTALLED_APPS as well." %}{% elif provider.module == "djangosaml2" %} {% trans "Add djangosaml2 to INSTALLED_APPS as well." %}{% endif %}</li>
+                {% endif %}
+                <li>{% trans "Define the settings listed above there, reading every client ID and secret from an environment variable, never from a committed file." %}</li>
+                {% if provider.urls_module %}
+                    <li>{% blocktrans with module=provider.urls_module %}Route <span class="font-mono">{{ module }}</span> in the URL configuration{% endblocktrans %}{% if provider.kind != "provisioning" %} {% trans "and add a sign-in button for it to the login page" %}{% endif %}. {% trans "This open-source build does not include them, so this step is a code change." %}</li>
+                {% else %}
+                    <li>{% trans "No extra sign-in page is needed: users sign in through the normal username and password form." %}</li>
+                {% endif %}
+                {% if callback_url %}<li>{% trans "Register the URL above with the identity provider." %}</li>{% endif %}
+                <li>{% trans "Restart the web and worker containers, then reload this page: the provider moves to Configured Providers." %}</li>
+            </ol>
+        </section>
+    {% endif %}
+
+    <div class="flex flex-wrap gap-2">
+        <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ provider.docs_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book" aria-hidden="true"></i> {% blocktrans with name=provider.name %}{{ name }} documentation{% endblocktrans %}</a>
+    </div>
+</div>

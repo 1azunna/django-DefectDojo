@@ -1,0 +1,67 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}authorization-providers{% endblock %}
+{% block pro_icon %}fa-solid fa-key{% endblock %}
+{% block pro_title %}{% trans "Authorization Connectors" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Connect an identity provider: let users sign in with it, and keep DefectDojo accounts in step with it. Each connection is configured once per instance." %}{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info mb-4" role="note">
+    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+    <div class="min-w-0">
+        {% if other_backends %}
+            {% trans "Users of this instance sign in with:" %}
+            {% for backend in other_backends %}<span class="font-mono text-sm break-all">{{ backend }}</span>{% if not forloop.last %}, {% endif %}{% endfor %}.
+        {% endif %}
+        {% trans "This open-source build ships no single sign-on integration. A provider needs its library in the image, its backend in AUTHENTICATION_BACKENDS (local_settings.py), its client credentials from environment variables, and its sign-in URLs and login button added to the application. Open a provider to see which of those are in place." %}
+    </div>
+</div>
+
+<section class="dd-card" aria-labelledby="pro-providers-configured" data-pro-gov-provider-card>
+    <header class="dd-card__header flex-wrap gap-2">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-providers-configured"><i class="fa-solid fa-list text-text-muted" aria-hidden="true"></i> {% trans "Configured Providers" %} <span class="dd-tag dd-tag--neutral dd-tag--sm" data-pro-gov-provider-count>{{ configured|length }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <span class="sr-only">{% trans "Search Providers" %}</span>
+                <input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search Providers' %}" autocomplete="off" data-pro-gov-provider-search>
+            </label>
+        </div>
+    </header>
+    <div class="dd-card__body">
+        {% if configured %}
+            <ul class="dd-settings-tiles">
+                {% for provider in configured %}{% include "pro/governance/_provider_tile.html" %}{% endfor %}
+            </ul>
+            <p class="dd-empty__text" data-pro-gov-provider-none hidden>{% trans "No providers match your search." %}</p>
+        {% else %}
+            <div class="dd-empty">
+                <i class="fa-solid fa-key dd-empty__icon" aria-hidden="true"></i>
+                <p class="dd-empty__title">{% trans "No identity providers are configured yet." %}</p>
+                <p class="dd-empty__text">{% trans "Users sign in with a DefectDojo username and password until a provider below is set up." %}</p>
+            </div>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-providers-available" data-pro-gov-provider-card>
+    <header class="dd-card__header flex-wrap gap-2">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-providers-available"><i class="fa-solid fa-plug text-text-muted" aria-hidden="true"></i> {% trans "Available Providers" %} <span class="dd-tag dd-tag--neutral dd-tag--sm" data-pro-gov-provider-count>{{ available|length }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <span class="sr-only">{% trans "Search Providers" %}</span>
+                <input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search Providers' %}" autocomplete="off" data-pro-gov-provider-search>
+            </label>
+        </div>
+    </header>
+    <div class="dd-card__body">
+        <ul class="dd-settings-tiles">
+            {% for provider in available %}{% include "pro/governance/_provider_tile.html" %}{% endfor %}
+        </ul>
+        <p class="dd-empty__text" data-pro-gov-provider-none hidden>{% trans "No providers match your search." %}</p>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/governance.js" %}?v={% static_v "dojo/js/pro/governance.js" %}"></script>
+{% endblock %}
