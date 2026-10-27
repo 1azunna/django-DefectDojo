@@ -1,0 +1,101 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_reporting %}
+{% block pro_page_key %}reporting-generated{% endblock %}
+{% block pro_icon %}fa-solid fa-clock-rotate-left{% endblock %}
+{% block pro_title %}{% trans "All Generated Reports" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Reports generated from report templates. Generation runs in the background; a report can be downloaded once it is Completed." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-generated-title" data-pro-generated{% if unfinished_ids %} data-pending="{{ unfinished_ids|join:',' }}" data-status-url="{% url 'pro_reporting_generated_status' %}"{% endif %}>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-generated-title">{% trans "All Generated Reports" %}</h2>
+        <div class="dd-card__actions">
+            <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_reporting_templates' %}"><i class="fa-solid fa-diagram-predecessor" aria-hidden="true"></i> {% trans "Report Templates" %}</a>
+        </div>
+    </div>
+    <div class="dd-card__body">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2 mb-2" role="search">
+            <input type="hidden" name="o" value="{{ order }}">
+            <input type="hidden" name="page_size" value="{{ page_size }}">
+            <label class="sr-only" for="pro-generated-q">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon" style="flex: 1 1 220px; width: auto;">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-generated-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+            </span>
+            <label class="sr-only" for="pro-generated-status">{% trans "Status" %}</label>
+            <select id="pro-generated-status" name="status" class="dd-select" style="width: auto;" data-pro-autosubmit>
+                <option value="">{% trans "All Statuses" %}</option>
+                {% for value, label in statuses %}<option value="{{ value }}"{% if value == status_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label class="sr-only" for="pro-generated-format">{% trans "File Format" %}</label>
+            <select id="pro-generated-format" name="format" class="dd-select" style="width: auto;" data-pro-autosubmit>
+                <option value="">{% trans "All Formats" %}</option>
+                {% for value, label in formats %}<option value="{{ value }}"{% if value == format_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_reporting_generated' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+        {% include "pro/reporting/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}{% include "pro/reporting/_sort_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for report in page %}
+                        <tr data-report-id="{{ report.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=report.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if report.status == "completed" and report.file %}
+                                            <a class="dd-menu__item" href="{% url 'pro_reporting_generated_download' report.id %}"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i> {% trans "Download Report" %}</a>
+                                        {% else %}
+                                            <span class="dd-menu__item opacity-50" aria-disabled="true" title="{% trans 'Only completed reports can be downloaded' %}"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i> {% trans "Download Report" %}</span>
+                                        {% endif %}
+                                        <form method="post" action="{% url 'pro_reporting_generated_delete' report.id %}" class="dd-menu__form" data-pro-confirm="{% blocktrans with name=report.name %}Delete the generated report {{ name }}? This cannot be undone.{% endblocktrans %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Report" %}</button>
+                                        </form>
+                                    </div>
+                                </details>
+                            </td>
+                            <td class="num">{{ report.id }}</td>
+                            <td>
+                                {% if report.status == "completed" and report.file %}<a href="{% url 'pro_reporting_generated_download' report.id %}">{{ report.name }}</a>{% else %}{{ report.name }}{% endif %}
+                                {% if report.scope_label %}<div class="text-xs text-text-muted">{{ report.scope_label }}</div>{% endif %}
+                            </td>
+                            <td class="whitespace-nowrap">{{ report.requested_at|date:"M. d, Y h:i:s A" }}</td>
+                            <td>{{ report.requested_by.username|default:"—" }}</td>
+                            <td class="max-w-[420px]">
+                                <span class="dd-tag {{ report.status|status_tag }}">{% if report.status == "running" %}<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> {% endif %}{{ report.get_status_display }}</span>
+                                {% if report.error_message %}<div class="text-xs mt-1 whitespace-pre-line text-[color:var(--dd-danger)]">{{ report.error_message|truncatechars:600 }}</div>{% endif %}
+                            </td>
+                            <td>
+                                {{ report.get_file_format_display }}
+                                {% if report.file_format == "pdf" %}<i class="fa-regular fa-circle-question text-text-muted" title="{{ pdf_help }}" aria-label="{{ pdf_help }}"></i>{% endif %}
+                                {% if report.file_size %}<div class="text-xs text-text-muted">{{ report.file_size|filesize_short }}</div>{% endif %}
+                            </td>
+                            <td class="whitespace-nowrap">{{ report.completed_at|date:"M. d, Y h:i:s A"|default:"—" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="8">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-file-lines" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query or status_filter or format_filter %}{% trans "No generated reports match" %}{% else %}{% trans "No reports generated yet" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% trans "Generate a report from a report template; it appears here when it is queued." %}</p>
+                                <a class="dd-btn dd-btn--primary" href="{% url 'pro_reporting_templates' %}">{% trans "Go to Report Templates" %}</a>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

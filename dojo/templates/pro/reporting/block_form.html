@@ -1,0 +1,108 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-block-form{% endblock %}
+{% block pro_icon %}fa-solid fa-cube{% endblock %}
+{% block pro_title %}{% if report_block %}{% trans "Edit Report Block" %}{% else %}{% trans "New Report Block" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if target_template %}{% blocktrans with name=target_template.name %}Saving returns to the report template {{ name }}.{% endblocktrans %}{% else %}{% trans "Choose what the block shows; tabular and detail blocks read only the data the person generating the report can view." %}{% endif %}{% endblock %}
+{% block pro_actions %}
+    {% if target_template %}
+        <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_template_edit' target_template.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Back to Template" %}</a>
+    {% else %}
+        <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_blocks' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Report Blocks" %}</a>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<form method="post" enctype="multipart/form-data" class="dd-card max-w-4xl" data-pro-block-form aria-labelledby="pro-block-form-title">
+    {% csrf_token %}
+    {% if target_template %}<input type="hidden" name="template" value="{{ target_template.id }}">{% endif %}
+    <input type="hidden" name="fields_order" value="" data-fields-order>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-block-form-title">{% if report_block %}{% trans "Edit Report Block" %}{% else %}{% trans "New Report Block" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger">{% for e in form.non_field_errors %}<p class="m-0">{{ e }}</p>{% endfor %}</div>{% endif %}
+        {% include "pro/reporting/_field.html" with field=form.name %}
+        {% include "pro/reporting/_field.html" with field=form.block_type %}
+        {% include "pro/reporting/_field.html" with field=form.header %}
+        {% include "pro/reporting/_field.html" with field=form.description %}
+
+        <section class="flex flex-col gap-4" data-config="tabular detail">
+            <h3 class="text-base font-bold m-0" data-config-title data-suffix="{% trans 'Configuration' %}">{% trans "Tabular Configuration" %}</h3>
+            {% include "pro/reporting/_field.html" with field=form.model_choice required=True %}
+            <div class="[&_option:checked]:bg-[var(--dd-accent)] [&_option:checked]:text-[var(--dd-on-accent)] [&_option]:px-2 [&_option]:py-1 [&_option]:rounded">{% include "pro/reporting/_field.html" with field=form.field_keys required=True %}</div>
+            <p class="text-xs text-text-muted m-0 -mt-2" data-fields-chips-wrap>{% trans "Column order:" %} <span data-fields-chips></span></p>
+            <div class="dd-grid dd-grid--2">
+                {% include "pro/reporting/_field.html" with field=form.ordering %}
+                {% include "pro/reporting/_field.html" with field=form.direction %}
+            </div>
+        </section>
+
+        <section class="flex flex-col gap-4" data-config="chart">
+            <h3 class="text-base font-bold m-0">{% trans "Chart Configuration" %}</h3>
+            {% include "pro/reporting/_field.html" with field=form.chart_key required=True %}
+            {% include "pro/reporting/_field.html" with field=form.date_range %}
+        </section>
+
+        <fieldset class="flex flex-col gap-1" data-config="tabular detail chart">
+            <legend class="text-sm font-semibold mb-1">{{ form.variables.label }}</legend>
+            <div class="flex flex-col gap-1">
+                {% for option in form.variables %}
+                    <label class="inline-flex items-center gap-2 text-sm" data-variable-option="{{ option.data.value }}">{{ option.tag }} <span>{{ option.choice_label }}</span></label>
+                {% endfor %}
+            </div>
+            <p class="text-xs text-text-muted m-0">{{ form.variables.help_text }}</p>
+        </fieldset>
+
+        <fieldset class="flex flex-col gap-2" data-config="tabular detail">
+            <legend class="text-sm font-semibold mb-1">{% trans "Filter Entries" %}</legend>
+            <div class="flex flex-col gap-2" data-filter-rows>
+                {% for row in filter_rows %}
+                    <div class="flex flex-wrap items-center gap-2" data-filter-row>
+                        <select name="filter_field" class="dd-select" style="flex: 1 1 200px; width: auto;" aria-label="{% trans 'Field' %}" data-filter-field data-value="{{ row.field }}"><option value="{{ row.field }}" selected>{{ row.field }}</option></select>
+                        <select name="filter_op" class="dd-select" style="flex: 1 1 180px; width: auto;" aria-label="{% trans 'Operator' %}" data-filter-op data-value="{{ row.op }}"><option value="{{ row.op }}" selected>{{ row.op }}</option></select>
+                        <input name="filter_value" class="dd-input" style="flex: 1 1 180px; width: auto;" aria-label="{% trans 'Value' %}" value="{{ row.value }}" data-filter-value>
+                        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-filter-remove aria-label="{% trans 'Remove filter' %}" title="{% trans 'Remove filter' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                    </div>
+                {% endfor %}
+            </div>
+            <p class="text-sm text-text-muted m-0{% if filter_rows %} hidden{% endif %}" data-filter-empty>{% trans "No filters applied. This block includes all records." %}</p>
+            <div><button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-filter-add><i class="fa-solid fa-filter" aria-hidden="true"></i> {% trans "Add Filters" %}</button></div>
+            <template data-filter-row-template>
+                <div class="flex flex-wrap items-center gap-2" data-filter-row>
+                    <select name="filter_field" class="dd-select" style="flex: 1 1 200px; width: auto;" aria-label="{% trans 'Field' %}" data-filter-field></select>
+                    <select name="filter_op" class="dd-select" style="flex: 1 1 180px; width: auto;" aria-label="{% trans 'Operator' %}" data-filter-op></select>
+                    <input name="filter_value" class="dd-input" style="flex: 1 1 180px; width: auto;" aria-label="{% trans 'Value' %}" data-filter-value>
+                    <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-filter-remove aria-label="{% trans 'Remove filter' %}" title="{% trans 'Remove filter' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                </div>
+            </template>
+        </fieldset>
+
+        <section class="flex flex-col gap-4" data-config="stock">
+            <h3 class="text-base font-bold m-0">{% trans "Stock Configuration" %}</h3>
+            {% include "pro/reporting/_field.html" with field=form.stock_type required=True %}
+            <div data-stock="cover_page image">{% include "pro/reporting/_field.html" with field=form.title %}</div>
+            <div data-stock="cover_page">{% include "pro/reporting/_field.html" with field=form.subtitle %}</div>
+            <div data-stock="text_block">{% include "pro/reporting/_field.html" with field=form.text_content %}</div>
+            <div data-stock="cover_page image" class="flex flex-col gap-1">
+                {% include "pro/reporting/_field.html" with field=form.image %}
+                {% if report_block.image %}<label class="inline-flex items-center gap-2 text-sm">{{ form.remove_image }} {{ form.remove_image.label }}</label>{% endif %}
+            </div>
+        </section>
+    </div>
+    <div class="dd-card__footer flex gap-2">
+        <button type="submit" class="dd-btn dd-btn--primary flex-1 justify-center">{% trans "Submit" %}</button>
+        {% if report_block %}
+            <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_block_preview' report_block.id %}" target="_blank" rel="noopener"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</a>
+        {% else %}
+            <span class="dd-btn dd-btn--secondary opacity-50" aria-disabled="true" title="{% trans 'Save the block to preview it.' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</span>
+        {% endif %}
+    </div>
+    {{ options|json_script:"pro-block-options" }}
+    {{ field_order|json_script:"pro-block-field-order" }}
+    {{ operators|json_script:"pro-block-operators" }}
+    {{ no_value_operators|json_script:"pro-block-no-value-ops" }}
+</form>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

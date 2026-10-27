@@ -1,0 +1,21 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-block-preview{% endblock %}
+{% block pro_icon %}fa-solid fa-eye{% endblock %}
+{% block pro_title %}{% trans "Preview Block" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=report_block.name %}Report block: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card max-w-2xl" aria-labelledby="pro-block-preview-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-block-preview-title">{% trans "Choose what to preview" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="get" action="{% url 'pro_reporting_block_preview' report_block.id %}" class="flex flex-col gap-4">
+            <p class="text-sm text-text-muted m-0">{% blocktrans with what=variable_label|lower %}This block is limited to the report's {{ what }}. Choose one to preview it with.{% endblocktrans %}</p>
+            <div>
+                <label class="block text-sm font-semibold mb-1" for="{{ form.scope_id.id_for_label }}">{{ variable_label }}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span></label>
+                {{ form.scope_id }}
+            </div>
+            <button type="submit" class="dd-btn dd-btn--primary justify-center"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

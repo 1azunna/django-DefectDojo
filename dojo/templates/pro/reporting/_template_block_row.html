@@ -1,0 +1,16 @@
+{% load i18n pro_reporting %}<li class="flex items-center gap-3 p-2 rounded-md border border-border bg-surface" draggable="true" data-block-row{% if block %} data-block-id="{{ block.id }}"{% endif %}>
+    <input type="hidden" name="blocks" value="{% if block %}{{ block.id }}{% endif %}" data-block-input>
+    <span class="cursor-grab text-text-muted" aria-hidden="true" title="{% trans 'Drag to reorder' %}"><i class="fa-solid fa-grip-vertical"></i></span>
+    <span class="dd-tag {% if block %}{{ block.block_type|block_tag }}{% endif %}" data-block-type-tag><i class="{% if block %}{{ block.block_type|block_icon }}{% endif %}" aria-hidden="true" data-block-icon></i></span>
+    <span class="flex-1 min-w-0">
+        <span class="block font-semibold truncate" data-block-name>{% if block %}{{ block.name }}{% endif %}</span>
+        <span class="block text-xs text-text-muted truncate" data-block-summary>{% if block %}{{ summary }}{% endif %}</span>
+    </span>
+    <span class="flex items-center gap-1">
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-move="up" aria-label="{% trans 'Move up' %}" title="{% trans 'Move up' %}"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-move="down" aria-label="{% trans 'Move down' %}" title="{% trans 'Move down' %}"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
+        <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" {% if block %}href="{% url 'pro_reporting_block_preview' block.id %}"{% endif %} target="_blank" rel="noopener" data-block-preview aria-label="{% trans 'Preview this block' %}" title="{% trans 'Preview this block' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></a>
+        <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" {% if block %}href="{% url 'pro_reporting_block_edit' block.id %}{% if template %}?template={{ template.id }}{% endif %}"{% endif %} data-block-edit data-pro-unsaved-warning="{% trans 'Unsaved changes to this template are lost when you leave the page. Continue?' %}" aria-label="{% trans 'Edit this block' %}" title="{% trans 'Edit this block' %}"><i class="fa-solid fa-pen" aria-hidden="true"></i></a>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-remove aria-label="{% trans 'Remove from Template' %}" title="{% trans 'Remove from Template' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </span>
+</li>

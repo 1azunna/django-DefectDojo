@@ -1,0 +1,8 @@
+<svg viewBox="0 0 {{ g.width }} {{ g.height }}" role="img" aria-label="{{ title }}" xmlns="http://www.w3.org/2000/svg" font-family="Inter, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="11">
+    {% for t in g.ticks %}<line x1="{{ g.left }}" x2="{{ g.right }}" y1="{{ t.y }}" y2="{{ t.y }}" stroke="#d9dee0" stroke-width="1"/><text x="{{ g.left|add:-6 }}" y="{{ t.y }}" text-anchor="end" dominant-baseline="middle" fill="#6b7a7e">{{ t.label }}</text>{% endfor %}
+    {% for b in g.bars %}<rect x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}" fill="{{ b.color }}" rx="1"><title>{{ b.title }}</title></rect>{% endfor %}
+    {% for l in g.lines %}<polyline points="{{ l.points }}" fill="none" stroke="{{ l.color }}" stroke-width="2" stroke-linejoin="round"/>{% for d in l.dots %}<circle cx="{{ d.x }}" cy="{{ d.y }}" r="3" fill="{{ l.color }}"><title>{{ d.title }}</title></circle>{% endfor %}{% endfor %}
+    <line x1="{{ g.left }}" x2="{{ g.right }}" y1="{{ g.bottom }}" y2="{{ g.bottom }}" stroke="#9aa6a9" stroke-width="1"/>
+    {% for x in g.x_labels %}<text x="{{ x.x }}" y="{{ g.label_y }}" text-anchor="middle" fill="#6b7a7e"><title>{{ x.title }}</title>{{ x.label }}</text>{% endfor %}
+    {% if g.unit %}<text x="12" y="{{ g.top }}" fill="#6b7a7e" transform="rotate(-90 12 {{ g.top }})" text-anchor="end">{{ g.unit }}</text>{% endif %}
+</svg>

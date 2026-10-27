@@ -1,0 +1,67 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_reporting %}
+{% block pro_page_key %}reporting-template-form{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-predecessor{% endblock %}
+{% block pro_title %}{% if template %}{% trans "Edit Report Template" %}{% else %}{% trans "New Report Template" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Name the template, pick a theme and arrange the blocks in the order they appear in the report." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_templates' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Report Templates" %}</a>
+{% endblock %}
+{% block pro_content %}
+<form method="post" class="dd-card max-w-4xl" data-pro-template-form aria-labelledby="pro-template-form-title">
+    {% csrf_token %}
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-template-form-title">{% if template %}{% trans "Edit Report Template" %}{% else %}{% trans "New Report Template" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+        {% include "pro/reporting/_field.html" with field=form.name required=True %}
+        {% include "pro/reporting/_field.html" with field=form.description %}
+        {% include "pro/reporting/_field.html" with field=form.theme %}
+
+        <fieldset class="flex flex-col gap-2">
+            <legend class="text-sm font-semibold mb-1">{% trans "Template Blocks" %}</legend>
+            <p class="text-xs text-text-muted m-0">{% trans "Drag a block, or use its arrow buttons, to change its position." %}</p>
+            <ol class="flex flex-col gap-2 m-0 p-0 list-none" data-template-blocks aria-label="{% trans 'Template Blocks' %}">
+                {% for entry in selected_blocks %}
+                    {% include "pro/reporting/_template_block_row.html" with block=entry.block summary=entry.summary %}
+                {% endfor %}
+            </ol>
+            <div class="dd-empty{% if selected_blocks %} hidden{% endif %}" data-template-blocks-empty>
+                <i class="fa-solid fa-cube" aria-hidden="true"></i>
+                <p class="dd-empty__title">{% trans "No blocks yet" %}</p>
+                <p class="dd-empty__text">{% trans "Add an existing block, or create a new one." %}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" class="dd-btn dd-btn--secondary" data-add-existing-toggle aria-expanded="false" aria-controls="pro-add-existing"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Existing Block" %}</button>
+                {% if can_add_block %}
+                    {% if template %}
+                        <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_block_add' %}?template={{ template.id }}" data-pro-unsaved-warning="{% trans 'Unsaved changes to this template are lost when you leave the page. Continue?' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add New Block" %}</a>
+                    {% else %}
+                        <span class="dd-btn dd-btn--secondary opacity-50" aria-disabled="true" title="{% trans 'Save the template first, then add new blocks to it.' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add New Block" %}</span>
+                    {% endif %}
+                {% endif %}
+            </div>
+            <div id="pro-add-existing" class="flex flex-wrap items-center gap-2" data-add-existing hidden>
+                <label class="sr-only" for="pro-add-existing-select">{% trans "Block to add" %}</label>
+                <select id="pro-add-existing-select" class="dd-select" style="flex: 1 1 260px;" data-add-existing-select>
+                    <option value="">{% trans "Select a block" %}</option>
+                    {% for b in catalog %}<option value="{{ b.id }}">{{ b.name }} ({{ b.summary }})</option>{% endfor %}
+                </select>
+                <button type="button" class="dd-btn dd-btn--primary" data-add-existing-button>{% trans "Add" %}</button>
+            </div>
+        </fieldset>
+    </div>
+    <div class="dd-card__footer">
+        <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+    </div>
+    <template data-block-row-template>
+        {% include "pro/reporting/_template_block_row.html" with block=None %}
+    </template>
+    {{ catalog|json_script:"pro-block-catalog" }}
+    <span hidden data-preview-url="{% url 'pro_reporting_block_preview' 0 %}" data-edit-url="{% url 'pro_reporting_block_edit' 0 %}{% if template %}?template={{ template.id }}{% endif %}"></span>
+</form>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}
