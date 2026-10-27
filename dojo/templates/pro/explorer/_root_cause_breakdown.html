@@ -1,0 +1,55 @@
+{% load i18n humanize pro_explorer %}{% comment %}Asset / organization breakdown of a root cause (drawer fragment). Requests that target #pro-rc-breakdown-rows (search, paging) get only the table part.{% endcomment %}
+{% if not rows_only %}
+<section class="rounded-lg border border-border p-3" aria-labelledby="pro-rc-breakdown-title">
+    <div class="mb-2 flex items-center gap-2">
+        <h3 class="m-0 flex-1 text-sm font-semibold" id="pro-rc-breakdown-title">{% if kind == "products" %}{% trans "Assets Affected by This Root Cause" %}{% else %}{% trans "Organizations Affected by This Root Cause" %}{% endif %}</h3>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-empty="#pro-rc-breakdown" aria-label="{% trans 'Hide the breakdown' %}" title="{% trans 'Hide the breakdown' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <form class="mb-2" role="search" hx-get="{{ base }}" hx-target="#pro-rc-breakdown-rows" hx-trigger="input changed delay:300ms from:find input[type=search], submit">
+        <input type="hidden" name="key" value="{{ key }}"><input type="hidden" name="kind" value="{{ kind }}">
+        <label class="sr-only" for="pro-rc-breakdown-search">{% if kind == "products" %}{% trans "Search assets" %}{% else %}{% trans "Search organizations" %}{% endif %}</label>
+        <span class="dd-input-icon" style="width: 100%;"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input id="pro-rc-breakdown-search" type="search" name="search" value="{{ search }}" maxlength="200" class="dd-input dd-input--sm" style="width: 100%;" placeholder="{% if kind == 'products' %}{% trans 'Search assets' %}{% else %}{% trans 'Search organizations' %}{% endif %}"></span>
+    </form>
+    <div id="pro-rc-breakdown-rows" data-pro-swap>
+{% endif %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% if kind == "products" %}{% trans "Asset" %}{% else %}{% trans "Organization" %}{% endif %}</th>
+                    <th scope="col">{% trans "Findings" %}</th>
+                    {% if kind == "organizations" %}<th scope="col">{% trans "Assets" %}</th>{% endif %}
+                    <th scope="col">{% trans "Priority" %}</th>
+                    <th scope="col">{% trans "Risk" %}</th>
+                </tr></thead>
+                <tbody>
+                    {% for row in page %}
+                        <tr>
+                            <td>
+                                {% if kind == "products" %}
+                                    <span class="flex items-center gap-2">
+                                        <button type="button" class="m-0 cursor-pointer border-0 bg-transparent p-0 text-start font-medium hover:underline" style="color: var(--dd-link);"
+                                                hx-get="{% url 'pro_root_cause_findings' %}?key={{ key|urlencode }}&amp;product={{ row.id }}" hx-target="#pro-rc-findings"
+                                                title="{% trans 'Show only this asset’s findings' %}">{{ row.name }}</button>
+                                        <a href="{% url 'view_product' row.id %}" target="_blank" rel="noopener" aria-label="{% blocktrans with name=row.name %}Open {{ name }} in a new tab{% endblocktrans %}"><i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>
+                                    </span>
+                                {% else %}
+                                    <a href="{% url 'view_product_type' row.id %}" target="_blank" rel="noopener">{{ row.name }}</a>
+                                {% endif %}
+                            </td>
+                            <td class="tabular-nums">{{ row.finding_count|intcomma }}</td>
+                            {% if kind == "organizations" %}<td class="tabular-nums">{{ row.product_count }}</td>{% endif %}
+                            <td class="tabular-nums">{% if row.max_priority is not None %}{{ row.max_priority|rounded }}{% else %}<span class="dd-unavailable" title="{% trans 'Prioritization engine has not scored these findings.' %}"></span>{% endif %}</td>
+                            <td>{% if row.risk %}<span class="dd-tag dd-tag--sm {% if row.risk == 'Urgent' %}dd-tag--urgent{% elif row.risk == 'Needs Action' %}dd-tag--needs-action{% elif row.risk == 'Medium' %}dd-tag--risk-medium{% else %}dd-tag--risk-low{% endif %}">{{ row.risk }}</span>{% else %}<span class="dd-unavailable" title="{% trans 'Prioritization engine has not scored these findings.' %}"></span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="5"><div class="dd-empty"><p class="dd-empty__title">{% if kind == "products" %}{% trans "No assets match." %}{% else %}{% trans "No organizations match." %}{% endif %}</p></div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" %}
+{% if not rows_only %}
+    </div>
+</section>
+{% endif %}

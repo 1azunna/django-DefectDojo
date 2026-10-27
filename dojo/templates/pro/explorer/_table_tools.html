@@ -1,0 +1,4 @@
+{% load i18n %}{% comment %}Pro's table chrome: Columns chooser and row density (per-viewer, remembered in this browser by explorer.js). Needs: table.{% endcomment %}
+<button type="button" class="dd-btn dd-btn--secondary" popovertarget="pro-cols-{{ table }}" aria-haspopup="true"><i class="fa-solid fa-table-columns" aria-hidden="true"></i> {% trans "Columns" %} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></button>
+<div popover id="pro-cols-{{ table }}" class="dd-menu dd-menu--scroll fixed m-0 w-64" data-pro-columns-menu="{{ table }}" role="menu" aria-label="{% trans 'Columns' %}"></div>
+<button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-pro-density="{{ table }}" aria-pressed="false" aria-label="{% trans 'Comfortable Rows' %}" title="{% trans 'Comfortable Rows' %}"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>

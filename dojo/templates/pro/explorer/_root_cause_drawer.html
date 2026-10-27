@@ -1,0 +1,74 @@
+{% load i18n humanize pro_explorer %}{% comment %}Root cause drawer (fragment for DDPro.drawer; re-rendered in place after Mute / Unmute).{% endcomment %}
+<div class="flex flex-col gap-5" data-pro-swap data-pro-root-cause="{{ cause.identity_key }}">
+    <dl class="m-0 grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div><dt class="text-sm text-text-muted">{% trans "Type" %}</dt><dd class="m-0 pt-1"><span class="dd-tag dd-tag--neutral dd-tag--sm">{{ cause.cause_type }}</span></dd></div>
+        <div><dt class="text-sm text-text-muted">{% trans "Active Findings" %}</dt><dd class="m-0 text-xl font-semibold tabular-nums">{{ cause.active_member_count|intcomma }}</dd></div>
+        <div>
+            <dt class="text-sm text-text-muted">{% trans "Assets (blast radius)" %}</dt>
+            <dd class="m-0"><button type="button" class="m-0 cursor-pointer border-0 bg-transparent p-0 text-xl font-semibold tabular-nums hover:underline" style="color: var(--dd-link);"
+                hx-get="{% url 'pro_root_cause_breakdown' %}?key={{ cause.identity_key|urlencode }}&amp;kind=products" hx-target="#pro-rc-breakdown"
+                aria-label="{% blocktrans count n=cause.product_count %}Show the {{ n }} affected asset{% plural %}Show the {{ n }} affected assets{% endblocktrans %}">{{ cause.product_count }}</button></dd>
+        </div>
+        <div>
+            <dt class="text-sm text-text-muted">{% trans "Organizations (blast radius)" %}</dt>
+            <dd class="m-0"><button type="button" class="m-0 cursor-pointer border-0 bg-transparent p-0 text-xl font-semibold tabular-nums hover:underline" style="color: var(--dd-link);"
+                hx-get="{% url 'pro_root_cause_breakdown' %}?key={{ cause.identity_key|urlencode }}&amp;kind=organizations" hx-target="#pro-rc-breakdown"
+                aria-label="{% blocktrans count n=cause.organization_count %}Show the {{ n }} affected organization{% plural %}Show the {{ n }} affected organizations{% endblocktrans %}">{{ cause.organization_count }}</button></dd>
+        </div>
+        <div>
+            {% if cause.score_basis == "priority" %}
+                <dt class="text-sm text-text-muted">{% trans "Priority (highest)" %}</dt>
+                <dd class="m-0 flex items-center gap-3"><span class="text-xl font-semibold tabular-nums">{{ cause.max_priority|rounded }}</span>{% root_cause_risk cause bands %}</dd>
+            {% else %}
+                <dt class="text-sm text-text-muted">{% trans "Severity score" %}</dt>
+                <dd class="m-0"><span class="text-xl font-semibold tabular-nums">{{ cause.severity_score|default_if_none:"" }}</span>
+                    <span class="block text-xs text-text-muted">{% trans "Prioritization engine has not scored these findings." %}</span></dd>
+            {% endif %}
+        </div>
+        {% if cause.fixed_version %}
+            <div><dt class="text-sm text-text-muted">{% trans "Fixed Version" %}</dt><dd class="m-0 text-xl font-semibold">{{ cause.fixed_version }}</dd></div>
+        {% endif %}
+        <div class="sm:col-span-2 lg:col-span-3"><dt class="text-sm text-text-muted">{% trans "Identity" %}</dt><dd class="m-0 break-all"><code class="text-xs">{{ cause.identity_key }}</code>{% if cause.canonical_purl %} <span class="text-xs text-text-muted">({{ cause.canonical_purl }})</span>{% endif %}</dd></div>
+        <div class="sm:col-span-2 lg:col-span-3">
+            <dt class="text-sm text-text-muted">{% trans "CVEs" %}</dt>
+            <dd class="m-0 flex flex-wrap gap-1 pt-1">{% for cve in cause.cve_list %}<a class="dd-tag dd-tag--low dd-tag--sm no-underline" href="{% url 'pro_vulnerability_detail' cve %}">{{ cve }}</a>{% empty %}<span class="text-sm text-text-muted">{% trans "None reported" %}</span>{% endfor %}</dd>
+        </div>
+    </dl>
+
+    {% if cause.subsumed_by_key %}
+        <p class="dd-alert dd-alert--info m-0"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{% blocktrans with name=cause.subsumed_by_name %}Covered by {{ name }}: every finding of this CVE sits on that component.{% endblocktrans %}
+            <button type="button" class="m-0 cursor-pointer border-0 bg-transparent p-0 underline" style="color: var(--dd-link);" data-pro-rc-open="{% url 'pro_root_cause_detail' %}?key={{ cause.subsumed_by_key|urlencode }}" data-pro-rc-title="{{ cause.subsumed_by_name }}">{% trans "Open it" %}</button></span></p>
+    {% endif %}
+
+    <div class="flex flex-wrap items-center gap-2">
+        {% if can_manage %}
+            {% if cause.muted %}
+                <form class="m-0" hx-post="{% url 'pro_root_cause_mute' %}" hx-target="closest [data-pro-swap]" hx-swap="outerHTML">
+                    <input type="hidden" name="key" value="{{ cause.identity_key }}"><input type="hidden" name="action" value="unmute">
+                    <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm"><i class="fa-solid fa-bell" aria-hidden="true"></i> {% trans "Unmute" %}</button>
+                </form>
+            {% else %}
+                <details class="relative">
+                    <summary class="dd-btn dd-btn--outlined dd-btn--sm list-none [&::-webkit-details-marker]:hidden"><i class="fa-solid fa-bell-slash" aria-hidden="true"></i> {% trans "Mute" %}</summary>
+                    <form class="mt-2 flex flex-wrap items-center gap-2" hx-post="{% url 'pro_root_cause_mute' %}" hx-target="closest [data-pro-swap]" hx-swap="outerHTML">
+                        <input type="hidden" name="key" value="{{ cause.identity_key }}"><input type="hidden" name="action" value="mute">
+                        <label class="sr-only" for="pro-rc-mute-reason">{% trans "Reason" %}</label>
+                        <input id="pro-rc-mute-reason" type="text" name="reason" maxlength="500" class="dd-input dd-input--sm w-64" placeholder="{% trans 'Reason (optional)' %}">
+                        <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Mute" %}</button>
+                    </form>
+                </details>
+            {% endif %}
+        {% endif %}
+        {% if cause.muted %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Muted" %}</span>{% if cause.mute_reason %}<span class="text-sm text-text-muted">({{ cause.mute_reason }})</span>{% endif %}{% endif %}
+        {% if not can_manage %}<span class="text-xs text-text-muted">{% trans "Muting needs edit access to every asset this root cause affects." %}</span>{% endif %}
+    </div>
+
+    <div id="pro-rc-breakdown" aria-live="polite"></div>
+
+    <section aria-labelledby="pro-rc-explained">
+        <h3 class="mb-2 text-sm font-semibold" id="pro-rc-explained">{% trans "Findings Explained by This Root Cause" %}</h3>
+        <div id="pro-rc-findings" data-pro-swap hx-get="{% url 'pro_root_cause_findings' %}?key={{ cause.identity_key|urlencode }}" hx-trigger="load" aria-live="polite">
+            <div class="dd-skeleton h-24" aria-label="{% trans 'Loading' %}"></div>
+        </div>
+    </section>
+</div>

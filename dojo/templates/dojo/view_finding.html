@@ -452,6 +452,8 @@
 
     {# Pro: Risk and Priority + Threat Intelligence cards #}
     {% include "pro/prioritization/finding_risk_panel.html" %}
+    {# Pro: Root Causes this finding belongs to (renders nothing when there are none) #}
+    {% load pro_explorer %}{% finding_root_causes finding %}
 
     {% with finding|additional_vulnerability_ids as additional_vulnerability_ids %}
     {% if additional_vulnerability_ids %}

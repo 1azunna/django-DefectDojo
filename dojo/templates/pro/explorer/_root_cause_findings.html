@@ -1,0 +1,46 @@
+{% load i18n pro_explorer %}{% comment %}Findings Explained by This Root Cause (drawer fragment swapped into #pro-rc-findings).{% endcomment %}
+{% if product_id %}
+    <div class="mb-2">
+        <span class="dd-chip is-active">{% if product %}{{ product.name }}{% else %}{% trans "Selected asset" %}{% endif %}
+            <button type="button" class="ml-1 cursor-pointer border-0 bg-transparent p-0" style="color: inherit;" hx-get="{{ base }}?key={{ key|urlencode }}" hx-target="closest [data-pro-swap]" aria-label="{% trans 'Show the findings of every asset' %}" title="{% trans 'Show the findings of every asset' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </span>
+    </div>
+{% endif %}
+{% include "pro/explorer/_pager.html" %}
+<div class="dd-table-wrap">
+    <table class="dd-table">
+        <thead><tr>
+            <th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Priority" %}</th>
+            <th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Match" %}</th><th scope="col">{% trans "Evidence" %}</th>
+            <th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Feedback" %}</th>
+        </tr></thead>
+        <tbody>
+            {% for row in rows %}
+                {% with finding=row.finding %}
+                <tr>
+                    <td class="min-w-[14rem]"><a href="{% url 'view_finding' finding.id %}" target="_blank" rel="noopener">{{ finding.title }}</a></td>
+                    <td>{% severity_tag finding.severity %}</td>
+                    <td class="tabular-nums">{% if finding.pro_priority %}{{ finding.pro_priority.priority|rounded }}{% else %}<span class="dd-unavailable" title="{% trans 'Not scored yet' %}"></span>{% endif %}</td>
+                    <td>{{ finding.test.engagement.product.name }}</td>
+                    <td><span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Grouped by the reported component or CVE, not a proven correlation' %}">{% trans "Heuristic" %}</span></td>
+                    <td class="max-w-[16rem] break-all"><code class="text-xs">{{ row.evidence }}</code></td>
+                    <td><span class="dd-tag dd-tag--sm {% if row.status == 'confirmed' %}dd-tag--ok{% elif row.status == 'rejected' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}">{% if row.status == "confirmed" %}{% trans "confirmed" %}{% elif row.status == "rejected" %}{% trans "rejected" %}{% else %}{% trans "proposed" %}{% endif %}</span></td>
+                    <td class="whitespace-nowrap">
+                        {% if row.can_edit %}
+                            <form class="m-0 inline-flex gap-1" hx-post="{% url 'pro_root_cause_feedback' %}" hx-target="closest [data-pro-swap]">
+                                <input type="hidden" name="key" value="{{ key }}"><input type="hidden" name="finding" value="{{ finding.id }}">
+                                {% if product_id %}<input type="hidden" name="product" value="{{ product_id }}">{% endif %}
+                                <input type="hidden" name="page" value="{{ page.number }}"><input type="hidden" name="page_size" value="{{ page_size }}">
+                                <button type="submit" name="status" value="confirmed" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon"{% if row.status == "confirmed" %} disabled{% endif %} aria-label="{% trans 'Confirm correlation' %}" title="{% trans 'Confirm correlation' %}"><i class="fa-solid fa-check" style="color: var(--dd-ok);" aria-hidden="true"></i></button>
+                                <button type="submit" name="status" value="rejected" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon"{% if row.status == "rejected" %} disabled{% endif %} aria-label="{% trans 'Reject correlation' %}" title="{% trans 'Reject correlation' %}"><i class="fa-solid fa-xmark" style="color: var(--dd-danger);" aria-hidden="true"></i></button>
+                            </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endwith %}
+            {% empty %}
+                <tr><td colspan="8"><div class="dd-empty"><p class="dd-empty__title">{% trans "No active findings for this root cause." %}</p></div></td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>

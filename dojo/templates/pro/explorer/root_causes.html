@@ -1,0 +1,77 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_explorer %}
+{% block pro_page_key %}root-causes{% endblock %}
+{% block pro_icon %}fa-solid fa-share-nodes{% endblock %}
+{% block pro_title %}{% trans "Root Causes" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Components and CVEs that explain your active findings: fix one root cause to close every finding it explains." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Root causes' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-rc-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-rc-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="root-causes" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if include_subsumed %}?include_subsumed=true{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+            <a class="inline-flex items-center gap-2 text-sm no-underline" style="color: var(--dd-text);" role="switch" aria-checked="{% if include_subsumed %}true{% else %}false{% endif %}"
+               href="{% if include_subsumed %}{% querystring include_subsumed=None page=None %}{% else %}{% querystring include_subsumed='true' page=None %}{% endif %}"
+               title="{% trans 'CVEs whose findings all sit on one component root cause are covered by that component' %}">
+                <span class="relative inline-block h-5 w-9 rounded-full transition-colors" style="background: {% if include_subsumed %}var(--dd-accent){% else %}var(--dd-line-2, #9ca3af){% endif %};" aria-hidden="true">
+                    <span class="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all {% if include_subsumed %}left-[1.125rem]{% else %}left-0.5{% endif %}"></span>
+                </span>
+                {% trans "Show Covered CVEs" %}
+            </a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="rc-top" %}
+        <div class="dd-table-wrap" data-pro-table="root-causes">
+            <table class="dd-table">
+                <thead>
+                    <tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr>
+                </thead>
+                <tbody>
+                    {% for row in page %}
+                        <tr>
+                            <td data-col="name" class="min-w-[16rem] max-w-[20rem]">
+                                <span class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" class="m-0 cursor-pointer border-0 bg-transparent p-0 text-start font-medium hover:underline break-all" style="color: var(--dd-link);"
+                                            data-pro-rc-open="{% url 'pro_root_cause_detail' %}?key={{ row.identity_key|urlencode }}" data-pro-rc-title="{{ row.display_name }}">{{ row.display_name }}</button>
+                                    {% if row.subsumed_by_name %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% trans 'Every finding of this CVE sits on this component' %}">{% blocktrans with name=row.subsumed_by_name %}Covered by {{ name }}{% endblocktrans %}</span>{% endif %}
+                                </span>
+                            </td>
+                            <td data-col="cause_type"><span class="dd-tag dd-tag--neutral dd-tag--sm">{{ row.cause_type }}</span></td>
+                            <td data-col="fixed_version">{{ row.fixed_version|default:"" }}</td>
+                            <td data-col="cves" class="tabular-nums">{{ row.cve_count }}</td>
+                            <td data-col="active_member_count" class="tabular-nums">{{ row.active_member_count|intcomma }}</td>
+                            <td data-col="product" class="tabular-nums">{{ row.product_count }}</td>
+                            <td data-col="prod_type" class="tabular-nums">{{ row.organization_count }}</td>
+                            <td data-col="max_priority" class="tabular-nums">{% if row.max_priority is not None %}{{ row.max_priority|rounded }}{% else %}<span class="dd-unavailable" title="{% trans 'Prioritization engine has not scored these findings.' %}"></span>{% endif %}</td>
+                            <td data-col="risk">{% root_cause_risk row bands %}</td>
+                            <td data-col="muted">{% if row.muted %}<span class="dd-tag dd-tag--neutral dd-tag--sm"{% if row.mute_reason %} title="{{ row.mute_reason }}"{% endif %}>{% trans "Muted" %}</span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-share-nodes dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No root causes found." %}</p>
+                                {% if filtered %}<p class="dd-empty__text">{% trans "No root cause matches these filters." %}</p>{% else %}<p class="dd-empty__text">{% trans "Root causes appear when active findings share a component version or a CVE." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="rc-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

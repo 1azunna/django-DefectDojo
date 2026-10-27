@@ -1,0 +1,66 @@
+{% load i18n %}{% comment %}Pro's per-column filter popover (native [popover], positioned by explorer.js). Needs: column.{% endcomment %}
+<div popover id="pro-filter-{{ column.key }}" class="dd-menu pro-colfilter fixed m-0 w-72 p-3" data-pro-colfilter>
+    <form method="get" action="{{ request.path }}" class="flex flex-col gap-3">
+        {% for key, value in column.state.hidden %}{% if key != column.key %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
+        <p class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">{{ column.filter_label|default:column.label }}</p>
+        {% if column.kind == "select" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-v">{{ column.label }}</label>
+            <select id="pro-f-{{ column.key }}-v" name="{{ column.key }}" class="dd-select dd-select--sm w-full">
+                <option value="">{% trans "Any" %}</option>
+                {% for value, label in column.options %}<option value="{{ value }}"{% if column.state.value == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+        {% elif column.kind == "multi" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-m">{% trans "Match mode" %}</label>
+            <select id="pro-f-{{ column.key }}-m" name="{{ column.key }}_mode" class="dd-select dd-select--sm w-full">
+                <option value="include"{% if column.state.mode != "exclude" %} selected{% endif %}>{% trans "Include" %}</option>
+                <option value="exclude"{% if column.state.mode == "exclude" %} selected{% endif %}>{% trans "Exclude" %}</option>
+            </select>
+            <div class="flex items-center gap-2 border-b border-border pb-2">
+                <input type="checkbox" class="dd-checkbox" id="pro-f-{{ column.key }}-all" data-pro-select-all aria-label="{% trans 'Select all' %}">
+                {% if column.options|length > 8 %}
+                    <input type="search" class="dd-input dd-input--sm flex-1" placeholder="{% trans 'Search' %}" data-pro-option-search aria-label="{% trans 'Search options' %}">
+                {% else %}
+                    <label for="pro-f-{{ column.key }}-all" class="text-sm text-text-muted">{% trans "Select all" %}</label>
+                {% endif %}
+            </div>
+            <div class="flex max-h-60 flex-col gap-1 overflow-y-auto">
+                {% for value, label in column.options %}
+                    <label class="flex items-center gap-2 text-sm" data-pro-option>
+                        <input type="checkbox" class="dd-checkbox" name="{{ column.key }}" value="{{ value }}"{% if value|stringformat:"s" in column.state.values %} checked{% endif %}>
+                        <span>{{ label }}</span>
+                    </label>
+                {% empty %}
+                    <p class="m-0 text-sm text-text-muted">{% trans "No options" %}</p>
+                {% endfor %}
+            </div>
+        {% elif column.kind == "number" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-op">{% trans "Match mode" %}</label>
+            <select id="pro-f-{{ column.key }}-op" name="{{ column.key }}_op" class="dd-select dd-select--sm w-full">
+                {% for op, label in number_ops %}<option value="{{ op }}"{% if column.state.op == op %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label class="sr-only" for="pro-f-{{ column.key }}-v">{{ column.label }}</label>
+            <input id="pro-f-{{ column.key }}-v" type="number" step="any"{% if column.scale != 1.0 %} min="0" max="100"{% else %} min="0"{% endif %} name="{{ column.key }}" value="{{ column.state.value }}" class="dd-input dd-input--sm w-full" placeholder="{{ column.placeholder }}">
+        {% elif column.kind == "date" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-op">{% trans "Match mode" %}</label>
+            <select id="pro-f-{{ column.key }}-op" name="{{ column.key }}_op" class="dd-select dd-select--sm w-full">
+                {% for op, label in date_ops %}<option value="{{ op }}"{% if column.state.op == op %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label class="sr-only" for="pro-f-{{ column.key }}-v">{{ column.label }}</label>
+            <input id="pro-f-{{ column.key }}-v" type="date" name="{{ column.key }}" value="{{ column.state.value }}" class="dd-input dd-input--sm w-full">
+        {% elif column.kind == "bool" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-v">{{ column.filter_label|default:column.label }}</label>
+            <select id="pro-f-{{ column.key }}-v" name="{{ column.key }}" class="dd-select dd-select--sm w-full">
+                <option value="">{% trans "Any" %}</option>
+                <option value="true"{% if column.state.value == "true" %} selected{% endif %}>{% trans "Yes" %}</option>
+                <option value="false"{% if column.state.value == "false" %} selected{% endif %}>{% trans "No" %}</option>
+            </select>
+        {% elif column.kind == "text" %}
+            <label class="sr-only" for="pro-f-{{ column.key }}-v">{{ column.label }}</label>
+            <input id="pro-f-{{ column.key }}-v" type="text" name="{{ column.key }}" value="{{ column.state.value }}" class="dd-input dd-input--sm w-full" placeholder="{{ column.placeholder }}" maxlength="200">
+        {% endif %}
+        <div class="flex items-center justify-between gap-2">
+            <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ request.path }}{% if column.state.clear_query %}?{{ column.state.clear_query }}{% endif %}">{% trans "Clear" %}</a>
+            <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button>
+        </div>
+    </form>
+</div>

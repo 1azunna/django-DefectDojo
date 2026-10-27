@@ -1,0 +1,148 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize %}
+{% block pro_page_key %}assets-needs-attention{% endblock %}
+{% block pro_icon %}fa-solid fa-clipboard-check{% endblock %}
+{% block pro_title %}{% trans "Needs Attention" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Assets the prioritization engine cannot score well because a priority input is not set." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Assets needing attention' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if summary.onboarding_complete %}
+            <p class="dd-alert dd-alert--success"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><span>{% trans "Onboarding complete." %} {% blocktrans count n=summary.total_assets %}The {{ n }} asset you can see has every priority input set.{% plural %}All {{ n }} assets you can see have every priority input set.{% endblocktrans %}</span></p>
+        {% endif %}
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+                <span class="text-sm text-text-muted" id="pro-na-reason">{% trans "Reason" %}</span>
+                <nav class="dd-segmented" aria-labelledby="pro-na-reason">
+                    <a class="dd-segmented__item{% if not reason %} is-active{% endif %}" href="{% querystring reason=None page=None %}"{% if not reason %} aria-current="true"{% endif %}>{% blocktrans with n=summary.total %}All ({{ n }}){% endblocktrans %}</a>
+                    <a class="dd-segmented__item{% if reason == 'missing_priority_fields' %} is-active{% endif %}" href="{% querystring reason='missing_priority_fields' page=None %}"{% if reason %} aria-current="true"{% endif %} title="{% trans 'One or more of the five priority fields is not set.' %}">{% blocktrans with n=summary.by_reason.missing_priority_fields %}Missing Priority Data ({{ n }}){% endblocktrans %}</a>
+                </nav>
+            </div>
+            {% if any_editable %}
+                <button type="button" class="dd-btn dd-btn--outlined" data-pro-bulk-open="pro-na-dialog" disabled><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Set Priority Data" %} <span class="dd-tag dd-tag--neutral dd-tag--sm" data-pro-bulk-count>0</span></button>
+            {% endif %}
+        </div>
+
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="flex flex-wrap items-center gap-2">
+                {% if reason %}<input type="hidden" name="reason" value="{{ reason }}">{% endif %}
+                {% if filters.search %}<input type="hidden" name="search" value="{{ filters.search }}">{% endif %}
+                {% if request.GET.o %}<input type="hidden" name="o" value="{{ filters.order }}">{% endif %}
+                {% if request.GET.page_size %}<input type="hidden" name="page_size" value="{{ page_size }}">{% endif %}
+                <label class="sr-only" for="pro-na-field">{% trans "Missing Priority Data" %}</label>
+                <select style="width: auto; min-width: 12rem;" id="pro-na-field" name="missing_field" class="dd-select" data-pro-autosubmit>
+                    <option value="">{% trans "Missing Priority Data" %}</option>
+                    {% for key, label, count in field_options %}<option value="{{ key }}"{% if filters.missing_field == key %} selected{% endif %}{% if not count %} disabled{% endif %}>{{ label }} ({{ count }})</option>{% endfor %}
+                </select>
+                <label class="sr-only" for="pro-na-org">{% trans "Organization" %}</label>
+                <select style="width: auto; min-width: 12rem;" id="pro-na-org" name="organization" class="dd-select" data-pro-autosubmit>
+                    <option value="">{% trans "Organization" %}</option>
+                    {% for org in summary.by_organization %}<option value="{{ org.id }}"{% if filters.organization == org.id %} selected{% endif %}>{{ org.name }} ({{ org.count }})</option>{% endfor %}
+                </select>
+                {% if summary.by_connector %}
+                    <label class="sr-only" for="pro-na-connector">{% trans "Connector" %}</label>
+                    <select style="width: auto; min-width: 12rem;" id="pro-na-connector" name="connector" class="dd-select" data-pro-autosubmit>
+                        <option value="">{% trans "Connector" %}</option>
+                        {% for c in summary.by_connector %}<option value="{{ c.id }}"{% if filters.connector == c.id %} selected{% endif %}>{{ c.name }} ({{ c.count }})</option>{% endfor %}
+                    </select>
+                {% endif %}
+                <noscript><button type="submit" class="dd-btn dd-btn--secondary">{% trans "Apply" %}</button></noscript>
+            </form>
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-na-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-na-search" type="search" name="search" value="{{ filters.search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="needs-attention" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="na-top" %}
+        <form method="post" action="{% url 'pro_assets_set_priority_data' %}" data-pro-bulk-form id="pro-na-bulk" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ next }}">
+            <div class="dd-table-wrap" data-pro-table="needs-attention">
+                <table class="dd-table">
+                    <thead>
+                        <tr>
+                            <th scope="col" class="w-10">{% if any_editable %}<input type="checkbox" class="dd-checkbox" data-pro-rows-all aria-label="{% trans 'Select all assets on this page' %}">{% endif %}</th>
+                            <th scope="col" class="w-10"><span class="sr-only">{% trans "Actions" %}</span></th>
+                            <th scope="col" data-col="asset"><a href="{% if filters.order == 'name' %}{% querystring o='-name' page=None %}{% else %}{% querystring o='name' page=None %}{% endif %}" class="inline-flex items-center gap-1.5 no-underline" style="color: inherit; font-weight: inherit;">{% trans "Asset" %}<i class="fa-solid {% if filters.order == 'name' %}fa-arrow-up-short-wide{% elif filters.order == '-name' %}fa-arrow-down-wide-short{% else %}fa-sort opacity-60{% endif %}" aria-hidden="true"{% if filters.order == 'name' or filters.order == '-name' %} style="color: var(--dd-accent);"{% endif %}></i></a></th>
+                            <th scope="col" data-col="organization"><a href="{% if filters.order == 'organization' %}{% querystring o='-organization' page=None %}{% else %}{% querystring o='organization' page=None %}{% endif %}" class="inline-flex items-center gap-1.5 no-underline" style="color: inherit; font-weight: inherit;">{% trans "Organization" %}<i class="fa-solid {% if filters.order == 'organization' %}fa-arrow-up-short-wide{% elif filters.order == '-organization' %}fa-arrow-down-wide-short{% else %}fa-sort opacity-60{% endif %}" aria-hidden="true"{% if filters.order == 'organization' or filters.order == '-organization' %} style="color: var(--dd-accent);"{% endif %}></i></a></th>
+                            <th scope="col" data-col="reason">{% trans "Reason" %}</th>
+                            <th scope="col" data-col="missing">{% trans "Missing Priority Data" %}</th>
+                            <th scope="col" data-col="connector">{% trans "Connector" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                            {% with product=row.product %}
+                            <tr>
+                                <td>{% if row.can_edit %}<input type="checkbox" class="dd-checkbox" name="products" value="{{ product.id }}" data-pro-row aria-label="{% blocktrans with name=product.name %}Select {{ name }}{% endblocktrans %}">{% endif %}</td>
+                                <td>
+                                    <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" popovertarget="pro-na-menu-{{ product.id }}" aria-label="{% blocktrans with name=product.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+                                    <div popover id="pro-na-menu-{{ product.id }}" class="dd-menu fixed m-0" data-pro-menu role="menu">
+                                        <a class="dd-menu__item" role="menuitem" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-eye" aria-hidden="true"></i>{% trans "View Asset" %}</a>
+                                        {% if row.can_edit %}<a class="dd-menu__item" role="menuitem" href="{% url 'edit_product' product.id %}"><i class="fa-solid fa-pen" aria-hidden="true"></i>{% trans "Edit Asset" %}</a>{% endif %}
+                                    </div>
+                                </td>
+                                <td data-col="asset"><a href="{% url 'view_product' product.id %}">{{ product.name }}</a></td>
+                                <td data-col="organization"><a href="{% url 'view_product_type' product.prod_type_id %}">{{ product.prod_type.name }}</a></td>
+                                <td data-col="reason"><span class="dd-tag dd-tag--low dd-tag--sm" title="{% trans 'One or more of the five priority fields is not set.' %}">{% trans "Missing Priority Data" %}</span></td>
+                                <td data-col="missing"><span class="flex flex-wrap gap-1">{% for label, help in row.missing %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{{ help }}">{{ label }}</span>{% endfor %}</span></td>
+                                <td data-col="connector">{{ row.connectors|join:", " }}</td>
+                            </tr>
+                            {% endwith %}
+                        {% empty %}
+                            <tr><td colspan="7">
+                                <div class="dd-empty">
+                                    <i class="fa-solid fa-clipboard-check dd-empty__icon" aria-hidden="true"></i>
+                                    <p class="dd-empty__title">{% trans "No assets need attention." %}</p>
+                                    {% if filtered %}<p class="dd-empty__text">{% trans "No asset matches these filters." %}</p>{% endif %}
+                                </div>
+                            </td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            {% if any_editable %}
+            <dialog class="dd-dialog m-auto max-h-[90vh]" id="pro-na-dialog" aria-labelledby="pro-na-dialog-title">
+                <div class="dd-dialog__header">
+                    <h2 class="dd-dialog__title" id="pro-na-dialog-title">{% trans "Set Priority Data" %}</h2>
+                    <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                </div>
+                <div class="dd-dialog__body flex flex-col gap-4">
+                    <p class="m-0 text-sm text-text-muted">{% blocktrans %}Applies to the <strong class="text-text" data-pro-bulk-count>0</strong> selected assets. Fields left blank stay unchanged. Findings are re-scored in the background.{% endblocktrans %}</p>
+                    {% for field in form %}{% if field.name != "products" %}
+                        <div class="flex flex-col gap-1">
+                            <label for="{{ field.id_for_label }}" class="text-sm font-semibold">{{ field.label }}</label>
+                            {% if field.name == "user_records" or field.name == "revenue" %}
+                                <input type="number" name="{{ field.html_name }}" id="{{ field.id_for_label }}" class="dd-input" min="0" step="{% if field.name == 'revenue' %}0.01{% else %}1{% endif %}" placeholder="{% trans 'Leave unchanged' %}">
+                            {% else %}
+                                <select name="{{ field.html_name }}" id="{{ field.id_for_label }}" class="dd-select">
+                                    {% for value, label in field.field.choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                                </select>
+                            {% endif %}
+                            <span class="text-xs text-text-muted">{{ field.help_text }}</span>
+                        </div>
+                    {% endif %}{% endfor %}
+                </div>
+                <div class="dd-dialog__footer">
+                    <button type="button" class="dd-btn dd-btn--text" data-pro-dialog-close>{% trans "Cancel" %}</button>
+                    <button type="submit" class="dd-btn dd-btn--primary">{% trans "Apply" %}</button>
+                </div>
+            </dialog>
+            {% endif %}
+        </form>
+        {% include "pro/explorer/_pager.html" with pager_id="na-bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}
