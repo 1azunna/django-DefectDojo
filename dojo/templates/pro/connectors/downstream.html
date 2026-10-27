@@ -1,0 +1,109 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud-arrow-up{% endblock %}
+{% block pro_title %}{% trans "Downstream Connectors" %}{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--beta">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Send DefectDojo data to ticketing, incident, and messaging services." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "More information about supported DefectDojo connectors can be found on our documentation site." %} <a href="https://docs.defectdojo.com/" target="_blank" rel="noopener noreferrer">{% trans "Documentation" %} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a></p></div>
+
+<section class="dd-card" aria-labelledby="pro-ds-configured-title" data-pro-tile-list>
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-configured-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Configured Connectors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-count>{{ configured|length }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
+        </div>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% for item in configured %}
+            <article class="dd-card dd-card--small" data-pro-tile data-type="" data-search="{{ item.title|lower }}"><div class="flex flex-wrap items-center gap-4">
+                <div class="w-12 sm:w-24 h-14 flex items-center justify-center shrink-0" aria-hidden="true"><i class="{{ item.entry.icon }} text-2xl sm:text-4xl"></i></div>
+                <div class="flex-1 min-w-0 flex flex-col gap-1">
+                    <h3 class="text-xl font-bold m-0 leading-tight">{{ item.title }}</h3>
+                    <p class="italic m-0">{{ item.description }}</p>
+                    <ul class="flex flex-col gap-1 text-sm m-0 p-0 list-none">
+                        {% for line in item.lines %}
+                            <li class="flex items-center gap-2"{% if line.title %} title="{{ line.title }}"{% endif %}><i class="{{ line.icon }} fa-fw{% if not line.tone %} text-text-muted{% endif %}"{% if line.tone == "ok" %} style="color: var(--dd-ok);"{% elif line.tone == "warn" %} style="color: var(--dd-warn);"{% elif line.tone == "danger" %} style="color: var(--dd-danger);"{% endif %} aria-hidden="true"></i><span>{{ line.text }}</span></li>
+                        {% endfor %}
+                    </ul>
+                    {% if item.mappings %}
+                    <details class="mt-1">
+                        <summary class="cursor-pointer text-sm font-semibold">{% blocktrans count count=item.mappings_total %}{{ count }} Mapping{% plural %}{{ count }} Mappings{% endblocktrans %}</summary>
+                        <div class="dd-table-wrap mt-2">
+                            <table class="dd-table">
+                                <thead><tr><th scope="col">{% trans "Assigned To" %}</th><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Jira Project" %}</th><th scope="col">{% trans "Configuration" %}</th></tr></thead>
+                                <tbody>
+                                {% for mapping in item.mappings %}
+                                    <tr>
+                                        <td>{{ mapping.kind }}</td>
+                                        <td><a href="{{ mapping.url }}">{{ mapping.name }}</a></td>
+                                        <td class="font-mono">{{ mapping.project_key|default:"—" }}</td>
+                                        <td>{% if not mapping.enabled %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% elif mapping.push_all %}{% trans "Automatically Link New and Update Existing Link on Finding Edit" %}{% else %}{% trans "Only Explicitly Publish Changes to Target" %}{% endif %}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                        {% if item.mappings_total > item.mappings|length %}<p class="text-sm text-text-muted m-0 mt-1">{% blocktrans with shown=item.mappings|length total=item.mappings_total %}Showing {{ shown }} of {{ total }}.{% endblocktrans %}</p>{% endif %}
+                    </details>
+                    {% endif %}
+                </div>
+                {% if item.menu %}
+                <div class="ml-auto relative" data-pro-menu>
+                    <div class="inline-flex">
+                        <a class="dd-btn dd-btn--primary" style="border-start-end-radius: 0; border-end-end-radius: 0;" href="{{ item.menu.0.url }}">{% trans "Manage Configuration" %}</a>
+                        <button type="button" class="dd-btn dd-btn--primary dd-btn--icon" style="border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 1px solid rgba(0,0,0,.15);" aria-haspopup="menu" aria-expanded="false" aria-label="{% trans 'More configuration actions' %}" data-pro-menu-toggle><i class="fa-solid fa-caret-down" aria-hidden="true"></i></button>
+                    </div>
+                    <div class="dd-menu absolute right-0 mt-1" style="min-width: 16.5rem;" role="menu" hidden data-pro-menu-list>
+                        {% for action in item.menu %}<a class="dd-menu__item{% if action.danger %} dd-menu__item--danger{% endif %}" role="menuitem" href="{{ action.url }}"><i class="{{ action.icon }}" aria-hidden="true"></i>{{ action.label }}</a>{% endfor %}
+                    </div>
+                </div>
+                {% endif %}
+            </div></article>
+        {% endfor %}
+        <p class="m-0 text-text-muted" data-pro-empty {% if configured %}hidden{% endif %}>{% trans "No configured connectors found." %}</p>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-ds-available-title" data-pro-tile-list>
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-available-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Available Connectors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-count>{{ available_count }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
+        </div>
+        <p class="dd-card__subtitle">{% trans "Jira, email, Microsoft Teams, Slack and webhooks are configured on the DefectDojo pages they link to. The other services need DefectDojo Pro." %}</p>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% for category, rows in groups %}
+        <div class="flex flex-col gap-3" data-pro-tile-group>
+            <h3 class="text-base font-bold m-0">{{ category }}</h3>
+            {% for row in rows %}
+            {% with entry=row.entry %}
+            <article class="dd-card dd-card--small{% if not entry.available %} opacity-75{% endif %}" data-pro-tile data-type="" data-search="{{ entry.display_name|lower }} {{ entry.key }}"><div class="flex flex-wrap items-center gap-4">
+                <div class="w-12 sm:w-24 h-14 flex items-center justify-center shrink-0" aria-hidden="true"><i class="{{ entry.icon }} text-2xl sm:text-4xl"></i></div>
+                <div class="flex-1 min-w-0">
+                    <h4 class="text-xl font-bold m-0 leading-tight">{% blocktrans with name=entry.display_name %}{{ name }} Connector{% endblocktrans %}</h4>
+                    <p class="italic m-0 mt-0.5">{% if entry.available %}{% blocktrans with name=entry.display_name %}Configure a new {{ name }} connector.{% endblocktrans %}{% else %}{% blocktrans with name=entry.display_name %}{{ name }} is not available in this edition.{% endblocktrans %}{% endif %}</p>
+                </div>
+                <div class="ml-auto">
+                    {% if row.can_configure %}
+                        <a class="dd-btn dd-btn--primary" href="{{ row.url }}">{% trans "Add Configuration" %}</a>
+                    {% elif entry.available %}
+                        <span class="dd-tag dd-tag--neutral" title="{% trans 'Only a superuser can configure this service.' %}"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "Superuser only" %}</span>
+                    {% else %}
+                        <span class="dd-tag dd-tag--locked" title="{% trans 'DefectDojo Pro can push to this service; this edition cannot.' %}"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Not available" %}</span>
+                    {% endif %}
+                </div>
+            </div></article>
+            {% endwith %}
+            {% endfor %}
+        </div>
+        {% endfor %}
+        <p class="m-0 text-text-muted" data-pro-empty hidden>{% trans "No available connectors found." %}</p>
+    </div>
+</section>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

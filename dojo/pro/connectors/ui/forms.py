@@ -1,0 +1,324 @@
+"""Forms of the Connect area. They validate input only; the services do the work."""
+from __future__ import annotations
+
+from datetime import date, time
+from typing import TYPE_CHECKING
+from urllib.parse import urlparse
+
+from django import forms
+from django.utils.translation import gettext_lazy as _
+
+from dojo.forms import ImportScanForm
+from dojo.models import Engagement
+from dojo.pro.connectors.constants import INTERVAL_CHOICES, MINIMUM_SEVERITY_CHOICES, RecordState
+from dojo.tools.factory import requires_tool_type
+
+if TYPE_CHECKING:
+    from dojo.pro.connectors.registry import ConnectorSpec
+
+HOUR_CHOICES = [(h, f"{h:02d}") for h in range(1, 13)]
+MINUTE_CHOICES = [(m, f"{m:02d}") for m in range(0, 60, 5)]
+AMPM_CHOICES = (("AM", "AM"), ("PM", "PM"))
+
+
+def style_widgets(form: forms.Form) -> None:
+    """Design-system classes on the widgets (dd-input / dd-select / dd-checkbox)."""
+    for field in form.fields.values():
+        widget = field.widget
+        if isinstance(widget, forms.CheckboxSelectMultiple | forms.RadioSelect):
+            continue
+        if isinstance(widget, forms.CheckboxInput):
+            css = "dd-checkbox"
+        elif isinstance(widget, forms.Select):
+            css = "dd-select w-full"
+        elif isinstance(widget, forms.FileInput):
+            css = "dd-file-input"  # rendered by the template, which carries the utility classes
+        else:
+            css = "dd-input w-full"
+        widget.attrs["class"] = f"{widget.attrs.get('class', '')} {css}".strip()
+
+
+def split_time(value: time) -> tuple[int, int, str]:
+    hour = value.hour % 12 or 12
+    return hour, value.minute - value.minute % 5, "PM" if value.hour >= 12 else "AM"
+
+
+def join_time(hour: int, minute: int, ampm: str) -> time:
+    return time((hour % 12) + (12 if ampm == "PM" else 0), minute)
+
+
+def format_time(value: time) -> str:
+    hour, minute, ampm = split_time(value)
+    return f"{hour}:{minute:02d} {ampm}"
+
+
+def schedule_sentence(noun: str, interval_hours: int, at: time) -> str:
+    """Pro's live sentence under the schedule controls: "Discovery will occur daily at 12:00 AM."."""
+    if interval_hours == 24:
+        return _("%(noun)s will occur daily at %(time)s.") % {"noun": noun, "time": format_time(at)}
+    return _("%(noun)s will occur every %(hours)s hours, starting at %(time)s.") % {
+        "noun": noun, "hours": interval_hours, "time": format_time(at)}
+
+
+class UpstreamConnectorForm(forms.Form):
+
+    """The New / Edit Connector form, built from the catalog spec of the tool."""
+
+    secret = forms.CharField(
+        label=_("Secret"), max_length=900, strip=True,
+        widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}),
+        help_text=_("The secret key or token used to authenticate a user with the tool."))
+    location = forms.CharField(label=_("Location URL"), max_length=2000,
+                               help_text=_("An accessible URL for the tool."))
+    label = forms.CharField(label=_("Label"), max_length=200,
+                            help_text=_("A human readable label to be associated with the tool."))
+    minimum_severity = forms.ChoiceField(label=_("Minimum Severity"), choices=MINIMUM_SEVERITY_CHOICES,
+                                         initial="Info",
+                                         help_text=_("Findings below this severity are not imported."))
+    enabled = forms.BooleanField(label=_("Enable Scheduled Runs"), required=False, initial=True,
+                                 help_text=_("When disabled, discovery and synchronization only run when started "
+                                             "by hand."))
+
+    def __init__(self, *args, spec: ConnectorSpec, connector=None, **kwargs):
+        self.spec = spec
+        self.connector = connector
+        super().__init__(*args, **kwargs)
+        if connector is not None:
+            self.fields["secret"].required = False
+            self.fields["secret"].help_text = _("A secret is stored. Leave this empty to keep it.") \
+                if connector.has_secret else _("No secret is stored. Enter one to run this connector.")
+        if spec.secret_help:
+            self.fields["secret"].help_text = f"{self.fields['secret'].help_text} {spec.secret_help}"
+        if spec.location_help:
+            self.fields["location"].help_text = spec.location_help
+        if spec.location_fixed:
+            self.fields["location"].required = False
+            self.fields["location"].disabled = True
+            self.fields["location"].initial = spec.location_default
+        elif spec.location_default:
+            self.fields["location"].initial = spec.location_default
+        for field_spec in spec.import_fields:
+            self.fields[field_spec.name] = self._import_field(field_spec)
+        self.schedules = [("sync", _("Synchronization"))]
+        if spec.supports_discovery:
+            self.schedules.insert(0, ("discovery", _("Discovery")))
+        for prefix, _noun in self.schedules:
+            default_time = time(0, 0) if prefix == "discovery" else time(0, 15)
+            self.fields[f"{prefix}_interval_hours"] = forms.TypedChoiceField(
+                label=_("Frequency"), choices=INTERVAL_CHOICES, coerce=int, initial=24,
+                help_text=_("How often discovery runs.") if prefix == "discovery"
+                else _("How often synchronization runs."))
+            hour, minute, ampm = split_time(default_time)
+            self.fields[f"{prefix}_hour"] = forms.TypedChoiceField(label=_("Hour"), choices=HOUR_CHOICES, coerce=int,
+                                                                   initial=hour)
+            self.fields[f"{prefix}_minute"] = forms.TypedChoiceField(label=_("Minute"), choices=MINUTE_CHOICES,
+                                                                     coerce=int, initial=minute)
+            self.fields[f"{prefix}_ampm"] = forms.ChoiceField(label=_("AM/PM"), choices=AMPM_CHOICES, initial=ampm,
+                                                              widget=forms.RadioSelect)
+        if connector is not None and not self.is_bound:
+            self.initial.update(self._initial_from(connector))
+        style_widgets(self)
+
+    @staticmethod
+    def _import_field(field_spec):
+        common = {"label": field_spec.label, "help_text": field_spec.help_text, "required": field_spec.required}
+        if field_spec.kind == "multichoice":
+            return forms.MultipleChoiceField(choices=field_spec.choices, widget=forms.CheckboxSelectMultiple,
+                                             **common)
+        if field_spec.kind == "date":
+            return forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), **common)
+        return forms.CharField(max_length=200, strip=True,
+                               widget=forms.TextInput(attrs={"placeholder": field_spec.placeholder}), **common)
+
+    def _initial_from(self, connector) -> dict:
+        tool = connector.tool_configuration
+        initial = {"label": tool.name, "location": tool.url or "", "minimum_severity": connector.minimum_severity,
+                   "enabled": connector.enabled}
+        initial.update(self.spec.initial_from_extras(tool.extras))
+        for prefix, _noun in self.schedules:
+            hour, minute, ampm = split_time(getattr(connector, f"{prefix}_time"))
+            initial.update({f"{prefix}_interval_hours": getattr(connector, f"{prefix}_interval_hours"),
+                            f"{prefix}_hour": hour, f"{prefix}_minute": minute, f"{prefix}_ampm": ampm})
+        return initial
+
+    def clean_location(self):
+        if self.spec.location_fixed:
+            return self.spec.location_default
+        value = (self.cleaned_data.get("location") or "").strip()
+        parsed = urlparse(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise forms.ValidationError(_("Enter a full http:// or https:// URL."))
+        if parsed.username or parsed.password:
+            raise forms.ValidationError(_("Do not put credentials in the URL; use the Secret field."))
+        return value
+
+    def clean_opened_after(self):
+        value = self.cleaned_data.get("opened_after")
+        if isinstance(value, date) and value > date.today():
+            raise forms.ValidationError(_("The date cannot be in the future."))
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        for prefix, _noun in self.schedules:
+            parts = [cleaned.get(f"{prefix}_{name}") for name in ("hour", "minute", "ampm")]
+            if None not in parts and "" not in parts:
+                cleaned[f"{prefix}_time"] = join_time(*parts)
+        extras = self.spec.extras_for(cleaned) if not self.errors else None
+        if extras and len(extras) > 255:
+            raise forms.ValidationError(_("The import options are too long to be stored (255 characters at most)."))
+        return cleaned
+
+    def schedule_rows(self):
+        """Bound fields per schedule section, for the template."""
+        rows = []
+        for prefix, noun in self.schedules:
+            interval = self[f"{prefix}_interval_hours"].value()
+            parts = [self[f"{prefix}_{name}"].value() for name in ("hour", "minute", "ampm")]
+            try:
+                sentence = schedule_sentence(noun, int(interval), join_time(int(parts[0]), int(parts[1]), parts[2]))
+            except (TypeError, ValueError):
+                sentence = ""
+            rows.append({"prefix": prefix, "noun": noun, "interval": self[f"{prefix}_interval_hours"],
+                         "hour": self[f"{prefix}_hour"], "minute": self[f"{prefix}_minute"],
+                         "ampm": self[f"{prefix}_ampm"], "sentence": sentence})
+        return rows
+
+    def import_bound_fields(self):
+        return [self[f.name] for f in self.spec.import_fields]
+
+
+class RecordForm(forms.Form):
+
+    """Map a record to an asset (and optionally one of its engagements), or change its state."""
+
+    STATE_CHOICES = ((RecordState.GOOD, _("Good")), (RecordState.IGNORED, _("Ignored")))
+
+    product = forms.ModelChoiceField(queryset=None, label=_("Asset in DefectDojo"), required=False,
+                                     empty_label=_("Select Asset Name"))
+    engagement = forms.ModelChoiceField(queryset=Engagement.objects.none(), label=_("Engagement"), required=False,
+                                        empty_label=_("Create a connector engagement on the first sync"),
+                                        help_text=_("Leave empty to import into an engagement named after the "
+                                                    "connector."))
+    state = forms.ChoiceField(choices=STATE_CHOICES, label=_("State"))
+
+    def __init__(self, *args, products, record=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.record = record
+        self.fields["product"].queryset = products
+        self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products).select_related("product")
+        style_widgets(self)
+
+    def clean(self):
+        cleaned = super().clean()
+        product, engagement, state = cleaned.get("product"), cleaned.get("engagement"), cleaned.get("state")
+        if engagement is not None and product is not None and engagement.product_id != product.id:
+            self.add_error("engagement", _("The engagement does not belong to the selected asset."))
+        if state == RecordState.GOOD and product is None:
+            self.add_error("product", _("Select the asset to import this record's findings into."))
+        if (self.record is not None and product is not None and self.record.product_id
+                and self.record.api_scan_configuration_id and product.id != self.record.product_id):
+            self.add_error("product", _("This record is already mapped to another asset. Delete it and add it "
+                                        "again to map it elsewhere; findings already imported stay where they are."))
+        return cleaned
+
+
+class AddRecordForm(forms.Form):
+
+    """Add a record by its key in the tool, for tools whose OSS client cannot list projects."""
+
+    vendor_id = forms.CharField(max_length=200, strip=True)
+    vendor_key_2 = forms.CharField(max_length=200, strip=True, required=False)
+    vendor_name = forms.CharField(max_length=500, strip=True, required=False, label=_("Display Name"),
+                                  help_text=_("Optional: how the record is named in DefectDojo."))
+    product = forms.ModelChoiceField(queryset=None, label=_("Asset in DefectDojo"), empty_label=_("Select Asset Name"))
+    engagement = forms.ModelChoiceField(queryset=Engagement.objects.none(), label=_("Engagement"), required=False,
+                                        empty_label=_("Create a connector engagement on the first sync"))
+
+    def __init__(self, *args, spec: ConnectorSpec, products, **kwargs):
+        super().__init__(*args, **kwargs)
+        key = spec.record_key
+        self.fields["vendor_id"].label = key.label if key else _("Key")
+        self.fields["vendor_id"].help_text = key.help_text if key else ""
+        self.fields["vendor_id"].widget.attrs["placeholder"] = key.placeholder if key else ""
+        if spec.record_key_2:
+            self.fields["vendor_key_2"].label = spec.record_key_2.label
+            self.fields["vendor_key_2"].help_text = spec.record_key_2.help_text
+            self.fields["vendor_key_2"].required = spec.record_key_2.required
+        else:
+            del self.fields["vendor_key_2"]
+        self.fields["product"].queryset = products
+        self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products)
+        style_widgets(self)
+
+    def clean(self):
+        cleaned = super().clean()
+        product, engagement = cleaned.get("product"), cleaned.get("engagement")
+        if engagement is not None and product is not None and engagement.product_id != product.id:
+            self.add_error("engagement", _("The engagement does not belong to the selected asset."))
+        return cleaned
+
+
+class AddFindingsForm(ImportScanForm):
+
+    """
+    Pro's global Add Findings form: the OSS import form (same fields, same validation) plus the
+    organization / asset / engagement the scan goes to, chosen or created by name.
+    """
+
+    organization_name = forms.CharField(max_length=255, label=_("Organization Name"),
+                                        help_text=_("Select an existing organization or enter a new name to "
+                                                    "create it."))
+    asset_name = forms.CharField(max_length=255, label=_("Asset Name"),
+                                 help_text=_("Select an existing asset or enter a new name to create it in the "
+                                             "organization."))
+    engagement_name = forms.CharField(max_length=255, label=_("Engagement Name"),
+                                      help_text=_("Select an existing engagement or enter a new name to create it "
+                                                  "in the asset."))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The endpoints and API scan configuration choices belong to one asset; this page is not scoped to one.
+        for name in ("endpoints", "api_scan_configuration"):
+            self.fields.pop(name, None)
+        self.fields["scan_date"].label = _("Scan Date")
+        self.fields["scan_date"].help_text = _("When empty, findings keep the dates in the report, or today's date "
+                                               "when the report has none.")
+        self.fields["scan_date"].widget = forms.DateInput(attrs={"type": "date"})
+        self.fields["file"].label = _("Scan File")
+        self.fields["minimum_severity"].initial = "Info"
+        self.fields["minimum_severity"].label = _("Minimum Severity")
+        self.fields["active"].label = _("Active")
+        self.fields["verified"].label = _("Verified")
+        self.fields["environment"].label = _("Environment")
+        self.fields["environment"].to_field_name = "name"
+        self.fields["environment"].empty_label = None
+        self.fields["scan_type"].label = _("Scan Type")
+        # API imports pull from a tool through an API Scan Configuration: they are run by Upstream Connectors
+        self.fields["scan_type"].choices = [("", _("Select Scan Type"))] + [
+            (value, label) for value, label in self.fields["scan_type"].choices if not requires_tool_type(value)]
+        self.fields["file"].required = True
+        self.fields["tags"].label = _("Tags")
+        self.fields["endpoints_to_add"].label = _("Endpoints to Add")
+        self.fields["source_code_management_uri"].label = _("Source Code Management URI")
+        self.fields["close_old_findings"].label = _("Close Old Findings")
+        self.fields["close_old_findings_product_scope"].label = _("Close Old Findings Within This Asset")
+        tri_state = [("not_specified", _("Not Specified (Default)")), ("force_to_true", _("Force to True")),
+                     ("force_to_false", _("Force to False"))]
+        self.fields["active"].choices = tri_state
+        self.fields["verified"].choices = tri_state
+        if "group_by" in self.fields:
+            self.fields["group_by"].label = _("Group By")
+            self.fields["create_finding_groups_for_all_findings"].label = _("Create Finding Groups for All Findings")
+        for name in ("organization_name", "asset_name", "engagement_name"):
+            self.fields[name].widget.attrs.update({"autocomplete": "off", "list": f"pro-{name}-list"})
+        self.fields["endpoints_to_add"].widget.attrs.pop("cols", None)
+        style_widgets(self)
+
+    @property
+    def optional_field_names(self):
+        names = ["endpoints_to_add", "version", "branch_tag", "commit_hash", "build_id", "service",
+                 "source_code_management_uri"]
+        if "group_by" in self.fields:
+            names += ["group_by", "create_finding_groups_for_all_findings"]
+        return [*names, "test_title", "close_old_findings", "close_old_findings_product_scope"]

@@ -1,0 +1,9 @@
+{% load i18n %}
+{% comment %}Prev / next pager. Context: page (a Page), param (the page query parameter), extra (query string to keep, e.g. "&q=..."){% endcomment %}
+{% if page.paginator.num_pages > 1 %}
+<nav class="flex items-center justify-end gap-2 pt-2 text-sm text-text-muted" aria-label="{% trans 'Pagination' %}">
+    <span>{% blocktrans with number=page.number total=page.paginator.num_pages count=page.paginator.count %}Page {{ number }} of {{ total }} ({{ count }} in total){% endblocktrans %}</span>
+    {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?{{ param }}={{ page.previous_page_number }}{{ extra }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+    {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?{{ param }}={{ page.next_page_number }}{{ extra }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+</nav>
+{% endif %}

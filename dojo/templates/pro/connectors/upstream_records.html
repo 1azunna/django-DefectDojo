@@ -1,0 +1,254 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_connectors %}
+{% block pro_page_key %}connectors-upstream-records{% endblock %}
+{% block pro_icon %}{{ spec.icon|default:"fa-solid fa-cloud-arrow-down" }}{% endblock %}
+{% block pro_title %}{% blocktrans with tool=display_name label=connector.label %}{{ tool }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% if connector.location %}{{ connector.location }}{% endif %}{% endblock %}
+{% block pro_actions %}
+{% if can_change and spec %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_connectors_upstream_edit' cid=connector.id %}"><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Edit Configuration" %}</a>{% endif %}
+{% endblock %}
+{% block pro_toolbar %}
+<div class="dd-segmented w-full" role="tablist" aria-label="{% trans 'Records or operations' %}">
+    <a style="white-space: normal; text-align: center; min-width: 0;" class="dd-segmented__item flex-1 justify-center{% if view == 'records' %} is-active{% endif %}" role="tab" aria-selected="{% if view == 'records' %}true{% else %}false{% endif %}" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% blocktrans with tool=display_name label=connector.label %}Records From {{ tool }} - {{ label }}{% endblocktrans %}</a>
+    <a style="white-space: normal; text-align: center; min-width: 0;" class="dd-segmented__item flex-1 justify-center{% if view == 'operations' %} is-active{% endif %}" role="tab" aria-selected="{% if view == 'operations' %}true{% else %}false{% endif %}" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}?view=operations">{% blocktrans with tool=display_name label=connector.label %}Operations From {{ tool }} - {{ label }}{% endblocktrans %}</a>
+</div>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<section class="dd-card dd-card--small" aria-label="{% trans 'Connector health' %}">
+    <div class="flex flex-wrap items-start gap-6">
+        {% include "pro/connectors/_health.html" with tile=tile %}
+        {% if not spec %}<div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "This connector type is not available in this edition: it cannot run." %}</p></div>{% endif %}
+    </div>
+</section>
+
+{% if view == "records" %}
+<form method="get" class="dd-toolbar" role="search">
+    <label class="dd-input-icon" style="width: 22rem;"><span class="sr-only">{% trans "Search by vendor equivalent asset" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" name="q" value="{{ search }}" class="dd-input dd-input--sm" placeholder="{% trans 'Search by vendor equivalent asset' %}"></label>
+    <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Search" %}</button>
+    {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}
+</form>
+
+<section class="dd-card" aria-labelledby="pro-mapped-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-mapped-title"><i class="fa-solid fa-object-group" aria-hidden="true"></i> {% trans "Mapped Records" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ mapped.paginator.count }}</span></h2>
+        {% if can_change and spec %}
+        <div class="dd-card__actions">
+            <form method="post" action="{% url 'pro_connectors_upstream_run' cid=connector.id operation='sync' %}">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm" title="{% blocktrans with tool=display_name %}Retrieve and import findings from {{ tool }} for all mapped assets.{% endblocktrans %}"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Sync" %}</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if mapped_rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr><th scope="colgroup" colspan="3">{% blocktrans with tool=display_name %}{{ tool }} Data{% endblocktrans %}</th><th scope="colgroup" colspan="4">{% trans "DefectDojo Data" %}</th></tr>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        <th scope="col">{% trans "State" %}</th>
+                        <th scope="col">{% if spec.record_key %}{{ spec.record_key.label }}{% else %}{% trans "Record" %}{% endif %}</th>
+                        <th scope="col">{% trans "Asset" %}</th>
+                        <th scope="col">{% trans "Test" %}</th>
+                        <th scope="col">{% trans "First Seen" %}</th>
+                        <th scope="col">{% trans "Last Seen" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for record, record_json in mapped_rows %}
+                    {% with state=record.effective_state %}
+                    <tr>
+                        <td>{% if can_change %}{% include "pro/connectors/_record_menu.html" %}{% endif %}</td>
+                        <td>{% include "pro/connectors/_record_state.html" %}</td>
+                        <td><span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}</td>
+                        <td>{% if record.product %}<a href="{% url 'view_product' record.product_id %}">{{ record.product.name }}</a>{% else %}<span class="text-text-muted">{% trans "Does Not Exist" %}</span>{% endif %}</td>
+                        <td>{% if record.test %}<a href="{% url 'view_test' record.test_id %}">{{ record.test }}</a>{% else %}<span class="dd-unavailable" title="{% trans 'Created by the first sync of this record.' %}"></span>{% endif %}</td>
+                        <td class="whitespace-nowrap"><time datetime="{{ record.first_seen|date:'c' }}" title="{{ record.first_seen }}">{{ record.first_seen|date:"M. d, Y" }}</time></td>
+                        <td class="whitespace-nowrap">{% if record.last_seen %}<time datetime="{{ record.last_seen|date:'c' }}" title="{{ record.last_seen }}">{{ record.last_seen|date:"M. d, Y" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Discovery has not seen this record; it was added by hand.' %}"></span>{% endif %}</td>
+                    </tr>
+                    {% endwith %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/connectors/_pager.html" with page=mapped param="mapped_page" extra=search_qs %}
+        {% else %}
+            <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-group" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No mapped records found." %}</p>{% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-unmapped-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-unmapped-title"><i class="fa-solid fa-object-ungroup" aria-hidden="true"></i> {% trans "Unmapped Records" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ unmapped.paginator.count }}</span></h2>
+        {% if can_change and spec %}
+        <div class="dd-card__actions">
+            {% if spec.supports_discovery %}
+            <form method="post" action="{% url 'pro_connectors_upstream_run' cid=connector.id operation='discover' %}">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm" title="{% blocktrans with tool=display_name %}Fetch assets from {{ tool }} that can be mapped to DefectDojo.{% endblocktrans %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Discover" %}</button>
+            </form>
+            {% else %}
+            <span class="dd-btn dd-btn--outlined dd-btn--sm opacity-50 cursor-not-allowed" aria-disabled="true" title="{% blocktrans with tool=display_name %}The open-source {{ tool }} client cannot list projects, so records are added by their key.{% endblocktrans %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Discover" %}</span>
+            {% endif %}
+            <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" data-pro-open-dialog="pro-add-record"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Record" %}</button>
+        </div>
+        {% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if unmapped_rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        <th scope="col">{% trans "State" %}</th>
+                        <th scope="col">{% if spec.record_key %}{{ spec.record_key.label }}{% else %}{% trans "Record" %}{% endif %}</th>
+                        <th scope="col">{% trans "First Seen" %}</th>
+                        <th scope="col">{% trans "Last Seen" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for record, record_json in unmapped_rows %}
+                    {% with state=record.effective_state %}
+                    <tr>
+                        <td>{% if can_change %}{% include "pro/connectors/_record_menu.html" %}{% endif %}</td>
+                        <td>{% include "pro/connectors/_record_state.html" %}</td>
+                        <td><span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap"><time datetime="{{ record.first_seen|date:'c' }}">{{ record.first_seen|date:"M. d, Y" }}</time></td>
+                        <td class="whitespace-nowrap">{% if record.last_seen %}<time datetime="{{ record.last_seen|date:'c' }}">{{ record.last_seen|date:"M. d, Y" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Not seen by discovery.' %}"></span>{% endif %}</td>
+                    </tr>
+                    {% endwith %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/connectors/_pager.html" with page=unmapped param="unmapped_page" extra=search_qs %}
+        {% else %}
+            <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-ungroup" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No unmapped records found." %}</p>
+                <p class="dd-empty__text">{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects, or add a record by its key." %}{% elif spec %}{% blocktrans with key=spec.record_key.label|default:"key" %}Add a record by its {{ key }} and map it to an asset to start importing.{% endblocktrans %}{% endif %}</p>
+                {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
+        {% endif %}
+    </div>
+</section>
+
+{% if can_change and spec %}
+<dialog class="dd-dialog m-auto" id="pro-edit-record" aria-labelledby="pro-edit-record-title">
+    <form method="post" action="">
+        {% csrf_token %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-edit-record-title">{% trans "Edit Record" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-4">
+            <fieldset class="flex flex-col gap-3">
+                <legend class="font-bold mb-1">{% trans "Asset Mapping" %}</legend>
+                <label class="flex flex-col gap-1"><span class="font-semibold">{% blocktrans with tool=display_name %}Asset from {{ tool }}{% endblocktrans %}</span><input type="text" class="dd-input" disabled data-pro-record-vendor></label>
+                <label class="flex flex-col gap-1"><span class="font-semibold">{% trans "Asset in DefectDojo" %}</span>
+                    <select name="product" class="dd-select" data-pro-product-select>
+                        <option value="">{% trans "Select Asset Name" %}</option>
+                        {% for product in products %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
+                    </select>
+                    <input type="hidden" name="product" value="" disabled data-pro-locked-product>
+                </label>
+                <p class="text-sm text-text-muted m-0" hidden data-pro-remap-note>{% trans "This record is mapped. To map it to another asset, delete it and add it again; findings already imported stay where they are." %}</p>
+                <label class="flex flex-col gap-1"><span class="font-semibold">{% trans "Engagement" %}</span>
+                    <select name="engagement" class="dd-select">
+                        <option value="">{% trans "Create a connector engagement on the first sync" %}</option>
+                        {% for engagement in engagements %}<option value="{{ engagement.id }}" data-product="{{ engagement.product_id }}">{{ engagement.name }}</option>{% endfor %}
+                    </select>
+                </label>
+            </fieldset>
+            <label class="flex flex-col gap-1"><span class="font-semibold">{% trans "State" %}</span>
+                <select name="state" class="dd-select">
+                    {% for value, label in record_form.fields.state.choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                </select>
+            </label>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Update Record" %}</button></div>
+    </form>
+</dialog>
+
+<dialog class="dd-dialog m-auto" id="pro-add-record" aria-labelledby="pro-add-record-title">
+    <form method="post" action="{% url 'pro_connectors_upstream_record_add' cid=connector.id %}">
+        {% csrf_token %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-add-record-title">{% trans "Add Record" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-4">
+            {% for field in add_form %}
+                {% if field.name == "product" %}
+                    <label class="flex flex-col gap-1"><span class="font-semibold">{{ field.label }}<span style="color: var(--dd-danger);" aria-hidden="true">*</span></span>
+                        <select name="product" class="dd-select" required data-pro-product-select>
+                            <option value="">{% trans "Select Asset Name" %}</option>
+                            {% for product in products %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
+                        </select>
+                    </label>
+                {% elif field.name == "engagement" %}
+                    <label class="flex flex-col gap-1"><span class="font-semibold">{{ field.label }}</span>
+                        <select name="engagement" class="dd-select">
+                            <option value="">{% trans "Create a connector engagement on the first sync" %}</option>
+                            {% for engagement in engagements %}<option value="{{ engagement.id }}" data-product="{{ engagement.product_id }}">{{ engagement.name }}</option>{% endfor %}
+                        </select>
+                    </label>
+                {% else %}
+                    {% include "pro/connectors/_field.html" %}
+                {% endif %}
+            {% endfor %}
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Add Record" %}</button></div>
+    </form>
+</dialog>
+{% endif %}
+
+{% else %}
+<section class="dd-card" aria-labelledby="pro-operations-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-operations-title"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "Operations" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ operations.paginator.count }}</span></h2>
+    </div>
+    <div class="dd-card__body">
+        {% if operations.object_list %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Type" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Trigger" %}</th>
+                    <th scope="col">{% trans "Start Time" %}</th><th scope="col">{% trans "End Time" %}</th><th scope="col">{% trans "Duration" %}</th>
+                    <th scope="col">{% trans "Results" %}</th><th scope="col">{% trans "Errors" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for op in operations %}
+                    <tr>
+                        <td>{{ op.get_operation_display }}</td>
+                        <td><span class="dd-tag dd-tag--sm dd-tag--{{ operation_tags|get_item:op.status|default:'neutral' }}">{{ op.get_status_display }}</span></td>
+                        <td>{{ op.get_trigger_display }}{% if op.requested_by %}<br><span class="text-xs text-text-muted">{{ op.requested_by.get_full_name|default:op.requested_by.username }}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap">{% if op.start_time %}<time datetime="{{ op.start_time|date:'c' }}">{{ op.start_time|date:"M. d, Y h:i:s A" }}</time>{% else %}<span class="text-text-muted" title="{% blocktrans with queued=op.queued_at|date:'M. d, Y h:i:s A' %}Queued {{ queued }}{% endblocktrans %}">{% trans "Pending" %}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap">{% if op.end_time %}<time datetime="{{ op.end_time|date:'c' }}">{{ op.end_time|date:"M. d, Y h:i:s A" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Not finished.' %}"></span>{% endif %}</td>
+                        <td class="num whitespace-nowrap">{% if op.duration %}{{ op.duration.total_seconds|floatformat:1 }}s{% else %}<span class="dd-unavailable" title="{% trans 'Not finished.' %}"></span>{% endif %}</td>
+                        <td>
+                            {% if op.operation == "SYNC" %}
+                                {% for item in op.imports.all %}
+                                    <div class="text-sm">{% if item.test_id %}<a href="{% url 'view_test' item.test_id %}">{{ item.record_label }}</a>{% else %}{{ item.record_label }}{% endif %}:
+                                        {% if item.succeeded %}{% blocktrans with new=item.findings_new closed=item.findings_closed reactivated=item.findings_reactivated untouched=item.findings_untouched %}{{ new }} new, {{ closed }} closed, {{ reactivated }} reactivated, {{ untouched }} untouched{% endblocktrans %}{% if item.reimport %} <span class="text-text-muted">({% trans "reimport" %})</span>{% endif %}{% else %}<span style="color: var(--dd-danger);">{% trans "failed" %}</span>{% endif %}</div>
+                                {% empty %}<span class="text-text-muted text-sm">{% if op.status == "queued" or op.status == "running" %}{% trans "Running" %}{% else %}{% trans "Nothing imported" %}{% endif %}</span>{% endfor %}
+                            {% else %}
+                                <span class="text-sm">{% blocktrans count count=op.records_processed %}{{ count }} record found{% plural %}{{ count }} records found{% endblocktrans %}</span>
+                            {% endif %}
+                        </td>
+                        <td>{% if op.errors %}<button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-open-dialog="pro-op-errors" data-errors="{{ op.errors_json }}" aria-label="{% trans 'View errors' %}" title="{% trans 'View errors' %}"><i class="fa-solid fa-circle-exclamation" style="color: var(--dd-danger);" aria-hidden="true"></i> {{ op.errors|length }}</button>{% else %}<span class="text-text-muted">0</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/connectors/_pager.html" with page=operations param="page" extra="&view=operations" %}
+        {% else %}
+            <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-list-check" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No operations found." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+<dialog class="dd-dialog m-auto" id="pro-op-errors" aria-labelledby="pro-op-errors-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-op-errors-title">{% trans "Errors" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><div class="dd-table-wrap"><table class="dd-table"><thead><tr><th scope="col">{% trans "Error" %}</th></tr></thead><tbody data-pro-errors-list></tbody></table></div></div>
+</dialog>
+{% endif %}
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}
