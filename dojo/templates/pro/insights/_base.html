@@ -1,0 +1,80 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+Frame shared by the five Insights pages: Pro's info banner, filter bar (date range, organizations,
+assets, finding tags; Apply / Clear / Export as PDF), the date-range warning, and the dialogs the card
+menus use. Pages fill {% block insights_content %} with cards (pro_insights tags) when the filters are
+valid; invalid filters render the error instead of any number.
+{% endcomment %}
+{% block pro_page_key %}insights-{{ page }}{% endblock %}
+{% block pro_title %}{{ page_title }}{% endblock %}
+{% block pro_toolbar %}
+{% include "pro/insights/_styles.html" %}
+<div class="dd-alert dd-ins-banner" role="note">
+    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+    <span>{% trans "For the most accurate representation of data, view these metrics as a user who can see every asset: counts only include the assets you have access to." %}</span>
+</div>
+<form class="dd-toolbar dd-ins-filters" method="get" action="{{ page_url }}" data-ins-filters role="search" aria-label="{% trans 'Insights filters' %}">
+    <div class="dd-ins-filters__row">
+        <div class="dd-ins-field dd-ins-field--date">
+            <label class="sr-only" for="ins-date-range">{% trans "Date range" %}</label>
+            <select id="ins-date-range" name="date_range" class="dd-select" data-ins-date>
+                <option value=""{% if not selected_date_range %} selected{% endif %}>{% trans "All Time" %}</option>
+                {% for days, label in date_ranges %}
+                    <option value="{{ days }}"{% if days == selected_date_range %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <button type="button" class="dd-ins-clear" data-ins-date-clear aria-label="{% trans 'Clear date range' %}" title="{% trans 'Clear date range (all time)' %}"{% if not selected_date_range %} hidden{% endif %}><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button>
+        </div>
+        {% include "pro/insights/_multiselect.html" with name="product_types" placeholder=_("Select Organizations") options=org_options selected=selected_orgs noun=_("Organizations") %}
+        {% include "pro/insights/_multiselect.html" with name="products" placeholder=_("Select Assets") options=asset_options selected=selected_assets noun=_("Assets") %}
+        <div class="dd-input dd-ins-tags" data-ins-tags>
+            {% for tag in selected_tags %}
+                <span class="dd-ins-chip" data-ins-chip><span>{{ tag }}</span><input type="hidden" name="tags" value="{{ tag }}"><button type="button" data-ins-chip-remove aria-label="{% blocktrans %}Remove tag {{ tag }}{% endblocktrans %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></span>
+            {% endfor %}
+            <label class="sr-only" for="ins-tag-input">{% trans "Finding tags" %}</label>
+            <input id="ins-tag-input" type="text" maxlength="100" autocomplete="off" placeholder="{% trans 'Finding tags (press Enter to add)' %}" data-ins-tag-input>
+        </div>
+        <button type="submit" class="dd-btn dd-btn--primary dd-ins-apply"><i class="fa-solid fa-filter" aria-hidden="true"></i> {% trans "Apply Filters" %}</button>
+    </div>
+    <div class="dd-ins-filters__row dd-ins-filters__row--actions">
+        <a class="dd-btn dd-btn--primary" href="{{ page_url }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+        <button type="button" class="dd-btn dd-btn--primary" data-ins-print><i class="fa-solid fa-file-pdf" aria-hidden="true"></i> {% trans "Export as PDF" %}</button>
+    </div>
+    {% if options_truncated %}<p class="dd-ins-filters__note">{% blocktrans %}Only the first 1,000 organizations and assets are listed.{% endblocktrans %}</p>{% endif %}
+</form>
+{% endblock %}
+{% block pro_content %}
+{% if filter_errors %}
+    <div class="dd-alert dd-alert--danger" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <div>
+            <strong>{% trans "These filters could not be applied." %}</strong>
+            <ul class="dd-ins-errors">{% for error in filter_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+            <a href="{{ page_url }}">{% trans "Clear Filters" %}</a>
+        </div>
+    </div>
+{% else %}
+    {% if filters.date_range %}
+        <div class="dd-alert dd-alert--warn dd-ins-warning" role="status">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>{% blocktrans with days=filters.date_range %}Some data may be hidden, as findings are currently filtered to past {{ days }} days.{% endblocktrans %}</span>
+        </div>
+    {% endif %}
+    <div class="dd-insights" data-ins-page="{{ page }}">
+        {% block insights_content %}{% endblock %}
+    </div>
+    <dialog class="dd-dialog dd-ins-dialog" data-ins-dialog aria-labelledby="ins-dialog-title">
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="ins-dialog-title" data-ins-dialog-title></h2>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-ins-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body" data-ins-dialog-body></div>
+    </dialog>
+{% endif %}
+{{ ins_i18n|json_script:"ins-i18n" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/insights.js" %}?v={% static_v "dojo/js/pro/insights.js" %}"></script>
+    {% block insights_scripts %}{% endblock %}
+{% endblock %}

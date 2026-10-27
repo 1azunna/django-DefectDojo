@@ -1,0 +1,111 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_insights pro_prioritization %}
+{% block pro_page_key %}my-work{% endblock %}
+{% block pro_icon %}fa-solid fa-user-check{% endblock %}
+{% block pro_title %}{% trans "My Work" %}{% endblock %}
+{% block pro_subtitle %}{% trans "The findings and risk acceptances waiting on you." %}{% endblock %}
+{% block pro_content %}
+{% include "pro/insights/_styles.html" %}
+<section class="dd-card" aria-labelledby="my-work-title">
+    <header class="dd-card__header">
+        <h2 class="dd-card__title" id="my-work-title">{% trans "My Work" %}</h2>
+    </header>
+    <div class="dd-card__body">
+        <nav class="dd-tabs" role="tablist" aria-label="{% trans 'My Work' %}">
+            {% for key, label, icon in tabs %}
+                <a class="dd-tab{% if key == tab %} is-active{% endif %}" role="tab" aria-selected="{% if key == tab %}true{% else %}false{% endif %}" href="?tab={{ key }}"><i class="{{ icon }}" aria-hidden="true"></i> {{ label }}</a>
+            {% endfor %}
+        </nav>
+        <p class="text-sm text-text-muted my-3">
+            {% if tab == "team" %}{% trans "Active findings you reported, or on assets where you are the Product Manager, Technical Contact or Team Manager. DefectDojo Pro assigns findings to groups; this edition has no group ownership, so your asset contacts stand in for your team's queue." %}
+            {% elif tab == "assigned" %}{% trans "Findings assigned to you personally. Separate from your team's queue, which is group ownership." %}
+            {% elif tab == "review" %}{% trans "Findings where you were asked to review, and the review is still open." %}
+            {% elif tab == "requested" %}{% trans "Reviews you kicked off that nobody has cleared yet." %}
+            {% else %}{% trans "Risk acceptances you own. Expired ones stay listed until somebody handles them." %}{% endif %}
+        </p>
+        {% if tab == "assigned" %}
+            <div class="dd-empty">
+                <i class="fa-solid fa-user-check dd-empty__icon" aria-hidden="true"></i>
+                <p class="dd-empty__title">{% trans "Finding assignment is not available in this edition" %}</p>
+                <p class="dd-empty__text">{% trans "DefectDojo Pro can assign a finding to a person. This edition has no finding assignee, so nothing can be assigned to you here. Reviews you were asked to do are under Awaiting My Review." %}</p>
+            </div>
+        {% elif tab == "risk" %}
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead>
+                        <tr>
+                            <th scope="col" class="num">{% trans "ID" %}</th>
+                            <th scope="col">{% trans "Risk Acceptance" %}</th>
+                            <th scope="col">{% trans "Security Recommendation" %}</th>
+                            <th scope="col">{% trans "Decision" %}</th>
+                            <th scope="col">{% trans "Owner" %}</th>
+                            <th scope="col">{% trans "Accepted By" %}</th>
+                            <th scope="col">{% trans "Expiration" %}</th>
+                            <th scope="col" class="num">{% trans "Accepted Findings" %}</th>
+                            <th scope="col" class="num">{% trans "Notes" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ra in page %}
+                            <tr>
+                                <td class="num">{{ ra.id }}</td>
+                                <td>{% if ra.eid %}<a href="{% url 'view_risk_acceptance' ra.eid ra.id %}">{{ ra.name }}</a>{% else %}{{ ra.name }}{% endif %}</td>
+                                <td>{{ ra.get_recommendation_display }}</td>
+                                <td>{{ ra.get_decision_display }}</td>
+                                <td>{{ ra.owner.get_full_name|default:ra.owner.username }}</td>
+                                <td>{{ ra.accepted_by|default:"" }}</td>
+                                <td class="whitespace-nowrap">{% if ra.expiration_date %}{{ ra.expiration_date|date:"DATE_FORMAT" }}{% if ra.is_expired %} <span class="dd-tag dd-tag--sm dd-tag--danger">{% trans "Expired" %}</span>{% endif %}{% else %}{% trans "Never" %}{% endif %}</td>
+                                <td class="num">{{ ra.accepted_count }}</td>
+                                <td class="num">{{ ra.notes_count }}</td>
+                            </tr>
+                        {% empty %}
+                            <tr><td colspan="9"><div class="dd-empty"><i class="fa-solid fa-shield-halved dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__text">{% trans "No risk acceptances found." %}</p></div></td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% include "pro/insights/_pager.html" with page_obj=page %}
+        {% else %}
+            {% pro_prefetch_risk page %}
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">{% trans "Severity" %}</th>
+                            <th scope="col">{% trans "Tags" %}</th>
+                            <th scope="col">{% trans "Status" %}</th>
+                            <th scope="col">{% trans "Risk" %}</th>
+                            <th scope="col">{% trans "Finding" %}</th>
+                            <th scope="col" class="num">{% trans "Age" %}</th>
+                            <th scope="col" class="num">{% trans "SLA" %}</th>
+                            <th scope="col">{% trans "Found By" %}</th>
+                            <th scope="col">{% trans "Asset" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for finding in page %}
+                            <tr>
+                                <td><span class="dd-tag dd-tag--sm {{ finding.severity|severity_css }}">{{ finding.severity }}</span></td>
+                                <td>{% for tag in finding.tags.all %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{{ tag.name }}</span> {% endfor %}</td>
+                                <td class="whitespace-nowrap">{{ finding.status }}</td>
+                                <td>{% risk_gauge finding %}</td>
+                                <td class="min-w-[16rem]"><a href="{% url 'view_finding' finding.id %}">{{ finding.title }}</a></td>
+                                <td class="num whitespace-nowrap">{% blocktrans count days=finding.age %}{{ days }} day{% plural %}{{ days }} days{% endblocktrans %}</td>
+                                <td class="num whitespace-nowrap">{% with sla=finding.sla_days_remaining %}{% if sla is None %}<span class="dd-unavailable" title="{% trans 'No SLA for this finding' %}"></span>{% else %}<span{% if sla < 0 %} class="text-[color:var(--dd-danger)]"{% endif %}>{% blocktrans count days=sla %}{{ days }} day{% plural %}{{ days }} days{% endblocktrans %}</span>{% endif %}{% endwith %}</td>
+                                <td>{% for tool in finding.found_by.all %}{{ tool.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                                <td class="whitespace-nowrap"><a href="{% url 'view_product' finding.test.engagement.product_id %}">{{ finding.test.engagement.product.name }}</a></td>
+                            </tr>
+                        {% empty %}
+                            <tr><td colspan="9"><div class="dd-empty"><i class="fa-solid fa-inbox dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__text">{% trans "No findings found." %}</p></div></td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% include "pro/insights/_pager.html" with page_obj=page %}
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,35 @@
+{% load i18n pro_insights %}<section class="dd-card dd-card--flush dd-ins-card dd-col-12" aria-labelledby="ins-{{ table_id }}-title">
+    <header class="dd-card__header dd-ins-card__header">
+        <div class="dd-ins-card__heading">
+            <h2 class="dd-card__title" id="ins-{{ table_id }}-title">{{ title }}</h2>
+            <span class="dd-ins-help" tabindex="0" role="img" aria-label="{{ help_text }}" title="{{ help_text }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+        {% if total_label %}<span class="dd-card__actions text-text-muted text-sm">{{ total_label }}</span>{% endif %}
+    </header>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap dd-ins-table-scroll">
+            <table class="dd-table dd-ins-summary">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ name_label }}</th>
+                        {% for key, label in columns %}<th scope="col" class="num">{{ label }}</th>{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <th scope="row" class="dd-ins-rowhead">{% if kind == "org" %}<a href="{% url 'view_product_type' row.dptid %}">{{ row.dpt }}</a>{% elif kind == "asset" %}<a href="{% url 'view_product' row.dpid %}">{{ row.dp }}</a>{% else %}{% trans "Total" %}{% endif %}</th>
+                            {% for key, label in columns %}
+                                {% with value=row|ins_get:key href=row.links|ins_get:key %}
+                                    <td class="num">{% if value is None %}<span class="dd-unavailable" title="{% trans 'Risk scoring is not configured' %}"></span>{% elif href %}<a class="dd-ins-link" href="{{ href }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</td>
+                                {% endwith %}
+                            {% endfor %}
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="15"><div class="dd-empty"><i class="fa-solid fa-chart-column dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__text">{% trans "No data to display." %}</p></div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>

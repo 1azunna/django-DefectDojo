@@ -1,0 +1,18 @@
+{% load i18n %}<details class="dd-ins-multi" data-ins-multi data-placeholder="{{ placeholder }}" data-noun="{{ noun }}">
+    <summary class="dd-select dd-ins-multi__summary" aria-label="{{ placeholder }}"><span data-ins-multi-label>{{ placeholder }}</span></summary>
+    <div class="dd-menu dd-ins-multi__panel">
+        <label class="sr-only" for="ins-{{ name }}-search">{% trans "Search" %}</label>
+        <input id="ins-{{ name }}-search" type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search' %}" autocomplete="off" data-ins-multi-search>
+        <div class="dd-menu--scroll dd-ins-multi__list">
+            {% for option in options %}
+                <label class="dd-menu__item dd-ins-multi__option" data-ins-multi-option>
+                    <input type="checkbox" class="dd-checkbox" name="{{ name }}" value="{{ option.id }}"{% if option.id in selected %} checked{% endif %}>
+                    <span>{{ option.name }}</span>
+                </label>
+            {% empty %}
+                <p class="dd-ins-multi__empty">{% trans "No results found" %}</p>
+            {% endfor %}
+            <p class="dd-ins-multi__empty" data-ins-multi-none hidden>{% trans "No results found" %}</p>
+        </div>
+    </div>
+</details>

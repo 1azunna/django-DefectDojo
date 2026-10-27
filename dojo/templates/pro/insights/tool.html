@@ -1,0 +1,19 @@
+{% extends "pro/insights/_base.html" %}
+{% load i18n pro_insights %}
+{% block pro_icon %}fa-solid fa-toolbox{% endblock %}
+{% block pro_subtitle %}{% trans "What each tool reports, how noisy it is, and how its findings split by severity and risk." %}{% endblock %}
+{% block insights_content %}
+<section class="dd-card dd-ins-card dd-col-2 dd-ins-tools-count" aria-labelledby="ins-tools-title">
+    <header class="dd-card__header dd-ins-card__header">
+        <div class="dd-ins-card__heading">
+            <h2 class="dd-card__title" id="ins-tools-title">{% trans "Number of Tools Used" %}</h2>
+            <span class="dd-ins-help" tabindex="0" role="img" aria-label="{% trans 'The number of distinct tools (test types) that reported findings in this scope.' %}" title="{% trans 'The number of distinct tools (test types) that reported findings in this scope.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+    </header>
+    <div class="dd-card__body"><span class="dd-ins-spark__value">{{ tools_in_use }}</span></div>
+</section>
+{% insight_chart "false_positive_by_tool" _("False Positive Findings by Tool") _("The number of findings marked as false positives, grouped by the tool that reported them.") "fp_treemap" span="dd-col-5" height=340 %}
+{% insight_chart "top_ten_tools_by_severity" _("Severity by Tool (Top 10 Most Findings)") _("For the ten tools that reported the most findings, how those findings split by severity.") "radar_tool" span="dd-col-5" height=340 %}
+{% insight_chart "severity_by_tool_over_time" tool_table_title _("Findings reported by each tool in each period, by severity and risk.") "tool_table" span="dd-col-7" height=300 png=False expand=False totals_chart="severity_by_tool_over_time_counts" %}
+{% insight_chart "epss_score_by_tool" _("Average EPSS Probability by Tool") _("Average EPSS score (the estimated probability a vulnerability will be exploited in the wild) of findings, grouped by the tool that reported them.") "epss" span="dd-col-5" height=340 %}
+{% endblock %}

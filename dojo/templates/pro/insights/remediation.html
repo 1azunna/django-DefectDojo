@@ -1,0 +1,32 @@
+{% extends "pro/insights/_base.html" %}
+{% load i18n pro_insights %}
+{% block pro_icon %}fa-solid fa-circle-down{% endblock %}
+{% block pro_subtitle %}{% trans "How quickly findings are fixed, what is past its SLA, and where." %}{% endblock %}
+{% block insights_content %}
+<div class="dd-ins-stack dd-col-3">
+    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ open_findings_url }}">
+        <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Total Open Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
+        <span class="dd-ins-kpi__value">{{ summary.open_count }}</span>
+    </a>
+    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ critical_high_url }}">
+        <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Critical & High Open Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
+        <span class="dd-ins-kpi__value">{{ summary.open_critical_high_count }}</span>
+    </a>
+    <div class="dd-card dd-card--small dd-ins-kpi">
+        <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Mitigated Within SLA" %}</span></span>
+        <span class="dd-ins-kpi__value">{% if summary.mitigated_within_sla is None %}<span class="dd-unavailable" title="{% trans 'No mitigated finding with an SLA in this scope' %}"></span>{% else %}{{ summary.mitigated_within_sla|floatformat:2 }}%{% endif %}</span>
+        <span class="dd-ins-kpi__sub">{% blocktrans count n=summary.mitigated_with_sla_count %}Of {{ n }} mitigated finding with an SLA{% plural %}Of {{ n }} mitigated findings with an SLA{% endblocktrans %}</span>
+    </div>
+    <a class="dd-card dd-card--small dd-ins-kpi" href="{{ high_epss_url }}">
+        <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Highly Exploitable Findings" %}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
+        <span class="dd-ins-kpi__value">{{ summary.epss_score_count }}</span>
+        <span class="dd-ins-kpi__sub">{% blocktrans with pct=high_epss_pct %}Open findings with an EPSS Score &ge; {{ pct }}%{% endblocktrans %}</span>
+    </a>
+</div>
+{% insight_chart "open_over_time" _("Open Findings Over Time") _("The total number of open findings at each point in time.") "open_area" span="dd-col-9" height=420 %}
+{% insight_chart "average_time_to_remediation" _("Average Time to Remediation") _("The average number of days between when a finding is discovered and when it is fixed, over time.") "atr" span="dd-col-7" height=340 %}
+{% insight_chart "risk_accepted_over_time" _("Findings With Risk Exceptions") _("The number of findings with an accepted risk, by when the risk was accepted, grouped by severity.") "risk_exceptions_sev" span="dd-col-5" height=340 %}
+{% insight_chart "past_sla_by_product" _("Findings Past SLA by Asset / Asset Manager") _("Open findings past their SLA, by asset and the asset's manager.") "treemap_product" span="dd-col-6" height=380 %}
+{% insight_chart "past_sla_by_product_type" _("Findings Past SLA by Organization / Asset") _("Open findings past their SLA, by organization and asset.") "treemap_org" span="dd-col-6" height=380 %}
+{% insight_chart "past_sla_by_severity_by_product" _("Severity of Findings Past SLA By Asset") _("For the ten assets with the most findings past SLA, how those findings split by severity.") "radar_product" span="dd-col-5" height=380 %}
+{% endblock %}

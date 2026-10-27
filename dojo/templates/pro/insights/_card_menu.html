@@ -1,0 +1,9 @@
+{% load i18n %}<details class="dd-ins-menu" data-ins-menu>
+    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-label="{% trans 'Chart options' %}" title="{% trans 'Chart options' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+    <div class="dd-menu" role="menu">
+        <button type="button" class="dd-menu__item" role="menuitem" data-ins-action="refresh"><i class="fa-solid fa-arrows-rotate fa-fw" aria-hidden="true"></i> {% trans "Force Refresh" %}</button>
+        {% if expand %}<button type="button" class="dd-menu__item" role="menuitem" data-ins-action="expand"><i class="fa-solid fa-up-right-and-down-left-from-center fa-fw" aria-hidden="true"></i> {% trans "Expand Plot" %}</button>{% endif %}
+        {% if png %}<button type="button" class="dd-menu__item" role="menuitem" data-ins-action="png"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i> {% trans "Download Plot as PNG" %}</button>{% endif %}
+        {% if table %}<button type="button" class="dd-menu__item" role="menuitem" data-ins-action="table"><i class="fa-solid fa-table fa-fw" aria-hidden="true"></i> {% trans "View as Table" %}</button>{% endif %}
+    </div>
+</details>
