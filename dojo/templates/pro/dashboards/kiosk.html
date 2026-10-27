@@ -1,0 +1,49 @@
+{% load i18n static display_tags %}<!DOCTYPE html>
+<html lang="{{ LANGUAGE_CODE|default:'en' }}"{% if theme == "dark" %} class="dojo-dark" data-theme="dark" style="color-scheme: dark;"{% elif theme == "light" %} data-theme="light"{% endif %}>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>{% if layouts %}{{ layouts.0.name }} · {% endif %}{% trans "Wall View" %}</title>
+    {% if not theme %}
+    <script>
+        (function () {
+            var pref = null;
+            try { pref = localStorage.getItem('dd.theme'); } catch (e) { /* storage unavailable */ }
+            var dark = pref === 'dark' || ((!pref || pref === 'system') && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.classList.toggle('dojo-dark', dark);
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        })();
+    </script>
+    {% endif %}
+    <link href="{% static 'fontawesomefree/css/fontawesome.min.css' %}" rel="stylesheet" type="text/css">
+    <link href="{% static 'fontawesomefree/css/solid.min.css' %}" rel="stylesheet" type="text/css">
+    <link rel="stylesheet" href="{% static 'dojo/css/tailwind-out.css' %}?v={% static_v 'dojo/css/tailwind-out.css' %}">
+    <style>
+        body { margin: 0; min-height: 100vh; }
+        .dd-kiosk-bar { display: flex; align-items: center; gap: 1rem; padding: .6rem 1.25rem; border-bottom: 1px solid var(--dd-card-border); background: var(--dd-card-bg); }
+        .dd-kiosk-bar__title { margin: 0; font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: .6rem; }
+        .dd-kiosk-bar__dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--dd-ok); }
+        .dd-kiosk-bar__meta { margin-inline-start: auto; display: flex; gap: 1.25rem; color: var(--dd-muted); font-variant-numeric: tabular-nums; }
+        .dd-kiosk-main { padding: 1rem 1.25rem; }
+        {% include "pro/dashboards/_styles.css.html" %}
+    </style>
+</head>
+<body>
+    <header class="dd-kiosk-bar">
+        <h1 class="dd-kiosk-bar__title"><span class="dd-kiosk-bar__dot" aria-hidden="true"></span><span id="dd-kiosk-title">{% if layouts %}{{ layouts.0.name }}{% endif %}</span></h1>
+        <div class="dd-kiosk-bar__meta"><span id="dd-kiosk-updated"></span><time id="dd-kiosk-clock"></time></div>
+    </header>
+    <main class="dd-kiosk-main">
+        {% if layouts %}
+            <div class="dd-dash-grid" id="dd-dash-grid" aria-live="off"></div>
+        {% else %}
+            <div class="dd-empty"><i class="fas fa-tv dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Nothing to show" %}</p><p class="dd-empty__text">{% trans "None of the requested layouts exist or are visible to this user." %}</p></div>
+        {% endif %}
+    </main>
+    {{ kiosk_json|json_script:"dd-dash-kiosk" }}
+    <script src="{% static 'chart.js/dist/chart.umd.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/core.js' %}?v={% static_v 'dojo/js/pro/core.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/dashboards.js' %}?v={% static_v 'dojo/js/pro/dashboards.js' %}"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{% load i18n %}
+<form method="post" action="{% url 'pro_dashboard_create' %}" class="dd-dash-manage__create">{% csrf_token %}
+    <label for="{{ input_id }}" class="font-semibold">{% trans "Layout Name" %}<span aria-hidden="true">*</span> <i class="fas fa-circle-question text-text-muted" tabindex="0" title="{% trans 'Starts empty. Add widgets in edit mode once it is saved.' %}" aria-label="{% trans 'Help' %}"></i></label>
+    <input class="dd-input" id="{{ input_id }}" name="name" maxlength="120" required autocomplete="off">
+    <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+</form>
