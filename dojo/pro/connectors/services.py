@@ -166,8 +166,16 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
     else:
         tool = connector.tool_configuration
 
+    data = dict(data)
+    for f in spec.import_fields:
+        if f.name not in data and f.default is not None:
+            data[f.name] = f.default
+
     tool.name = data["label"]
-    tool.url = spec.location_default if spec.location_fixed else data["location"]
+    loc = spec.location_default if spec.location_fixed else data["location"]
+    if spec.normalize_location and loc:
+        loc = spec.normalize_location(loc)
+    tool.url = loc
     tool.authentication_type = "API"
     tool.description = MANAGED_DESCRIPTION
     tool.api_key = None  # the connector holds the secret, encrypted

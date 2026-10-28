@@ -41,7 +41,8 @@ def counts():
 
 def connector_data(**overrides):
     data = {"secret": SECRET, "location": "", "label": "Cobalt Prod", "minimum_severity": "Info", "enabled": "on",
-            "organization_token": "org-token-1", "discovery_interval_hours": "24", "discovery_hour": "12",
+            "organization_token": "org-token-1", "issue_types": ["VULNERABILITY", "HOTSPOT"],
+            "discovery_interval_hours": "24", "discovery_hour": "12",
             "discovery_minute": "0", "discovery_ampm": "AM", "sync_interval_hours": "6", "sync_hour": "1",
             "sync_minute": "15", "sync_ampm": "AM"}
     data.update(overrides)

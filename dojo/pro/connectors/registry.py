@@ -230,13 +230,43 @@ class ConnectorSpec:
 # Tool options, stored in Tool_Configuration.extras in the format each OSS client parses
 # --------------------------------------------------------------------------------------------------
 
-SONARQUBE_ISSUE_TYPES = (("VULNERABILITY", _("Vulnerabilities")), ("BUG", _("Bugs")), ("CODE_SMELL", _("Code Smells")))
+SONARQUBE_ISSUE_TYPES = (
+    ("VULNERABILITY", _("Security Vulnerabilities")),
+    ("HOTSPOT", _("Security Hotspots")),
+    ("BUG", _("Bugs")),
+    ("CODE_SMELL", _("Code Smells")),
+)
+OSS_SONARQUBE_ISSUE_TYPES = {"VULNERABILITY", "BUG", "CODE_SMELL"}
+
+
+def normalize_sonarqube_location(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.endswith("/api"):
+        return cleaned
+    return f"{cleaned}/api"
+
+
+def validate_sonarqube_form(cleaned: dict) -> None:
+    from urllib.parse import urlparse  # noqa: PLC0415 -- keeps registry import-light
+
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+    from django.utils.translation import gettext as _  # noqa: PLC0415
+
+    location = cleaned.get("location") or ""
+    parsed = urlparse(location)
+    host = (parsed.hostname or "").lower()
+    if (host == "sonarcloud.io" or host.endswith(".sonarcloud.io")) and not (cleaned.get("organization") or "").strip():
+        raise ValidationError({"organization": _("SonarCloud needs the organization key.")})
 
 
 def _sonarqube_extras(cleaned: dict) -> str | None:
     # dojo/tools/api_sonarqube/api_client.py: "<TYPES>|OrgID=<org>", "OrgID=<org>" or "<TYPES>"
+    # HOTSPOT is handled via UpstreamConnector.options and must never be written to Tool_Configuration.extras.
     parts = []
-    if types := [t for t, _label in SONARQUBE_ISSUE_TYPES if t in (cleaned.get("issue_types") or [])]:
+    selected = cleaned.get("issue_types") or []
+    if types := [t for t, _label in SONARQUBE_ISSUE_TYPES if t in selected and t in OSS_SONARQUBE_ISSUE_TYPES]:
         parts.append(",".join(types))
     if organization := (cleaned.get("organization") or "").strip():
         parts.append(f"OrgID={organization}")
@@ -250,8 +280,20 @@ def _sonarqube_parse(extras: str | None) -> dict:
         if part.startswith("OrgID="):
             result["organization"] = part.removeprefix("OrgID=")
         elif part:
-            result["issue_types"] = [t for t in part.split(",") if t]
+            result["issue_types"] = [t for t in part.split(",") if t and t in OSS_SONARQUBE_ISSUE_TYPES]
     return result
+
+
+def _sonarqube_build_options(cleaned: dict) -> dict:
+    return {"hotspots": "HOTSPOT" in (cleaned.get("issue_types") or [])}
+
+
+def _sonarqube_parse_options(options: dict) -> dict:
+    from django.conf import settings  # noqa: PLC0415 -- lazy import, keeps registry import-light
+
+    if "hotspots" in options:
+        return {"hotspots": bool(options["hotspots"])}
+    return {"hotspots": getattr(settings, "SONARQUBE_API_PARSER_HOTSPOTS", True)}
 
 
 def _raw_extras(name: str) -> tuple[Callable, Callable]:
@@ -323,6 +365,7 @@ def _discover_sonarqube(tool_configuration) -> list[DiscoveredRecord]:
 
     api = SonarQubeAPI(tool_configuration)
     records = []
+    org = str(api.org_id or "")
     for page in range(1, SONARQUBE_MAX_PAGES + 1):
         params = {"qualifiers": "TRK", "p": page, "ps": SONARQUBE_PAGE_SIZE}
         if api.org_id:
@@ -333,8 +376,17 @@ def _discover_sonarqube(tool_configuration) -> list[DiscoveredRecord]:
             msg = f"Unable to list SonarQube projects due to {response.status_code}"
             raise RuntimeError(msg)
         data = response.json()
-        records.extend(DiscoveredRecord(str(c["key"]), str(c.get("name") or c["key"]))
-                       for c in data.get("components", []) if c.get("key"))
+        for c in data.get("components", []):
+            if not c.get("key"):
+                continue
+            key = str(c["key"])
+            name = str(c.get("name") or c["key"])
+            records.append(DiscoveredRecord(
+                vendor_id=key,
+                vendor_name=name,
+                vendor_key_2=org,
+                attributes={"COMPONENT_KEY": key, "ORGANIZATION_KEY": org, "COMPONENT_NAME": name},
+            ))
         if page * SONARQUBE_PAGE_SIZE >= int((data.get("paging") or {}).get("total", 0)):
             break
     return records
@@ -386,21 +438,35 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
     ),
     ConnectorSpec(
         key="sonarqube", display_name="SonarQube", scan_type="SonarQube API Import", tool_type_name="SonarQube",
-        secret_help=_("A SonarQube user token with Browse permission on the projects to import."),
-        location_help=_("The SonarQube Web API URL, including /api, for example https://sonarcloud.io/api."),
+        secret_help=_(
+            "A SonarQube user token (My Account > Security > Generate Token) that can browse the projects, their "
+            "issues and their security hotspots.",
+        ),
+        location_help=_(
+            "The SonarQube server URL, for example https://sonarcloud.io/ or https://sonarqube.example.com/. /api is "
+            "added when missing.",
+        ),
+        normalize_location=normalize_sonarqube_location,
+        validate_form="dojo.pro.connectors.registry.validate_sonarqube_form",
+        custom_attribute_keys=("COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"),
         import_fields=(
-            FieldSpec("issue_types", _("Issue Types"),
-                      _("The SonarQube issue types to import. When none is selected, vulnerabilities are imported."),
-                      kind="multichoice", choices=SONARQUBE_ISSUE_TYPES),
+            FieldSpec("issue_types", _("Security Issue Types"),
+                      _("The SonarQube issue types to import."),
+                      kind="multichoice", choices=SONARQUBE_ISSUE_TYPES,
+                      required=True, default=["VULNERABILITY", "HOTSPOT"]),
             FieldSpec("organization", _("Organization"),
                       _("SonarCloud only: the organization key the projects belong to."), placeholder="my-org"),
         ),
         build_extras=_sonarqube_extras, parse_extras=_sonarqube_parse,
+        build_options=_sonarqube_build_options, parse_options=_sonarqube_parse_options,
+        subtypes=(
+            SubtypeSpec("default", _("SonarQube"), "SonarQube API Import",
+                        parser="dojo.pro.connectors.parsers.sonarqube.SonarQubeConnectorParser"),
+        ),
         record_key=KeySpec(_("Project Key"), _("The key of the SonarQube project to import issues from.")),
         record_key_2=KeySpec(_("Organization"), _("SonarCloud only: overrides the connector's organization."),
                              required=False),
         discover=_discover_sonarqube,
-        notes=(_("Security hotspots are imported too unless DD_SONARQUBE_API_PARSER_HOTSPOTS is turned off."),),
     ),
     ConnectorSpec(
         key="vulners", display_name="Vulners", scan_type="Vulners", tool_type_name="Vulners",

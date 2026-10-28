@@ -254,6 +254,15 @@ class UpstreamConnectorForm(forms.Form):
             initial["auto_map_organization"] = connector.auto_map_organization_id
         if self.spec.engine == "oss_api":
             initial.update(self.spec.initial_from_extras(tool.extras))
+            if self.spec.parse_options:
+                opts = self.spec.initial_from_options(connector.options or {})
+                if "hotspots" in opts:
+                    types = list(initial.get("issue_types") or [])
+                    if opts["hotspots"] and "HOTSPOT" not in types:
+                        types.append("HOTSPOT")
+                    elif not opts["hotspots"] and "HOTSPOT" in types:
+                        types.remove("HOTSPOT")
+                    initial["issue_types"] = types
         else:
             initial.update(self.spec.initial_from_options(connector.options or {}))
         for prefix, _noun in self.schedules:
