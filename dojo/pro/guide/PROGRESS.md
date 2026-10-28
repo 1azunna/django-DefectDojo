@@ -21,5 +21,7 @@
 | Partial-failure guard for API pulls | connectors | P1 | done | 5ce0c3d7e | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_partial_failure` (4 passed; 132 passed in `unittests.test_import_reimport`) | None |
 | SonarQube connector | connectors | P1 | done | 3db359e4d | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_sonarqube` (10 passed; 64 passed across connector suites) | None |
 | GitHub connectors | connectors | P1 | done | 89c41dd67 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_github` (18 passed; 156 passed across connector suites) | None |
+| Finding-change events and cascades | rules | P2 | done | fd3afb294 | `./run-pro-unittest.sh quick unittests.pro.test_rules_triggers` (19 passed; 114 passed across rules suites) | None |
+
 
 
