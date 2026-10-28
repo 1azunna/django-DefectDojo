@@ -34,6 +34,8 @@ class Channel(models.TextChoices):
     ALERT = "alert", _("In-App Alert")
     EMAIL = "email", _("Email")
     WEBHOOK = "webhook", _("Webhook")
+    SLACK = "slack", _("Slack")
+    MSTEAMS = "msteams", _("Microsoft Teams")
 
 
 class Fidelity(models.TextChoices):
@@ -78,6 +80,7 @@ QUEUE_MAX_WAITS = 30
 MAX_ITEM_DELIVERIES = 500
 # Findings listed in a batch egress payload (the count always covers every item).
 MAX_PAYLOAD_ITEMS = 500
+MAX_DIGEST_ITEMS = 50
 
 MAX_GRAPH_NODES = 50
 MAX_NODE_ID_LENGTH = 100
@@ -96,4 +99,10 @@ REGEX_MAX_COMBINATIONS_OPEN = 4
 # Delivery retry backoff in seconds, indexed by the attempt that just failed (1-based).
 RETRY_BACKOFF_SECONDS = (60, 300, 900, 3600, 7200)
 
-CHANNEL_FOR_NODE = {"notify.alert": Channel.ALERT, "notify.email": Channel.EMAIL, "notify.webhook": Channel.WEBHOOK}
+CHANNEL_FOR_NODE = {
+    "notify.alert": Channel.ALERT,
+    "notify.email": Channel.EMAIL,
+    "notify.webhook": Channel.WEBHOOK,
+    "notify.slack": Channel.SLACK,
+    "notify.msteams": Channel.MSTEAMS,
+}

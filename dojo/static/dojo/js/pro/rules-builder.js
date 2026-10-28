@@ -424,8 +424,14 @@
         case 'assets':
             if (!data.options.assets.length) { return field(schema.label, el('p', { className: 'pro-rules-help', text: 'You cannot edit any asset.' })); }
             return field(schema.label, multiSelect(data.options.assets, value, function (ids) { config[key] = ids; changed(false); }), schema.help);
-        case 'users':
-            return field(schema.label, multiSelect(data.options.users, value, function (ids) { config[key] = ids; changed(false); }), schema.help);
+        case 'connection':
+            var conns = (data.options && data.options.connections && data.options.connections[step.type]) || [];
+            if (!conns.length) {
+                return field(schema.label, el('p', { className: 'pro-rules-help', text: 'No connection configured for this channel.' }));
+            }
+            return field(schema.label, selectEl(conns, value || (conns[0] && conns[0].value), function (s) {
+                config[key] = s.value; changed(true);
+            }), schema.help);
         case 'webhook_endpoint':
             var options = [{ value: '', label: '— A URL instead —' }].concat(data.options.endpoints.map(function (e) {
                 return { value: String(e.id), label: e.name + (e.status && e.status.indexOf('active') !== 0 ? ' (' + e.status + ')' : '') };

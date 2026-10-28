@@ -14,6 +14,7 @@ from dojo.pro.rules import conditions
 from dojo.pro.rules.constants import (
     FINDING_EVENTS,
     MAX_CONDITIONS,
+    MAX_DIGEST_ITEMS,
     MAX_LIMIT_COUNT,
     SCHEDULE_MINUTES,
     Frequency,
@@ -183,6 +184,34 @@ NODE_TYPES = {n["type"]: n for n in (
                "help": _("Write-only. Sent as X-DefectDojo-Signature: sha256=<HMAC of the body>.")},
               {"key": "per_item", "label": _("One Message per Item"), "type": "boolean", "default": False},
           ]),
+    _node("notify.slack", _("Send a Slack Message"), "Egress",
+          _("Sends a message or digest to a Slack channel."), config=[
+              {"key": "connection", "label": _("Connection"), "type": "connection", "default": "system",
+               "help": _("The messaging connector to send through.")},
+              {"key": "destination", "label": _("Destination"), "type": "string", "default": "",
+               "help": _("A channel such as #security. Leave empty for the instance's default channel.")},
+              {"key": "per_item", "label": _("One Message per Finding"), "type": "boolean", "default": False},
+              {"key": "message", "label": _("Message"), "type": "template",
+               "default": "{{finding.severity}}: {{finding.title}} ({{product.name}})",
+               "help": _("Template for each finding line.")},
+              {"key": "digest_count", "label": _("Findings Listed in the Digest"), "type": "number", "default": 10,
+               "help": _("At most %(n)s findings.") % {"n": MAX_DIGEST_ITEMS}},
+              {"key": "facts", "label": _("Card Facts"), "type": "chip_list", "default": [],
+               "help": _("Keys from template tokens shown as facts on the card.")},
+          ]),
+    _node("notify.msteams", _("Send a Microsoft Teams Message"), "Egress",
+          _("Sends an Adaptive Card to a Microsoft Teams incoming webhook."), config=[
+              {"key": "connection", "label": _("Connection"), "type": "connection", "default": "system",
+               "help": _("The messaging connector to send through.")},
+              {"key": "per_item", "label": _("One Message per Finding"), "type": "boolean", "default": False},
+              {"key": "message", "label": _("Message"), "type": "template",
+               "default": "{{finding.severity}}: {{finding.title}} ({{product.name}})",
+               "help": _("Template for each finding line.")},
+              {"key": "digest_count", "label": _("Findings Listed in the Digest"), "type": "number", "default": 10,
+               "help": _("At most %(n)s findings.") % {"n": MAX_DIGEST_ITEMS}},
+              {"key": "facts", "label": _("Card Facts"), "type": "chip_list", "default": [],
+               "help": _("Keys from template tokens shown as facts on the card.")},
+          ]),
 )}
 
 # Pro node types that are not available in this build, shown greyed with the reason.
@@ -196,8 +225,8 @@ UNAVAILABLE_CATALOGUE = (
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
     ("ticket.jira", _("Create a JIRA Issue"), "Egress"),
-    ("notify.slack", _("Send to Slack"), "Egress"),
-    ("notify.msteams", _("Send to Microsoft Teams"), "Egress"),
+    ("ticket.downstream", _("Create a Downstream Ticket"), "Egress"),
+    ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
     ("report.generate", _("Generate a Report"), "Egress"),
 )
 TRIGGERS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Triggers")
@@ -218,6 +247,17 @@ def unavailable_nodes(system_settings=None):
     if not system_settings.enable_mail_notifications:
         reasons["notify.email"] = str(_("Email notifications are switched off for this instance. "
                                         "Turn them on under System Settings."))
+    if not system_settings.enable_slack_notifications:
+        reasons["notify.slack"] = str(_("Slack notifications are switched off for this instance. "
+                                        "Turn them on under System Settings."))
+    elif not system_settings.slack_token:
+        reasons["notify.slack"] = str(_("No Slack token is set in System Settings."))
+
+    if not system_settings.enable_msteams_notifications:
+        reasons["notify.msteams"] = str(_("Microsoft Teams notifications are switched off for this instance. "
+                                          "Turn them on under System Settings."))
+    elif not system_settings.msteams_url:
+        reasons["notify.msteams"] = str(_("No Microsoft Teams webhook URL is set in System Settings."))
     return reasons
 
 
@@ -229,7 +269,7 @@ PALETTE_ORDER = (
     "finding.set_field", "finding.set_severity", "finding.set_status", "finding.add_tags", "finding.add_note",
     "finding.set_reviewers", "finding.risk_accept",
     "asset.add_tags", "asset.set_sla_configuration",
-    "ticket.jira", "notify.slack", "notify.msteams", "notify.email", "notify.webhook", "notify.alert",
+    "ticket.jira", "ticket.downstream", "notify.slack", "notify.msteams", "notify.sns", "notify.email", "notify.webhook", "notify.alert",
     "report.generate",
 )
 
@@ -295,6 +335,12 @@ def validate_config(type_, config):
         errors.append(str(_("A title cannot be empty.")))
     if type_ == "notify.webhook" and not clean.get("endpoint") and not clean.get("url"):
         errors.append(str(_("Pick an endpoint or give a URL.")))
+    if type_ in {"notify.slack", "notify.msteams"}:
+        if not 1 <= clean.get("digest_count", 10) <= MAX_DIGEST_ITEMS:
+            errors.append(str(_("Findings Listed in the Digest must be between 1 and %(n)s.") % {"n": MAX_DIGEST_ITEMS}))
+        unknown_facts = [f for f in clean.get("facts", []) if f not in conditions.TEMPLATE_TOKENS]
+        if unknown_facts:
+            errors.append(str(_("Unknown card fact token: %(tokens)s") % {"tokens": ", ".join(unknown_facts)}))
     if type_ in {"notify.alert", "notify.email"} or (type_ == "notify.webhook" and not clean.get("per_item")):
         for key in ("title", "description", "subject", "body"):
             if key in clean:
@@ -306,7 +352,14 @@ def validate_config(type_, config):
 
 
 def _clean_value(kind, value, field):
+    if kind == "connection":
+        val = str(value).strip() if value is not None else ""
+        allowed = {o["value"] for o in field.get("options", ())} or {"system"}
+        if not val or val not in allowed:
+            raise conditions.ConditionError(_("Pick a connection."))
+        return val
     if kind == "select":
+
         allowed = {o["value"] for o in field["options"]}
         value = str(value)
         if value not in allowed:

@@ -249,7 +249,7 @@ class Executor:
         findings = [f for chunk in _chunks(ids) for f in self._findings(chunk)]
         ctx = {**self.ctx, "count": len(findings)}
         if self.preview:
-            per_item = node["type"] == "notify.webhook" and node["config"].get("per_item")
+            per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
             trace.summary = {"would_record": len(findings) if per_item else 1}
         else:
             _, summary = egress.record(node, findings, ctx, rule=self.rule, run=self.run, mode=self.mode)

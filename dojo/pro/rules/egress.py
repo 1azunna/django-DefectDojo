@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import logging
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.mail import EmailMessage
@@ -29,8 +30,18 @@ from dojo import __version__ as dd_version
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
 from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.rules import conditions
 from dojo.pro.rules.conditions import render_template, token_values
-from dojo.pro.rules.constants import MAX_ITEM_DELIVERIES, MAX_PAYLOAD_ITEMS, Channel, DeliveryStatus, Fidelity, Mode
+from dojo.pro.rules.constants import (
+    CHANNEL_FOR_NODE,
+    MAX_DIGEST_ITEMS,
+    MAX_ITEM_DELIVERIES,
+    MAX_PAYLOAD_ITEMS,
+    Channel,
+    DeliveryStatus,
+    Fidelity,
+    Mode,
+)
 from dojo.pro.rules.models import RuleDelivery, RuleSecret
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from dojo.utils_ssrf import SSRFError, make_ssrf_safe_session, validate_url_for_ssrf
@@ -61,6 +72,140 @@ def finding_entry(finding):
     }
 
 
+def _escape_slack(text: str) -> str:
+    if not text:
+        return ""
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _slack_payload(lines, facts, ctx, *, channel=""):
+    blocks = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": f"Triage Engine: {ctx['rule_name']}"[:150]},
+        },
+    ]
+    for item in lines:
+        if isinstance(item, (list, tuple)):
+            line, url = item[0], item[1]
+        elif isinstance(item, dict):
+            line, url = item.get("line") or item.get("text", ""), item.get("url")
+        else:
+            line, url = str(item), None
+        escaped_line = _escape_slack(line)
+        text = f"<{url}|{escaped_line}>" if url else escaped_line
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": text},
+        })
+
+    total_count = ctx.get("count", len(lines))
+    more = total_count - len(lines)
+    if more > 0:
+        blocks.append({
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": f"_... and {more} more finding(s)_"}],
+        })
+
+    if facts:
+        fact_fields = []
+        for f in facts:
+            if isinstance(f, (list, tuple)):
+                label, val = f[0], f[1]
+            elif isinstance(f, dict):
+                label, val = f.get("label"), f.get("value")
+            else:
+                label = conditions.TEMPLATE_TOKENS.get(f, str(f))
+                val = ctx.get(f, "")
+            if val:
+                fact_fields.append({"type": "mrkdwn", "text": f"*{label}*:\n{_escape_slack(val)}"})
+        if fact_fields:
+            blocks.append({"type": "section", "fields": fact_fields[:10]})
+
+    fallback_text = f"{ctx['rule_name']}: {total_count} finding(s)"
+    payload = {
+        "text": fallback_text,
+        "blocks": blocks,
+    }
+    if channel:
+        payload["channel"] = channel
+    return payload
+
+
+def _teams_payload(lines, facts, ctx, *, run=None):
+    body = [
+        {
+            "type": "TextBlock",
+            "size": "Medium",
+            "weight": "Bolder",
+            "text": f"Triage Engine: {ctx['rule_name']}",
+            "wrap": True,
+        },
+    ]
+    for item in lines:
+        if isinstance(item, (list, tuple)):
+            line, url = item[0], item[1]
+        elif isinstance(item, dict):
+            line, url = item.get("line") or item.get("text", ""), item.get("url")
+        else:
+            line, url = str(item), None
+        text = f"[{line}]({url})" if url else line
+        body.append({
+            "type": "TextBlock",
+            "text": text,
+            "wrap": True,
+        })
+
+    total_count = ctx.get("count", len(lines))
+    more = total_count - len(lines)
+    if more > 0:
+        body.append({
+            "type": "TextBlock",
+            "text": f"_... and {more} more finding(s)_",
+            "isSubtle": True,
+            "wrap": True,
+        })
+
+    if facts:
+        fact_items = []
+        for f in facts:
+            if isinstance(f, (list, tuple)):
+                label, val = f[0], f[1]
+            elif isinstance(f, dict):
+                label, val = f.get("label"), f.get("value")
+            else:
+                label = conditions.TEMPLATE_TOKENS.get(f, str(f))
+                val = ctx.get(f, "")
+            if val:
+                fact_items.append({"title": str(label), "value": str(val)})
+        if fact_items:
+            body.append({
+                "type": "FactSet",
+                "facts": fact_items,
+            })
+
+    run_url = _runs_url(run)
+    card = {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "body": body,
+    }
+    if run_url:
+        card["actions"] = [
+            {"type": "Action.OpenUrl", "title": "View in DefectDojo", "url": run_url},
+        ]
+    return {
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card,
+            },
+        ],
+    }
+
+
 def record(node, findings, ctx, *, rule, run, mode):
     """
     Write the deliveries one egress node produces for ``findings`` and return (rows, summary).
@@ -69,9 +214,10 @@ def record(node, findings, ctx, *, rule, run, mode):
     webhook with "One Message per Item" writes one row per finding, up to MAX_ITEM_DELIVERIES.
     """
     type_, config = node["type"], node["config"]
-    channel = {"notify.alert": Channel.ALERT, "notify.email": Channel.EMAIL, "notify.webhook": Channel.WEBHOOK}[type_]
+    channel = CHANNEL_FOR_NODE[type_]
     status = DeliveryStatus.SIMULATED if mode == Mode.SIMULATE else DeliveryStatus.PENDING
-    destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None))
+    system_settings = System_Settings.objects.get()
+    destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None), system_settings=system_settings)
     secret = ""
     if type_ == "notify.webhook" and rule is not None and getattr(rule, "pk", None):
         secret = RuleSecret.objects.filter(rule=rule, node_id=node["id"]).values_list("value", flat=True).first() or ""
@@ -81,14 +227,66 @@ def record(node, findings, ctx, *, rule, run, mode):
         "signing_secret": secret, "mode": mode, "status": status,
     }
     rows = []
-    if type_ == "notify.webhook" and config.get("per_item"):
+    if type_ in {"notify.webhook", "notify.slack", "notify.msteams"} and config.get("per_item"):
         for finding in findings[:MAX_ITEM_DELIVERIES]:
             values = token_values(finding, ctx)
-            payload = _webhook_payload(ctx, [finding_entry(finding)], len(findings))
-            rows.append(RuleDelivery(**common, title=render_template("{{ finding.title }}", values)[:500],
-                                     payload=payload, payload_fidelity=Fidelity.EXACT, finding=finding,
-                                     finding_title=finding.title[:511], product=finding.test.engagement.product))
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,))
+            if type_ == "notify.webhook":
+                payload = _webhook_payload(ctx, [finding_entry(finding)], len(findings))
+                title = render_template("{{ finding.title }}", values)[:500]
+            elif type_ == "notify.slack":
+                msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+                line = render_template(msg_tpl, values)
+                facts = [(conditions.TEMPLATE_TOKENS.get(k, k), values.get(k, "")) for k in config.get("facts", []) if values.get(k)]
+                payload = _slack_payload([(line, url)], facts, {**ctx, "count": 1}, channel=destination.get("channel", ""))
+                title = line[:500]
+            else:  # notify.msteams
+                msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+                line = render_template(msg_tpl, values)
+                facts = [(conditions.TEMPLATE_TOKENS.get(k, k), values.get(k, "")) for k in config.get("facts", []) if values.get(k)]
+                payload = _teams_payload([(line, url)], facts, {**ctx, "count": 1}, run=run)
+                title = line[:500]
+
+            rows.append(RuleDelivery(**common, title=title, payload=payload, payload_fidelity=Fidelity.EXACT,
+                                     finding=finding, finding_title=finding.title[:511],
+                                     product=finding.test.engagement.product))
         skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    elif type_ == "notify.slack":
+        digest_limit = min(int(config.get("digest_count") or 10), MAX_DIGEST_ITEMS)
+        lines = []
+        first = findings[0] if len(findings) == 1 else None
+        for f in findings[:digest_limit]:
+            v = token_values(f, ctx)
+            msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+            line = render_template(msg_tpl, v)
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+            lines.append((line, url))
+        gv = token_values(findings[0] if findings else None, ctx)
+        facts = [(conditions.TEMPLATE_TOKENS.get(k, k), gv.get(k, "")) for k in config.get("facts", []) if gv.get(k)]
+        payload = _slack_payload(lines, facts, ctx, channel=destination.get("channel", ""))
+        title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
+    elif type_ == "notify.msteams":
+        digest_limit = min(int(config.get("digest_count") or 10), MAX_DIGEST_ITEMS)
+        lines = []
+        first = findings[0] if len(findings) == 1 else None
+        for f in findings[:digest_limit]:
+            v = token_values(f, ctx)
+            msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+            line = render_template(msg_tpl, v)
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+            lines.append((line, url))
+        gv = token_values(findings[0] if findings else None, ctx)
+        facts = [(conditions.TEMPLATE_TOKENS.get(k, k), gv.get(k, "")) for k in config.get("facts", []) if gv.get(k)]
+        payload = _teams_payload(lines, facts, ctx, run=run)
+        title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
     else:
         values = token_values(None, ctx)
         entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
@@ -132,7 +330,7 @@ def _webhook_payload(ctx, entries, count):
     }
 
 
-def _destination(type_, config, run_owner=None):
+def _destination(type_, config, run_owner=None, system_settings=None):
     if type_ == "notify.alert":
         users = list(Dojo_User.objects.filter(id__in=config.get("recipients") or [], is_active=True)
                      .values_list("username", flat=True))
@@ -144,6 +342,15 @@ def _destination(type_, config, run_owner=None):
         if not addresses and run_owner is not None and run_owner.email:
             addresses = [run_owner.email]
         return {"recipients": addresses}, ", ".join(addresses)
+    if type_ == "notify.slack":
+        channel = (config.get("destination") or "").strip()
+        target = channel
+        if not target and system_settings and system_settings.slack_channel:
+            target = system_settings.slack_channel
+        return {"channel": channel}, str(target or _("Default channel"))
+    if type_ == "notify.msteams":
+        host = urlparse(system_settings.msteams_url).netloc if system_settings and system_settings.msteams_url else ""
+        return {}, host or str(_("Microsoft Teams"))
     endpoint_id = config.get("endpoint")
     if endpoint_id:
         endpoint = Notification_Webhooks.objects.filter(id=endpoint_id).values("id", "name").first()
@@ -162,6 +369,10 @@ def send(delivery, system_settings=None):
         return _send_alert(delivery)
     if delivery.channel == Channel.EMAIL:
         return _send_email(delivery, system_settings)
+    if delivery.channel == Channel.SLACK:
+        return _send_slack(delivery, system_settings)
+    if delivery.channel == Channel.MSTEAMS:
+        return _send_msteams(delivery, system_settings)
     return _send_webhook(delivery, system_settings)
 
 
@@ -199,6 +410,104 @@ def _send_email(delivery, system_settings):
     email.content_subtype = "html"
     email.send(fail_silently=False)
     return {"recipients": len(addresses)}
+
+
+def _send_slack(delivery, system_settings):
+    if not system_settings.enable_slack_notifications:
+        raise PermanentError(_("Slack notifications are switched off for this instance. "
+                               "Turn them on under System Settings."), skip=True)
+    token = system_settings.slack_token
+    if not token:
+        raise PermanentError(_("No Slack token is set in System Settings."), skip=True)
+    url = "https://slack.com/api/chat.postMessage"
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": f"DefectDojo-{dd_version}",
+    }
+    body = dict(delivery.payload or {})
+    destination = delivery.destination or {}
+    dest_channel = destination.get("channel") or system_settings.slack_channel
+    if dest_channel:
+        body["channel"] = dest_channel
+    encoded = json.dumps(body, sort_keys=True).encode()
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=encoded, headers=headers,
+                                timeout=system_settings.webhooks_notifications_timeout or 10,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    finally:
+        session.close()
+
+    if response.status_code == 429 or response.status_code >= 500:
+        msg = f"Slack answered HTTP {response.status_code}."
+        raise RuntimeError(msg)
+    if 400 <= response.status_code < 500:
+        raise PermanentError(_("Slack answered HTTP %(code)s.") % {"code": response.status_code})
+
+    try:
+        data = response.json()
+    except Exception as exc:
+        msg = "Invalid JSON answer from Slack."
+        raise RuntimeError(msg) from exc
+
+    if not data.get("ok"):
+        error = data.get("error", "unknown_error")
+        permanent = {
+            "invalid_auth", "account_inactive", "token_revoked", "channel_not_found", "not_in_channel",
+        }
+        if error in permanent:
+            raise PermanentError(_("Slack error: %(error)s") % {"error": error})
+        msg = f"Slack error: {error}"
+        raise RuntimeError(msg)
+
+    ts = data.get("ts", "")
+    delivery.external_ref = ts
+    return {"status_code": response.status_code, "ts": ts}
+
+
+def _send_msteams(delivery, system_settings):
+    if not system_settings.enable_msteams_notifications:
+        raise PermanentError(_("Microsoft Teams notifications are switched off for this instance. "
+                               "Turn them on under System Settings."), skip=True)
+    url = system_settings.msteams_url
+    if not url:
+        raise PermanentError(_("No Microsoft Teams webhook URL is set in System Settings."), skip=True)
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+
+    headers = {
+        "User-Agent": f"DefectDojo-{dd_version}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    encoded = json.dumps(delivery.payload or {}, sort_keys=True).encode()
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=encoded, headers=headers,
+                                timeout=system_settings.webhooks_notifications_timeout or 10,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    finally:
+        session.close()
+
+    result = {"status_code": response.status_code}
+    if 200 <= response.status_code < 300:
+        return result
+    if 400 <= response.status_code < 500 and response.status_code not in {408, 429}:
+        raise PermanentError(_("The endpoint answered HTTP %(code)s.") % {"code": response.status_code})
+    msg = f"The endpoint answered HTTP {response.status_code}."
+    raise RuntimeError(msg)
 
 
 def _send_webhook(delivery, system_settings):

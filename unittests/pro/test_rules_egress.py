@@ -1,6 +1,7 @@
 """Triage Engine egress: the delivery ledger, SSRF-safe signed webhooks, retries, alerts, email, replay."""
 import hashlib
 import hmac
+import json
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -9,24 +10,28 @@ from django.utils import timezone
 
 from dojo.models import Alerts, System_Settings
 from dojo.pro.rules import services, tasks
-from dojo.pro.rules.constants import Channel, DeliveryStatus, Mode
+from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
+from dojo.pro.rules.services import RuleValidationError
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.test_rules_fixtures import RulesWorldMixin
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
 SESSION = "dojo.pro.rules.egress.make_ssrf_safe_session"
 VALIDATE = "dojo.pro.rules.egress.validate_url_for_ssrf"
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
 
 
-def fake_session(status=200, error=None):
+def fake_session(status=200, error=None, json_data=None):
     session = MagicMock()
     if error:
         session.post.side_effect = error
     else:
-        session.post.return_value = MagicMock(status_code=status)
+        resp = MagicMock(status_code=status)
+        if json_data is not None:
+            resp.json.return_value = json_data
+        session.post.return_value = resp
     return session
 
 
@@ -211,3 +216,201 @@ class DeliverySweepTest(RulesWorldMixin, DojoTestCase):
         dispatch.assert_called_once_with([stalled.id])
         stalled.refresh_from_db()
         self.assertEqual((DeliveryStatus.PENDING, 0, self.admin), (stalled.status, stalled.attempts, stalled.replayed_by))
+
+
+class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.f1 = cls.make_finding(cls.test_a, "Critical", title="Finding <One> & More")
+        cls.f2 = cls.make_finding(cls.test_a, "High", title="Finding Two")
+
+    def setUp(self):
+        super().setUp()
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = True
+        settings.slack_token = "xoxb-test-token"
+        settings.slack_channel = "#security"
+        settings.enable_msteams_notifications = True
+        settings.msteams_url = "https://example.webhook.office.com/webhookb2/teams"
+        settings.webhooks_notifications_timeout = 10
+        settings.save()
+
+    def test_simulate_records_slack_digest_without_sending(self):
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#security", "per_item": False, "digest_count": 10,
+                              "message": "{{finding.severity}}: {{finding.title}} ({{product.name}})"}),
+            name="Slack Digest Rule", mode=Mode.SIMULATE,
+        )
+        with patch(SESSION) as session:
+            run = self.run_rule(rule)
+        session.assert_not_called()
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(Channel.SLACK, d.channel)
+        self.assertEqual(Mode.SIMULATE, d.mode)
+        self.assertEqual(DeliveryStatus.SIMULATED, d.status)
+        self.assertEqual("#security", d.target)
+        self.assertEqual(Fidelity.EXACT, d.payload_fidelity)
+        self.assertEqual("#security", d.payload.get("channel"))
+        self.assertIn("blocks", d.payload)
+        blocks = d.payload["blocks"]
+        self.assertEqual("header", blocks[0]["type"])
+        found_crit = any("&lt;One&gt; &amp; More" in b.get("text", {}).get("text", "") for b in blocks if b["type"] == "section")
+        self.assertTrue(found_crit)
+
+    def test_per_item_writes_one_row_per_finding(self):
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#sec", "per_item": True,
+                              "message": "{{finding.severity}}: {{finding.title}}"}),
+            name="Slack Per Item Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id).order_by("id"))
+        self.assertEqual(2, len(deliveries))
+        for d in deliveries:
+            self.assertEqual(Channel.SLACK, d.channel)
+            self.assertEqual(Fidelity.EXACT, d.payload_fidelity)
+            self.assertIsNotNone(d.finding)
+            self.assertIn(d.finding.title[:30], d.title)
+
+    def test_slack_send_posts_through_ssrf_session(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi", "blocks": []},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=200, json_data={"ok": True, "ts": "1234567890.123456"})
+        with patch(SESSION, return_value=session), patch(VALIDATE) as validate:
+            status = tasks.dispatch_delivery(delivery.id)
+        self.assertEqual(DeliveryStatus.SENT, status)
+        validate.assert_called_once_with("https://slack.com/api/chat.postMessage")
+        session.post.assert_called_once()
+        args, kwargs = session.post.call_args
+        self.assertEqual("https://slack.com/api/chat.postMessage", args[0])
+        self.assertEqual("Bearer xoxb-test-token", kwargs["headers"]["Authorization"])
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, delivery.status)
+        self.assertEqual("1234567890.123456", delivery.external_ref)
+        self.assertEqual({"status_code": 200, "ts": "1234567890.123456"}, delivery.response)
+
+    def test_slack_invalid_auth_is_dead(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=200, json_data={"ok": False, "error": "invalid_auth"})
+        with patch(SESSION, return_value=session), patch(VALIDATE):
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, delivery.status)
+        self.assertIn("invalid_auth", delivery.last_error)
+
+    def test_slack_ratelimit_retries(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=429)
+        with patch(SESSION, return_value=session), patch(VALIDATE), patch(TASKS_DISPATCH) as dispatch:
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual((DeliveryStatus.FAILED, 1), (delivery.status, delivery.attempts))
+        self.assertEqual(60, dispatch.call_args.kwargs["countdown"])
+
+    def test_teams_blocked_url_is_dead(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.msteams_url = "http://169.254.169.254/teams"
+        settings.save()
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message", "attachments": []},
+            rule_name="R", node_id="n1",
+        )
+        with patch(VALIDATE, side_effect=SSRFError("link-local address")), patch(SESSION) as session:
+            tasks.dispatch_delivery(delivery.id)
+        session.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, delivery.status)
+        self.assertIn("Blocked destination", delivery.last_error)
+
+    def test_disabled_channel_skipped_with_reason(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = False
+        settings.enable_msteams_notifications = False
+        settings.save()
+
+        slack_d = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        with patch(SESSION) as session:
+            tasks.dispatch_delivery(slack_d.id)
+        session.assert_not_called()
+        slack_d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SKIPPED, slack_d.status)
+        self.assertIn("switched off", slack_d.last_error)
+
+        teams_d = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message"},
+            rule_name="R", node_id="n1",
+        )
+        with patch(SESSION) as session:
+            tasks.dispatch_delivery(teams_d.id)
+        session.assert_not_called()
+        teams_d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SKIPPED, teams_d.status)
+        self.assertIn("switched off", teams_d.last_error)
+
+    def test_token_never_in_payload_or_response(self):
+        secret_token = "top-secret-token-12345"
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.slack_token = secret_token
+        settings.save()
+
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#secret-chan", "message": "msg"}),
+            name="Slack Secret Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertNotIn(secret_token, json.dumps(d.destination))
+        self.assertNotIn(secret_token, json.dumps(d.payload))
+
+        d.mode = Mode.LIVE
+        d.status = DeliveryStatus.PENDING
+        d.save()
+        session = fake_session(status=200, json_data={"ok": True, "ts": "111.222"})
+        with patch(SESSION, return_value=session), patch(VALIDATE):
+            tasks.dispatch_delivery(d.id)
+        d.refresh_from_db()
+        self.assertNotIn(secret_token, json.dumps(d.response))
+
+    def test_unavailable_node_refused_on_enabled_save(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = False
+        settings.save()
+
+        with self.assertRaises(RuleValidationError) as exc:
+            self.save(
+                manual(),
+                ("notify.slack", {"destination": "#alerts"}),
+                name="Slack When Disabled", enabled=True,
+            )
+        self.assertTrue(any("switched off" in str(e) for e in exc.exception.errors))
+
+        # But saving disabled rule is permitted
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#alerts"}),
+            name="Slack When Disabled Draft", enabled=False,
+        )
+        self.assertIsNotNone(rule.id)

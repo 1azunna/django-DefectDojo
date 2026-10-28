@@ -8,6 +8,7 @@ same reach (``services.check_control_permission``). GET handlers never write; ev
 """
 import json
 import logging
+from urllib.parse import urlparse
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -26,7 +27,7 @@ from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
-from dojo.models import Dojo_User
+from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.rules import nodes, services, vex
 from dojo.pro.rules.constants import (
@@ -152,13 +153,29 @@ def _builder_context(request, rule):
     except GraphError:
         linear = False
     can_save = _perm(user, "change") if rule is not None else _perm(user, "add")
+    system_settings = System_Settings.objects.get()
+    slack_conns = []
+    if system_settings.enable_slack_notifications and system_settings.slack_token:
+        label = f"Slack - {system_settings.slack_channel}" if system_settings.slack_channel else "Slack - Workspace"
+        slack_conns.append({"value": "system", "label": label})
+    teams_conns = []
+    if system_settings.enable_msteams_notifications and system_settings.msteams_url:
+        host = urlparse(system_settings.msteams_url).netloc
+        teams_conns.append({"value": "system", "label": f"Microsoft Teams - {host}" if host else "Microsoft Teams"})
+    connections = {"notify.slack": slack_conns, "notify.msteams": teams_conns}
+
     data = {
         "rule": None if rule is None else {
             "id": rule.id, "name": rule.name, "description": rule.description, "enabled": rule.enabled,
             "mode": rule.mode, "version": rule.version, "owner": rule.owner.username if rule.owner else None,
         },
-        "graph": graph, "linear": linear, "catalogue": nodes.catalogue(),
-        "options": {"assets": list(products), "users": list(users), "endpoints": list(endpoints)},
+        "graph": graph, "linear": linear, "catalogue": nodes.catalogue(system_settings),
+        "options": {
+            "assets": list(products),
+            "users": list(users),
+            "endpoints": list(endpoints),
+            "connections": connections,
+        },
         "trace": trace, "last_run": None if last_run is None else {
             "id": last_run.id, "status": last_run.get_status_display(), "status_code": last_run.status,
             "trigger": last_run.trigger},
