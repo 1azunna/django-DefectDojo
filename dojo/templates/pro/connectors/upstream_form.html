@@ -102,6 +102,12 @@
                     {% for error in row.hour.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
                     <p class="m-0 mt-1" aria-live="polite" data-pro-sentence data-daily="{% trans '__NOUN__ will occur daily at __TIME__.' %}" data-every="{% trans '__NOUN__ will occur every __HOURS__ hours, starting at __TIME__.' %}">{{ row.sentence }}</p>
                 </div>
+                {% if row.prefix == "discovery" and form.auto_map %}
+                    {% with field=form.auto_map %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    <div data-pro-auto-map-org-wrap{% if not form.auto_map.value %} hidden{% endif %}>
+                        {% with field=form.auto_map_organization %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    </div>
+                {% endif %}
             </fieldset>
             {% endfor %}
 

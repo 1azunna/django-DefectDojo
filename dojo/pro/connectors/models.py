@@ -48,6 +48,9 @@ class UpstreamConnector(models.Model):
     discovery_time = models.TimeField(default=time(0, 0))
     sync_interval_hours = models.PositiveSmallIntegerField(choices=INTERVAL_CHOICES, default=24)
     sync_time = models.TimeField(default=time(0, 15))
+    auto_map = models.BooleanField(default=False, verbose_name=_("Enable Auto-Mapping"))
+    auto_map_organization = models.ForeignKey("dojo.Product_Type", null=True, blank=True,
+                                              on_delete=models.SET_NULL, related_name="+")
     created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+", help_text=_("Scheduled imports are attributed to this user."))
     created = models.DateTimeField(auto_now_add=True)
@@ -217,6 +220,10 @@ class UpstreamOperation(models.Model):
     @property
     def errors_json(self):
         return json.dumps([str(error) for error in self.errors or []])
+
+    @property
+    def warnings_json(self):
+        return json.dumps([str(warning) for warning in self.warnings or []])
 
 
 class UpstreamOperationImport(models.Model):

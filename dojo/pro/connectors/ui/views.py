@@ -90,7 +90,7 @@ def upstream(request):
 
 
 def _connector_form_view(request, spec, connector=None):
-    form = UpstreamConnectorForm(request.POST or None, spec=spec, connector=connector)
+    form = UpstreamConnectorForm(request.POST or None, spec=spec, connector=connector, user=request.user)
     if request.method == "POST" and form.is_valid():
         saved = services.save_connector(spec, form.cleaned_data, user=request.user, connector=connector)
         if connector is None:

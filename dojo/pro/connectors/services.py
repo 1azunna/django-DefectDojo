@@ -40,6 +40,7 @@ from dojo.models import (
     Finding,
     Product,
     Product_API_Scan_Configuration,
+    Product_Type,
     Test,
     Tool_Configuration,
     Tool_Type,
@@ -199,6 +200,14 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
                 continue
             if name in data:
                 setattr(connector, name, data[name])
+        if "auto_map" in data:
+            connector.auto_map = bool(data["auto_map"])
+        if "auto_map_organization" in data:
+            org = data["auto_map_organization"]
+            if isinstance(org, int):
+                connector.auto_map_organization_id = org
+            else:
+                connector.auto_map_organization = org
     connector.save()
     return connector
 
@@ -312,6 +321,107 @@ def create_asset(*, name: str, organization, user, connector: UpstreamConnector)
         prod_type=organization,
         description=desc,
     )
+
+
+def organization_for(
+    record: UpstreamRecord,
+    discovered=None,
+    *,
+    user,
+    connector: UpstreamConnector | None = None,
+    op: UpstreamOperation | None = None,
+) -> Product_Type | None:
+    """
+    Determine the organization (Product_Type) for auto-creating an asset.
+    Order:
+    1. Named organization from discovered.organization_name or spec.default_organization.
+       Used if exists, or created if user has Product_Type_Add permission.
+    2. connector.auto_map_organization.
+    """
+    if connector is None:
+        connector = record.connector
+    spec = spec_for(connector)
+    named_org = None
+    if discovered is not None:
+        named_org = getattr(discovered, "organization_name", None)
+    if not named_org and spec is not None:
+        named_org = getattr(spec, "default_organization", None)
+
+    if named_org:
+        named_org = str(named_org).strip()
+        pt = Product_Type.objects.filter(name__iexact=named_org).first()
+        if pt is not None:
+            return pt
+        from dojo.authorization.authorization import user_has_global_permission  # noqa: PLC0415
+        if user_has_global_permission(user, Permissions.Product_Type_Add):
+            return Product_Type.objects.create(name=named_org)
+        if op is not None:
+            if op.warnings is None:
+                op.warnings = []
+            op.warnings.append(f"{record.display_name}: {user.username} cannot create the organization {named_org}")
+        return None
+
+    return connector.auto_map_organization
+
+
+def auto_map_record(
+    record: UpstreamRecord,
+    *,
+    user,
+    discovered=None,
+    op: UpstreamOperation | None = None,
+) -> str:
+    """
+    Attempt to auto-map an unmapped (NEW) record to an existing or new asset.
+    Returns 'matched', 'created', or 'skipped'.
+    """
+    if record.product_id or record.state == RecordState.GOOD:
+        return "skipped"
+
+    if discovered is not None and getattr(discovered, "asset_name", None):
+        asset_name = str(discovered.asset_name).strip()
+    elif record.vendor_name:
+        asset_name = str(record.vendor_name).strip()
+    else:
+        asset_name = str(record.display_name).strip()
+
+    if not asset_name:
+        return "skipped"
+
+    from dojo.product.queries import get_authorized_products  # noqa: PLC0415
+    candidate = get_authorized_products(Permissions.Product_Edit, user).filter(name__iexact=asset_name).first()
+    if candidate is not None:
+        map_record(record, product=candidate)
+        return "matched"
+
+    if Product.objects.filter(name__iexact=asset_name).exists():
+        if op is not None:
+            if op.warnings is None:
+                op.warnings = []
+            op.warnings.append(f"{record.display_name}: an asset named {asset_name} exists but {user.username} cannot edit it")
+        return "skipped"
+
+    org = organization_for(record, discovered, user=user, connector=record.connector, op=op)
+    if org is None:
+        if op is not None:
+            if op.warnings is None:
+                op.warnings = []
+            warn_msg = f"{record.display_name}: no organization is set for new assets"
+            if not any(record.display_name in w for w in op.warnings):
+                op.warnings.append(warn_msg)
+        return "skipped"
+
+    try:
+        product = create_asset(name=asset_name, organization=org, user=user, connector=record.connector)
+        map_record(record, product=product)
+    except ConnectorError as exc:
+        if op is not None:
+            if op.warnings is None:
+                op.warnings = []
+            op.warnings.append(f"{record.display_name}: {exc}")
+        return "skipped"
+    else:
+        return "created"
 
 
 @transaction.atomic
@@ -481,9 +591,11 @@ def set_record_state(record: UpstreamRecord, state: str) -> UpstreamRecord:
             record.state = RecordState.GOOD if record.product_id else RecordState.NEW
         else:
             record.state = RecordState.GOOD if (record.api_scan_configuration_id and record.product_id) else RecordState.NEW
+        if record.state == RecordState.NEW:
+            record.mapped_at = None
     else:
         raise ConnectorError(_("This state is set by discovery and syncs, not by hand."))
-    record.save(update_fields=["state"])
+    record.save(update_fields=["state", "mapped_at"] if record.state == RecordState.NEW else ["state"])
     return record
 
 
@@ -925,6 +1037,29 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
     UpstreamRecord.objects.bulk_update(updated, ["last_seen", "vendor_name", "kind", "attributes", "state"])
     op.records_processed = len(seen)
 
+    if connector.auto_map:
+        user = op.requested_by or connector.created_by
+        if user is not None:
+            import crum  # noqa: PLC0415
+            discovered_map = {(item.vendor_id[:200], item.vendor_key_2[:200]): item for item in found}
+            records_to_automap = list(
+                connector.records.filter(state=RecordState.NEW, mapped_at__isnull=True).order_by("id"),
+            )
+            matched_count = 0
+            created_count = 0
+            with crum.impersonate(user):
+                for rec in records_to_automap:
+                    disc = discovered_map.get((rec.vendor_id, rec.vendor_key_2))
+                    outcome = auto_map_record(rec, user=user, discovered=disc, op=op)
+                    if outcome == "matched":
+                        matched_count += 1
+                    elif outcome == "created":
+                        created_count += 1
+            op.summary["matched"] = matched_count
+            op.summary["created"] = created_count
+        else:
+            op.warnings.append(_("No user to attribute auto-mapping to: the connector's creator was deleted."))
+
 
 def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOperation | None:
     """Run a queued operation (Celery). Idempotent: an operation that is no longer queued is left alone."""
@@ -967,7 +1102,13 @@ def _record_diagnostic(op: UpstreamOperation, connector: UpstreamConnector) -> N
                        f"{op.findings_closed} closed, {op.findings_reactivated} reactivated, "
                        f"{op.findings_untouched} untouched")
         else:
-            summary = f"{noun} completed: {op.records_processed} record(s) found"
+            matched = (op.summary or {}).get("matched", 0)
+            created = (op.summary or {}).get("created", 0)
+            if "matched" in (op.summary or {}) or "created" in (op.summary or {}):
+                summary = (f"{noun} completed: {op.records_processed} record(s) found, "
+                           f"{matched} mapped, {created} assets created")
+            else:
+                summary = f"{noun} completed: {op.records_processed} record(s) found"
     else:
         summary = f"{noun} failed: {op.errors[0] if op.errors else op.status}"
 
@@ -994,6 +1135,8 @@ def _record_diagnostic(op: UpstreamOperation, connector: UpstreamConnector) -> N
             "subtypes": (op.summary or {}).get("subtypes", {}),
             "skipped": skipped,
             "deferred": deferred,
+            "matched": (op.summary or {}).get("matched", 0),
+            "created": (op.summary or {}).get("created", 0),
             "warnings": (op.warnings or [])[:20],
         },
         actor=op.requested_by, config_label=connector.label, config_id=connector.id, related_object=connector,

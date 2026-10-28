@@ -158,7 +158,7 @@
                 if (!dialog) { return; }
                 closeMenus(null);
                 if (opener.hasAttribute('data-record')) { fillRecordDialog(dialog, opener); }
-                if (opener.hasAttribute('data-errors')) { fillErrorsDialog(dialog, opener); }
+                if (opener.hasAttribute('data-errors') || opener.hasAttribute('data-warnings')) { fillErrorsDialog(dialog, opener); }
                 dialog.showModal();
                 return;
             }
@@ -270,16 +270,38 @@
     }
 
     function fillErrorsDialog(dialog, opener) {
-        var errors = JSON.parse(opener.getAttribute('data-errors'));
-        var list = dialog.querySelector('[data-pro-errors-list]');
-        list.textContent = '';
-        errors.forEach(function (error) {
-            var row = document.createElement('tr');
-            var cell = document.createElement('td');
-            cell.textContent = error;
-            row.appendChild(cell);
-            list.appendChild(row);
-        });
+        var errors = [];
+        try { errors = JSON.parse(opener.getAttribute('data-errors') || '[]'); } catch (e) {}
+        var warnings = [];
+        try { warnings = JSON.parse(opener.getAttribute('data-warnings') || '[]'); } catch (e) {}
+
+        var errorsSection = dialog.querySelector('[data-pro-errors-section]');
+        var errorsList = dialog.querySelector('[data-pro-errors-list]');
+        if (errorsSection && errorsList) {
+            errorsList.textContent = '';
+            errors.forEach(function (error) {
+                var row = document.createElement('tr');
+                var cell = document.createElement('td');
+                cell.textContent = error;
+                row.appendChild(cell);
+                errorsList.appendChild(row);
+            });
+            errorsSection.hidden = errors.length === 0;
+        }
+
+        var warningsSection = dialog.querySelector('[data-pro-warnings-section]');
+        var warningsList = dialog.querySelector('[data-pro-warnings-list]');
+        if (warningsSection && warningsList) {
+            warningsList.textContent = '';
+            warnings.forEach(function (warning) {
+                var row = document.createElement('tr');
+                var cell = document.createElement('td');
+                cell.textContent = warning;
+                row.appendChild(cell);
+                warningsList.appendChild(row);
+            });
+            warningsSection.hidden = warnings.length === 0;
+        }
     }
 
     /* ---------- connector form: secret eye toggle + schedule sentence ---------- */
@@ -382,6 +404,19 @@
         });
     }
 
+    /* ---------- auto-mapping: toggle organization select visibility ---------- */
+
+    function initAutoMapping() {
+        var checkbox = document.querySelector('input[name="auto_map"]');
+        var wrap = document.querySelector('[data-pro-auto-map-org-wrap]');
+        if (!checkbox || !wrap) { return; }
+        function sync() {
+            wrap.hidden = !checkbox.checked;
+        }
+        checkbox.addEventListener('change', sync);
+        sync();
+    }
+
     function init() {
         initCatalog();
         initMenus();
@@ -392,6 +427,7 @@
         initSchedules();
         initAddFindings();
         initCopyButtons();
+        initAutoMapping();
     }
 
     if (document.readyState === 'loading') {

@@ -9,7 +9,7 @@ from django import forms
 from django.utils.translation import gettext_lazy as _
 
 from dojo.forms import ImportScanForm
-from dojo.models import Engagement
+from dojo.models import Engagement, Product_Type
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
@@ -119,10 +119,26 @@ class UpstreamConnectorForm(forms.Form):
     enabled = forms.BooleanField(label=_("Enable Scheduled Runs"), required=False, initial=True,
                                  help_text=_("When disabled, discovery and synchronization only run when started "
                                              "by hand."))
+    auto_map = forms.BooleanField(
+        label=_("Enable Auto-Mapping"),
+        required=False,
+        initial=True,
+        help_text=_("When enabled, new assets will be mapped and created automatically."),
+    )
+    auto_map_organization = forms.ModelChoiceField(
+        queryset=Product_Type.objects.none(),
+        required=False,
+        label=_("Organization for New Assets"),
+        help_text=_(
+            "Assets created by auto-mapping are added to this organization. "
+            "Scheduled discoveries act as the creator, who must have permission to add assets to this organization.",
+        ),
+    )
 
-    def __init__(self, *args, spec: ConnectorSpec, connector=None, **kwargs):
+    def __init__(self, *args, spec: ConnectorSpec, connector=None, user=None, **kwargs):
         self.spec = spec
         self.connector = connector
+        self.user = user
         super().__init__(*args, **kwargs)
 
         sec_spec = spec.secret_spec
@@ -173,6 +189,19 @@ class UpstreamConnectorForm(forms.Form):
                                                                      coerce=int, initial=minute)
             self.fields[f"{prefix}_ampm"] = forms.ChoiceField(label=_("AM/PM"), choices=AMPM_CHOICES, initial=ampm,
                                                               widget=forms.RadioSelect)
+        if not spec.supports_discovery:
+            self.fields.pop("auto_map", None)
+            self.fields.pop("auto_map_organization", None)
+        else:
+            from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
+            from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415
+            if user is not None:
+                import crum  # noqa: PLC0415
+                with crum.impersonate(user):
+                    self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+            else:
+                self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+
         if connector is not None and not self.is_bound:
             self.initial.update(self._initial_from(connector))
         style_widgets(self)
@@ -215,6 +244,9 @@ class UpstreamConnectorForm(forms.Form):
         tool = connector.tool_configuration
         initial = {"label": tool.name, "location": tool.url or "", "minimum_severity": connector.minimum_severity,
                    "enabled": connector.enabled}
+        if self.spec.supports_discovery:
+            initial["auto_map"] = connector.auto_map
+            initial["auto_map_organization"] = connector.auto_map_organization_id
         if self.spec.engine == "oss_api":
             initial.update(self.spec.initial_from_extras(tool.extras))
         else:
@@ -332,6 +364,10 @@ class UpstreamConnectorForm(forms.Form):
                     raise forms.ValidationError(_("The import options are too long to be stored (16 KB at most)."))
             except TypeError as exc:
                 raise forms.ValidationError(_("The import options cannot be serialized to JSON: %(err)s") % {"err": exc})
+
+        if self.spec.supports_discovery:
+            if cleaned.get("auto_map") and not cleaned.get("auto_map_organization"):
+                self.add_error("auto_map_organization", _("Select an organization for auto-mapped assets."))
 
         return cleaned
 
