@@ -5,3 +5,4 @@
 | Estimates settings entry | analytics | P1 | done | fb1bed52f | `./run-pro-unittest.sh quick unittests.pro.test_shell_nav` (18 passed) | None |
 | Insights charts in reports | analytics | P1 | done | 3a4042fc0 | `./run-pro-unittest.sh quick unittests.pro.test_reporting_charts unittests.pro.test_insights_queries` (27 passed) | None |
 | TV wall: scene and layouts in one rotation | analytics | P1 | done | a4acb9b67 | `./run-pro-unittest.sh quick unittests.pro.test_dashboards_views unittests.pro.test_command_center_scene` (44 passed) | None |
+| Widget settings dialog | analytics | P1 | done | 913e5445a | `./run-pro-unittest.sh quick unittests.pro.test_dashboards_layouts unittests.pro.test_dashboards_widgets unittests.pro.test_dashboards_views` (64 passed) | None |
