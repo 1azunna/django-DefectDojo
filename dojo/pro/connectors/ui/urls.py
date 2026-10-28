@@ -15,6 +15,8 @@ urlpatterns = [
          name="pro_connectors_upstream_record_add"),
     path("connections/upstream/<int:cid>/records/<int:rid>/edit", views.upstream_record_edit,
          name="pro_connectors_upstream_record_edit"),
+    path("connections/upstream/<int:cid>/records/<int:rid>/subtypes/<slug:subtype>",
+         views.upstream_record_subtype, name="pro_connectors_upstream_record_subtype"),
     path("connections/upstream/<int:cid>/records/<int:rid>/delete", views.upstream_record_delete,
          name="pro_connectors_upstream_record_delete"),
     path("connections/downstream", views.downstream_view, name="pro_connectors_downstream"),

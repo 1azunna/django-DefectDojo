@@ -24,9 +24,12 @@
 
 {% if view == "records" %}
 <form method="get" class="dd-toolbar" role="search">
+    {% for s in selected_states %}
+        <input type="hidden" name="state" value="{{ s }}">
+    {% endfor %}
     <label class="dd-input-icon" style="width: 22rem;"><span class="sr-only">{% trans "Search by vendor equivalent asset" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" name="q" value="{{ search }}" class="dd-input dd-input--sm" placeholder="{% trans 'Search by vendor equivalent asset' %}"></label>
     <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Search" %}</button>
-    {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}
+    {% if search or selected_states %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}
 </form>
 
 <section class="dd-card" aria-labelledby="pro-mapped-title">
@@ -49,12 +52,38 @@
                     <tr><th scope="colgroup" colspan="3">{% blocktrans with tool=display_name %}{{ tool }} Data{% endblocktrans %}</th><th scope="colgroup" colspan="4">{% trans "DefectDojo Data" %}</th></tr>
                     <tr>
                         <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
-                        <th scope="col">{% trans "State" %}</th>
+                        <th scope="col">
+                            <span class="inline-flex items-center gap-1">
+                                {% trans "State" %}
+                                <details class="relative inline-block align-middle" data-pro-menu>
+                                    <summary class="list-none cursor-pointer inline-flex items-center px-1 {% if selected_states %}text-[color:var(--dd-accent)]{% else %}opacity-50 hover:opacity-100{% endif %}" aria-label="{% trans 'Filter by State' %}" title="{% trans 'Filter by State' %}">
+                                        <i class="fa-solid fa-filter text-[10px]" aria-hidden="true"></i>
+                                    </summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-48 normal-case tracking-normal font-normal text-sm z-10" style="font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);">
+                                        <form method="get" class="m-0 p-2 flex flex-col gap-2">
+                                            {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+                                            <fieldset class="m-0 p-0 border-0 flex flex-col gap-1">
+                                                <legend class="sr-only">{% trans "Filter by State" %}</legend>
+                                                {% for value, label in state_choices %}
+                                                    <label class="inline-flex items-center gap-2 m-0 font-normal cursor-pointer text-sm">
+                                                        <input type="checkbox" name="state" value="{{ value }}" class="dd-checkbox"{% if value in selected_states %} checked{% endif %}>
+                                                        {{ label }}
+                                                    </label>
+                                                {% endfor %}
+                                            </fieldset>
+                                            <div class="flex justify-end gap-2 pt-1 border-t border-border-subtle">
+                                                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </details>
+                            </span>
+                        </th>
                         <th scope="col">{% if spec.record_key %}{{ spec.record_key.label }}{% else %}{% trans "Record" %}{% endif %}</th>
                         <th scope="col">{% trans "Asset" %}</th>
-                        <th scope="col">{% trans "Test" %}</th>
                         <th scope="col">{% trans "First Seen" %}</th>
                         <th scope="col">{% trans "Last Seen" %}</th>
+                        <th scope="col">{% trans "Finalized" %}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -63,20 +92,88 @@
                     <tr>
                         <td>{% if can_change %}{% include "pro/connectors/_record_menu.html" %}{% endif %}</td>
                         <td>{% include "pro/connectors/_record_state.html" %}</td>
-                        <td><span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}</td>
+                        <td>
+                            <span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}
+                            {% if spec.connector_type == "findings" and record.product_id %}
+                            <details class="mt-2 group">
+                                <summary class="text-xs cursor-pointer text-text-muted hover:text-text-main list-none inline-flex items-center gap-1 select-none">
+                                    <i class="fa-solid fa-chevron-right text-[10px] group-open:rotate-90 transition-transform" aria-hidden="true"></i>
+                                    <span class="group-open:hidden">{% trans "Expand subtypes" %}</span>
+                                    <span class="hidden group-open:inline">{% trans "Collapse subtypes" %}</span>
+                                </summary>
+                                <div class="mt-2 pl-3 border-l-2 border-border-subtle">
+                                    <h4 class="font-semibold text-xs mb-1">{% blocktrans with tool=display_name name=record.display_name %}Scan Types for {{ tool }}: {{ name }}{% endblocktrans %}</h4>
+                                    {% if spec.effective_subtypes|length <= 1 %}
+                                        <p class="text-xs text-text-muted my-1">{% trans "This connector has no per-scan-type configuration." %}</p>
+                                    {% else %}
+                                        <div class="dd-table-wrap mt-1">
+                                            <table class="dd-table dd-table--compact text-xs">
+                                                <thead>
+                                                    <tr>
+                                                        <th scope="col">{% trans "Scan Type" %}</th>
+                                                        <th scope="col">{% trans "Enabled" %}</th>
+                                                        <th scope="col">{% trans "Minimum Severity" %}</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                {% for st in spec.effective_subtypes %}
+                                                    {% with test_row=record|subtype_test:st.key %}
+                                                    <tr>
+                                                        <td title="{{ st.scan_type }}" class="font-medium">{{ st.label }}</td>
+                                                        <td>
+                                                            <form method="post" action="{% url 'pro_connectors_upstream_record_subtype' cid=connector.id rid=record.id subtype=st.key %}" class="inline-flex items-center">
+                                                                {% csrf_token %}
+                                                                <input type="hidden" name="_submitted" value="1">
+                                                                {% if test_row.imported_at and not test_row.test_id %}
+                                                                    <span title="{% trans 'The underlying test was deleted. Re-map this record to re-enable.' %}" class="inline-flex items-center">
+                                                                        <input type="checkbox" name="enabled" class="dd-checkbox opacity-50 cursor-not-allowed" disabled>
+                                                                    </span>
+                                                                {% else %}
+                                                                    <input type="checkbox" name="enabled" value="on" class="dd-checkbox cursor-pointer" onchange="this.form.submit()"{% if test_row is None or test_row.enabled %} checked{% endif %}>
+                                                                {% endif %}
+                                                            </form>
+                                                        </td>
+                                                        <td>
+                                                            <form method="post" action="{% url 'pro_connectors_upstream_record_subtype' cid=connector.id rid=record.id subtype=st.key %}" class="inline-flex items-center">
+                                                                {% csrf_token %}
+                                                                <select name="minimum_severity" class="dd-select dd-select--sm text-xs py-0 h-7" onchange="this.form.submit()">
+                                                                    <option value="">{% if connector.minimum_severity %}{% blocktrans with min=connector.minimum_severity %}Inherit (Minimum: {{ min }}){% endblocktrans %}{% else %}{% trans "Inherit (Connector Default)" %}{% endif %}</option>
+                                                                    {% for sev in allowed_severities %}
+                                                                        <option value="{{ sev }}"{% if test_row.minimum_severity == sev %} selected{% endif %}>{{ sev }}</option>
+                                                                    {% endfor %}
+                                                                </select>
+                                                            </form>
+                                                        </td>
+                                                    </tr>
+                                                    {% endwith %}
+                                                {% endfor %}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    {% endif %}
+                                </div>
+                            </details>
+                            {% endif %}
+                        </td>
                         <td>{% if record.product %}<a href="{% url 'view_product' record.product_id %}">{{ record.product.name }}</a>{% else %}<span class="text-text-muted">{% trans "Does Not Exist" %}</span>{% endif %}</td>
-                        <td>{% with test=record.primary_test %}{% if test %}<a href="{% url 'view_test' test.id %}">{{ test }}</a>{% else %}<span class="dd-unavailable" title="{% trans 'Created by the first sync of this record.' %}"></span>{% endif %}{% endwith %}</td>
                         <td class="whitespace-nowrap"><time datetime="{{ record.first_seen|date:'c' }}" title="{{ record.first_seen }}">{{ record.first_seen|date:"M. d, Y" }}</time></td>
                         <td class="whitespace-nowrap">{% if record.last_seen %}<time datetime="{{ record.last_seen|date:'c' }}" title="{{ record.last_seen }}">{{ record.last_seen|date:"M. d, Y" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Discovery has not seen this record; it was added by hand.' %}"></span>{% endif %}</td>
+                        <td class="whitespace-nowrap">
+                            {% if record.finalized_at %}
+                                <time datetime="{{ record.finalized_at|date:'c' }}" title="{% if record.finalized_by %}{% blocktrans with user=record.finalized_by.get_full_name|default:record.finalized_by.username %}Finalized by {{ user }}{% endblocktrans %}{% else %}{% trans 'Finalized' %}{% endif %}">{{ record.finalized_at|date:"M. d, Y" }}</time>
+                            {% else %}
+                                <span class="text-text-muted">{% trans "Not Finalized" %}</span>
+                            {% endif %}
+                        </td>
                     </tr>
                     {% endwith %}
                 {% endfor %}
                 </tbody>
             </table>
         </div>
-        {% include "pro/connectors/_pager.html" with page=mapped param="mapped_page" extra=search_qs %}
+        {% include "pro/connectors/_pager.html" with page=mapped param="mapped_page" extra=pager_extra %}
         {% else %}
-            <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-group" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No mapped records found." %}</p>{% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
+            <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-group" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No mapped records found." %}</p>{% if search or selected_states %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
         {% endif %}
     </div>
 </section>
@@ -105,12 +202,41 @@
         <div class="dd-table-wrap">
             <table class="dd-table">
                 <thead>
+                    <tr><th scope="colgroup" colspan="3">{% blocktrans with tool=display_name %}{{ tool }} Data{% endblocktrans %}</th><th scope="colgroup" colspan="4">{% trans "DefectDojo Data" %}</th></tr>
                     <tr>
                         <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
-                        <th scope="col">{% trans "State" %}</th>
+                        <th scope="col">
+                            <span class="inline-flex items-center gap-1">
+                                {% trans "State" %}
+                                <details class="relative inline-block align-middle" data-pro-menu>
+                                    <summary class="list-none cursor-pointer inline-flex items-center px-1 {% if selected_states %}text-[color:var(--dd-accent)]{% else %}opacity-50 hover:opacity-100{% endif %}" aria-label="{% trans 'Filter by State' %}" title="{% trans 'Filter by State' %}">
+                                        <i class="fa-solid fa-filter text-[10px]" aria-hidden="true"></i>
+                                    </summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-48 normal-case tracking-normal font-normal text-sm z-10" style="font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);">
+                                        <form method="get" class="m-0 p-2 flex flex-col gap-2">
+                                            {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+                                            <fieldset class="m-0 p-0 border-0 flex flex-col gap-1">
+                                                <legend class="sr-only">{% trans "Filter by State" %}</legend>
+                                                {% for value, label in state_choices %}
+                                                    <label class="inline-flex items-center gap-2 m-0 font-normal cursor-pointer text-sm">
+                                                        <input type="checkbox" name="state" value="{{ value }}" class="dd-checkbox"{% if value in selected_states %} checked{% endif %}>
+                                                        {{ label }}
+                                                    </label>
+                                                {% endfor %}
+                                            </fieldset>
+                                            <div class="flex justify-end gap-2 pt-1 border-t border-border-subtle">
+                                                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </details>
+                            </span>
+                        </th>
                         <th scope="col">{% if spec.record_key %}{{ spec.record_key.label }}{% else %}{% trans "Record" %}{% endif %}</th>
+                        <th scope="col">{% trans "Asset" %}</th>
                         <th scope="col">{% trans "First Seen" %}</th>
                         <th scope="col">{% trans "Last Seen" %}</th>
+                        <th scope="col">{% trans "Finalized" %}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -120,19 +246,21 @@
                         <td>{% if can_change %}{% include "pro/connectors/_record_menu.html" %}{% endif %}</td>
                         <td>{% include "pro/connectors/_record_state.html" %}</td>
                         <td><span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}</td>
+                        <td><span class="text-text-muted">{% trans "Does Not Exist" %}</span></td>
                         <td class="whitespace-nowrap"><time datetime="{{ record.first_seen|date:'c' }}">{{ record.first_seen|date:"M. d, Y" }}</time></td>
                         <td class="whitespace-nowrap">{% if record.last_seen %}<time datetime="{{ record.last_seen|date:'c' }}">{{ record.last_seen|date:"M. d, Y" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Not seen by discovery.' %}"></span>{% endif %}</td>
+                        <td class="whitespace-nowrap"><span class="text-text-muted">{% trans "Not Finalized" %}</span></td>
                     </tr>
                     {% endwith %}
                 {% endfor %}
                 </tbody>
             </table>
         </div>
-        {% include "pro/connectors/_pager.html" with page=unmapped param="unmapped_page" extra=search_qs %}
+        {% include "pro/connectors/_pager.html" with page=unmapped param="unmapped_page" extra=pager_extra %}
         {% else %}
             <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-ungroup" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No unmapped records found." %}</p>
                 <p class="dd-empty__text">{% if spec.engine == "oss_api" %}{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects, or add a record by its key." %}{% elif spec %}{% blocktrans with key=spec.record_key.label|default:"key" %}Add a record by its {{ key }} and map it to an asset to start importing.{% endblocktrans %}{% endif %}{% elif spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects." %}{% endif %}</p>
-                {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
+                {% if search or selected_states %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
         {% endif %}
     </div>
 </section>

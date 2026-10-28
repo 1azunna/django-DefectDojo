@@ -139,9 +139,19 @@ def connector_tiles(connectors=None, now=None) -> list[ConnectorTile]:
     return tiles
 
 
-def connector_records(connector: UpstreamConnector, *, mapped: bool, search: str = ""):
-    records = connector.records.select_related("product", "engagement").prefetch_related("tests__test__test_type")
+VALID_RECORD_STATES = set(RecordState.values)
+
+
+def connector_records(connector: UpstreamConnector, *, mapped: bool, search: str = "",
+                      states: tuple[str, ...] | list[str] = ()):
+    records = (connector.records
+               .select_related("product", "engagement", "finalized_by")
+               .prefetch_related("tests__test__test_type"))
     records = records.exclude(state=RecordState.NEW) if mapped else records.filter(state=RecordState.NEW)
+    if states:
+        valid_states = [s for s in states if s in VALID_RECORD_STATES]
+        if valid_states:
+            records = records.filter(state__in=valid_states)
     if search:
         records = records.filter(Q(vendor_name__icontains=search) | Q(vendor_id__icontains=search)
                                  | Q(vendor_key_2__icontains=search))

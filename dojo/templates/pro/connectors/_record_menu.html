@@ -3,6 +3,24 @@
     <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-haspopup="menu" aria-expanded="false" aria-label="{% blocktrans with name=record.display_name %}Actions for {{ name }}{% endblocktrans %}" data-pro-menu-toggle><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
     <div class="dd-menu absolute left-0 mt-1" role="menu" hidden data-pro-menu-list>
         <button type="button" class="dd-menu__item" role="menuitem" data-pro-open-dialog="pro-edit-record" data-record="{{ record_json }}"><i class="fa-solid fa-pencil" aria-hidden="true"></i>{% trans "Edit Record" %}</button>
+        {% for test_row in record.tests.all %}
+            {% if test_row.test_id and test_row.test %}
+                <a class="dd-menu__item" role="menuitem" href="{% url 'view_test' test_row.test_id %}">
+                    <i class="fa-solid fa-flask" aria-hidden="true"></i>
+                    {% if test_row.subtype == "default" and record.tests.all|length == 1 %}
+                        {% trans "View Test" %}
+                    {% else %}
+                        {% blocktrans with subtype=test_row.subtype %}View Test: {{ subtype }}{% endblocktrans %}
+                    {% endif %}
+                </a>
+            {% endif %}
+        {% empty %}
+            {% if record.primary_test %}
+                <a class="dd-menu__item" role="menuitem" href="{% url 'view_test' record.primary_test.id %}">
+                    <i class="fa-solid fa-flask" aria-hidden="true"></i>{% trans "View Test" %}
+                </a>
+            {% endif %}
+        {% endfor %}
         <form method="post" action="{% url 'pro_connectors_upstream_record_delete' cid=connector.id rid=record.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this record? Its API scan configuration is deleted; findings already imported are kept.' %}">
             {% csrf_token %}
             <button type="submit" class="dd-menu__item dd-menu__item--danger" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>{% trans "Delete Record" %}</button>

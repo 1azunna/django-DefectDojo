@@ -581,7 +581,15 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     return record
 
 
-def set_record_state(record: UpstreamRecord, state: str) -> UpstreamRecord:
+def finalize(record: UpstreamRecord, user) -> UpstreamRecord:
+    """Record that a user has finalized the mapping or state of this record."""
+    record.finalized_at = timezone.now()
+    record.finalized_by = user
+    record.save(update_fields=["finalized_at", "finalized_by"])
+    return record
+
+
+def set_record_state(record: UpstreamRecord, state: str, *, user=None) -> UpstreamRecord:
     """Ignore a record, or put an ignored one back: GOOD when it is still mapped, NEW otherwise."""
     if state == RecordState.IGNORED:
         record.state = RecordState.IGNORED
@@ -595,7 +603,15 @@ def set_record_state(record: UpstreamRecord, state: str) -> UpstreamRecord:
             record.mapped_at = None
     else:
         raise ConnectorError(_("This state is set by discovery and syncs, not by hand."))
-    record.save(update_fields=["state", "mapped_at"] if record.state == RecordState.NEW else ["state"])
+    if user is not None:
+        record.finalized_at = timezone.now()
+        record.finalized_by = user
+        update_fields = ["state", "finalized_at", "finalized_by"]
+        if record.state == RecordState.NEW:
+            update_fields.append("mapped_at")
+        record.save(update_fields=update_fields)
+    else:
+        record.save(update_fields=["state", "mapped_at"] if record.state == RecordState.NEW else ["state"])
     return record
 
 

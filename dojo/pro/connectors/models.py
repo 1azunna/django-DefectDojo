@@ -14,6 +14,8 @@ An upstream connector reuses the OSS integration models instead of duplicating t
 ``UpstreamOperationImport`` one record's import within a sync, linked to the OSS ``Test_Import`` it produced.
 ``McpServiceSettings`` singleton: whether the read-only MCP endpoint answers.
 """
+from __future__ import annotations
+
 import json
 from datetime import time
 
@@ -93,6 +95,9 @@ class UpstreamRecord(models.Model):
     last_seen = models.DateTimeField(null=True, blank=True, help_text=_("When discovery last found the record."))
     last_synced_at = models.DateTimeField(null=True, blank=True)
     mapped_at = models.DateTimeField(null=True, blank=True)
+    finalized_at = models.DateTimeField(null=True, blank=True)
+    finalized_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
         ordering = ("vendor_name", "vendor_id")
@@ -165,6 +170,12 @@ class UpstreamRecord(models.Model):
     def test_id(self):
         t = self.primary_test
         return t.id if t else None
+
+    def test_for_subtype(self, key: str) -> UpstreamRecordTest | None:
+        for t in self.tests.all():
+            if t.subtype == key:
+                return t
+        return None
 
 
 class UpstreamRecordTest(models.Model):

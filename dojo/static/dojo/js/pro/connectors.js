@@ -66,6 +66,11 @@
 
     function initMenus() {
         document.addEventListener('click', function (event) {
+            var insideDetails = event.target.closest ? event.target.closest('details[data-pro-menu]') : null;
+            $all('details[data-pro-menu][open]').forEach(function (m) {
+                if (m !== insideDetails) { m.removeAttribute('open'); }
+            });
+
             var toggle = event.target.closest('[data-pro-menu-toggle]');
             if (toggle) {
                 var menu = toggle.closest('[data-pro-menu]').querySelector('[data-pro-menu-list]');
@@ -82,7 +87,10 @@
             if (!event.target.closest('[data-pro-menu-list]')) { closeMenus(null); }
         });
         document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape') { closeMenus(null); }
+            if (event.key === 'Escape') {
+                closeMenus(null);
+                $all('details[data-pro-menu][open]').forEach(function (m) { m.removeAttribute('open'); });
+            }
         });
     }
 

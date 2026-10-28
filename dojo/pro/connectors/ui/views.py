@@ -32,6 +32,7 @@ from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
     CHANGE_PERMISSION,
     DELETE_PERMISSION,
+    MINIMUM_SEVERITY_CHOICES,
     OPERATION_STATUS_TAGS,
     RECORD_STATE_DESCRIPTIONS,
     RECORD_STATE_TAGS,
@@ -155,15 +156,34 @@ def upstream_records(request, cid):
         context["operations"] = Paginator(connector_operations(connector), PAGE_SIZE).get_page(request.GET.get("page"))
     else:
         search = (request.GET.get("q") or "").strip()[:200]
+        selected_states = request.GET.getlist("state")
+        search_qs = f"&q={quote(search)}" if search else ""
+        state_qs = "".join(f"&state={quote(s)}" for s in selected_states)
+        pager_extra = f"{search_qs}{state_qs}"
         products = _editable_products(request.user)
-        mapped = Paginator(connector_records(connector, mapped=True, search=search), PAGE_SIZE).get_page(
-            request.GET.get("mapped_page"))
-        unmapped = Paginator(connector_records(connector, mapped=False, search=search), PAGE_SIZE).get_page(
-            request.GET.get("unmapped_page"))
+        mapped = Paginator(
+            connector_records(connector, mapped=True, search=search, states=selected_states),
+            PAGE_SIZE,
+        ).get_page(request.GET.get("mapped_page"))
+        unmapped = Paginator(
+            connector_records(connector, mapped=False, search=search, states=selected_states),
+            PAGE_SIZE,
+        ).get_page(request.GET.get("unmapped_page"))
+        severities = [s[0] for s in MINIMUM_SEVERITY_CHOICES]
+        conn_sev = connector.minimum_severity or "Info"
+        conn_idx = severities.index(conn_sev) if conn_sev in severities else 0
+        allowed_severities = severities[conn_idx:]
         context.update({
-            "search": search, "search_qs": f"&q={quote(search)}" if search else "",
-            "mapped": mapped, "mapped_rows": _record_rows(connector, mapped),
-            "unmapped": unmapped, "unmapped_rows": _record_rows(connector, unmapped),
+            "search": search,
+            "search_qs": search_qs,
+            "selected_states": selected_states,
+            "state_choices": RecordState.choices,
+            "allowed_severities": allowed_severities,
+            "pager_extra": pager_extra,
+            "mapped": mapped,
+            "mapped_rows": _record_rows(connector, mapped),
+            "unmapped": unmapped,
+            "unmapped_rows": _record_rows(connector, unmapped),
             "products": products,
             "engagements": Engagement.objects.filter(product__in=products, active=True)
             .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT],
@@ -229,9 +249,15 @@ def upstream_record_add(request, cid):
         return redirect(_records_url(connector))
     data = form.cleaned_data
     try:
-        services.add_record(connector, vendor_id=data["vendor_id"], vendor_key_2=data.get("vendor_key_2") or "",
-                            vendor_name=data.get("vendor_name") or "", product=data["product"],
-                            engagement=data.get("engagement"))
+        new_record = services.add_record(
+            connector,
+            vendor_id=data["vendor_id"],
+            vendor_key_2=data.get("vendor_key_2") or "",
+            vendor_name=data.get("vendor_name") or "",
+            product=data["product"],
+            engagement=data.get("engagement"),
+        )
+        services.finalize(new_record, request.user)
     except services.ConnectorError as exc:
         messages.error(request, str(exc))
     else:
@@ -277,6 +303,7 @@ def upstream_record_edit(request, cid, rid):
                 user=request.user,
                 engagement=data.get("engagement"),
             )
+            services.finalize(record, request.user)
             if created_asset:
                 messages.success(request, _("Asset Created: The asset was created and the record is now GOOD."))
             elif mode == RemapMode.START_FRESH and old_product_id and old_product_id != target_product.id:
@@ -285,13 +312,60 @@ def upstream_record_edit(request, cid, rid):
             else:
                 messages.success(request, _("Record Updated"))
         else:
-            services.set_record_state(record, data["state"])
+            services.set_record_state(record, data["state"], user=request.user)
             messages.success(request, _("Record Updated"))
     except services.ConnectorError as exc:
         messages.error(request, str(exc))
     else:
         for warning in getattr(form, "warnings", []):
             messages.warning(request, warning)
+    return redirect(_records_url(connector))
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_record_subtype(request, cid, rid, subtype):
+    connector = _connector_or_404(cid)
+    record = get_object_or_404(UpstreamRecord.objects.select_related("product"), pk=rid, connector=connector)
+    if not record.product_id or not user_has_permission(request.user, record.product, Permissions.Product_Edit):
+        raise PermissionDenied
+
+    try:
+        spec = services.spec_for(connector)
+    except services.ConnectorError:
+        raise Http404
+    valid_subtypes = {s.key: s for s in spec.effective_subtypes}
+    if subtype not in valid_subtypes:
+        raise Http404
+
+    test_row, _created = record.tests.get_or_create(subtype=subtype)
+
+    if "minimum_severity" in request.POST:
+        min_sev = (request.POST.get("minimum_severity") or "").strip()
+        if min_sev:
+            severities = ["Info", "Low", "Medium", "High", "Critical"]
+            conn_sev = connector.minimum_severity or "Info"
+            conn_idx = severities.index(conn_sev) if conn_sev in severities else 0
+            if min_sev not in severities or severities.index(min_sev) < conn_idx:
+                messages.error(
+                    request,
+                    _("Minimum severity must be at or above the connector's setting (%(min)s).") % {"min": conn_sev},
+                )
+                return redirect(_records_url(connector))
+            test_row.minimum_severity = min_sev
+        else:
+            test_row.minimum_severity = ""
+
+    if "enabled" in request.POST:
+        val = request.POST.get("enabled")
+        if not (test_row.imported_at is not None and test_row.test_id is None):
+            test_row.enabled = str(val).lower() in {"on", "true", "1"}
+    elif "_submitted" in request.POST:
+        if not (test_row.imported_at is not None and test_row.test_id is None):
+            test_row.enabled = False
+
+    test_row.save()
+    messages.success(request, _("Scan Type Updated"))
     return redirect(_records_url(connector))
 
 
