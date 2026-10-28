@@ -18,4 +18,5 @@
 | Auto-mapping and asset creation | connectors | P1 | done | 275e81941 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_automap` (11 passed) | None |
 | Records table parity | connectors | P1 | done | 485f651ae | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_records_parity unittests.pro.test_connectors_upstream` (88 passed across connector suites) | None |
 | Connector framework: asset connectors | connectors | P1 | done | 675963388 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_assets` (124 passed across all connector suites) | None |
+| Partial-failure guard for API pulls | connectors | P1 | done | 5ce0c3d7e | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_partial_failure` (4 passed; 132 passed in `unittests.test_import_reimport`) | None |
 
