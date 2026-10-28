@@ -12,3 +12,4 @@
 | Regroup after a risk recalculation | remediation | P1 | done | 2217e2af3 | `./run-pro-unittest.sh quick unittests.pro.test_remediation_engine unittests.pro.test_hooks_import_scope` (21 passed) | None |
 | Delivery sweep and housekeeping | rules | P1 | done | e3fb3568c | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress unittests.pro.test_rules_views` (25 passed) | None |
 | Slack and Microsoft Teams egress | rules | P1 | done | 3766cbc22 | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress` (21 passed) | None |
+| Jira egress (Create a JIRA Issue) | rules | P1 | done | 5a82dbe4f | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress` (29 passed) | None |
