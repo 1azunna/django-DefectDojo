@@ -28,6 +28,7 @@ from dojo.jira import services as jira_services
 from dojo.jira.api.serializers import JIRAIssueSerializer
 from dojo.location.feature import locations_enabled
 from dojo.location.models import LocationFindingReference
+from dojo.pro.prioritization.api.serializer import FindingRiskFieldsMixin  # Pro
 from dojo.location.queries import get_authorized_location_finding_reference
 from dojo.models import (
     SEVERITIES,
@@ -382,7 +383,7 @@ class FindingCweSerializer(serializers.ModelSerializer):
         fields = ["cwe"]
 
 
-class FindingSerializer(serializers.ModelSerializer):
+class FindingSerializer(FindingRiskFieldsMixin, serializers.ModelSerializer):  # Pro: risk fields
     mitigated = serializers.DateTimeField(required=False, allow_null=True)
     mitigated_by = serializers.PrimaryKeyRelatedField(required=False, allow_null=True, queryset=User.objects.all())
     request_response = serializers.SerializerMethodField()
