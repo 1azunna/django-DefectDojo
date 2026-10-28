@@ -113,10 +113,10 @@ This fork ports DefectDojo Pro features. They live outside the `dojo` app so ups
 - **Rules**: every number from `get_authorized_*` querysets; metrics that OSS cannot compute are shown as
   unavailable, never defaulted; finding status changes go through OSS helpers; secrets encrypted and write-only;
   outbound HTTP through `dojo/utils_ssrf.py` from Celery tasks only.
-- **Tests** live in `unittests/pro/`. Inside the dev container, `DD_TEST_DATABASE_NAME` alone is ignored because
-  `DD_DATABASE_URL` wins: to run on a private test DB, unset `DD_DATABASE_URL`, export the `DD_DATABASE_*` parts and
-  `DD_TEST_DATABASE_NAME`, and use an in-memory Celery broker (`DD_CELERY_BROKER_SCHEME=memory`) so tests never
-  dispatch to the real worker.
+- **Tests** live in `unittests/pro/`; run them with `./run-pro-unittest.sh <key> <labels...>` (private test
+  database, in-memory Celery broker; its header says why `run-unittest.sh` is not used here).
+- **Outstanding Pro features**: build them by following `dojo/pro/IMPLEMENTATION_GUIDE.md`, which indexes the
+  per-area specs in `dojo/pro/guide/`.
 
 ## Module Reorganization
 
