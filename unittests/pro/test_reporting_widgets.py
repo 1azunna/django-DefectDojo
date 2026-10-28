@@ -1,0 +1,230 @@
+"""Unit tests for widget report blocks in Universal Reports."""
+from django.core.exceptions import ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from dojo.pro.dashboards import widgets as dash_widgets
+from dojo.pro.dashboards.filtering import WidgetConfigError, WidgetUnavailable
+from dojo.pro.dashboards.queries import QueryContext
+from dojo.pro.prioritization.constants import RiskBand
+from dojo.pro.prioritization.models import FindingPriority
+from dojo.pro.reporting import blocks, services
+from dojo.pro.reporting.constants import BlockType, OutputFormat, Variable
+from dojo.pro.reporting.models import ReportBlock
+from dojo.pro.reporting.ui.forms import ReportBlockForm
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
+
+
+class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_reporting_world()
+        now = timezone.now()
+        # Ensure risk scoring is available by default
+        FindingPriority.objects.create(
+            finding=cls.critical,
+            priority=95.0,
+            risk=RiskBand.URGENT,
+            risk_score=95,
+            calculated_at=now,
+        )
+
+    def _render_ctx(self, user=None, scope=None, *, preview=False):
+        user = user or self.admin
+        return services.RenderContext(
+            user=user,
+            scope=scope or services.Scope(),
+            today=timezone.localdate(),
+            risk_available=True,
+            preview=preview,
+        )
+
+    def test_each_report_widget_renders(self):
+        """All 11 supported widget types preview and render in report blocks."""
+        widget_configs = {
+            "count": {"model": "finding"},
+            "mttr_mttd": {},
+            "gauge": {"model": "finding"},
+            "graph": {"chart_type": "bar", "group_by": "severity"},
+            "velocity": {"window_days": 30},
+            "aging": {},
+            "priority_histogram": {"bin_count": 5},
+            "treemap": {},
+            "rate_chart": {},
+            "top_n": {"mode": "records", "model": "finding", "metric": "priority"},
+            "scan_coverage": {},
+        }
+        ctx = self._render_ctx(user=self.admin)
+        for w_type, cfg in widget_configs.items():
+            block = ReportBlock.objects.create(
+                name=f"Block {w_type}",
+                block_type=BlockType.WIDGET,
+                config={"widget_type": w_type, "config": cfg},
+                header=f"Header {w_type}",
+            )
+            rendered = blocks.render_widget(block, ctx)
+            self.assertEqual(rendered.name, f"Block {w_type}")
+            self.assertEqual(rendered.header, f"Header {w_type}")
+            self.assertIn(rendered.kind, {"number", "table", "chart"})
+            if rendered.kind == "chart":
+                self.assertIsNotNone(rendered.chart_svg, f"SVG layout failed for {w_type}")
+                self.assertIn("width", rendered.chart_svg)
+            elif rendered.kind == "number":
+                self.assertIsNotNone(rendered.value)
+            elif rendered.kind == "table":
+                self.assertIsInstance(rendered.rows, list)
+
+    def test_widget_block_scoped_to_report_asset(self):
+        """Widget block with variables=['asset'] only aggregates data for that asset."""
+        block = ReportBlock.objects.create(
+            name="Asset Count",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "count", "config": {"model": "finding"}},
+            variables=["asset"],
+        )
+        scope_a = services.resolve_scope(self.admin, Variable.ASSET, self.asset_a.id)
+        ctx = self._render_ctx(user=self.admin, scope=scope_a)
+        rendered = blocks.render_widget(block, ctx)
+        # Asset A has critical, formula, fixed (3 findings)
+        self.assertEqual(rendered.value, 3)
+
+    def test_widget_block_scoped_to_requesting_user(self):
+        """A user with access to asset A only sees only asset A data."""
+        block = ReportBlock.objects.create(
+            name="Unscoped Count",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "count", "config": {"model": "finding"}},
+            variables=[],
+        )
+        ctx_reader = self._render_ctx(user=self.reader)
+        rendered = blocks.render_widget(block, ctx_reader)
+        # Reader only sees findings for asset A (3 findings), not asset B (secret)
+        self.assertEqual(rendered.value, 3)
+
+        ctx_admin = self._render_ctx(user=self.admin)
+        rendered_admin = blocks.render_widget(block, ctx_admin)
+        # Admin sees all 4 findings
+        self.assertEqual(rendered_admin.value, 4)
+
+    def test_widget_block_missing_variable_renders_empty(self):
+        """When a required variable has no value in report scope, the block is empty."""
+        block = ReportBlock.objects.create(
+            name="Scoped Treemap",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "treemap", "config": {}},
+            variables=["asset"],
+        )
+        # Empty scope with no asset selected
+        empty_scope = services.Scope()
+        ctx = self._render_ctx(user=self.admin, scope=empty_scope)
+        rendered = blocks.render_widget(block, ctx)
+        # Svg for empty treemap is None (no data to chart)
+        self.assertEqual(rendered.kind, "chart")
+        self.assertIsNone(rendered.chart_svg)
+
+        # Count widget also returns 0 when variable is missing
+        count_block = ReportBlock.objects.create(
+            name="Scoped Count",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "count", "config": {"model": "finding"}},
+            variables=["asset"],
+        )
+        count_rendered = blocks.render_widget(count_block, ctx)
+        self.assertEqual(count_rendered.value, 0)
+
+    def test_widget_unavailable_reason_rendered(self):
+        """When a metric cannot be computed (e.g. grading off), the reason is rendered."""
+        # Top-N with numeric_grade when grading is disabled / not set
+        block = ReportBlock.objects.create(
+            name="Grade Top N",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "top_n", "config": {"model": "product", "metric": "numeric_grade"}},
+        )
+        ctx = self._render_ctx(user=self.admin)
+        rendered = blocks.render_widget(block, ctx)
+        self.assertTrue(rendered.unavailable)
+        self.assertIn("grading", rendered.unavailable.lower())
+
+    def test_widget_config_rejected_when_invalid(self):
+        """Form validation rejects excluded types or malformed configuration."""
+        # Excluded widget type "my_work"
+        form = ReportBlockForm(data={
+            "name": "My Work Block",
+            "block_type": BlockType.WIDGET,
+            "widget_type": "my_work",
+            "widget_config": "{}",
+        })
+        self.assertFalse(form.is_valid())
+        self.assertIn("widget_type", form.errors)
+
+        # Invalid config for valid widget type
+        form2 = ReportBlockForm(data={
+            "name": "Invalid Count",
+            "block_type": BlockType.WIDGET,
+            "widget_type": "count",
+            "widget_config": "not-json",
+        })
+        self.assertFalse(form2.is_valid())
+        self.assertIn("widget_config", form2.errors)
+
+        # Direct validation of excluded type
+        with self.assertRaises(ValueError):
+            block = ReportBlock(name="Excluded", block_type=BlockType.WIDGET, config={"widget_type": "my_work"})
+            blocks.render_widget(block, self._render_ctx(self.admin))
+
+    def test_treemap_widget_data(self):
+        """Treemap widget returns structured org -> asset hierarchy with counts and severity."""
+        ctx = QueryContext(self.admin)
+        data = dash_widgets.treemap_data({}, ctx)
+        self.assertIn("rows", data)
+        self.assertIn("total", data)
+        self.assertGreater(data["total"], 0)
+        # Check org grouping
+        org = data["rows"][0]
+        self.assertIn("id", org)
+        self.assertIn("label", org)
+        self.assertIn("children", org)
+        # Check asset child
+        child = org["children"][0]
+        self.assertIn("id", child)
+        self.assertIn("label", child)
+        self.assertIn("value", child)
+        self.assertIn("severity", child)
+
+    def test_widget_block_query_bound(self):
+        """Rendering a widget block executes a bounded number of queries."""
+        block = ReportBlock.objects.create(
+            name="Query Bound Treemap",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "treemap", "config": {}},
+        )
+        ctx = self._render_ctx(user=self.admin)
+        with CaptureQueriesContext(connection) as queries:
+            blocks.render_widget(block, ctx)
+        # Treemap runs top asset query + grouped finding query
+        self.assertLessEqual(len(queries), 4)
+
+    def test_html_report_generation_with_widget(self):
+        """Full HTML report generation succeeds with widget blocks."""
+        widget_block = ReportBlock.objects.create(
+            name="Report Treemap",
+            block_type=BlockType.WIDGET,
+            config={"widget_type": "treemap", "config": {}},
+            header="Executive Treemap",
+        )
+        template = self.make_template("Widget Template", [widget_block], theme=self.theme)
+        scope = services.resolve_scope(self.admin, Variable.ASSET, self.asset_a.id)
+        with self.captureOnCommitCallbacks(execute=False):
+            report = services.request_report(
+                template=template,
+                user=self.admin,
+                file_format=OutputFormat.HTML,
+                scope=scope,
+            )
+        completed = services.run_report(report.id)
+        with completed.file.open("rb") as handle:
+            content = handle.read().decode()
+        self.assertIn("Executive Treemap", content)
+        self.assertIn("<svg", content)

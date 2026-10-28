@@ -115,16 +115,28 @@ def _tables(document):
     for block in document.blocks:
         title = block.header or block.title or block.name
         if block.kind == "table":
-            yield title, [label for _k, label, _kind in block.columns], block.rows
+            if block.unavailable:
+                yield title, ["Note"], [[str(block.unavailable)]]
+            else:
+                yield title, [label for _k, label, _kind in block.columns], block.rows
         elif block.kind == "detail":
-            columns = [label for _k, label, _kind in block.columns]
-            yield title, columns, [[value for _label, _kind, value in item["fields"]] for item in block.items]
+            if block.unavailable:
+                yield title, ["Note"], [[str(block.unavailable)]]
+            else:
+                columns = [label for _k, label, _kind in block.columns]
+                yield title, columns, [[value for _label, _kind, value in item["fields"]] for item in block.items]
         elif block.kind == "chart" and block.chart is not None:
             if block.chart.unavailable:
                 yield title, ["Note"], [[str(block.chart.unavailable)]]
             else:
                 columns, rows = block.chart.table()
                 yield title, columns, rows
+        elif block.kind == "number":
+            if block.unavailable:
+                yield title, ["Note"], [[str(block.unavailable)]]
+            else:
+                unit = f" ({block.unit})" if block.unit else ""
+                yield title, [f"Value{unit}"], [[block.value]]
 
 
 def write_csv(document):
@@ -164,6 +176,8 @@ def write_json(document):
                              for row in block.rows]
             entry["total"] = block.total
             entry["truncated"] = block.truncated
+            if block.unavailable:
+                entry["unavailable"] = str(block.unavailable)
         elif block.kind == "detail":
             keys = [k for k, _l, _kind in block.columns]
             entry["columns"] = [{"key": k, "label": label} for k, label, _kind in block.columns]
@@ -171,15 +185,27 @@ def write_json(document):
                               for item in block.items]
             entry["total"] = block.total
             entry["truncated"] = block.truncated
+            if block.unavailable:
+                entry["unavailable"] = str(block.unavailable)
+        elif block.kind == "number":
+            entry["title"] = block.title
+            if block.unavailable:
+                entry["unavailable"] = str(block.unavailable)
+            else:
+                entry["value"] = block.value
+                entry["unit"] = block.unit
         elif block.kind == "chart":
             chart = block.chart
             entry["title"] = block.title
-            if chart.unavailable:
-                entry["unavailable"] = str(chart.unavailable)
-            else:
-                entry["categories"] = [plain(c) for c in chart.categories]
-                entry["series"] = [{"name": s.name, "values": s.values} for s in chart.series]
-                entry["unit"] = chart.unit
+            if block.unavailable:
+                entry["unavailable"] = str(block.unavailable)
+            elif chart is not None:
+                if chart.unavailable:
+                    entry["unavailable"] = str(chart.unavailable)
+                else:
+                    entry["categories"] = [plain(c) for c in chart.categories]
+                    entry["series"] = [{"name": s.name, "values": s.values} for s in chart.series]
+                    entry["unit"] = chart.unit
         elif block.kind == "text":
             entry["text"] = block.text
         elif block.kind == "cover_page":

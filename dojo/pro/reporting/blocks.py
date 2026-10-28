@@ -10,6 +10,7 @@ import base64
 import re
 from dataclasses import dataclass, field
 
+from django.db.models import Q
 from django.utils.translation import gettext as _
 
 from dojo.pro.reporting import charts, registry, svg
@@ -20,6 +21,7 @@ from dojo.pro.reporting.constants import (
     PLACEHOLDER_ATTRIBUTES,
     PREVIEW_DETAIL_ITEMS,
     PREVIEW_TABLE_ROWS,
+    REPORT_WIDGET_TYPES,
     BlockType,
     StockType,
     Variable,
@@ -48,6 +50,9 @@ class RenderedBlock:
     subtitle: str = ""
     image: str = ""                # data: URI
     model_label: str = ""
+    value: object = None
+    unit: str = ""
+    unavailable: str = ""
 
 
 def placeholder_variables(text):
@@ -234,11 +239,182 @@ def render_stock(block, ctx):
     return rendered
 
 
+def render_widget(block, ctx):
+    config = block.config or {}
+    widget_type = config.get("widget_type")
+    if widget_type not in REPORT_WIDGET_TYPES:
+        msg = _("unknown widget %(widget)s") % {"widget": widget_type}
+        raise ValueError(msg)
+    w_config = config.get("config") or {}
+    from dojo.pro.dashboards.widgets import HANDLERS, validate_config  # noqa: PLC0415
+    try:
+        validate_config(widget_type, w_config)
+    except Exception as exc:
+        raise ValueError(str(exc)) from exc
+
+    # Build extra_q for ScopedQueryContext
+    extra_q = {}
+    model_mapping = {
+        "finding": "finding",
+        "product": "asset",
+        "engagement": "engagement",
+        "test": "test",
+    }
+    for dash_model, reg_key in model_mapping.items():
+        spec = registry.MODELS[reg_key]
+        q = Q()
+        for variable in block.variables or []:
+            path = spec.variable_paths.get(variable)
+            if path is None:
+                continue
+            val = ctx.scope.value(variable) if ctx.scope else None
+            if val is None:
+                q = Q(pk__in=[])
+                break
+            q &= Q(**{path: val})
+        if q != Q():
+            extra_q[dash_model] = q
+
+    from dojo.pro.dashboards.filtering import WidgetUnavailable  # noqa: PLC0415
+    from dojo.pro.dashboards.queries import ScopedQueryContext  # noqa: PLC0415
+    scoped_ctx = ScopedQueryContext(ctx.user, extra_q)
+
+    info = REPORT_WIDGET_TYPES[widget_type]
+    render_kind = info["render_kind"]
+
+    try:
+        data = HANDLERS[widget_type](w_config, scoped_ctx)
+    except WidgetUnavailable as err:
+        reason = str(err.args[0]) if err.args else str(err)
+        if render_kind == "number":
+            return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                                 header=fill_placeholders(block.header, ctx.scope), title=block.name,
+                                 kind="number", unavailable=reason)
+        if render_kind == "table":
+            return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                                 header=fill_placeholders(block.header, ctx.scope), title=block.name,
+                                 kind="table", unavailable=reason)
+        chart_data = charts.ChartData(kind="bar", categories=[], series=[], unavailable=reason)
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=fill_placeholders(block.header, ctx.scope), title=block.name,
+                             kind="chart", chart=chart_data, unavailable=reason)
+
+    header = fill_placeholders(block.header, ctx.scope)
+    title = block.name
+
+    if widget_type == "count":
+        cnt = data.get("count", 0)
+        unit = data.get("unit", "")
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="number", value=cnt, unit=unit)
+
+    if widget_type == "gauge":
+        val = data.get("value")
+        val_str = f"{val}%" if val is not None else "—"
+        num = data.get("numerator", 0)
+        den = data.get("denominator", 0)
+        unit_str = f"{num} / {den}" if den else ""
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="number", value=val_str, unit=unit_str)
+
+    if widget_type == "top_n":
+        rows_data = data.get("rows") or []
+        cols_meta = data.get("columns") or {}
+        columns = [("label", cols_meta.get("label", str(_("Item"))), "text"),
+                   ("value", cols_meta.get("value", str(_("Value"))), "text")]
+        if "trailing" in cols_meta:
+            columns.append(("trailing", cols_meta["trailing"], "text"))
+            rows = []
+            for r in rows_data:
+                pct = r.get("pct")
+                trailing = r.get("trailing") or (f"{round(pct * 100, 1)}%" if pct is not None else r.get("grade", ""))
+                rows.append([r.get("label"), r.get("value"), trailing])
+        else:
+            rows = [[r.get("label"), r.get("value")] for r in rows_data]
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="table",
+                             columns=columns, rows=rows, total=data.get("total", len(rows)))
+
+    if widget_type == "treemap":
+        rows = data.get("rows") or []
+        svg_data = svg.treemap(rows)
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart_svg=svg_data)
+
+    if widget_type == "graph":
+        categories = data.get("labels") or []
+        raw_series = data.get("series") or []
+        chart_type = data.get("chart_type", "bar")
+        kind = "stacked" if data.get("stacked") else ("line" if chart_type == "line" else "bar")
+        series = [charts.Series(name=s["name"], color=charts.SINGLE, values=s["data"]) for s in raw_series]
+        chart_data = charts.ChartData(kind=kind, categories=categories, series=series, unit=data.get("unit", ""))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "velocity":
+        periods = data.get("periods") or []
+        series = [
+            charts.Series(name=str(_("Created")), color=charts.STATUS_COLORS.get("Active", "#6390DD"), values=data.get("created", [])),
+            charts.Series(name=str(_("Closed")), color=charts.STATUS_COLORS.get("Mitigated", "#FF7E18"), values=data.get("closed", [])),
+        ]
+        chart_data = charts.ChartData(kind="bar", categories=periods, series=series, x_label=str(_("Period")), note=str(_("Created vs closed findings per bucket")))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "aging":
+        labels = data.get("labels") or []
+        raw_series = data.get("series") or []
+        series = [charts.Series(name=s["name"], color=charts.SEVERITY_COLORS.get(s["name"], "#6B7280"), values=s["data"]) for s in raw_series]
+        chart_data = charts.ChartData(kind="stacked", categories=labels, series=series, x_label=str(_("Age")), note=str(_("Open findings grouped by age and severity")))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "priority_histogram":
+        bins = data.get("bins") or []
+        categories = [b["label"] for b in bins]
+        values = [b["count"] for b in bins]
+        series = [charts.Series(name=str(_("Findings")), color=charts.SINGLE, values=values)]
+        chart_data = charts.ChartData(kind="bar", categories=categories, series=series, x_label=data.get("x_label") or str(_("Priority Score")), note=str(_("Finding distribution across priority score bins")))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "mttr_mttd":
+        series_info = data.get("series") or {}
+        periods = series_info.get("periods") or []
+        mttr_vals = [v if v is not None else 0 for v in series_info.get("mttr", [])]
+        series = [charts.Series(name=str(_("MTTR (days)")), color=charts.SINGLE, values=mttr_vals)]
+        chart_data = charts.ChartData(kind="line", categories=periods, series=series, unit=str(_("days")), x_label=str(_("Period")), note=data.get("mttr", {}).get("help", ""))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "rate_chart":
+        rows = data.get("rows") or []
+        categories = [r["label"] for r in rows]
+        values = [round(r["rate"] * 100, 1) if r.get("rate") is not None else 0 for r in rows]
+        series = [charts.Series(name=data.get("metric_label") or str(_("Rate")), color=charts.SINGLE, values=values)]
+        chart_data = charts.ChartData(kind="bar", categories=categories, series=series, unit="%", x_label=data.get("group_label") or str(_("Category")))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    if widget_type == "scan_coverage":
+        rows = data.get("rows") or []
+        categories = [r["label"] for r in rows]
+        values = [r["pct"] if r.get("pct") is not None else 0 for r in rows]
+        series = [charts.Series(name=str(_("Scanned")), color=charts.SINGLE, values=values)]
+        chart_data = charts.ChartData(kind="bar", categories=categories, series=series, unit="%", x_label=str(_("Window")))
+        return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
+                             header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
+
+    msg = _("unknown widget %(widget)s") % {"widget": widget_type}
+    raise ValueError(msg)
+
+
 RENDERERS = {
     BlockType.TABULAR: render_tabular,
     BlockType.DETAIL: render_detail,
     BlockType.CHART: render_chart,
     BlockType.STOCK: render_stock,
+    BlockType.WIDGET: render_widget,
 }
 
 

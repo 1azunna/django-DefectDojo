@@ -115,3 +115,131 @@ def layout(chart):
         legend = [{"label": s.name, "color": s.color} for s in chart.series]
     result["legend"] = legend
     return result
+
+
+def _worst(row, side):
+    s = sum(it["area"] for it in row)
+    if s == 0 or side == 0:
+        return float("inf")
+    max_area = max(it["area"] for it in row)
+    min_area = min(it["area"] for it in row)
+    if min_area == 0:
+        return float("inf")
+    return max((side * side * max_area) / (s * s), (s * s) / (side * side * min_area))
+
+
+def _layout_row(row, r, out):
+    s = sum(it["area"] for it in row)
+    if r["w"] >= r["h"]:
+        col_w = s / r["h"] if r["h"] > 0 else 0
+        yy = r["y"]
+        for it in row:
+            hh = it["area"] / col_w if col_w > 0 else 0
+            out.append({"x": r["x"], "y": yy, "w": col_w, "h": hh, "item": it["item"]})
+            yy += hh
+        return {"x": r["x"] + col_w, "y": r["y"], "w": r["w"] - col_w, "h": r["h"]}
+    row_h = s / r["w"] if r["w"] > 0 else 0
+    xx = r["x"]
+    for it in row:
+        ww = it["area"] / row_h if row_h > 0 else 0
+        out.append({"x": xx, "y": r["y"], "w": ww, "h": row_h, "item": it["item"]})
+        xx += ww
+    return {"x": r["x"], "y": r["y"] + row_h, "w": r["w"], "h": r["h"] - row_h}
+
+
+def _squarify(items, rect):
+    total = sum(it.get("value", 0) for it in items)
+    if total <= 0 or rect["w"] <= 0 or rect["h"] <= 0:
+        return []
+    scale = (rect["w"] * rect["h"]) / total
+    rest = [
+        {"area": it["value"] * scale, "item": it}
+        for it in sorted((x for x in items if x.get("value", 0) > 0), key=lambda x: x["value"], reverse=True)
+    ]
+    out = []
+    row = []
+    r = dict(rect)
+    while rest:
+        side = min(r["w"], r["h"])
+        if side <= 0:
+            break
+        if not row or _worst(row + [rest[0]], side) <= _worst(row, side):
+            row.append(rest.pop(0))
+        else:
+            r = _layout_row(row, r, out)
+            row = []
+    if row:
+        _layout_row(row, r, out)
+    return out
+
+
+def treemap_layout(width, height, items, nested=True):
+    group_head = 22
+    if not nested:
+        return {"tiles": _squarify(items, {"x": 0, "y": 0, "w": width, "h": height}), "groups": []}
+    group_items = []
+    for g in items:
+        val = g.get("value") or sum(c.get("value", 0) for c in g.get("children", []))
+        if val > 0:
+            group_items.append({**g, "value": val})
+    groups = _squarify(group_items, {"x": 0, "y": 0, "w": width, "h": height})
+    tiles = []
+    for g in groups:
+        inner = {
+            "x": g["x"] + 2,
+            "y": g["y"] + group_head,
+            "w": max(0, g["w"] - 4),
+            "h": max(0, g["h"] - group_head - 2),
+        }
+        children = g["item"].get("children") or []
+        for tile in _squarify(children, inner):
+            tile["group"] = g["item"]
+            tiles.append(tile)
+    return {"tiles": tiles, "groups": groups}
+
+
+def treemap(rows, width=WIDTH, height=HEIGHT):
+    if not rows:
+        return None
+    from dojo.pro.reporting.charts import SEVERITIES, SEVERITY_COLORS  # noqa: PLC0415
+    layout_res = treemap_layout(width, height, rows, nested=True)
+    formatted_groups = [
+        {
+            "x": round(g["x"], 1),
+            "y": round(g["y"], 1),
+            "w": round(g["w"], 1),
+            "h": round(g["h"], 1),
+            "label": g["item"].get("label", ""),
+            "title": g["item"].get("label", ""),
+        }
+        for g in layout_res["groups"]
+    ]
+    present_severities = set()
+    formatted_tiles = []
+    for tile in layout_res["tiles"]:
+        it = tile["item"]
+        sev = it.get("severity", "Info")
+        present_severities.add(sev)
+        color = SEVERITY_COLORS.get(sev, "#6B7280")
+        label = it.get("label", "")
+        cnt = it.get("value", 0)
+        formatted_tiles.append({
+            "x": round(tile["x"], 1),
+            "y": round(tile["y"], 1),
+            "w": round(tile["w"], 1),
+            "h": round(tile["h"], 1),
+            "color": color,
+            "label": label,
+            "title": f"{label}: {cnt} findings ({sev})",
+            "show_label": tile["w"] > 48 and tile["h"] > 22,
+        })
+    legend = [{"label": s, "color": SEVERITY_COLORS[s]} for s in SEVERITIES if s in present_severities]
+    return {
+        "is_treemap": True,
+        "width": width,
+        "height": height,
+        "groups": formatted_groups,
+        "tiles": formatted_tiles,
+        "legend": legend,
+    }
+

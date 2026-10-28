@@ -1,4 +1,5 @@
-"""Forms of the reporting pages. Block configuration is validated here against the field registry."""
+import json
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
@@ -9,6 +10,7 @@ from dojo.pro.reporting.constants import (
     MAX_FILTERS,
     MAX_IMAGE_BYTES,
     MAX_TEMPLATE_BLOCKS,
+    REPORT_WIDGET_TYPES,
     BlockType,
     OutputFormat,
     StockType,
@@ -136,6 +138,11 @@ class ReportBlockForm(forms.ModelForm):
     stock_type = forms.ChoiceField(label=_("Stock Type"), required=False,
                                    choices=[("", _("Select a Stock Type")), *StockType.choices],
                                    widget=forms.Select(attrs={"class": "dd-select", "data-block-stock": ""}))
+    widget_type = forms.ChoiceField(
+        label=_("Widget"), required=False,
+        choices=[("", _("Select a Widget")), *[(k, str(info["label"])) for k, info in REPORT_WIDGET_TYPES.items()]],
+        widget=forms.Select(attrs={"class": "dd-select", "data-block-widget": ""}))
+    widget_config = forms.CharField(required=False, widget=forms.HiddenInput(attrs={"data-block-widget-config": ""}))
     title = forms.CharField(label=_("Title"), required=False, max_length=300,
                             widget=forms.TextInput(attrs={"class": "dd-input"}),
                             help_text=_("Cover page title or image caption. May use {{asset.name}}-style variables."))
@@ -181,6 +188,9 @@ class ReportBlockForm(forms.ModelForm):
             self.initial["field_keys"] = config.get("fields", [])
             self.initial["variables"] = self.instance.variables or []
             self.filter_rows = list(self.instance.filters or [])
+            if self.instance.block_type == BlockType.WIDGET or "widget_type" in config:
+                self.initial["widget_type"] = config.get("widget_type", "")
+                self.initial["widget_config"] = json.dumps(config.get("config", {}))
         elif self.is_bound:
             fields = self.data.getlist("filter_field") if hasattr(self.data, "getlist") else []
             ops = self.data.getlist("filter_op") if hasattr(self.data, "getlist") else []
@@ -272,6 +282,24 @@ class ReportBlockForm(forms.ModelForm):
                 has_image = cleaned.get("image") or (self.instance.image and not cleaned.get("remove_image"))
                 if not has_image:
                     self.add_error("image", _("Upload the image to show."))
+        elif block_type == BlockType.WIDGET:
+            widget_type = cleaned.get("widget_type")
+            if widget_type not in REPORT_WIDGET_TYPES:
+                self.add_error("widget_type", _("Select a widget."))
+            raw_w_config = cleaned.get("widget_config") or "{}"
+            try:
+                w_config = json.loads(raw_w_config) if isinstance(raw_w_config, str) else (raw_w_config or {})
+                if not isinstance(w_config, dict):
+                    raise ValueError(_("Widget config must be a JSON object."))
+                if widget_type in REPORT_WIDGET_TYPES:
+                    from dojo.pro.dashboards.widgets import validate_config  # noqa: PLC0415 -- lazy import avoids circular dependency
+                    validate_config(widget_type, w_config)
+            except Exception as exc:
+                self.add_error("widget_config", str(exc))
+                w_config = {}
+            config = {"widget_type": widget_type, "config": w_config}
+            variables = list(cleaned.get("variables") or [])
+            filters = []
         self.block_config, self.block_variables, self.block_filters = config, variables, filters
         return cleaned
 

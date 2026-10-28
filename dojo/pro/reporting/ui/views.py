@@ -387,6 +387,8 @@ def _target_template(request):
 
 
 def _block_form_page(request, form, block, target_template):
+    from dojo.pro.dashboards.forms import get_widget_schemas  # noqa: PLC0415 -- lazy import avoids circular dependency
+
     _crumbs(request, _("All Report Blocks"), "pro_reporting_blocks",
             _("Edit Report Block") if block else _("New Report Block"))
     return render(request, "pro/reporting/block_form.html", {
@@ -399,6 +401,7 @@ def _block_form_page(request, form, block, target_template):
         "field_order": form.fields_order or list(form.initial.get("field_keys") or []),
         "no_value_operators": list(registry.NO_VALUE_OPERATORS),
         "variable_help": {v.value: str(v.label) for v in Variable},
+        "widget_schemas": get_widget_schemas(),
     })
 
 

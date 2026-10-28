@@ -28,6 +28,7 @@ WIDGET_TYPES = {
     "rate_chart": (_("Rate Chart"), "fas fa-percent"),
     "recent_activity": (_("Recent Activity"), "fas fa-clock"),
     "scan_coverage": (_("Scan Coverage"), "fas fa-satellite-dish"),
+    "treemap": (_("Portfolio Treemap"), "fas fa-table-cells-large"),
     "section_break": (_("Section Break"), "fas fa-grip-lines"),
     "my_work": (_("My Work"), "fas fa-user-check"),
 }
@@ -91,5 +92,6 @@ DEFAULT_SIZES = {
     "scan_coverage": {"w": 4, "h": 3, "min_w": 3, "min_h": 3, "max_w": 8, "max_h": 5},
     "heatmap": {"w": 12, "h": 4, "min_w": 6, "min_h": 3, "max_w": 12, "max_h": 6},
     "priority_histogram": {"w": 12, "h": 4, "min_w": 6, "min_h": 3, "max_w": 12, "max_h": 8},
+    "treemap": {"w": 6, "h": 5, "min_w": 4, "min_h": 3, "max_w": 12, "max_h": 10},
 }
 FALLBACK_SIZE = {"w": 6, "h": 5, "min_w": 3, "min_h": 3, "max_w": 12, "max_h": 8}

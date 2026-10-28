@@ -1,5 +1,6 @@
 {% extends "pro/base_pro.html" %}
 {% load i18n static display_tags %}
+{% block add_styles %}{{ block.super }}{% include "pro/dashboards/_styles.css.html" %}{% endblock %}
 {% block pro_page_key %}reporting-block-form{% endblock %}
 {% block pro_icon %}fa-solid fa-cube{% endblock %}
 {% block pro_title %}{% if report_block %}{% trans "Edit Report Block" %}{% else %}{% trans "New Report Block" %}{% endif %}{% endblock %}
@@ -43,7 +44,25 @@
             {% include "pro/reporting/_field.html" with field=form.date_range %}
         </section>
 
-        <fieldset class="flex flex-col gap-1" data-config="tabular detail chart">
+        <section class="flex flex-col gap-4" data-config="widget">
+            <h3 class="text-base font-bold m-0">{% trans "Widget Configuration" %}</h3>
+            {% include "pro/reporting/_field.html" with field=form.widget_type required=True %}
+            {{ form.widget_config }}
+            {% if form.widget_config.errors %}
+                <div class="dd-alert dd-alert--danger">
+                    {% for error in form.widget_config.errors %}
+                        <p class="m-0">{{ error }}</p>
+                    {% endfor %}
+                </div>
+            {% endif %}
+            <div>
+                <button type="button" class="dd-btn dd-btn--secondary" data-configure-widget>
+                    <i class="fa-solid fa-gear" aria-hidden="true"></i> {% trans "Configure Widget" %}
+                </button>
+            </div>
+        </section>
+
+        <fieldset class="flex flex-col gap-1" data-config="tabular detail chart widget">
             <legend class="text-sm font-semibold mb-1">{{ form.variables.label }}</legend>
             <div class="flex flex-col gap-1">
                 {% for option in form.variables %}
@@ -101,8 +120,11 @@
     {{ field_order|json_script:"pro-block-field-order" }}
     {{ operators|json_script:"pro-block-operators" }}
     {{ no_value_operators|json_script:"pro-block-no-value-ops" }}
+    {{ widget_schemas|json_script:"pro-widget-schemas" }}
 </form>
+{% include "pro/dashboards/_widget_settings_dialog.html" %}
 {% endblock %}
 {% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/dashboards.js" %}?v={% static_v "dojo/js/pro/dashboards.js" %}"></script>
     <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
 {% endblock %}

@@ -147,19 +147,33 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9em; }
                     </article>
                 {% empty %}<p class="empty">{% trans "No records match this block." %}</p>{% endfor %}
             </section>
+        {% elif block.kind == "number" %}
+            <section id="{{ entry.anchor }}">
+                <h2>{{ block.header|default:block.title }}</h2>
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% else %}
+                    {% include "pro/reporting/output/_widget.html" with block=block %}
+                {% endif %}
+            </section>
         {% elif block.kind == "chart" %}
             <section id="{{ entry.anchor }}">
                 <h2>{{ block.header|default:block.title }}</h2>
-                {% if block.chart.unavailable %}
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% elif block.chart and block.chart.unavailable %}
                     <p class="empty">{{ block.chart.unavailable }}</p>
                 {% elif not block.chart_svg %}
                     <p class="empty">{% trans "No data to display." %}</p>
                 {% else %}
                     <figure>
                         {% include "pro/reporting/output/_chart.html" with g=block.chart_svg title=block.title %}
-                        <div class="legend">{% for l in block.chart_svg.legend %}<span style="--swatch: {{ l.color }}">{{ l.label }}</span>{% endfor %}</div>
-                        <figcaption>{{ block.chart.note }}</figcaption>
+                        {% if block.chart_svg.legend %}
+                            <div class="legend">{% for l in block.chart_svg.legend %}<span style="--swatch: {{ l.color }}">{{ l.label }}</span>{% endfor %}</div>
+                        {% endif %}
+                        {% if block.chart and block.chart.note %}<figcaption>{{ block.chart.note }}</figcaption>{% endif %}
                     </figure>
+                    {% if block.chart and entry.chart_columns %}
                     <details>
                         <summary>{% trans "View as table" %}</summary>
                         <table>
@@ -167,6 +181,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9em; }
                             <tbody>{% for row in entry.chart_rows %}<tr>{% for v in row %}<td{% if not forloop.first %} class="num"{% endif %}>{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
                         </table>
                     </details>
+                    {% endif %}
                 {% endif %}
             </section>
         {% endif %}

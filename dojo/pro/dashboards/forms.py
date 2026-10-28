@@ -165,6 +165,12 @@ FIELDS = {
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
          "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
     ],
+    "treemap": [
+        {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
+        {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
+         "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
+        {"key": "filters", "label": _("Filters"), "kind": "filters", "default": {}},
+    ],
 }
 
 

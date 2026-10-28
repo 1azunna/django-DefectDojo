@@ -1,0 +1,15 @@
+{% load i18n %}
+{# Widget Settings #}
+<dialog class="dd-dialog dd-dash-dialog" id="dd-dash-widget-settings" aria-labelledby="dd-dash-widget-settings-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="dd-dash-widget-settings-title">{% trans "Widget Settings" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <form id="dd-dash-widget-settings-form" class="dd-dialog__body">
+        <div id="dd-dash-widget-settings-fields"></div>
+        <div class="dd-dialog__actions" style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 0.5rem;">
+            <button type="button" class="dd-btn dd-btn--outlined" data-dash-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+        </div>
+    </form>
+</dialog>

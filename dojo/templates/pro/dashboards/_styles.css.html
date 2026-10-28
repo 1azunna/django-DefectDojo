@@ -185,3 +185,9 @@ a.dd-dash-matrix__cell:hover { background: color-mix(in srgb, var(--tone) 30%, t
 .dd-dialog.dd-dash-dialog { margin: auto; max-height: calc(100vh - 2rem); }
 .dd-dash-count__value .dd-unavailable { text-decoration: none; }
 @media (max-width: 640px) { .dd-dash-picker { flex-basis: 100%; } .dd-dash-picker__button { border-radius: .5rem; } .dd-dash-toolbar > .dd-btn:nth-child(2) { margin-inline-start: 0; border-start-start-radius: .5rem; border-end-start-radius: .5rem; } }
+.dd-ins-treemap { position: absolute; inset: 0; min-height: 220px; }
+.dd-ins-treemap__tile { position: absolute; overflow: hidden; border: 1px solid var(--dd-card-bg); border-radius: 4px; padding: .35rem .45rem; color: #fff; font-size: .78rem; line-height: 1.25; text-decoration: none; text-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+a.dd-ins-treemap__tile:hover { filter: brightness(1.1); color: #fff; text-decoration: none; }
+.dd-ins-treemap__group { position: absolute; border: 1px solid var(--dd-line-2); border-radius: 6px; overflow: hidden; }
+.dd-ins-treemap__group-label { position: absolute; inset: 0 0 auto 0; height: 1.4rem; padding: .15rem .45rem; font-size: .75rem; font-weight: 700; color: var(--dd-text); background: var(--dd-elev); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+

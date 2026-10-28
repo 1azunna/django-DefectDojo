@@ -8,6 +8,7 @@ class BlockType(models.TextChoices):
     DETAIL = "detail", _("Detail")
     CHART = "chart", _("Chart")
     STOCK = "stock", _("Stock")
+    WIDGET = "widget", _("Widget")
 
 
 # dd-tag modifier per block type (Pro: Detail green, Stock neutral; the others use our palette).
@@ -16,12 +17,83 @@ BLOCK_TYPE_TAG = {
     BlockType.DETAIL: "dd-tag--ok",
     BlockType.CHART: "dd-tag--accent",
     BlockType.STOCK: "dd-tag--neutral",
+    BlockType.WIDGET: "dd-tag--info",
 }
 BLOCK_TYPE_ICON = {
     BlockType.TABULAR: "fa-solid fa-table",
     BlockType.DETAIL: "fa-solid fa-list",
     BlockType.CHART: "fa-solid fa-chart-column",
     BlockType.STOCK: "fa-solid fa-file-lines",
+    BlockType.WIDGET: "fa-solid fa-puzzle-piece",
+}
+
+REPORT_WIDGET_TYPES = {
+    "count": {
+        "label": _("Count"),
+        "render_kind": "number",
+        "description": _("Count of records matching filters"),
+        "category": "numbers",
+    },
+    "mttr_mttd": {
+        "label": _("MTTR / MTTD"),
+        "render_kind": "chart",
+        "description": _("Mean Time to Remediate and Mean Time to Detect"),
+        "category": "charts",
+    },
+    "gauge": {
+        "label": _("Gauge"),
+        "render_kind": "number",
+        "description": _("Pass / universe ratio against thresholds"),
+        "category": "numbers",
+    },
+    "graph": {
+        "label": _("Graph"),
+        "render_kind": "chart",
+        "description": _("Bar, line, area, pie, or doughnut chart"),
+        "category": "charts",
+    },
+    "velocity": {
+        "label": _("Finding Velocity"),
+        "render_kind": "chart",
+        "description": _("Created vs closed findings over time"),
+        "category": "charts",
+    },
+    "aging": {
+        "label": _("Vulnerability Aging"),
+        "render_kind": "chart",
+        "description": _("Open findings grouped by age bracket and severity"),
+        "category": "charts",
+    },
+    "priority_histogram": {
+        "label": _("Priority Histogram"),
+        "render_kind": "chart",
+        "description": _("Findings distribution across priority score bins"),
+        "category": "charts",
+    },
+    "treemap": {
+        "label": _("Portfolio Treemap"),
+        "render_kind": "chart",
+        "description": _("Organization to asset hierarchy sized by finding count"),
+        "category": "charts",
+    },
+    "rate_chart": {
+        "label": _("Rate by Category"),
+        "render_kind": "chart",
+        "description": _("Numerator vs denominator rates across categories"),
+        "category": "charts",
+    },
+    "top_n": {
+        "label": _("Top-N Leaderboard"),
+        "render_kind": "table",
+        "description": _("Ranked list of items by count or metric"),
+        "category": "lists",
+    },
+    "scan_coverage": {
+        "label": _("Scan Coverage"),
+        "render_kind": "chart",
+        "description": _("Assets scanned within time windows"),
+        "category": "charts",
+    },
 }
 
 

@@ -674,6 +674,51 @@
         return [['window_days', 'scanned', 'total', 'pct']].concat(rows.map(function (r) { return [r.days, r.scanned, r.total, r.pct]; }));
     };
 
+    R.treemap = function (body, data) {
+        var box = el('div', 'dd-ins-treemap');
+        body.appendChild(box);
+        if (!data.rows || !data.rows.length) {
+            body.appendChild(el('p', 'dd-dash-foot', 'No findings match this widget.'));
+            return [];
+        }
+        var width = box.clientWidth || (body.clientWidth ? body.clientWidth - 24 : 600);
+        var height = box.clientHeight || 280;
+        var layout = DD.treemapLayout(width, height, data.rows, true);
+        var tk = DD.tokens();
+        var csv = [['Organization', 'Asset', 'Severity', 'Findings']];
+        layout.groups.forEach(function (g) {
+            var elGroup = el('div', 'dd-ins-treemap__group');
+            elGroup.style.left = g.x + 'px';
+            elGroup.style.top = g.y + 'px';
+            elGroup.style.width = Math.max(0, g.w) + 'px';
+            elGroup.style.height = Math.max(0, g.h) + 'px';
+            var label = el('div', 'dd-ins-treemap__group-label', g.item.label);
+            label.title = g.item.label;
+            elGroup.appendChild(label);
+            box.appendChild(elGroup);
+        });
+        layout.tiles.forEach(function (tile) {
+            var it = tile.item;
+            var elTile = el('div', 'dd-ins-treemap__tile');
+            elTile.style.left = tile.x + 'px';
+            elTile.style.top = tile.y + 'px';
+            elTile.style.width = Math.max(0, tile.w) + 'px';
+            elTile.style.height = Math.max(0, tile.h) + 'px';
+            var sevKey = String(it.severity || 'info').toLowerCase();
+            var fill = (tk.sev && tk.sev[sevKey]) || '#6B7280';
+            elTile.style.background = fill;
+            elTile.style.color = '#fff';
+            var title = it.label + ': ' + it.value + ' findings (' + it.severity + ')';
+            elTile.title = title;
+            if (tile.w > 48 && tile.h > 22) {
+                elTile.textContent = it.label;
+            }
+            box.appendChild(elTile);
+            csv.push([tile.group ? tile.group.label : '', it.label, it.severity, it.value]);
+        });
+        return csv;
+    };
+
     R.my_work = function (body, data) {
         var grid = el('div', 'dd-dash-work');
         var csv = [['bucket', 'id', 'title', 'severity', 'sla_days_remaining', 'asset']];
@@ -1113,16 +1158,15 @@
         this.onChange();
     };
 
-    Dashboard.prototype.openSettings = function (w) {
-        var self = this;
+    function openWidgetSettingsModal(opts) {
         var dlg = document.getElementById('dd-dash-widget-settings');
         var form = document.getElementById('dd-dash-widget-settings-form');
         var container = document.getElementById('dd-dash-widget-settings-fields');
         if (!dlg || !form || !container) { return; }
         container.replaceChildren();
 
-        var schema = (this.widgetSchemas && this.widgetSchemas[w.def.type]) || [];
-        var cfg = w.def.config || {};
+        var schema = (opts.schemas && opts.schemas[opts.type]) || [];
+        var cfg = opts.config || {};
 
         schema.forEach(function (field) {
             var row = el('div', 'dd-form-group', null, { style: 'margin-bottom: 1rem;' });
@@ -1134,9 +1178,9 @@
 
             var val;
             if (field.key === 'title') {
-                val = w.def.title !== undefined ? w.def.title : '';
+                val = opts.title !== undefined ? opts.title : '';
             } else if (field.key === 'refresh_interval') {
-                val = w.def.refresh_interval !== undefined ? w.def.refresh_interval : (field.default || 0);
+                val = opts.refresh_interval !== undefined ? opts.refresh_interval : (field.default || 0);
             } else {
                 val = cfg[field.key] !== undefined ? cfg[field.key] : (field.default !== undefined ? field.default : '');
             }
@@ -1202,14 +1246,16 @@
             form.removeEventListener('submit', onSubmit);
 
             var formData = new FormData(form);
-            var updatedConfig = Object.assign({}, w.def.config || {});
+            var updatedConfig = Object.assign({}, cfg);
+            var title = opts.title || '';
+            var refresh_interval = opts.refresh_interval || 0;
 
             schema.forEach(function (field) {
                 var key = field.key;
                 if (key === 'title') {
-                    w.def.title = formData.get('title') || '';
+                    title = formData.get('title') || '';
                 } else if (key === 'refresh_interval') {
-                    w.def.refresh_interval = Number(formData.get('refresh_interval')) || 0;
+                    refresh_interval = Number(formData.get('refresh_interval')) || 0;
                 } else if (field.kind === 'bool') {
                     updatedConfig[key] = formData.get(key) !== null;
                 } else if (field.kind === 'number') {
@@ -1241,27 +1287,46 @@
                 }
             });
 
-            w.def.config = updatedConfig;
-            var meta = self.widgetTypes[w.def.type] || { icon: 'fas fa-square', label: w.def.type };
-            var titleSpan = w.header.querySelector('.dd-dash-widget__title span');
-            if (titleSpan) {
-                titleSpan.textContent = w.def.title || meta.label;
-            }
-            w.el.setAttribute('aria-label', w.def.title || meta.label);
-
             dlg.close();
-            w.unsaved = true;
-            w.destroyCharts();
-            w.load();
-            self.onChange();
-
-            if (typeof self.save === 'function') {
-                self.save();
+            if (typeof opts.onSave === 'function') {
+                opts.onSave(updatedConfig, title, refresh_interval);
             }
         }
 
         form.addEventListener('submit', onSubmit);
         dlg.showModal();
+    }
+    DD.openWidgetSettings = openWidgetSettingsModal;
+
+    Dashboard.prototype.openSettings = function (w) {
+        var self = this;
+        openWidgetSettingsModal({
+            type: w.def.type,
+            title: w.def.title,
+            refresh_interval: w.def.refresh_interval,
+            config: w.def.config,
+            schemas: this.widgetSchemas,
+            onSave: function (updatedConfig, title, refresh_interval) {
+                w.def.config = updatedConfig;
+                w.def.title = title;
+                w.def.refresh_interval = refresh_interval;
+                var meta = self.widgetTypes[w.def.type] || { icon: 'fas fa-square', label: w.def.type };
+                var titleSpan = w.header.querySelector('.dd-dash-widget__title span');
+                if (titleSpan) {
+                    titleSpan.textContent = w.def.title || meta.label;
+                }
+                w.el.setAttribute('aria-label', w.def.title || meta.label);
+
+                w.unsaved = true;
+                w.destroyCharts();
+                w.load();
+                self.onChange();
+
+                if (typeof self.save === 'function') {
+                    self.save();
+                }
+            }
+        });
     };
 
     Dashboard.prototype.addWidget = function (item) {

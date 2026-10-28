@@ -224,50 +224,8 @@
 
     /* ---------------- treemap (squarified, DOM + canvas for PNG) ---------------- */
 
-    function worst(row, side) {
-        var s = 0, max = 0, min = Infinity;
-        row.forEach(function (it) { s += it.area; max = Math.max(max, it.area); min = Math.min(min, it.area); });
-        return Math.max(side * side * max / (s * s), (s * s) / (side * side * min));
-    }
-    function layoutRow(row, r, out) {
-        var s = row.reduce(function (a, it) { return a + it.area; }, 0);
-        if (r.w >= r.h) {
-            var colW = s / r.h, yy = r.y;
-            row.forEach(function (it) { var hh = it.area / colW; out.push({ x: r.x, y: yy, w: colW, h: hh, item: it.item }); yy += hh; });
-            return { x: r.x + colW, y: r.y, w: r.w - colW, h: r.h };
-        }
-        var rowH = s / r.w, xx = r.x;
-        row.forEach(function (it) { var ww = it.area / rowH; out.push({ x: xx, y: r.y, w: ww, h: rowH, item: it.item }); xx += ww; });
-        return { x: r.x, y: r.y + rowH, w: r.w, h: r.h - rowH };
-    }
-    function squarify(items, rect) {
-        var total = items.reduce(function (a, it) { return a + it.value; }, 0);
-        if (!total || rect.w <= 0 || rect.h <= 0) { return []; }
-        var scale = rect.w * rect.h / total;
-        var rest = items.filter(function (it) { return it.value > 0; })
-            .sort(function (a, b) { return b.value - a.value; })
-            .map(function (it) { return { area: it.value * scale, item: it }; });
-        var out = [], row = [], r = rect;
-        while (rest.length) {
-            var side = Math.min(r.w, r.h);
-            if (!row.length || worst(row.concat([rest[0]]), side) <= worst(row, side)) { row.push(rest.shift()); }
-            else { r = layoutRow(row, r, out); row = []; }
-        }
-        if (row.length) { layoutRow(row, r, out); }
-        return out;
-    }
-
-    // groups: [{label, value, children: [{label, value, title, href}]}] or flat items.
     function treemapLayout(width, height, items, nested) {
-        var GROUP_HEAD = 22;
-        if (!nested) { return { tiles: squarify(items, { x: 0, y: 0, w: width, h: height }), groups: [] }; }
-        var groups = squarify(items, { x: 0, y: 0, w: width, h: height });
-        var tiles = [];
-        groups.forEach(function (g) {
-            var inner = { x: g.x + 2, y: g.y + GROUP_HEAD, w: g.w - 4, h: g.h - GROUP_HEAD - 2 };
-            squarify(g.item.children, inner).forEach(function (tile) { tile.group = g.item; tiles.push(tile); });
-        });
-        return { tiles: tiles, groups: groups };
+        return DDPro.treemapLayout(width, height, items, nested);
     }
 
     function treemapColor(pal, index) { return pal.cat[index % pal.cat.length]; }

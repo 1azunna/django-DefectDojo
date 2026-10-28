@@ -677,6 +677,79 @@ def _risk_acceptance_url(engagement_id, ra_id):
     return reverse("view_risk_acceptance", args=[engagement_id, ra_id]) if engagement_id else None
 
 
+def treemap_data(config, ctx):
+    filters = config.get("filters") or {}
+    qs = ctx.filtered("finding", filters)
+    qs = qs.exclude(test__engagement__product__isnull=True)
+    top_asset_ids = list(
+        qs.values("test__engagement__product_id")
+        .annotate(n=Count("id"))
+        .order_by("-n")
+        .values_list("test__engagement__product_id", flat=True)[:MAX_LIMIT]
+    )
+    if not top_asset_ids:
+        return {"rows": [], "total": 0}
+    qs = qs.filter(test__engagement__product_id__in=top_asset_ids)
+    rows = list(
+        qs.values(
+            "test__engagement__product__prod_type_id",
+            "test__engagement__product__prod_type__name",
+            "test__engagement__product_id",
+            "test__engagement__product__name",
+            "severity",
+        )
+        .annotate(count=Count("id"))
+        .order_by()
+    )
+    orgs = {}
+    asset_data = {}
+    for r in rows:
+        org_id = r["test__engagement__product__prod_type_id"]
+        org_name = r["test__engagement__product__prod_type__name"] or _("Unassigned")
+        prod_id = r["test__engagement__product_id"]
+        prod_name = r["test__engagement__product__name"] or f"Asset {prod_id}"
+        sev = r["severity"] or "Info"
+        cnt = r["count"]
+
+        if org_id not in orgs:
+            orgs[org_id] = {"id": org_id, "label": str(org_name), "asset_keys": []}
+
+        key = (org_id, prod_id)
+        if key not in asset_data:
+            asset_data[key] = {
+                "id": prod_id,
+                "label": str(prod_name),
+                "counts": {},
+            }
+            orgs[org_id]["asset_keys"].append(key)
+        asset_data[key]["counts"][sev] = asset_data[key]["counts"].get(sev, 0) + cnt
+
+    total = 0
+    result_rows = []
+    for _org_id, org_info in orgs.items():
+        children = []
+        for key in org_info["asset_keys"]:
+            ad = asset_data[key]
+            val = sum(ad["counts"].values())
+            worst_sev = next((s for s in SEVERITIES if ad["counts"].get(s, 0) > 0), "Info")
+            children.append({
+                "id": ad["id"],
+                "label": ad["label"],
+                "value": val,
+                "severity": worst_sev,
+            })
+            total += val
+        children.sort(key=lambda c: c["value"], reverse=True)
+        result_rows.append({
+            "id": org_info["id"],
+            "label": org_info["label"],
+            "children": children,
+            "value": sum(c["value"] for c in children),
+        })
+    result_rows.sort(key=lambda o: o["value"], reverse=True)
+    return {"rows": result_rows, "total": total}
+
+
 # ------------------------------------------------------------------------------------------------
 # Entry point
 # ------------------------------------------------------------------------------------------------
@@ -697,6 +770,7 @@ HANDLERS = {
     "scan_coverage": scan_coverage_data,
     "recent_activity": recent_activity_data,
     "my_work": my_work_data,
+    "treemap": treemap_data,
 }
 assert set(HANDLERS) | STATIC_WIDGET_TYPES == set(WIDGET_TYPES)  # noqa: S101 -- import-time consistency check
 
@@ -870,3 +944,6 @@ def validate_config(widget_type, config):
     elif widget_type == "my_work":
         parse_list(config.get("buckets") or list(MY_WORK_BUCKETS), MY_WORK_BUCKETS, "bucket")
         _limit(config)
+
+    elif widget_type == "treemap":
+        build_q("finding", config.get("filters") or {}, dummy)

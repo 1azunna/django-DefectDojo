@@ -58,6 +58,22 @@ class QueryContext:
         return System_Settings.objects.get()
 
 
+class ScopedQueryContext(QueryContext):
+
+    """QueryContext narrowed by extra per-model filters (used by reporting to scope widgets to the report)."""
+
+    def __init__(self, user, extra_q=None):
+        super().__init__(user)
+        self.extra_q = extra_q or {}
+
+    def base(self, model):
+        qs = super().base(model)
+        if model in self.extra_q:
+            qs = qs.filter(self.extra_q[model])
+        return qs
+
+
+
 def grade_letter(score, settings):
     """The OSS letter for a numeric grade (same thresholds as the product_grade template filter)."""
     if not score or settings is None:

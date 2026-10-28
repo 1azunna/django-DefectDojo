@@ -291,7 +291,7 @@
             fillSelect(fieldsSelect, model.fields.filter(function (f) { return detail || !f.detail_only; }), selected);
             fillSelect(orderingSelect, model.ordering, orderingSelect.value, orderingSelect.options[0] ? orderingSelect.options[0].textContent : "");
             $all("[data-variable-option]", blockForm).forEach(function (label) {
-                var applies = typeSelect.value === "chart" || model.variables.indexOf(label.getAttribute("data-variable-option")) !== -1;
+                var applies = typeSelect.value === "chart" || typeSelect.value === "widget" || model.variables.indexOf(label.getAttribute("data-variable-option")) !== -1;
                 label.hidden = !applies;
                 if (!applies) { label.querySelector("input").checked = false; }
             });
@@ -314,6 +314,41 @@
                 el.hidden = el.getAttribute("data-stock").split(" ").indexOf(stock) === -1;
             });
         };
+
+        var widgetSelect = $("[data-block-widget]", blockForm);
+        var widgetConfigInput = $("[data-block-widget-config]", blockForm);
+        var configureWidgetBtn = $("[data-configure-widget]", blockForm);
+        var widgetSchemas = readJSON("pro-widget-schemas") || {};
+
+        if (configureWidgetBtn && widgetSelect) {
+            configureWidgetBtn.addEventListener("click", function () {
+                var wType = widgetSelect.value;
+                if (!wType) {
+                    window.alert("Please select a widget first.");
+                    return;
+                }
+                var currentConfig = {};
+                try {
+                    currentConfig = JSON.parse(widgetConfigInput.value || "{}");
+                } catch (e) {
+                    currentConfig = {};
+                }
+                if (window.DDPro && window.DDPro.openWidgetSettings) {
+                    window.DDPro.openWidgetSettings({
+                        type: wType,
+                        title: currentConfig.title || "",
+                        refresh_interval: currentConfig.refresh_interval || 0,
+                        config: currentConfig,
+                        schemas: widgetSchemas,
+                        onSave: function (updatedConfig, title, refresh_interval) {
+                            if (title !== undefined) { updatedConfig.title = title; }
+                            if (refresh_interval !== undefined) { updatedConfig.refresh_interval = refresh_interval; }
+                            widgetConfigInput.value = JSON.stringify(updatedConfig);
+                        }
+                    });
+                }
+            });
+        }
 
         typeSelect.addEventListener("change", function () { applyType(); applyModel(false, false); });
         stockSelect.addEventListener("change", applyType);
