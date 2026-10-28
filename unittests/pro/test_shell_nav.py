@@ -43,8 +43,9 @@ class ShellNavGatingTests(DojoTestCase):
         keys = _leaf_keys(services.build_nav(user=self.admin))
         for key in (
             "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
-            "configuration.note_types", "findings.templates", "attack_surface.migrate", "notifications.system",
-            "all_settings", "system.appearance", "findings.active", "engagements.active", "assets.all",
+            "configuration.note_types", "configuration.insights_estimates", "findings.templates",
+            "attack_surface.migrate", "notifications.system", "all_settings", "system.appearance",
+            "findings.active", "engagements.active", "assets.all",
         ):
             self.assertIn(key, keys)
 
@@ -54,14 +55,32 @@ class ShellNavGatingTests(DojoTestCase):
         for key in (
             "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
             "configuration.tool_configurations", "configuration.note_types", "configuration.cicd",
-            "findings.templates", "attack_surface.migrate", "notifications.system", "notifications.template",
-            "system.announcement", "system.login_banner",
+            "configuration.insights_estimates", "findings.templates", "attack_surface.migrate",
+            "notifications.system", "notifications.template", "system.announcement", "system.login_banner",
         ):
             self.assertNotIn(key, keys, key)
         # Product-scoped lists and personal pages stay.
         for key in ("findings.active", "findings.all", "engagements.active", "assets.all", "organizations",
                     "notifications.personal", "system.appearance", "all_settings"):
             self.assertIn(key, keys, key)
+
+    def test_insights_estimates_entry_visible_to_configurers(self):
+        from django.contrib.auth.models import Permission  # noqa: PLC0415
+        keys = _leaf_keys(services.build_nav(user=self.admin))
+        self.assertIn("configuration.insights_estimates", keys)
+        perm = Permission.objects.get(codename="change_insightssettings", content_type__app_label="pro_insights")
+        user = Dojo_User.objects.create_user(username="shell_nav_configurer", password="not-a-real-secret")  # noqa: S106
+        user.user_permissions.add(perm)
+        user = Dojo_User.objects.get(pk=user.pk)
+        keys_user = _leaf_keys(services.build_nav(user=user))
+        self.assertIn("configuration.insights_estimates", keys_user)
+
+    def test_insights_estimates_entry_hidden_from_readers(self):
+        keys = _leaf_keys(services.build_nav(user=self.reader))
+        self.assertNotIn("configuration.insights_estimates", keys)
+        self.client.force_login(self.reader)
+        response = self.client.get(reverse("pro_insights_estimates"))
+        self.assertEqual(403, response.status_code)
 
     def test_admin_only_pro_items_are_hidden_from_plain_users(self):
         # Pro configuration items are gated even when their app is installed.
