@@ -613,9 +613,13 @@ _REIMPORT = Q(duplicate=False, false_p=False, _closed_by_reimport=True)
 _ACTIONABLE = Q(duplicate=False, false_p=False, _closed_by_reimport=False)
 
 
-def _noise_findings(scope: InsightScope):
+def noise_annotated(findings):
     closed_by_reimport = Test_Import_Finding_Action.objects.filter(finding=OuterRef("pk"), action=IMPORT_CLOSED_FINDING)
-    return scope.findings.annotate(_closed_by_reimport=Exists(closed_by_reimport))
+    return findings.annotate(_closed_by_reimport=Exists(closed_by_reimport))
+
+
+def _noise_findings(scope: InsightScope):
+    return noise_annotated(scope.findings)
 
 
 def _noise_aggregates() -> dict:

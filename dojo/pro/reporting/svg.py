@@ -46,10 +46,13 @@ def layout(chart):
     plot_w = WIDTH - LEFT - RIGHT
     plot_h = HEIGHT - TOP - BOTTOM
     n = len(chart.categories)
+    secondary = getattr(chart, "secondary", None) or []
+    secondary_names = {s.name for s in secondary}
+    bar_series = [s for s in chart.series if s.name not in secondary_names] if secondary else chart.series
     if chart.kind == "stacked":
-        totals = [sum(s.values[i] or 0 for s in chart.series) for i in range(n)]
+        totals = [sum(s.values[i] or 0 for s in bar_series) for i in range(n)]
     else:
-        totals = [max((s.values[i] or 0) for s in chart.series) for i in range(n)]
+        totals = [max((s.values[i] or 0) for s in bar_series) for i in range(n)]
     top = _nice_max(max(totals) if totals else 0)
 
     def y(value):
@@ -69,7 +72,7 @@ def layout(chart):
         for i, category in enumerate(chart.categories):
             x = LEFT + slot * i + (slot - bar_w) / 2
             base = 0
-            for s in chart.series:
+            for s in bar_series:
                 value = s.values[i] or 0
                 if not value:
                     continue
@@ -84,6 +87,21 @@ def layout(chart):
     else:
         for s in chart.series:
             points = [(round(LEFT + slot * (i + 0.5), 1), round(y(s.values[i] or 0), 1)) for i in range(n)]
+            result["lines"].append({
+                "color": s.color,
+                "points": " ".join(f"{px},{py}" for px, py in points),
+                "dots": [{"x": px, "y": py, "title": f"{chart.categories[i]} · {s.name}: {_fmt(s.values[i] or 0)}"}
+                         for i, (px, py) in enumerate(points)],
+            })
+    if secondary:
+        sec_totals = [max((s.values[i] or 0) for s in secondary) for i in range(n)]
+        sec_top = _nice_max(max(sec_totals) if sec_totals else 0)
+
+        def y_sec(value):
+            return TOP + plot_h - (value / sec_top) * plot_h
+
+        for s in secondary:
+            points = [(round(LEFT + slot * (i + 0.5), 1), round(y_sec(s.values[i] or 0), 1)) for i in range(n)]
             result["lines"].append({
                 "color": s.color,
                 "points": " ".join(f"{px},{py}" for px, py in points),

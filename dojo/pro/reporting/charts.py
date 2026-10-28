@@ -3,8 +3,7 @@ Chart blocks: real aggregations over the requesting user's authorized findings, 
 
 Each chart returns a ``ChartData`` (categories x series). ``svg.layout`` turns it into geometry for the
 self-contained HTML report; CSV, JSON and Excel output write the same series as a table. Keys and labels
-follow Pro's chart catalogue; charts Pro has that need data this edition does not record (noise reduction,
-hours saved) are not offered.
+follow Pro's chart catalogue.
 """
 from __future__ import annotations
 
@@ -26,6 +25,13 @@ STATUS_COLORS = {"Active": "#6390DD", "Mitigated": "#FF7E18", "Risk Accepted": "
 SINGLE = "#06B6D4"
 PINK = "#EC4899"
 UNSCORED = "#9CA3AF"
+NOISE_COLORS = {
+    "Actionable Finding": "#6B7280",
+    "Duplicate": "#EC4899",
+    "False Positive": "#1E97A6",
+    "Reimport Automation": "#06B6D4",
+}
+HOURS_SAVED_COLOR = "#EAB308"
 
 OPEN = Q(active=True, is_mitigated=False, false_p=False, duplicate=False, out_of_scope=False, risk_accepted=False)
 FINDING_VARIABLES = {
@@ -54,7 +60,9 @@ class ChartData:
     kind: str                      # "bar" (one value per category), "stacked" or "line"
     categories: list
     series: list = field(default_factory=list)
+    secondary: list = field(default_factory=list)
     unit: str = ""                 # "days", "" (count) ...
+    secondary_unit: str = ""       # "hours", ...
     x_label: str = ""
     note: str = ""                 # what the chart counts, shown under it
     unavailable: str = ""          # reason the chart cannot be drawn (e.g. risk scoring not configured)
@@ -338,6 +346,77 @@ def past_sla_by_severity_by_asset(ctx):
                      note=_("Open findings past their SLA expiration date by asset (top 15), split by severity."))
 
 
+def noise_reduction_by_category(ctx):
+    from dojo.pro.insights.constants import NOISE_CATEGORIES  # noqa: PLC0415
+    from dojo.pro.insights.queries import _noise_aggregates, noise_annotated  # noqa: PLC0415
+
+    qs = noise_annotated(ctx.findings())
+    totals = qs.aggregate(**_noise_aggregates())
+    values = [totals["act"], totals["dup"], totals["fp"], totals["ria"]]
+    categories = [str(c) for c in NOISE_CATEGORIES]
+    series = [Series(str(_("Findings")), SINGLE, values)]
+    chart = ChartData("bar", categories, series, x_label=str(_("Category")),
+                      note=str(_("Findings by how they were handled: duplicates, false positives and findings closed by reimport are noise.")))
+    chart.colors = [NOISE_COLORS[c] for c in NOISE_CATEGORIES]
+    return chart
+
+
+def noise_reduction_hours_saved(ctx):
+    from dojo.pro.insights.models import InsightsSettings  # noqa: PLC0415
+    from dojo.pro.insights.queries import (  # noqa: PLC0415
+        _DUPLICATE,
+        _FALSE_POSITIVE,
+        _REIMPORT,
+        noise_annotated,
+    )
+
+    trunc, unit = _bucket(ctx.date_range)
+    qs = noise_annotated(ctx.findings())
+    rows = list(qs.annotate(bucket=trunc("date")).values("bucket")
+                .annotate(
+                    dup=Count("id", filter=_DUPLICATE),
+                    fp=Count("id", filter=_FALSE_POSITIVE),
+                    ria=Count("id", filter=_REIMPORT),
+                )
+                .order_by("bucket"))
+    buckets = [_label(r["bucket"], unit) for r in rows]
+    dup_vals = [r["dup"] for r in rows]
+    fp_vals = [r["fp"] for r in rows]
+    ria_vals = [r["ria"] for r in rows]
+
+    settings = InsightsSettings.load()
+    hours_per_finding = settings.hours_per_finding
+    hours_saved = [round(hours_per_finding * (r["dup"] + r["fp"] + r["ria"]), 2) for r in rows]
+
+    hours_series = Series(str(_("Hours Saved (Estimated)")), HOURS_SAVED_COLOR, hours_saved)
+    series = [
+        Series(str(_("Duplicate")), NOISE_COLORS["Duplicate"], dup_vals),
+        Series(str(_("False Positive")), NOISE_COLORS["False Positive"], fp_vals),
+        Series(str(_("Reimport Automation")), NOISE_COLORS["Reimport Automation"], ria_vals),
+        hours_series,
+    ]
+    secondary = [hours_series]
+    note = str(_("Hours are estimated at %(minutes)s minutes per suppressed finding (Program Insights estimates).")) % {
+        "minutes": settings.minutes_saved_per_finding,
+    }
+    return ChartData("stacked", buckets, series, secondary=secondary, x_label=str(_("Date found")),
+                     unit=str(_("findings")), secondary_unit=str(_("hours")), note=note)
+
+
+def average_risk_over_time(ctx):
+    if not ctx.risk_available:
+        return _risk_unavailable(_("Average Risk Over Time"))
+    trunc, unit = _bucket(ctx.date_range)
+    qs = ctx.findings().filter(active=True, pro_priority__risk_score__isnull=False)
+    rows = list(qs.annotate(bucket=trunc("date")).values("bucket")
+                .annotate(ar=Avg("pro_priority__risk_score")).order_by("bucket"))
+    buckets = [_label(r["bucket"], unit) for r in rows]
+    values = [round(float(r["ar"]), 2) if r["ar"] is not None else 0.0 for r in rows]
+    series = [Series(str(_("Average risk score")), SINGLE, values)]
+    return ChartData("line", buckets, series, unit="score", x_label=str(_("Date found")),
+                     note=str(_("Mean current risk score (0-100) of open findings, by when they were found.")))
+
+
 @dataclass(frozen=True)
 class ChartSpec:
     key: str
@@ -362,6 +441,9 @@ CHARTS = {spec.key: spec for spec in (
     _spec("total_by_risk_category", _("Total Findings by Risk Category"), "finding", total_by_risk_category),
     _spec("priority_distribution", _("Finding Priority Distribution"), "finding", priority_distribution),
     _spec("open_findings_over_time", _("Open Findings Over Time"), "finding", open_findings_over_time, series=True),
+    _spec("noise_reduction_by_category", _("Noise Reduction by Category"), "finding", noise_reduction_by_category),
+    _spec("noise_reduction_hours_saved", _("Noise Reduction / Hours Saved Over Time"), "finding", noise_reduction_hours_saved, series=True),
+    _spec("average_risk_over_time", _("Average Risk Over Time"), "finding", average_risk_over_time, series=True),
     _spec("past_sla_by_asset", _("Findings Past SLA by Asset"), "asset", past_sla_by_asset),
     _spec("past_sla_by_organization", _("Findings Past SLA by Organization"), "asset", past_sla_by_organization),
     _spec("past_sla_by_severity_by_asset", _("Severity of Findings Past SLA by Asset"), "asset", past_sla_by_severity_by_asset),
