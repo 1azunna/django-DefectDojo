@@ -197,7 +197,8 @@ def _act() -> NavSection:
     )
     return NavSection("act", _("Act"), (
         NavItem("triage", _("Triage Engine"), "fa-diagram-project", tag=TAG_BETA, keywords=("rules",), children=(
-            NavItem("triage.rules", _("Rules"), "fa-list", ("pro_rules",), active_for=("pro_rule", "pro_rule_add"),
+            NavItem("triage.rules", _("Rules"), "fa-list", ("pro_rules",),
+                    active_for=("pro_rule", "pro_rule_add", "pro_rule_history"),
                     visible=lambda ctx: ctx.config("pro_rules.view_rule")),
             NavItem("triage.runs", _("Runs"), "fa-list-check", ("pro_rule_runs",),
                     visible=lambda ctx: ctx.config("pro_rules.view_rule")),

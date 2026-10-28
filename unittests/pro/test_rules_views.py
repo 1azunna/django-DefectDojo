@@ -61,6 +61,13 @@ class RulePagesTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(200, self.client.get(reverse("pro_rule_history", args=(self.rule.id,))).status_code)
         self.assertEqual(before, counts())
 
+    def test_rules_nav_item_is_active_on_rule_history(self):
+        response = self.client.get(reverse("pro_rule_history", args=(self.rule.id,)))
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, 'data-nav-key="triage.rules"')
+        content = response.content.decode()
+        self.assertRegex(content, r'class="[^"]*\bis-active\b[^"]*"[^>]*data-nav-key="triage\.rules"')
+
     def test_list_query_count_is_bounded(self):
         for index in range(5):
             self.save(manual(), name=f"Extra {index}")

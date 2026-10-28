@@ -11,13 +11,18 @@ import logging
 from datetime import timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from dojo.celery import app
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Test
+from dojo.pro.diagnostics.constants import Source, Status
+from dojo.pro.diagnostics.services import record_event
 from dojo.pro.rules import egress, services
 from dojo.pro.rules.constants import (
+    DISPATCH_STALL_HOURS,
     FINDING_TRIGGER,
     IMPORT_TRIGGER,
     QUEUE_MAX_WAITS,
@@ -125,7 +130,8 @@ def dispatch_delivery(delivery_id, **kwargs):
             return None
         delivery.status = DeliveryStatus.DISPATCHED
         delivery.attempts += 1
-        delivery.save(update_fields=["status", "attempts"])
+        delivery.dispatched_at = timezone.now()
+        delivery.save(update_fields=["status", "attempts", "dispatched_at"])
     try:
         response = egress.send(delivery)
     except egress.PermanentError as exc:
@@ -153,6 +159,29 @@ def _finish(delivery, status, error, *, sent=False):
         delivery.sent_at = timezone.now()
         fields.append("sent_at")
     delivery.save(update_fields=fields)
+
+
+@app.task
+def sweep_stalled_deliveries(**kwargs):
+    now = timezone.now()
+    threshold = now - timedelta(hours=DISPATCH_STALL_HOURS)
+    stalled_q = Q(status=DeliveryStatus.DISPATCHED) & (
+        Q(dispatched_at__lt=threshold) | Q(dispatched_at__isnull=True, created_at__lt=threshold)
+    )
+    msg = _("No confirmation within 6 hours: the send was interrupted. Replay it to try again.")
+    count = RuleDelivery.objects.filter(stalled_q).update(
+        status=DeliveryStatus.DEAD,
+        last_error=msg,
+    )
+    if count:
+        record_event(
+            source=Source.RULES,
+            operation="delivery_sweep",
+            status=Status.FAILED,
+            summary=f"Marked {count} stalled delivery(ies) as dead after 6 hours without confirmation",
+            detail={"stalled_count": count},
+        )
+    return count
 
 
 @app.task

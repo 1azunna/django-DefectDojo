@@ -1182,6 +1182,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.rules.tasks.prune_rule_history",
         "schedule": crontab(hour=4, minute=30),
     },
+    "pro-rules-sweep-deliveries": {
+        "task": "dojo.pro.rules.tasks.sweep_stalled_deliveries",
+        "schedule": timedelta(minutes=30),
+    },
     "pro-connectors-dispatch-due": {
         "task": "dojo.pro.connectors.tasks.dispatch_due_connectors",
         "schedule": timedelta(minutes=5),

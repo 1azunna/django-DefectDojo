@@ -1,9 +1,11 @@
 """Triage Engine egress: the delivery ledger, SSRF-safe signed webhooks, retries, alerts, email, replay."""
 import hashlib
 import hmac
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.core import mail
+from django.utils import timezone
 
 from dojo.models import Alerts, System_Settings
 from dojo.pro.rules import services, tasks
@@ -61,6 +63,7 @@ class EgressTest(RulesWorldMixin, DojoTestCase):
         delivery.refresh_from_db()
         self.assertEqual((DeliveryStatus.SENT, 1), (delivery.status, delivery.attempts))
         self.assertIsNotNone(delivery.sent_at)
+        self.assertIsNotNone(delivery.dispatched_at)
 
     def test_blocked_destination_is_dead_without_retry(self):
         delivery = self.webhook(destination={"url": "http://169.254.169.254/latest"})
@@ -133,3 +136,78 @@ class EgressTest(RulesWorldMixin, DojoTestCase):
         simulated = self.webhook(mode=Mode.SIMULATE, status=DeliveryStatus.SIMULATED)
         with self.assertRaises(ValueError):
             services.replay_delivery(simulated, self.admin)
+
+
+class DeliverySweepTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def webhook(self, **fields):
+        values = {
+            "channel": Channel.WEBHOOK,
+            "mode": Mode.LIVE,
+            "status": DeliveryStatus.DISPATCHED,
+            "destination": {"url": "https://hooks.example.com/x"},
+            "payload": {"count": 1, "findings": []},
+            "rule_name": "R",
+            "node_id": "n2",
+            "attempts": 1,
+        }
+        values.update(fields)
+        return RuleDelivery.objects.create(**values)
+
+    def test_stalled_dispatched_becomes_dead(self):
+        stalled = self.webhook(dispatched_at=timezone.now() - timedelta(hours=7))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(1, count)
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+        self.assertIn("No confirmation within 6 hours", stalled.last_error)
+
+    def test_recent_dispatched_untouched(self):
+        recent = self.webhook(dispatched_at=timezone.now() - timedelta(hours=1))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(0, count)
+        recent.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DISPATCHED, recent.status)
+
+    def test_sent_and_simulated_untouched(self):
+        sent = self.webhook(
+            status=DeliveryStatus.SENT,
+            dispatched_at=timezone.now() - timedelta(hours=8),
+            sent_at=timezone.now() - timedelta(hours=8),
+        )
+        simulated = self.webhook(
+            mode=Mode.SIMULATE,
+            status=DeliveryStatus.SIMULATED,
+            dispatched_at=timezone.now() - timedelta(hours=8),
+        )
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(0, count)
+        sent.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, sent.status)
+        simulated.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SIMULATED, simulated.status)
+
+    def test_legacy_row_without_timestamp_swept(self):
+        stalled = self.webhook(dispatched_at=None)
+        RuleDelivery.objects.filter(id=stalled.id).update(created_at=timezone.now() - timedelta(hours=8))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(1, count)
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+        self.assertIn("No confirmation within 6 hours", stalled.last_error)
+
+    def test_swept_row_is_replayable(self):
+        stalled = self.webhook(dispatched_at=timezone.now() - timedelta(hours=7))
+        tasks.sweep_stalled_deliveries()
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+
+        with patch("dojo.pro.rules.services._dispatch_deliveries") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            services.replay_delivery(stalled, self.admin)
+        dispatch.assert_called_once_with([stalled.id])
+        stalled.refresh_from_db()
+        self.assertEqual((DeliveryStatus.PENDING, 0, self.admin), (stalled.status, stalled.attempts, stalled.replayed_by))
