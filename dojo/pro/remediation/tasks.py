@@ -64,6 +64,25 @@ def regroup_product_task(product_id, **kwargs):
 
 
 @app.task
+def regroup_products(product_ids, trigger=Trigger.AUTO, **kwargs):
+    started = timezone.now()
+    actor = get_current_user()
+    try:
+        stats = services.regroup(product_ids)
+    except Exception as exc:
+        record_event(source=Source.SYSTEM, provider=PROVIDER, operation="regroup", status=Status.FAILED,
+                     trigger=trigger, actor=actor, started_at=started, summary="Regrouping findings failed",
+                     detail_message=f"{type(exc).__name__}: {exc}")
+        raise
+    record_event(source=Source.SYSTEM, provider=PROVIDER, operation="regroup", status=Status.SUCCESS, trigger=trigger,
+                 actor=actor, started_at=started, detail={"counts": stats},
+                 summary=(f"Regrouped {stats.get('findings', 0)} open findings on {stats.get('assets', 0)} assets: "
+                          f"{stats.get('created', 0)} actions created, {stats.get('completed', 0)} completed, "
+                          f"{stats.get('reopened', 0)} reopened"))
+    return stats
+
+
+@app.task
 def regroup_all(trigger=Trigger.SCHEDULED, **kwargs):
     """Nightly safety net, "Regroup Now" and ``manage.py regroup_remediation_actions``."""
     started = timezone.now()

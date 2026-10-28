@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from dojo.celery import app
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro import hooks
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.prioritization import enrichment, services
@@ -99,6 +100,9 @@ def recalculate_engine(engine_id, trigger=Trigger.UI, **kwargs):
                  summary=(f"Recalculated engine '{engine.name}': {stats['scored']} findings scored, "
                           f"{stats['changed']} changed, {stats['overridden']} overridden"),
                  detail={"counts": stats})
+    product_qs = services.products_for_engine(engine)
+    id_field = "id" if engine.is_default else "product_id"
+    hooks.run_risk_recalculated(list(product_qs.values_list(id_field, flat=True)))
     return stats
 
 
@@ -196,14 +200,22 @@ def _run_sync(config, trigger):
     for key, provider, url, runner in sources:
         started = timezone.now()
         findings_updated: set[int] = set()
+        product_ids_updated: set[int] = set()
         rescored = {"changed": 0}
 
-        def on_batch(changed_ids, key=key, findings_updated=findings_updated, rescored=rescored):
+        def on_batch(changed_ids, key=key, findings_updated=findings_updated, rescored=rescored,
+                     product_ids_updated=product_ids_updated):
+            from dojo.models import Finding  # noqa: PLC0415 -- app registry
+
             changed_findings = enrichment.project_to_findings(enrichment.findings_referencing(changed_ids),
                                                               epss=(key == "epss"), kev=(key == "kev"))
             if changed_findings:
                 findings_updated.update(changed_findings)
                 rescored["changed"] += services.recalculate_finding_ids(changed_findings)["changed"]
+                product_ids = (Finding.objects.filter(id__in=changed_findings)
+                               .values_list("test__engagement__product_id", flat=True)
+                               .distinct())
+                product_ids_updated.update(product_ids)
 
         try:
             result = runner(url, registry=registry, on_batch=on_batch)
@@ -234,4 +246,6 @@ def _run_sync(config, trigger):
         )
         outcome[key] = {"ok": True, "records": result.records, "vulnerabilities_updated": result.vulnerabilities_updated,
                         "findings_updated": result.findings_updated}
+        if product_ids_updated:
+            hooks.run_risk_recalculated(product_ids_updated)
     return outcome

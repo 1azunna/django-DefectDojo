@@ -20,6 +20,24 @@ def on_import(event):
     transaction.on_commit(lambda: schedule_product_regroup(product_id))
 
 
+def on_risk_recalculated(product_ids):
+    from dojo.celery_dispatch import dojo_dispatch_task  # noqa: PLC0415
+    from dojo.pro.diagnostics.constants import Trigger  # noqa: PLC0415
+    from dojo.pro.remediation.tasks import (  # noqa: PLC0415
+        PRODUCT_DEBOUNCE_SECONDS,
+        regroup_all,
+        regroup_products,
+    )
+
+    clean_ids = list(dict.fromkeys(int(pid) for pid in product_ids)) if product_ids else []
+    if not clean_ids:
+        return
+    if len(clean_ids) <= 5000:
+        dojo_dispatch_task(regroup_products, clean_ids, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS)
+    else:
+        dojo_dispatch_task(regroup_all, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS)
+
+
 def _product_id_for_test(test_id):
     # Not cached: an engagement can move to another asset, and a per-process cache would go stale in
     # the other workers. Imports never reach here (see import_in_progress), so this is one query per edit.

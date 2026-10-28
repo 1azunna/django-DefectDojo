@@ -100,3 +100,29 @@ def _run_handlers(event: ImportEvent) -> None:
 def _ids(items):
     for item in items or ():
         yield item if isinstance(item, int) else item.id
+
+
+_risk_recalculated_handlers: list[Callable[[list[int]], None]] = []
+
+
+def register_risk_recalculated(handler: Callable[[list[int]], None]) -> None:
+    if handler not in _risk_recalculated_handlers:
+        _risk_recalculated_handlers.append(handler)
+
+
+def run_risk_recalculated(product_ids) -> None:
+    if not _risk_recalculated_handlers or not product_ids:
+        return
+    ids = list(dict.fromkeys(int(pid) for pid in product_ids))
+    if not ids:
+        return
+    transaction.on_commit(lambda: _run_risk_handlers(ids))
+
+
+def _run_risk_handlers(product_ids: list[int]) -> None:
+    for handler in tuple(_risk_recalculated_handlers):
+        try:
+            with transaction.atomic():
+                handler(product_ids)
+        except Exception:
+            logger.exception("Pro risk-recalculated handler %r failed for %d product(s)", handler, len(product_ids))

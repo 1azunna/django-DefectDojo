@@ -49,3 +49,27 @@ class FindingSaveSignalsDeferDuringImportsTest(DojoTestCase):
         with BaseImporter.import_lock_scope(SimpleNamespace()):
             self.assert_scheduled(rem_signals.finding_changed, target, expected=0)
         self.assert_scheduled(rem_signals.finding_changed, target, expected=1)
+
+
+class RiskRecalculatedHookTest(DojoTestCase):
+    def test_risk_hook_handler_failure_is_isolated(self):
+        called = []
+
+        def broken_handler(product_ids):
+            msg = "handler blew up"
+            raise RuntimeError(msg)
+
+        def good_handler(product_ids):
+            called.extend(product_ids)
+
+        hooks.register_risk_recalculated(broken_handler)
+        hooks.register_risk_recalculated(good_handler)
+        try:
+            with self.captureOnCommitCallbacks(execute=True):
+                hooks.run_risk_recalculated([10, 20])
+            self.assertEqual([10, 20], called)
+        finally:
+            if broken_handler in hooks._risk_recalculated_handlers:
+                hooks._risk_recalculated_handlers.remove(broken_handler)
+            if good_handler in hooks._risk_recalculated_handlers:
+                hooks._risk_recalculated_handlers.remove(good_handler)

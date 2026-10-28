@@ -1,12 +1,18 @@
 """The grouping engine and the action workflow services (database)."""
 import datetime
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.utils import timezone
 
+from dojo.celery import app
 from dojo.models import Finding, Test_Type
+from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.hooks import ImportEvent
-from dojo.pro.prioritization.models import FindingPriority
+from dojo.pro.prioritization import tasks as prio_tasks
+from dojo.pro.prioritization.constants import RiskBand
+from dojo.pro.prioritization.models import FindingEnrichmentSettings, FindingPriority
 from dojo.pro.remediation import services, signals
 from dojo.pro.remediation.constants import ActionStatus, ActivityKind, Rule
 from dojo.pro.remediation.models import (
@@ -16,6 +22,7 @@ from dojo.pro.remediation.models import (
     RemediationCampaign,
     RemediationSettings,
 )
+from dojo.vulnerability.models import Vulnerability
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -271,3 +278,67 @@ class PostImportHookTest(RemediationWorldMixin, DojoTestCase):
             signals.on_import(event)
         dispatch.assert_called_once()
         self.assertEqual(self.asset_a.id, dispatch.call_args.args[1])
+
+
+@contextmanager
+def eager_tasks():
+    prev = app.conf.task_always_eager
+    app.conf.task_always_eager = True
+    try:
+        yield
+    finally:
+        app.conf.task_always_eager = prev
+
+
+class RiskRecalculationHookTest(RemediationWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+
+    def test_engine_recalculation_refreshes_action_risk(self):
+        services.regroup([self.asset_a.id])
+        action = self.action_of(self.lodash[0])
+        self.assertIsNone(action.max_risk)
+
+        with eager_tasks(), self.captureOnCommitCallbacks(execute=True):
+            prio_tasks.recalculate_engine(self.default_engine.id)
+
+        action.refresh_from_db()
+        self.assertIsNotNone(action.max_risk)
+
+        self.default_engine.low_risk_threshold = 0.1
+        self.default_engine.medium_risk_threshold = 0.2
+        self.default_engine.needs_action_risk_threshold = 0.3
+        self.default_engine.urgent_risk_threshold = 0.4
+        self.default_engine.save()
+
+        with eager_tasks(), self.captureOnCommitCallbacks(execute=True):
+            prio_tasks.recalculate_engine(self.default_engine.id)
+
+        action.refresh_from_db()
+        self.assertEqual(RiskBand.URGENT, action.max_risk)
+        self.assertTrue(
+            DiagnosticEvent.objects.filter(provider="Remediation Center", operation="regroup").exists(),
+        )
+
+    def test_enrichment_sync_regroups_changed_assets_only(self):
+        services.regroup([self.asset_a.id, self.asset_b.id])
+        FindingEnrichmentSettings.objects.update_or_create(
+            pk=1, defaults={"epss_lookup_enabled": True, "kev_lookup_enabled": False},
+        )
+        vuln = Vulnerability.objects.get(vulnerability_id="CVE-2020-8203")
+
+        def mock_sync_epss(url, registry, on_batch):
+            vuln.epss_score = 0.95
+            vuln.epss_percentile = 0.99
+            vuln.save()
+            on_batch([vuln.id])
+            return SimpleNamespace(records=1, vulnerabilities_updated=1, detail="mocked")
+
+        with eager_tasks(), \
+                patch("dojo.pro.prioritization.enrichment.sync_epss", side_effect=mock_sync_epss), \
+                patch("dojo.pro.remediation.services.regroup", wraps=services.regroup) as mock_regroup, \
+                self.captureOnCommitCallbacks(execute=True):
+            prio_tasks.sync_enrichment()
+
+        mock_regroup.assert_called_once_with([self.asset_a.id])
