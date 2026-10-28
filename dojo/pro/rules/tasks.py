@@ -154,7 +154,7 @@ def dispatch_delivery(delivery_id, **kwargs):
 def _finish(delivery, status, error, *, sent=False):
     delivery.status = status
     delivery.last_error = (error or "")[:2000]
-    fields = ["status", "last_error", "response", "external_ref"]
+    fields = ["status", "last_error", "response", "external_ref", "external_url"]
     if sent:
         delivery.sent_at = timezone.now()
         fields.append("sent_at")

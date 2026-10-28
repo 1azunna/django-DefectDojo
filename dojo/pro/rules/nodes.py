@@ -212,6 +212,12 @@ NODE_TYPES = {n["type"]: n for n in (
               {"key": "facts", "label": _("Card Facts"), "type": "chip_list", "default": [],
                "help": _("Keys from template tokens shown as facts on the card.")},
           ]),
+    _node("ticket.jira", _("Create a JIRA Issue"), "Egress",
+          _("Creates or updates a Jira issue for each finding using the asset's Jira configuration."), config=[
+              {"key": "skip_existing", "label": _("Skip Findings That Already Have an Issue"), "type": "boolean", "default": True},
+              {"key": "update_existing", "label": _("Update an Existing Issue"), "type": "boolean", "default": False,
+               "visible_when": {"field": "skip_existing", "equals": False}},
+          ]),
 )}
 
 # Pro node types that are not available in this build, shown greyed with the reason.
@@ -224,7 +230,6 @@ UNAVAILABLE_CATALOGUE = (
     ("lookup.finding", _("Find Findings by a Value"), "Logic"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
-    ("ticket.jira", _("Create a JIRA Issue"), "Egress"),
     ("ticket.downstream", _("Create a Downstream Ticket"), "Egress"),
     ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
     ("report.generate", _("Generate a Report"), "Egress"),
@@ -258,6 +263,11 @@ def unavailable_nodes(system_settings=None):
                                           "Turn them on under System Settings."))
     elif not system_settings.msteams_url:
         reasons["notify.msteams"] = str(_("No Microsoft Teams webhook URL is set in System Settings."))
+
+    from dojo.jira import services as jira_services  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    if not jira_services.is_enabled():
+        reasons["ticket.jira"] = str(_("Jira is switched off for this instance. Turn it on under System Settings."))
+
     return reasons
 
 

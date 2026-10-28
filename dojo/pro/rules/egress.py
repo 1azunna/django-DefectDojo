@@ -27,6 +27,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo import __version__ as dd_version
+from dojo.jira import services as jira_services
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
 from dojo.notifications.models import Notification_Webhooks
@@ -287,6 +288,60 @@ def record(node, findings, ctx, *, rule, run, mode):
                                  finding=first, finding_title=(first.title[:511] if first else ""),
                                  product=(first.test.engagement.product if first else None)))
         skipped = 0
+    elif type_ == "ticket.jira":
+        seen_groups = set()
+        skipped_already_ticketed = 0
+        skipped_no_project = 0
+        skip_existing = config.get("skip_existing", True)
+        update_existing = config.get("update_existing", False)
+        for finding in findings[:MAX_ITEM_DELIVERIES]:
+            fg = getattr(finding, "finding_group", None)
+            if fg is not None:
+                if fg.id in seen_groups:
+                    skipped_already_ticketed += 1
+                    continue
+                seen_groups.add(fg.id)
+
+            has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
+            if has_issue:
+                if skip_existing or not update_existing:
+                    skipped_already_ticketed += 1
+                    continue
+                operation = "update"
+            else:
+                operation = "create"
+
+            jira_project = jira_services.get_project(finding)
+            if not jira_project:
+                skipped_no_project += 1
+                row_status = DeliveryStatus.SKIPPED
+                error_msg = str(_("No Jira project is configured for this asset or engagement."))
+                project_key = ""
+            else:
+                row_status = status
+                error_msg = ""
+                project_key = jira_project.project_key or ""
+
+            payload = {
+                "finding_id": finding.id,
+                "operation": operation,
+                "jira_project": project_key,
+                "summary": finding.title,
+            }
+            row_common = {k: v for k, v in common.items() if k not in {"target", "status"}}
+            rows.append(RuleDelivery(
+                **row_common,
+                target=project_key[:500],
+                status=row_status,
+                last_error=error_msg,
+                title=finding.title[:500],
+                payload=payload,
+                payload_fidelity=Fidelity.DOJO_REQUEST,
+                finding=finding,
+                finding_title=finding.title[:511],
+                product=finding.test.engagement.product,
+            ))
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
     else:
         values = token_values(None, ctx)
         entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
@@ -311,7 +366,14 @@ def record(node, findings, ctx, *, rule, run, mode):
         skipped = 0
     if run is not None and rows:
         RuleDelivery.objects.bulk_create(rows)
-    summary = {"recorded": len(rows)}
+    if type_ == "ticket.jira":
+        summary = {
+            "recorded": len(rows),
+            "skipped_already_ticketed": skipped_already_ticketed,
+            "skipped_no_project": skipped_no_project,
+        }
+    else:
+        summary = {"recorded": len(rows)}
     if skipped:
         summary["skipped_limit"] = skipped
     return rows, summary
@@ -351,6 +413,8 @@ def _destination(type_, config, run_owner=None, system_settings=None):
     if type_ == "notify.msteams":
         host = urlparse(system_settings.msteams_url).netloc if system_settings and system_settings.msteams_url else ""
         return {}, host or str(_("Microsoft Teams"))
+    if type_ == "ticket.jira":
+        return {}, str(_("Jira"))
     endpoint_id = config.get("endpoint")
     if endpoint_id:
         endpoint = Notification_Webhooks.objects.filter(id=endpoint_id).values("id", "name").first()
@@ -373,6 +437,8 @@ def send(delivery, system_settings=None):
         return _send_slack(delivery, system_settings)
     if delivery.channel == Channel.MSTEAMS:
         return _send_msteams(delivery, system_settings)
+    if delivery.channel == Channel.JIRA:
+        return _send_jira(delivery)
     return _send_webhook(delivery, system_settings)
 
 
@@ -553,6 +619,46 @@ def _send_webhook(delivery, system_settings):
         raise PermanentError(_("The endpoint answered HTTP %(code)s.") % {"code": response.status_code})
     msg = f"The endpoint answered HTTP {response.status_code}."
     raise RuntimeError(msg)
+
+
+def _send_jira(delivery):
+    from dojo.models import Finding  # noqa: PLC0415 -- app registry
+
+    finding_id = delivery.finding_id or (delivery.payload or {}).get("finding_id")
+    finding = Finding.objects.filter(id=finding_id).first()
+    if not finding:
+        raise PermanentError(_("The finding was deleted."), skip=True)
+
+    can_push, reason, _code = jira_services.can_be_pushed(finding)
+    if not can_push:
+        err_msg = str(reason or _("The finding cannot be pushed to Jira."))
+        raise PermanentError(err_msg, skip=True)
+
+    operation = (delivery.payload or {}).get("operation", "create")
+    if operation == "create":
+        fg = getattr(finding, "finding_group", None)
+        has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
+        if has_issue:
+            raise PermanentError(_("The finding already has a Jira issue."), skip=True)
+
+    result = jira_services.push(finding, force_sync=True)
+    if not jira_services.push_succeeded(result):
+        err_detail = (
+            result[1]
+            if isinstance(result, tuple) and len(result) > 1 and result[1]
+            else _("Failed to push finding to Jira.")
+        )
+        msg = str(err_detail)
+        raise RuntimeError(msg)
+
+    issue = jira_services.get_issue(finding)
+    if not issue and getattr(finding, "finding_group", None):
+        issue = jira_services.get_issue(finding.finding_group)
+    jira_key = issue.jira_key if issue else ""
+    url = jira_services.get_url(finding) or ""
+    delivery.external_ref = jira_key
+    delivery.external_url = url
+    return {"operation": operation, "jira_key": jira_key}
 
 
 def store_secret(rule, node_id, value):

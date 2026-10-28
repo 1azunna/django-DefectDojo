@@ -36,12 +36,14 @@ class Channel(models.TextChoices):
     WEBHOOK = "webhook", _("Webhook")
     SLACK = "slack", _("Slack")
     MSTEAMS = "msteams", _("Microsoft Teams")
+    JIRA = "jira", _("Jira")
 
 
 class Fidelity(models.TextChoices):
     EXACT = "exact", _("exact")
     RENDERED = "rendered", _("rendered")
     SUMMARY = "summary", _("summary")
+    DOJO_REQUEST = "dojo_request", _("dojo request")
 
 
 class Frequency(models.TextChoices):
@@ -105,4 +107,5 @@ CHANNEL_FOR_NODE = {
     "notify.webhook": Channel.WEBHOOK,
     "notify.slack": Channel.SLACK,
     "notify.msteams": Channel.MSTEAMS,
+    "ticket.jira": Channel.JIRA,
 }

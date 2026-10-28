@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 from django.core import mail
 from django.utils import timezone
 
-from dojo.models import Alerts, System_Settings
-from dojo.pro.rules import services, tasks
+from dojo.models import Alerts, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
+from dojo.pro.rules import nodes, services, tasks
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
 from dojo.pro.rules.services import RuleValidationError
@@ -414,3 +414,225 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
             name="Slack When Disabled Draft", enabled=False,
         )
         self.assertIsNotNone(rule.id)
+
+
+class JiraEgressTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.jira_instance = JIRA_Instance.objects.create(
+            configuration_name="Test Jira",
+            url="https://jira.example.com",
+            username="jira-user",
+            password="jira-password",  # noqa: S106
+            default_issue_type="Bug",
+            epic_name_id=10011,
+            open_status_key=11,
+            close_status_key=31,
+            info_mapping_severity="Lowest",
+            low_mapping_severity="Low",
+            medium_mapping_severity="Medium",
+            high_mapping_severity="High",
+            critical_mapping_severity="Highest",
+        )
+        cls.jira_project = JIRA_Project.objects.create(
+            jira_instance=cls.jira_instance,
+            product=cls.asset_a,
+            project_key="SEC",
+            enabled=True,
+        )
+
+    def setUp(self):
+        super().setUp()
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_jira = True
+        settings.save()
+
+    def test_simulate_writes_rows_and_never_pushes(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding One")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Simulate Rule", mode=Mode.SIMULATE,
+        )
+        with patch("dojo.jira.services.push") as mock_push:
+            run = self.run_rule(rule)
+        mock_push.assert_not_called()
+
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(Channel.JIRA, d.channel)
+        self.assertEqual(DeliveryStatus.SIMULATED, d.status)
+        self.assertEqual(Mode.SIMULATE, d.mode)
+        self.assertEqual(Fidelity.DOJO_REQUEST, d.payload_fidelity)
+        self.assertEqual("SEC", d.target)
+        self.assertEqual("Finding One", d.title)
+        self.assertEqual(f.id, d.payload.get("finding_id"))
+        self.assertEqual("create", d.payload.get("operation"))
+        self.assertEqual("SEC", d.payload.get("jira_project"))
+        self.assertEqual("Finding One", d.payload.get("summary"))
+
+    def test_live_push_sets_reference(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Live")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Live Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertEqual(DeliveryStatus.PENDING, d.status)
+
+        mock_issue = MagicMock(jira_key="SEC-100")
+        with patch("dojo.jira.services.push", return_value=(True, "Created SEC-100")) as mock_push, \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=mock_issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-100"):
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-100", d.external_ref)
+        self.assertEqual("https://jira.example.com/browse/SEC-100", d.external_url)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-100"}, d.response)
+
+    def test_no_project_is_skipped_row_with_reason(self):
+        # asset_b has no Jira project
+        self.make_finding(self.test_b, severity="High", title="Finding No Project")
+        rule = self.save(
+            manual(products=[self.asset_b.id]),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira No Project Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(DeliveryStatus.SKIPPED, d.status)
+        self.assertIn("No Jira project is configured", d.last_error)
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertIsNotNone(node_trace)
+        self.assertEqual(1, node_trace.summary.get("skipped_no_project"))
+        self.assertEqual(1, node_trace.summary.get("recorded"))
+
+    def test_existing_issue_counted_not_recorded(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding With Issue")
+        JIRA_Issue.objects.create(finding=f, jira_key="SEC-50", jira_id="5000", jira_project=self.jira_project)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Skip Existing Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(0, len(deliveries))
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
+        self.assertEqual(0, node_trace.summary.get("recorded"))
+
+    def test_update_existing_pushes_update(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding To Update")
+        issue = JIRA_Issue.objects.create(finding=f, jira_key="SEC-51", jira_id="5001", jira_project=self.jira_project)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": False, "update_existing": True}),
+            name="Jira Update Existing Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual("update", d.payload.get("operation"))
+
+        with patch("dojo.jira.services.push", return_value=(True, "Updated SEC-51")) as mock_push, \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-51"):
+            tasks.dispatch_delivery(d.id)
+
+        mock_push.assert_called_once_with(f, force_sync=True)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-51", d.external_ref)
+        self.assertEqual({"operation": "update", "jira_key": "SEC-51"}, d.response)
+
+    def test_push_failure_retries_then_dead(self):
+        self.make_finding(self.test_a, severity="High", title="Finding Fail")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Fail Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+
+        # Attempt 1: fail and retry
+        with patch("dojo.jira.services.push", return_value=(False, "Jira connection timeout")), \
+             patch("dojo.jira.services.push_succeeded", return_value=False), \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.FAILED, status)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.FAILED, d.status)
+        self.assertIn("Jira connection timeout", d.last_error)
+        mock_dispatch.assert_called_once()
+
+        # Final attempt: reaches max_attempts and dies
+        d.attempts = d.max_attempts - 1
+        d.status = DeliveryStatus.PENDING
+        d.save()
+        with patch("dojo.jira.services.push", return_value=(False, "Jira server down")), \
+             patch("dojo.jira.services.push_succeeded", return_value=False):
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.DEAD, status)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, d.status)
+        self.assertIn("Jira server down", d.last_error)
+
+    def test_finding_group_recorded_once(self):
+        f1 = self.make_finding(self.test_a, severity="High", title="Group Finding 1")
+        f2 = self.make_finding(self.test_a, severity="High", title="Group Finding 2")
+        fg = Finding_Group.objects.create(name="Test Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f1, f2)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Group Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertEqual(1, node_trace.summary.get("recorded"))
+        self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
+
+    def test_jira_disabled_makes_node_unavailable(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_jira = False
+        settings.save()
+
+        reasons = nodes.unavailable_nodes(settings)
+        self.assertIn("ticket.jira", reasons)
+        self.assertIn("switched off", reasons["ticket.jira"])
+
+        cat = nodes.catalogue(settings)
+        self.assertIn("ticket.jira", cat["unavailable"])
+
+        with self.assertRaises(RuleValidationError) as exc:
+            self.save(
+                manual(),
+                ("ticket.jira", {"skip_existing": True}),
+                name="Jira Disabled Rule", enabled=True,
+            )
+        self.assertTrue(any("switched off" in str(e) for e in exc.exception.errors))

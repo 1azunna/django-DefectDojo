@@ -23,12 +23,14 @@ from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
+from dojo.jira import services as jira_services
 from dojo.models import Finding
 from dojo.pro.rules import actions, conditions, egress
 from dojo.pro.rules.constants import (
     CHUNK_SIZE,
     FINDING_TRIGGER,
     IMPORT_TRIGGER,
+    MAX_ITEM_DELIVERIES,
     MAX_RECORDED_IDS,
     PREVIEW_SAMPLE_CHANGES,
     NodeStatus,
@@ -249,8 +251,46 @@ class Executor:
         findings = [f for chunk in _chunks(ids) for f in self._findings(chunk)]
         ctx = {**self.ctx, "count": len(findings)}
         if self.preview:
-            per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
-            trace.summary = {"would_record": len(findings) if per_item else 1}
+            if node["type"] == "ticket.jira":
+                seen_groups = set()
+                skipped_already_ticketed = 0
+                skipped_no_project = 0
+                would_record = 0
+                skip_existing = node["config"].get("skip_existing", True)
+                update_existing = node["config"].get("update_existing", False)
+                for finding in findings[:MAX_ITEM_DELIVERIES]:
+                    fg = getattr(finding, "finding_group", None)
+                    if fg is not None:
+                        if fg.id in seen_groups:
+                            skipped_already_ticketed += 1
+                            continue
+                        seen_groups.add(fg.id)
+
+                    has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
+                    if has_issue:
+                        if skip_existing or not update_existing:
+                            skipped_already_ticketed += 1
+                            continue
+
+                    jira_project = jira_services.get_project(finding)
+                    if not jira_project:
+                        skipped_no_project += 1
+                        would_record += 1
+                    else:
+                        would_record += 1
+
+                skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+                summary = {
+                    "would_record": would_record,
+                    "skipped_already_ticketed": skipped_already_ticketed,
+                    "skipped_no_project": skipped_no_project,
+                }
+                if skipped:
+                    summary["skipped_limit"] = skipped
+                trace.summary = summary
+            else:
+                per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
+                trace.summary = {"would_record": len(findings) if per_item else 1}
         else:
             _, summary = egress.record(node, findings, ctx, rule=self.rule, run=self.run, mode=self.mode)
             trace.summary = summary
