@@ -16,3 +16,5 @@
 | Connector framework: native finding connectors | connectors | P1 | done | 4b6817c95 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_upstream unittests.pro.test_connectors_review unittests.pro.test_connectors_framework` (60 passed) | None |
 | Record remap: Move / Start Fresh | connectors | P1 | done | e9856ba55 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_remap` (11 passed) | None |
 | Auto-mapping and asset creation | connectors | P1 | done | 275e81941 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_automap` (11 passed) | None |
+| Records table parity | connectors | P1 | done | 485f651ae | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_records_parity unittests.pro.test_connectors_upstream` (88 passed across connector suites) | None |
+
