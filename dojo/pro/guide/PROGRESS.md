@@ -8,5 +8,4 @@
 | Widget settings dialog | analytics | P1 | done | 913e5445a | `./run-pro-unittest.sh quick unittests.pro.test_dashboards_layouts unittests.pro.test_dashboards_widgets unittests.pro.test_dashboards_views` (64 passed) | None |
 | Widget report blocks | analytics | P1 | done | b707d5d07 | `./run-pro-unittest.sh quick unittests.pro.test_reporting_widgets` (9 passed) | None |
 | Finding risk fields in the REST API | prioritization | P1 | done | 633d7af26 | `./run-pro-unittest.sh quick unittests.pro.test_prioritization_api` (5 passed) | None |
-
-
+| Merge actions, manual membership, hand back | remediation | P1 | done | c42bf945b | `./run-pro-unittest.sh quick unittests.pro.test_remediation_engine unittests.pro.test_remediation_views unittests.pro.test_remediation_merge` (45 passed) | None |
