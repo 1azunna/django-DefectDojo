@@ -1,0 +1,53 @@
+{
+  "data": {
+    "vulnerabilityFindings": {
+      "nodes": [
+        {
+          "id": "vuln-001",
+          "portalUrl": "https://app.wiz.io/explorer/vulnerability-findings#~(entity~(~'vuln-001))",
+          "name": "CVE-2023-38545",
+          "CVEDescription": "cURL heap buffer overflow in SOCKS5 proxy handshake.",
+          "severity": "CRITICAL",
+          "vendorSeverity": "CRITICAL",
+          "status": "OPEN",
+          "firstDetectedAt": "2024-02-01T12:00:00Z",
+          "lastDetectedAt": "2024-02-02T12:00:00Z",
+          "remediation": "Upgrade libcurl to 8.4.0 or later.",
+          "detailedName": "libcurl",
+          "version": "7.88.1",
+          "fixedVersion": "8.4.0",
+          "detectionMethod": "Package Manager",
+          "link": "https://curl.se/docs/CVE-2023-38545.html",
+          "locationPath": "/usr/lib/libcurl.so.4",
+          "hasExploit": true,
+          "hasCisaKevExploit": false,
+          "projects": [
+            {
+              "name": "Production App"
+            }
+          ],
+          "vulnerableAsset": {
+            "id": "asset-vm-1",
+            "type": "Virtual Machine",
+            "name": "prod-api-server-1",
+            "region": "us-east-1",
+            "providerUniqueId": "i-0abcdef1234567890",
+            "cloudProviderURL": "https://console.aws.amazon.com/ec2/v2/home?region=us-east-1#InstanceDetails:instanceId=i-0abcdef1234567890",
+            "cloudPlatform": "AWS",
+            "subscriptionExternalId": "123456789012",
+            "subscriptionId": "sub-123",
+            "subscriptionName": "Production AWS Account",
+            "tags": {
+              "Tier": "Backend",
+              "Env": "Prod"
+            }
+          }
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "cursor-vuln-1"
+      }
+    }
+  }
+}

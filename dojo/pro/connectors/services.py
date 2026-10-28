@@ -1045,6 +1045,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 operation=op, record=record, record_label=record.display_name[:500],
                 subtype=subtype.key,
             )
+            had_test = bool(row.test_id and row.test and row.test.engagement_id == engagement.id)
+            title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
             try:
                 report = fetcher.fetch(view, subtype)
                 scan_file = ContentFile(report.content, name=report.file_name)
@@ -1057,8 +1059,6 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                     importer_kwargs["reimporter_class"] = ConnectorReImporter
                     importer_kwargs["parser"] = parser_inst
 
-                had_test = bool(row.test_id and row.test and row.test.engagement_id == engagement.id)
-                title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
                 with crum.impersonate(user):
                     if had_test:
                         result = reimport_scan(

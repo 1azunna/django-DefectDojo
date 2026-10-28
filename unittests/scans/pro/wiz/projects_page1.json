@@ -1,0 +1,17 @@
+{
+  "data": {
+    "projects": {
+      "nodes": [
+        {
+          "id": "proj-1",
+          "name": "Production App",
+          "slug": "production-app"
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "cursor-proj-1"
+      }
+    }
+  }
+}

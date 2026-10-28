@@ -328,6 +328,32 @@ def normalize_sonarqube_location(url: str) -> str:
     return f"{cleaned}/api"
 
 
+def normalize_wiz_location(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.endswith("/graphql"):
+        return cleaned
+    return f"{cleaned}/graphql"
+
+
+WIZ_ISSUES_PARSER = "dojo.pro.connectors.parsers.wiz.WizIssuesParser"
+EMPTY_WIZ_ISSUES_CSV = (
+    b"Title,Issue ID,Severity,Status,Created At,Updated At,Due At,Resolved Time,Description,"
+    b"Remediation Recommendation,Control ID,Resource Name,Resource Type,Resource external ID,"
+    b"Resource Region,Resource Platform,Resource Status,Resource Tags,Subscription ID,"
+    b"Subscription Name,Project IDs,Project Names,Wiz URL,Framework Tags\r\n"
+)
+EMPTY_WIZ_VULNERABILITIES_CSV = (
+    b"ID,Name,DetailedName,Version,FixedVersion,VendorSeverity,FindingStatus,FirstDetected,"
+    b"LastDetected,Remediation,LocationPath,DetectionMethod,Link,WizURL,HasExploit,"
+    b"HasCisaKevExploit,Projects,AssetID,AssetName,AssetRegion,ProviderUniqueId,"
+    b"CloudProviderURL,CloudPlatform,SubscriptionExternalId,SubscriptionId,"
+    b"SubscriptionName,Tags\r\n"
+)
+
+
+
 def validate_sonarqube_form(cleaned: dict) -> None:
     from urllib.parse import urlparse  # noqa: PLC0415 -- keeps registry import-light
 
@@ -675,6 +701,71 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             "VISIBILITY",
             "ARCHIVED",
         ),
+    ),
+    ConnectorSpec(
+        key="wiz",
+        display_name="Wiz",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.wiz.WizFetcher",
+        location_hosts=(".app.wiz.io",),
+        location_help=_(
+            "Your tenant's API endpoint (Wiz: User Settings > Tenant), for example https://api.us17.app.wiz.io/graphql. "
+            "Note: Wiz for Government (auth.gov.wiz.io) and older tenants authenticating with audience beyond-api are "
+            "refused until tested.",
+        ),
+        normalize_location=normalize_wiz_location,
+        secret_help=_(
+            "The client secret of a Wiz service account of type Custom Integration (GraphQL API) with the "
+            "scopes read:projects, read:issues and read:vulnerabilities, scoped to the projects to import.",
+        ),
+        custom_attribute_keys=("PROJECT_ID", "PROJECT_NAME", "PROJECT_SLUG", "SCOPE"),
+        tenant_covers_projects=True,
+        immutable_fields=("minimum_severity",),
+        import_fields=(
+            FieldSpec(
+                "client_id",
+                _("Client ID"),
+                _("The client ID of the Wiz service account."),
+                required=True,
+            ),
+            FieldSpec(
+                "import_types",
+                _("Import Finding Types"),
+                _(
+                    "Vulnerability Findings can number in the millions; deselect them to import Issues only.",
+                ),
+                kind="multichoice",
+                required=True,
+                choices=(
+                    ("issues", _("Issues")),
+                    ("vulnerabilities", _("Vulnerability Findings")),
+                ),
+                default=["issues", "vulnerabilities"],
+            ),
+        ),
+        subtypes=(
+            SubtypeSpec(
+                "issues",
+                _("Issues"),
+                "Wiz Scan",
+                parser=WIZ_ISSUES_PARSER,
+                option="import_types",
+                option_value="issues",
+                empty_report=EMPTY_WIZ_ISSUES_CSV,
+                file_name="wiz-issues.csv",
+            ),
+            SubtypeSpec(
+                "vulnerabilities",
+                _("Vulnerability Findings"),
+                "Wiz Scan",
+                option="import_types",
+                option_value="vulnerabilities",
+                empty_report=EMPTY_WIZ_VULNERABILITIES_CSV,
+                file_name="wiz-vulnerability-findings.csv",
+            ),
+        ),
+        record_key=KeySpec(_("Project"), _("A Wiz project or the tenant record.")),
     ),
 )}
 

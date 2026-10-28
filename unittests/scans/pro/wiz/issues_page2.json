@@ -1,0 +1,55 @@
+{
+  "data": {
+    "issuesV2": {
+      "nodes": [
+        {
+          "id": "issue-002",
+          "status": "IN_PROGRESS",
+          "severity": "MEDIUM",
+          "createdAt": "2024-01-20T08:30:00Z",
+          "updatedAt": "2024-01-21T09:00:00Z",
+          "resolvedAt": null,
+          "dueAt": null,
+          "sourceRule": {
+            "id": "ctrl-102",
+            "name": "Security Group allows unrestricted SSH",
+            "description": "Security Group allows unrestricted inbound traffic on port 22.",
+            "resolutionRecommendation": "Restrict port 22 access to trusted IP ranges.",
+            "securitySubCategories": [
+              {
+                "externalId": "SC-7",
+                "category": {
+                  "framework": {
+                    "name": "NIST SP 800-53 Revision 5"
+                  }
+                }
+              }
+            ]
+          },
+          "entitySnapshot": {
+            "id": "entity-sg-1",
+            "type": "Security Group",
+            "name": "sg-allow-ssh",
+            "externalId": "sg-0123456789abcdef0",
+            "region": "us-east-1",
+            "cloudPlatform": "AWS",
+            "status": "Active",
+            "subscriptionExternalId": "123456789012",
+            "subscriptionName": "Production AWS Account",
+            "tags": {}
+          },
+          "projects": [
+            {
+              "id": "proj-1",
+              "name": "Production App"
+            }
+          ]
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+      }
+    }
+  }
+}

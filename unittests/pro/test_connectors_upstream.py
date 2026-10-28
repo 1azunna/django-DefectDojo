@@ -132,7 +132,7 @@ class CatalogTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_unavailable_tool_has_no_form(self):
         self.client.force_login(self.admin)
-        self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": "wiz"})).status_code)
+        self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": "datadog"})).status_code)
 
 
 class ConfigurationTest(ConnectorWorldMixin, DojoTestCase):

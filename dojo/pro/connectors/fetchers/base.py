@@ -311,6 +311,8 @@ def graphql_pages(ctx: FetchContext, url: str, query: str, variables=None, *,
             raise FetchError(msg, payload={"errors": data["errors"]})
 
         curr = data
+        if isinstance(curr, dict) and "data" in curr and (not parts or parts[0] != "data"):
+            curr = curr.get("data", {})
         for p in parts:
             curr = curr.get(p, {}) if isinstance(curr, dict) else {}
 
@@ -387,6 +389,7 @@ class ReportBuffer:
             self._is_json_array = False
         self.file.seek(0)
         content = self.file.read()
+        self.close()
         return Report(content=content, file_name=file_name, count=self.count)
 
     def close(self) -> None:
