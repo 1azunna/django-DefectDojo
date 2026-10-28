@@ -91,6 +91,9 @@ class ActivityKind(models.TextChoices):
     UNSUPPRESSED = "unsuppressed", _("Unsuppressed")
     TICKET = "ticket", _("Ticket")
     ALERT = "alert", _("Due-date alert")
+    MERGED = "merged", _("Merged")
+    MOVED = "moved", _("Moved")
+    REGROUPED = "regrouped", _("Regrouped")
 
 
 class View(models.TextChoices):

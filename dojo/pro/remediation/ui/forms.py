@@ -67,6 +67,20 @@ class BulkForm(forms.Form):
         return ids
 
 
+class MergeForm(forms.Form):
+    ids = forms.CharField()
+
+    def clean_ids(self):
+        raw = self.cleaned_data["ids"]
+        try:
+            ids = sorted({int(v) for v in raw.replace(" ", "").split(",") if v})
+        except ValueError as exc:
+            raise ValidationError(_("Invalid selection.")) from exc
+        if not ids:
+            raise ValidationError(_("Select at least one action."))
+        return ids
+
+
 class RemediationSettingsForm(forms.ModelForm):
     alert_days = forms.CharField(
         required=False, label=_("Alert Days Before Due Date"),

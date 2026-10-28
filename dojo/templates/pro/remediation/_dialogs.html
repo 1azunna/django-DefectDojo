@@ -63,3 +63,68 @@
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Restore" %}</button></div>
     </form>
 </dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-merge" aria-labelledby="rem-dialog-merge-title" style="max-width: 38rem; width: 100%;">
+    <form method="post" action="" class="m-0" data-rem-merge-form>
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <input type="hidden" name="ids" value="" data-rem-merge-ids>
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="rem-dialog-merge-title">{% trans "Merge Other Actions Into This One" %}</h2>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm">{% trans "The findings of the selected actions move into this one. The selected actions are removed." %}</p>
+            <div>
+                <input type="search" class="dd-input w-full" placeholder="{% trans 'Search actions...' %}" data-rem-merge-search>
+            </div>
+            <div class="max-h-64 overflow-y-auto border border-border rounded-md p-2 flex flex-col gap-1" data-rem-merge-list>
+                <div class="text-sm text-text-muted p-2" data-rem-merge-loading>{% trans "Loading actions..." %}</div>
+            </div>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary" style="background-color: var(--dd-primary, #F97316);" data-rem-merge-submit disabled>{% trans "Merge" %}</button>
+        </div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-handback" aria-labelledby="rem-dialog-handback-title">
+    <form method="post" action="" class="m-0" data-rem-handback-form>
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="rem-dialog-handback-title">{% trans "Hand Back to Automatic Grouping" %}</h2>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body">
+            <p class="m-0 text-sm">{% trans "Hand this action back to automatic grouping? Findings you moved are re-filed by the grouping engine." %}</p>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Hand Back" %}</button>
+        </div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="rem-dialog-move-finding" aria-labelledby="rem-dialog-move-finding-title" style="max-width: 38rem; width: 100%;">
+    <form method="post" action="" class="m-0" data-rem-move-form>
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <input type="hidden" name="target" value="" data-rem-move-target>
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="rem-dialog-move-finding-title">{% trans "Move to Another Action" %}</h2>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-rem-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm">{% trans "Select the action to move this finding to." %}</p>
+            <div>
+                <input type="search" class="dd-input w-full" placeholder="{% trans 'Search actions...' %}" data-rem-move-search>
+            </div>
+            <div class="max-h-64 overflow-y-auto border border-border rounded-md p-2 flex flex-col gap-1" data-rem-move-list>
+                <div class="text-sm text-text-muted p-2" data-rem-move-loading>{% trans "Loading actions..." %}</div>
+            </div>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary" data-rem-move-submit disabled>{% trans "Move" %}</button>
+        </div>
+    </form>
+</dialog>

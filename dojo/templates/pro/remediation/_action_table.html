@@ -101,10 +101,16 @@
                                         <a class="dd-menu__item" href="{% url 'pro_remediation_action' a.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Action" %}</a>
                                         {% if a.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-open="status" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-arrow-right-arrow-left fa-fw" aria-hidden="true"></i> {% trans "Change Status" %}</button>{% endif %}
                                         <button type="button" class="dd-menu__item" data-rem-open="assign" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-user-plus fa-fw" aria-hidden="true"></i> {% trans "Assign" %}</button>
+                                        {% if a.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-merge="{{ a.id }}"><i class="fa-solid fa-object-group fa-fw" aria-hidden="true"></i> {% trans "Merge Other Actions Into This One" %}</button>{% endif %}
                                         {% if a.suppressed %}
                                             <button type="button" class="dd-menu__item" data-rem-open="unsuppress" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Restore to Queue" %}</button>
                                         {% else %}
                                             <button type="button" class="dd-menu__item" data-rem-open="suppress" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-eye-slash fa-fw" aria-hidden="true"></i> {% trans "Suppress" %}</button>
+                                        {% endif %}
+                                        {% if a.is_manual or a.overridden_fields %}
+                                            <button type="button" class="dd-menu__item" data-rem-handback="{{ a.id }}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
+                                        {% else %}
+                                            <button type="button" class="dd-menu__item opacity-50 cursor-not-allowed" disabled title="{% trans 'This action is already grouped automatically.' %}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
                                         {% endif %}
                                     </div>
                                 </details>

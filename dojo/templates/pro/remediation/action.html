@@ -20,10 +20,16 @@
             <div class="dd-menu absolute right-0 mt-1 w-max">
                 {% if action.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-status"><i class="fa-solid fa-arrow-right-arrow-left fa-fw" aria-hidden="true"></i> {% trans "Change Status" %}</button>{% endif %}
                 <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-assign"><i class="fa-solid fa-user-plus fa-fw" aria-hidden="true"></i> {% trans "Assign" %}</button>
+                {% if action.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-merge="{{ action.id }}"><i class="fa-solid fa-object-group fa-fw" aria-hidden="true"></i> {% trans "Merge Other Actions Into This One" %}</button>{% endif %}
                 {% if action.suppressed %}
                     <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-unsuppress"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Restore to Queue" %}</button>
                 {% else %}
                     <button type="button" class="dd-menu__item" data-rem-dialog="rem-dialog-suppress"><i class="fa-solid fa-eye-slash fa-fw" aria-hidden="true"></i> {% trans "Suppress" %}</button>
+                {% endif %}
+                {% if action.is_manual or action.overridden_fields %}
+                    <button type="button" class="dd-menu__item" data-rem-handback="{{ action.id }}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
+                {% else %}
+                    <button type="button" class="dd-menu__item opacity-50 cursor-not-allowed" disabled title="{% trans 'This action is already grouped automatically.' %}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
                 {% endif %}
             </div>
         </details>
@@ -88,12 +94,14 @@
                             <th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Risk" %}</th>
                             <th scope="col">{% trans "SLA Due" %}</th><th scope="col">{% trans "Vulnerability IDs" %}</th><th scope="col">{% trans "Component" %}</th>
                             <th scope="col">{% trans "Fixed In" %}</th><th scope="col">{% trans "Scanner" %}</th>
+                            {% if can_work %}<th scope="col" class="w-8"><span class="sr-only">{% trans "Options" %}</span></th>{% endif %}
                         </tr></thead>
                         <tbody>
                             {% for f in findings %}
                                 <tr>
                                     <td class="min-w-[14rem] max-w-[24rem]">
                                         <a href="{% url 'view_finding' f.id %}" style="color: var(--dd-link);">{{ f.title }}</a>
+                                        {% if f.pro_remediation_membership and f.pro_remediation_membership.membership == "manual" %}<span class="dd-tag dd-tag--sm dd-tag--neutral ml-1">{% trans "Manual" %}</span>{% endif %}
                                         {% if f.id == action.driving_finding_id %}<div><span class="dd-tag dd-tag--sm dd-tag--warn mt-1"><i class="fa-solid fa-stopwatch" aria-hidden="true"></i> {% trans "Sets the Deadline" %}</span></div>{% endif %}
                                         {% if not f.is_open_member %}<div class="text-xs text-text-muted">{{ f.status }}</div>{% endif %}
                                     </td>
@@ -104,9 +112,25 @@
                                     <td class="whitespace-nowrap">{% if f.component_name %}{{ f.component_name }} {{ f.component_version|default:"" }}{% endif %}</td>
                                     <td class="font-mono text-xs">{{ f.fix_version|default:"" }}</td>
                                     <td class="whitespace-nowrap">{{ f.test.test_type.name }}</td>
+                                    {% if can_work %}
+                                        <td>
+                                            <details class="relative" data-pro-menu>
+                                                <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with title=f.title %}Options for {{ title }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                                <div class="dd-menu absolute right-0 mt-1 w-max">
+                                                    <button type="button" class="dd-menu__item" data-rem-move-finding="{{ f.id }}" data-rem-action-id="{{ action.id }}"><i class="fa-solid fa-arrow-right-to-bracket fa-fw" aria-hidden="true"></i> {% trans "Move to Another Action" %}</button>
+                                                    {% if f.pro_remediation_membership and f.pro_remediation_membership.membership == "manual" %}
+                                                        <form method="post" action="{% url 'pro_remediation_membership' action.id f.id 'release' %}" class="m-0">
+                                                            {% csrf_token %}
+                                                            <button type="submit" class="dd-menu__item w-full text-left"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Return to Automatic Grouping" %}</button>
+                                                        </form>
+                                                    {% endif %}
+                                                </div>
+                                            </details>
+                                        </td>
+                                    {% endif %}
                                 </tr>
                             {% empty %}
-                                <tr><td colspan="8"><div class="dd-empty"><p class="dd-empty__title">{% if finding_state == "resolved" %}{% trans "Nothing resolved yet" %}{% elif finding_state == "open" %}{% trans "No open findings" %}{% else %}{% trans "No findings you can view" %}{% endif %}</p></div></td></tr>
+                                <tr><td colspan="{% if can_work %}9{% else %}8{% endif %}"><div class="dd-empty"><p class="dd-empty__title">{% if finding_state == "resolved" %}{% trans "Nothing resolved yet" %}{% elif finding_state == "open" %}{% trans "No open findings" %}{% else %}{% trans "No findings you can view" %}{% endif %}</p></div></td></tr>
                             {% endfor %}
                         </tbody>
                     </table>

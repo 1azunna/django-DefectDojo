@@ -603,6 +603,228 @@ def ticket_description(action, findings) -> str:
     return "\n".join(lines)
 
 
+def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> int:
+    """
+    Merge one or more actions on the same asset into ``into``.
+    All memberships become MANUAL; ``into`` becomes manual and pins its title.
+    Returns the number of findings moved.
+    """
+    if into.status == ActionStatus.COMPLETE:
+        msg = "Cannot merge into a complete action."
+        raise ValueError(msg)
+    if not others:
+        return 0
+
+    product_id = into.product_id
+    for other in others:
+        if other.product_id != product_id:
+            msg = "All actions to merge must belong to the same asset."
+            raise ValueError(msg)
+        if other.id == into.id:
+            msg = "Cannot merge an action into itself."
+            raise ValueError(msg)
+        if other.status == ActionStatus.COMPLETE:
+            msg = "Cannot merge a complete action."
+            raise ValueError(msg)
+
+    with transaction.atomic():
+        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        if into.id not in actions:
+            msg = "Target action does not exist."
+            raise ValueError(msg)
+        into = actions[into.id]
+
+        other_ids = [o.id for o in others if o.id in actions]
+        if len(other_ids) != len(others):
+            msg = "Some actions to merge do not exist."
+            raise ValueError(msg)
+
+        RemediationActionFinding.objects.filter(action_id=into.id).update(membership=Membership.MANUAL)
+        moved_count = RemediationActionFinding.objects.filter(action_id__in=other_ids).update(
+            action_id=into.id, membership=Membership.MANUAL,
+        )
+
+        overridden = list(into.overridden_fields or [])
+        if "title" not in overridden:
+            overridden.append("title")
+        into.overridden_fields = overridden
+        into.is_manual = True
+        into.save(update_fields=["is_manual", "overridden_fields", "updated_at"])
+
+        merged_info = [{"id": o.id, "title": o.title} for o in others]
+        RemediationAction.objects.filter(id__in=other_ids).delete()
+
+        message = _("Merged %(n)s actions into this one") % {"n": len(others)}
+        RemediationActivity.objects.create(
+            action=into,
+            kind=ActivityKind.MERGED,
+            actor=user,
+            message=message,
+            data={"merged": merged_info, "findings": moved_count},
+        )
+
+        regroup_product(product_id)
+        return moved_count
+
+
+def move_finding(finding, target: RemediationAction, *, user) -> bool:
+    """
+    Move a single finding to an open action on the same asset with MANUAL membership.
+    Marks target as manual; writes MOVED activities on both actions; regroups the asset.
+    """
+    product_id = finding.test.engagement.product_id
+    if target.product_id != product_id:
+        msg = "Target action must belong to the finding's asset."
+        raise ValueError(msg)
+    if not target.is_open:
+        msg = "Target action must be open."
+        raise ValueError(msg)
+
+    with transaction.atomic():
+        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        if target.id not in actions:
+            msg = "Target action does not exist."
+            raise ValueError(msg)
+        target = actions[target.id]
+
+        target.is_manual = True
+        target.save(update_fields=["is_manual", "updated_at"])
+        RemediationActionFinding.objects.filter(action_id=target.id).update(membership=Membership.MANUAL)
+
+        member = RemediationActionFinding.objects.select_for_update().filter(finding_id=finding.id).first()
+        source_action = member.action if member else None
+
+        if member is None:
+            RemediationActionFinding.objects.create(
+                action=target, finding=finding, membership=Membership.MANUAL,
+            )
+        else:
+            member.action = target
+            member.membership = Membership.MANUAL
+            member.save(update_fields=["action", "membership"])
+
+        here_msg = _("Moved finding #%(id)s here") % {"id": finding.id}
+        RemediationActivity.objects.create(
+            action=target,
+            kind=ActivityKind.MOVED,
+            actor=user,
+            message=here_msg,
+            data={"finding_id": finding.id, "from_action_id": source_action.id if source_action else None},
+        )
+
+        if source_action and source_action.id != target.id and source_action.id in actions:
+            there_msg = _("Moved finding #%(id)s to %(title)s") % {"id": finding.id, "title": target.title}
+            RemediationActivity.objects.create(
+                action=source_action,
+                kind=ActivityKind.MOVED,
+                actor=user,
+                message=there_msg,
+                data={"finding_id": finding.id, "to_action_id": target.id},
+            )
+
+        regroup_product(product_id)
+        return True
+
+
+def release_finding(finding, *, user) -> bool:
+    """
+    Release a manually-moved finding back to automatic grouping.
+    Sets membership to AUTO, writes REGROUPED activity, and regroups the asset.
+    """
+    with transaction.atomic():
+        member = RemediationActionFinding.objects.select_for_update().filter(finding_id=finding.id).first()
+        if member is None:
+            return False
+        action = RemediationAction.objects.select_for_update().filter(id=member.action_id).first()
+        if action is None:
+            return False
+
+        member.membership = Membership.AUTO
+        member.save(update_fields=["membership"])
+
+        message = _("Returned finding #%(id)s to automatic grouping") % {"id": finding.id}
+        RemediationActivity.objects.create(
+            action=action,
+            kind=ActivityKind.REGROUPED,
+            actor=user,
+            message=message,
+            data={"finding_id": finding.id},
+        )
+
+        regroup_product(action.product_id)
+        return True
+
+
+def hand_back(action: RemediationAction, *, user) -> RemediationAction:
+    """
+    Hand a manual action back to automatic grouping.
+    Sets memberships to AUTO, clears overridden_fields, and either unsets is_manual or merges
+    into an existing automatic twin with the same grouping key.
+    """
+    with transaction.atomic():
+        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=action.product_id)}
+        if action.id not in actions:
+            msg = "Action does not exist."
+            raise ValueError(msg)
+        action = actions[action.id]
+
+        twin = RemediationAction.objects.filter(
+            product_id=action.product_id,
+            grouping_key=action.grouping_key,
+            is_manual=False,
+        ).exclude(id=action.id).first()
+
+        if twin is not None:
+            RemediationActionFinding.objects.filter(action_id=action.id).update(
+                action_id=twin.id, membership=Membership.AUTO,
+            )
+            RemediationActivity.objects.filter(action_id=action.id).update(action_id=twin.id)
+
+            twin_updates = []
+            if not twin.assignee_id and action.assignee_id:
+                twin.assignee_id = action.assignee_id
+                twin_updates.append("assignee")
+            if not twin.ticket_url and action.ticket_url:
+                twin.ticket_url = action.ticket_url
+                twin_updates.append("ticket_url")
+            if twin.status == ActionStatus.NEW and action.status != ActionStatus.NEW:
+                twin.status = action.status
+                twin.status_changed_at = action.status_changed_at
+                twin_updates.extend(["status", "status_changed_at"])
+            if twin_updates:
+                twin.save(update_fields=twin_updates)
+
+            message = _("Handed back to automatic grouping")
+            RemediationActivity.objects.create(
+                action=twin,
+                kind=ActivityKind.REGROUPED,
+                actor=user,
+                message=message,
+                data={"previous_action_id": action.id},
+            )
+
+            action.delete()
+            surviving = twin
+        else:
+            RemediationActionFinding.objects.filter(action_id=action.id).update(membership=Membership.AUTO)
+            action.overridden_fields = []
+            action.is_manual = False
+            action.save(update_fields=["is_manual", "overridden_fields", "updated_at"])
+
+            message = _("Handed back to automatic grouping")
+            RemediationActivity.objects.create(
+                action=action,
+                kind=ActivityKind.REGROUPED,
+                actor=user,
+                message=message,
+                data={},
+            )
+            surviving = action
+
+        regroup_product(surviving.product_id)
+        return surviving
+
+
 # --------------------------------------------------------------------------------------------------
 # Due-date alerts (daily task)
 # --------------------------------------------------------------------------------------------------

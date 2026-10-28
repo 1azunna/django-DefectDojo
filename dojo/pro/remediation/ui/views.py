@@ -11,7 +11,7 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -47,6 +47,7 @@ from dojo.pro.remediation.ui.forms import (
     AssignForm,
     BulkForm,
     CommentForm,
+    MergeForm,
     RemediationSettingsForm,
     StatusForm,
     SuppressForm,
@@ -332,10 +333,16 @@ EXPORT_COLUMNS = (
 )
 
 
-def _json_row(action):
+def _json_row(action, user=None):
     """One action in Pro's list-row field names (values plus labels), for the JSON export."""
     def ref(obj, label):
         return {"id": obj.id, "name": label} if obj is not None else None
+
+    can_work = getattr(action, "can_work", None)
+    if can_work is None and user is not None:
+        can_work = _can_work(user, action)
+    elif can_work is None:
+        can_work = False
 
     return {
         "id": action.id, "title": action.title, "risk_bands": action.risk_bands,
@@ -359,6 +366,7 @@ def _json_row(action):
                      if action.campaign_id else None),
         "ticket": {"url": action.ticket_url} if action.ticket_url else None, "suppressed": action.suppressed,
         "is_manual": action.is_manual, "overridden_fields": action.overridden_fields, "reopen_count": action.reopen_count,
+        "permissions": {"work": bool(can_work), "regroup": bool(can_work)},
         "status_changed_at": action.status_changed_at, "created_at": action.created_at, "updated_at": action.updated_at,
     }
 
@@ -397,7 +405,7 @@ def action_export(request):
     stamp = timezone.now().strftime("%Y%m%d-%H%M")
     filename = f"remediation-actions-{stamp}.{fmt}"
     if fmt == "json":
-        payload = [_json_row(a) for a in actions]
+        payload = [_json_row(a, user=request.user) for a in actions]
         response = HttpResponse(json.dumps(payload, indent=2, cls=DjangoJSONEncoder), content_type="application/json")
     elif fmt == "csv":
         buffer = io.StringIO()
@@ -546,7 +554,7 @@ def services_validation_step(action):
     return VALIDATION_STEPS.get(action.action_type, DEFAULT_VALIDATION_STEP)
 
 
-ACTION_OPS = ("status", "assign", "comment", "suppress", "unsuppress", "ticket")
+ACTION_OPS = ("status", "assign", "comment", "suppress", "unsuppress", "ticket", "merge", "handback")
 
 
 @require_POST
@@ -593,18 +601,103 @@ def action_update(request, action_id, op):
             errors = form.errors
     elif op == "unsuppress":
         services.unsuppress(action, user=request.user)
-    else:
+    elif op == "ticket":
         form = TicketForm(request.POST)
         if form.is_valid():
             services.set_ticket(action, form.cleaned_data["ticket_url"], user=request.user)
         else:
             errors = form.errors
+    elif op == "merge":
+        form = MergeForm(request.POST)
+        if form.is_valid():
+            ids = form.cleaned_data["ids"]
+            candidate_actions = list(RemediationAction.objects.filter(id__in=ids).select_related("product"))
+            if len(candidate_actions) != len(ids) or any(c.product_id != action.product_id for c in candidate_actions):
+                raise Http404
+            authorized = list(queries.authorized_actions(request.user).filter(id__in=ids))
+            if len(authorized) != len(ids):
+                raise Http404
+            if any(not _can_work(request.user, c) for c in candidate_actions):
+                raise PermissionDenied
+            if any(c.id == action.id or c.status == ActionStatus.COMPLETE for c in candidate_actions):
+                errors = _("Cannot merge complete actions or an action into itself.")
+            else:
+                services.merge(action, candidate_actions, user=request.user)
+        else:
+            errors = form.errors
+    elif op == "handback":
+        services.hand_back(action, user=request.user)
     if errors:
         text = errors if isinstance(errors, str) else " ".join(str(e) for errs in errors.values() for e in errs)
         messages.add_message(request, messages.ERROR, text, extra_tags="alert-danger")
     else:
         messages.add_message(request, messages.SUCCESS, _("Action updated."), extra_tags="alert-success")
     return redirect(target)
+
+
+@require_POST
+def action_membership(request, action_id, finding_id, op):
+    if op not in {"move", "release"}:
+        raise Http404
+    action = _get_action(request, action_id)
+    if not _can_work(request.user, action):
+        raise PermissionDenied
+    finding = (get_authorized_findings(Permissions.Finding_View, request.user)
+               .filter(id=finding_id, pro_remediation_membership__action=action).first())
+    if finding is None:
+        raise Http404
+
+    detail = reverse("pro_remediation_action", args=[action.id])
+    target_url = _safe_next(request, detail)
+
+    if op == "move":
+        target_id = request.POST.get("target")
+        try:
+            target_id = int(target_id)
+        except (TypeError, ValueError):
+            raise Http404
+        target_action = RemediationAction.objects.filter(id=target_id).first()
+        if target_action is None or target_action.product_id != action.product_id:
+            raise Http404
+        if not queries.authorized_actions(request.user).filter(id=target_id).exists():
+            raise Http404
+        if not _can_work(request.user, target_action):
+            raise PermissionDenied
+        if not target_action.is_open:
+            messages.add_message(request, messages.ERROR, _("Target action is not open."), extra_tags="alert-danger")
+            return redirect(target_url)
+        services.move_finding(finding, target_action, user=request.user)
+    elif op == "release":
+        services.release_finding(finding, user=request.user)
+
+    messages.add_message(request, messages.SUCCESS, _("Action updated."), extra_tags="alert-success")
+    return redirect(target_url)
+
+
+@require_GET
+def merge_candidates(request, action_id):
+    action = queries.authorized_actions(request.user).filter(id=action_id).first()
+    if action is None:
+        raise Http404
+    qs = (queries.authorized_actions(request.user)
+          .filter(product_id=action.product_id, suppressed=False)
+          .exclude(status=ActionStatus.COMPLETE)
+          .exclude(id=action.id))
+    search = (request.GET.get("search") or "").strip()
+    if search:
+        qs = qs.filter(Q(title__icontains=search) | Q(scope_label__icontains=search))
+    candidates = list(qs.order_by("-open_findings", "title")[:50])
+    results = [
+        {
+            "id": c.id,
+            "title": c.title,
+            "scope_label": c.scope_label,
+            "open_findings": c.open_findings,
+            "due_date": c.due_date.isoformat() if c.due_date else None,
+        }
+        for c in candidates
+    ]
+    return JsonResponse({"results": results})
 
 
 # --------------------------------------------------------------------------------------------------
