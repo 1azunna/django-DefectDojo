@@ -39,6 +39,7 @@ from dojo.pro.connectors.constants import (
     Engine,
     OperationType,
     RecordState,
+    RemapMode,
 )
 from dojo.pro.connectors.mcp import TOOLS, mcp_enabled
 from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector, UpstreamRecord
@@ -167,7 +168,7 @@ def upstream_records(request, cid):
             "engagements": Engagement.objects.filter(product__in=products, active=True)
             .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT],
             "add_form": AddRecordForm(spec=spec, products=products) if (spec and spec.engine == Engine.OSS_API) else None,
-            "record_form": RecordForm(products=products),
+            "record_form": RecordForm(products=products, user=request.user),
         })
     add_breadcrumb(title=_("Upstream Connectors"), url=reverse("pro_connectors_upstream"), top_level=True,
                    request=request)
@@ -247,7 +248,7 @@ def upstream_record_edit(request, cid, rid):
     # A record mapped to an asset the user cannot edit is left alone
     if record.product_id and not user_has_permission(request.user, record.product, Permissions.Product_Edit):
         raise PermissionDenied
-    form = RecordForm(request.POST, products=_editable_products(request.user), record=record)
+    form = RecordForm(request.POST, products=_editable_products(request.user), record=record, user=request.user)
     if not form.is_valid():
         for errors in form.errors.values():
             messages.error(request, " ".join(errors))
@@ -255,13 +256,40 @@ def upstream_record_edit(request, cid, rid):
     data = form.cleaned_data
     try:
         if data["state"] == RecordState.GOOD:
-            services.map_record(record, product=data["product"], engagement=data.get("engagement"))
+            created_asset = False
+            if data.get("asset_name"):
+                target_product = services.create_asset(
+                    name=data["asset_name"],
+                    organization=data["organization"],
+                    user=request.user,
+                    connector=connector,
+                )
+                created_asset = True
+            else:
+                target_product = data["product"]
+
+            mode = data.get("remap_findings") or RemapMode.MOVE
+            old_product_id = record.product_id
+            services.remap_record(
+                record,
+                product=target_product,
+                mode=mode,
+                user=request.user,
+                engagement=data.get("engagement"),
+            )
+            if created_asset:
+                messages.success(request, _("Asset Created: The asset was created and the record is now GOOD."))
+            elif mode == RemapMode.START_FRESH and old_product_id and old_product_id != target_product.id:
+                messages.success(request, _("Record Updated: The next sync imports a new set into %(asset)s.")
+                                 % {"asset": target_product.name})
+            else:
+                messages.success(request, _("Record Updated"))
         else:
             services.set_record_state(record, data["state"])
+            messages.success(request, _("Record Updated"))
     except services.ConnectorError as exc:
         messages.error(request, str(exc))
     else:
-        messages.success(request, _("Record Updated"))
         for warning in getattr(form, "warnings", []):
             messages.warning(request, warning)
     return redirect(_records_url(connector))

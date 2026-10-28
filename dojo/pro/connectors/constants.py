@@ -31,6 +31,17 @@ class RecordState(models.TextChoices):
     ERROR = "ERROR", _("Error")
 
 
+class RemapMode(models.TextChoices):
+    MOVE = "move", _("Move")
+    START_FRESH = "start_fresh", _("Start Fresh")
+
+
+REMAP_MODE_HELP = {
+    RemapMode.MOVE: _("Move this record's findings, with their history, to the new asset."),
+    RemapMode.START_FRESH: _("Close the findings on the current asset and import a new set into the new one."),
+}
+
+
 RECORD_STATE_DESCRIPTIONS = {
     RecordState.NEW: _("This record was discovered in the vendor tool, but it has not been mapped to a DefectDojo "
                        "asset yet."),

@@ -35,7 +35,15 @@ from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.importers.services import import_scan, reimport_scan
-from dojo.models import Engagement, Product_API_Scan_Configuration, Test, Tool_Configuration, Tool_Type
+from dojo.models import (
+    Engagement,
+    Finding,
+    Product,
+    Product_API_Scan_Configuration,
+    Test,
+    Tool_Configuration,
+    Tool_Type,
+)
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
     ATTRIBUTES_MAX_BYTES,
@@ -49,6 +57,7 @@ from dojo.pro.connectors.constants import (
     OperationType,
     RecordKind,
     RecordState,
+    RemapMode,
 )
 from dojo.pro.connectors.fetchers.base import (
     FeatureDisabled,
@@ -284,6 +293,184 @@ def add_record(connector: UpstreamConnector, *, vendor_id: str, vendor_key_2: st
     return map_record(record, product=product, engagement=engagement)
 
 
+def create_asset(*, name: str, organization, user, connector: UpstreamConnector) -> Product:
+    """Create a new Product for mapping. Requires Product_Type_Add_Product on the organization."""
+    if not user_has_permission(user, organization, Permissions.Product_Type_Add_Product):
+        raise ConnectorError(_("You are not allowed to add an asset to this organization."))
+    name = name.strip()
+    if not name:
+        raise ConnectorError(_("Asset name cannot be blank."))
+    if Product.objects.filter(name=name).exists():
+        raise ConnectorError(_('An asset named "%(name)s" already exists.') % {"name": name})
+    spec = spec_for(connector)
+    desc = _('Created by the %(tool)s upstream connector "%(label)s".') % {
+        "tool": spec.display_name if spec else connector.connector_key,
+        "label": connector.label,
+    }
+    return Product.objects.create(
+        name=name,
+        prod_type=organization,
+        description=desc,
+    )
+
+
+@transaction.atomic
+def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE, user,
+                 engagement=None) -> UpstreamRecord:
+    """
+    Remap a record to another asset: Move findings and tests to the new asset, or Start Fresh
+    by closing active findings on the old asset and clearing tests for fresh import.
+    """
+    from dojo.engagement.services import reassign_engagement_product_endpoints  # noqa: PLC0415
+    from dojo.pro.connectors import tasks  # noqa: PLC0415
+    from dojo.pro.prioritization.tasks import schedule_product_recalculation  # noqa: PLC0415
+    from dojo.sla_config.helpers import async_update_sla_expiration_dates_sla_config_sync  # noqa: PLC0415
+    from dojo.utils import schedule_product_grade  # noqa: PLC0415
+
+    old = record.product
+    if old is None or old.id == product.id:
+        return map_record(record, product=product, engagement=engagement)
+
+    spec = spec_for(record.connector)
+    if spec.engine == Engine.ASSETS:
+        return map_record(record, product=product, engagement=engagement)
+
+    tests = [row.test for row in record.tests.select_related("test").all() if row.test_id]
+    if getattr(record, "test_id", None) and record.test and record.test not in tests:
+        tests.append(record.test)
+
+    if not tests:
+        if spec.engine == Engine.OSS_API:
+            _detach_configuration(record.api_scan_configuration)
+            new_config = Product_API_Scan_Configuration.objects.create(
+                product=product,
+                tool_configuration=record.connector.tool_configuration,
+                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
+                service_key_2=record.vendor_key_2 or None,
+            )
+            record.api_scan_configuration = new_config
+        record.product = product
+        record.engagement = engagement
+        record.mapped_at = timezone.now()
+        record.state = RecordState.GOOD
+        record.save()
+        transaction.on_commit(lambda: schedule_product_grade(old.id))
+        transaction.on_commit(lambda: schedule_product_grade(product.id))
+        transaction.on_commit(lambda: schedule_product_recalculation(old.id))
+        transaction.on_commit(lambda: schedule_product_recalculation(product.id))
+        if getattr(old, "sla_configuration_id", None) != getattr(product, "sla_configuration_id", None):
+            transaction.on_commit(lambda: async_update_sla_expiration_dates_sla_config_sync(product.sla_configuration_id, [product.id]))
+        return record
+
+    if mode == RemapMode.START_FRESH:
+        finding_ids = list(Finding.objects.filter(test__in=tests, active=True).values_list("id", flat=True))
+        if spec.engine == Engine.OSS_API:
+            _detach_configuration(record.api_scan_configuration)
+            record.api_scan_configuration = None
+        record.tests.update(test=None, imported_at=None)
+        record.engagement = None
+        record.product = None
+        record.save(update_fields=["engagement", "product", "api_scan_configuration"])
+        record = map_record(record, product=product, engagement=engagement)
+        transaction.on_commit(lambda: dojo_dispatch_task(tasks.close_remapped_findings, finding_ids, user.id, record.id))
+    else:  # RemapMode.MOVE
+        old_engagements = {t.engagement for t in tests if t.engagement_id}
+        test_ids = {t.id for t in tests}
+        risk_acceptances_to_move = []
+        for eng in old_engagements:
+            for ra in eng.risk_acceptance.all():
+                ra_test_ids = set(ra.accepted_findings.values_list("test_id", flat=True).distinct())
+                overlap = ra_test_ids.intersection(test_ids)
+                if overlap:
+                    diff = ra_test_ids.difference(test_ids)
+                    if diff:
+                        raise ConnectorError(_("A risk acceptance covers findings of other records. Split it first, or use Start Fresh."))
+                    risk_acceptances_to_move.append((eng, ra))
+
+        if spec.engine == Engine.OSS_API:
+            old_config = record.api_scan_configuration
+            new_config = Product_API_Scan_Configuration.objects.create(
+                product=product,
+                tool_configuration=record.connector.tool_configuration,
+                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
+                service_key_2=record.vendor_key_2 or None,
+            )
+            record.api_scan_configuration = new_config
+            for t in tests:
+                t.api_scan_configuration = new_config
+                t.save(update_fields=["api_scan_configuration"])
+            _detach_configuration(old_config)
+
+        old_eng = tests[0].engagement if len(old_engagements) == 1 else None
+        target_connector_eng = engagement or connector_engagement(record.connector, spec, product, user, create=False)
+
+        if old_eng and old_eng.test_set.count() == len(tests) and target_connector_eng is None:
+            old_eng.product = product
+            old_eng.save(update_fields=["product"])
+            reassign_engagement_product_endpoints(old_eng, old, product)
+            target_engagement = old_eng
+        else:
+            staging = Engagement.objects.create(
+                name=f"{spec.display_name} Connector - {record.connector.label} (staging)"[:300],
+                product=old,
+                engagement_type="CI/CD",
+                status="In Progress",
+                active=True,
+                lead=user,
+                target_start=timezone.now().date(),
+                target_end=(timezone.now() + timedelta(days=365)).date(),
+            )
+            for t in tests:
+                t.engagement = staging
+                t.save(update_fields=["engagement"])
+            staging.product = product
+            staging.save(update_fields=["product"])
+            reassign_engagement_product_endpoints(staging, old, product)
+
+            if target_connector_eng is not None:
+                for t in tests:
+                    t.engagement = target_connector_eng
+                    t.save(update_fields=["engagement"])
+                staging.delete()
+                target_engagement = target_connector_eng
+            else:
+                staging.name = f"{spec.display_name} Connector - {record.connector.label}"[:300]
+                staging.description = _('Findings imported by the %(tool)s upstream connector "%(label)s".') % {
+                    "tool": spec.display_name,
+                    "label": record.connector.label,
+                }
+                staging.save(update_fields=["name", "description"])
+                target_engagement = staging
+
+        for eng, ra in risk_acceptances_to_move:
+            if eng.id != target_engagement.id:
+                target_engagement.risk_acceptance.add(ra)
+                eng.risk_acceptance.remove(ra)
+
+        for eng in old_engagements:
+            if eng.id != target_engagement.id:
+                if (not eng.test_set.exists()
+                        and not eng.notes.exists()
+                        and not eng.files.exists()
+                        and not eng.risk_acceptance.exists()):
+                    eng.delete()
+
+        record.product = product
+        record.engagement = target_engagement
+        record.state = RecordState.GOOD
+        record.mapped_at = timezone.now()
+        record.save(update_fields=["product", "engagement", "state", "mapped_at", "api_scan_configuration"])
+
+    transaction.on_commit(lambda: schedule_product_grade(old.id))
+    transaction.on_commit(lambda: schedule_product_grade(product.id))
+    transaction.on_commit(lambda: schedule_product_recalculation(old.id))
+    transaction.on_commit(lambda: schedule_product_recalculation(product.id))
+    if getattr(old, "sla_configuration_id", None) != getattr(product, "sla_configuration_id", None):
+        transaction.on_commit(lambda: async_update_sla_expiration_dates_sla_config_sync(product.sla_configuration_id, [product.id]))
+
+    return record
+
+
 def set_record_state(record: UpstreamRecord, state: str) -> UpstreamRecord:
     """Ignore a record, or put an ignored one back: GOOD when it is still mapped, NEW otherwise."""
     if state == RecordState.IGNORED:
@@ -372,18 +559,28 @@ def _runtime_api_scan_configuration(record: UpstreamRecord, tool: Tool_Configura
     return config
 
 
+def connector_engagement(connector: UpstreamConnector, spec: ConnectorSpec, product, user, *,
+                         create: bool = True) -> Engagement | None:
+    """Find or create the canonical CI/CD connector engagement on an asset."""
+    product_id = product.id if hasattr(product, "id") else product
+    name = f"{spec.display_name} Connector - {connector.label}"[:300]
+    engagement = Engagement.objects.filter(product_id=product_id, name=name).order_by("-id").first()
+    if engagement or not create:
+        return engagement
+    return Engagement.objects.create(
+        name=name, product_id=product_id, engagement_type="CI/CD", status="In Progress",
+        active=True, lead=user, target_start=timezone.now().date(),
+        target_end=(timezone.now() + timedelta(days=365)).date(),
+        description=_('Findings imported by the %(tool)s upstream connector "%(label)s".')
+        % {"tool": spec.display_name, "label": connector.label},
+    )
+
+
 def _connector_engagement(connector: UpstreamConnector, spec: ConnectorSpec, record: UpstreamRecord, user,
                           ) -> Engagement:
     if record.engagement_id and record.engagement and record.engagement.product_id == record.product_id:
         return record.engagement
-    name = f"{spec.display_name} Connector - {connector.label}"[:300]
-    engagement = (Engagement.objects.filter(product_id=record.product_id, name=name).order_by("-id").first()
-                  or Engagement.objects.create(
-                      name=name, product_id=record.product_id, engagement_type="CI/CD", status="In Progress",
-                      active=True, lead=user, target_start=timezone.now().date(),
-                      target_end=(timezone.now() + timedelta(days=365)).date(),
-                      description=_('Findings imported by the %(tool)s upstream connector "%(label)s".')
-                      % {"tool": spec.display_name, "label": connector.label}))
+    engagement = connector_engagement(connector, spec, record.product, user, create=True)
     record.engagement = engagement
     record.save(update_fields=["engagement"])
     return engagement

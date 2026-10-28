@@ -201,16 +201,50 @@
         var product = form.querySelector('[name="product"]');
         var engagement = form.querySelector('[name="engagement"]');
         var state = form.querySelector('[name="state"]');
+        var newAssetBox = form.querySelector('[data-pro-new-asset-fields]');
+        var assetNameInput = form.querySelector('[name="asset_name"]');
+        var orgSelect = form.querySelector('[name="organization"]');
+
+        if (assetNameInput) { assetNameInput.value = ''; }
+        if (orgSelect) { orgSelect.value = ''; }
+        if (newAssetBox) { newAssetBox.hidden = true; }
+
         product.value = data.product || '';
         state.value = data.state === 'IGNORED' ? 'IGNORED' : 'GOOD';
-        var locked = !!(data.product && data.mapped);
-        product.disabled = locked;
-        var hidden = form.querySelector('[data-pro-locked-product]');
-        hidden.disabled = !locked;
-        hidden.value = data.product || '';
-        dialog.querySelector('[data-pro-remap-note]').hidden = !locked;
-        filterEngagements(product.value || hidden.value, engagement);
+        form.setAttribute('data-mapped-product', data.product || '');
+
+        filterEngagements(product.value, engagement);
         engagement.value = data.engagement || '';
+        updateFindingsVisibility(form);
+    }
+
+    function updateFindingsVisibility(form) {
+        if (!form) { return; }
+        var productSelect = form.querySelector('[data-pro-remap-product]');
+        var findingsBox = form.querySelector('[data-pro-existing-findings]');
+        var newAssetBox = form.querySelector('[data-pro-new-asset-fields]');
+        if (!productSelect) { return; }
+        var mappedProduct = form.getAttribute('data-mapped-product') || '';
+        var isNew = productSelect.value === '__new__';
+        if (newAssetBox) {
+            newAssetBox.hidden = !isNew;
+            var nameIn = newAssetBox.querySelector('[name="asset_name"]');
+            var orgIn = newAssetBox.querySelector('[name="organization"]');
+            if (nameIn) { nameIn.required = isNew; }
+            if (orgIn) { orgIn.required = isNew; }
+        }
+        if (findingsBox) {
+            var val = productSelect.value;
+            var changed = Boolean(mappedProduct && (isNew || (val && val !== mappedProduct)));
+            findingsBox.hidden = !changed;
+            if (changed) {
+                var checkedRadio = findingsBox.querySelector('input[name="remap_findings"]:checked');
+                if (!checkedRadio) {
+                    var defaultRadio = findingsBox.querySelector('input[value="move"]');
+                    if (defaultRadio) { defaultRadio.checked = true; }
+                }
+            }
+        }
     }
 
     function filterEngagements(productId, select) {
@@ -228,7 +262,10 @@
         $all('[data-pro-product-select]').forEach(function (product) {
             var engagement = product.form.querySelector('[name="engagement"]');
             filterEngagements(product.value, engagement);
-            product.addEventListener('change', function () { filterEngagements(product.value, engagement); });
+            product.addEventListener('change', function () {
+                filterEngagements(product.value, engagement);
+                updateFindingsVisibility(product.form);
+            });
         });
     }
 

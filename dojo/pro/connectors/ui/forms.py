@@ -10,7 +10,12 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.forms import ImportScanForm
 from dojo.models import Engagement
-from dojo.pro.connectors.constants import INTERVAL_CHOICES, MINIMUM_SEVERITY_CHOICES, RecordState
+from dojo.pro.connectors.constants import (
+    INTERVAL_CHOICES,
+    MINIMUM_SEVERITY_CHOICES,
+    RecordState,
+    RemapMode,
+)
 from dojo.tools.factory import requires_tool_type
 
 if TYPE_CHECKING:
@@ -355,38 +360,90 @@ class RecordForm(forms.Form):
 
     STATE_CHOICES = ((RecordState.GOOD, _("Good")), (RecordState.IGNORED, _("Ignored")))
 
-    product = forms.ModelChoiceField(queryset=None, label=_("Asset in DefectDojo"), required=False,
-                                     empty_label=_("Select Asset Name"))
-    engagement = forms.ModelChoiceField(queryset=Engagement.objects.none(), label=_("Engagement"), required=False,
-                                        empty_label=_("Create a connector engagement on the first sync"),
-                                        help_text=_("Leave empty to import into an engagement named after the "
-                                                    "connector."))
+    product = forms.ModelChoiceField(
+        queryset=None,
+        label=_("Asset in DefectDojo"),
+        required=False,
+        empty_label=_("Select Asset Name"),
+    )
+    asset_name = forms.CharField(
+        max_length=255,
+        required=False,
+        label=_("Asset Name"),
+        strip=True,
+    )
+    organization = forms.ModelChoiceField(
+        queryset=None,
+        required=False,
+        label=_("Organization"),
+        empty_label=_("Select Organization"),
+    )
+    remap_findings = forms.ChoiceField(
+        choices=RemapMode.choices,
+        widget=forms.RadioSelect,
+        initial=RemapMode.MOVE,
+        required=False,
+        label=_("Existing Findings"),
+    )
+    engagement = forms.ModelChoiceField(
+        queryset=Engagement.objects.none(),
+        label=_("Engagement"),
+        required=False,
+        empty_label=_("Create a connector engagement on the first sync"),
+        help_text=_("Leave empty to import into an engagement named after the "
+                    "connector."),
+    )
     state = forms.ChoiceField(choices=STATE_CHOICES, label=_("State"))
 
-    def __init__(self, *args, products, record=None, **kwargs):
+    def __init__(self, *args, products, record=None, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.record = record
+        self.user = user
         self.warnings: list[str] = []
         self.fields["product"].queryset = products
         self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products).select_related("product")
+        from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
+        from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415
+        if user is not None:
+            import crum  # noqa: PLC0415
+            with crum.impersonate(user):
+                self.fields["organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+        else:
+            self.fields["organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
         style_widgets(self)
 
     def clean(self):
         cleaned = super().clean()
-        product, engagement, state = cleaned.get("product"), cleaned.get("engagement"), cleaned.get("state")
+        product = cleaned.get("product")
+        asset_name = cleaned.get("asset_name")
+        organization = cleaned.get("organization")
+        engagement = cleaned.get("engagement")
+        state = cleaned.get("state")
+        remap_findings = cleaned.get("remap_findings")
+
         if engagement is not None and product is not None and engagement.product_id != product.id:
             self.add_error("engagement", _("The engagement does not belong to the selected asset."))
-        if state == RecordState.GOOD and product is None:
-            self.add_error("product", _("Select the asset to import this record's findings into."))
-        if (self.record is not None and product is not None and self.record.product_id
-                and self.record.api_scan_configuration_id and product.id != self.record.product_id):
-            self.add_error("product", _("This record is already mapped to another asset. Delete it and add it "
-                                        "again to map it elsewhere; findings already imported stay where they are."))
+
+        if state == RecordState.GOOD:
+            has_product = product is not None
+            has_asset_name = bool(asset_name)
+            if not has_product and not has_asset_name:
+                self.add_error("product", _("Select an existing asset or create a new one."))
+            elif has_product and has_asset_name:
+                self.add_error("asset_name", _("Choose either an existing asset or a new asset name, not both."))
+            if has_asset_name and organization is None:
+                self.add_error("organization", _("Select the organization for the new asset."))
+
+            if self.record is not None and self.record.product_id:
+                asset_changed = (has_product and product.id != self.record.product_id) or has_asset_name
+                if asset_changed and not remap_findings:
+                    self.add_error("remap_findings", _("Select how to handle existing findings."))
+
         if self.record is not None and self.record.connector_id:
             from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
             spec = get_spec(self.record.connector.connector_key)
             if (spec and getattr(spec, "tenant_covers_projects", False)
-                    and state == RecordState.GOOD and product is not None):
+                    and state == RecordState.GOOD and (product is not None or asset_name)):
                 from dojo.pro.connectors.constants import RecordKind  # noqa: PLC0415
                 from dojo.pro.connectors.models import UpstreamRecord  # noqa: PLC0415
                 other_qs = UpstreamRecord.objects.filter(connector_id=self.record.connector_id,
