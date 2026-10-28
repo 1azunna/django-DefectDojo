@@ -28,7 +28,7 @@
         {% elif tile.records_total == 0 %}
             <i class="fa-solid fa-diagram-project fa-fw text-text-muted" aria-hidden="true"></i>
             <span>{% if tile.spec.supports_discovery %}{% trans "No Records Discovered Yet" %}{% else %}{% trans "No Records Added Yet" %}{% endif %}</span>
-        {% elif tile.records_unmapped %}
+        {% elif tile.records_unmapped and tile.spec.connector_type != "assets" and tile.spec.engine != "assets" %}
             <i class="fa-solid fa-triangle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
             <span title="{% trans 'No findings are imported for unmapped records. Map them to start importing.' %}">{% blocktrans with count=tile.records_unmapped total=tile.records_total %}{{ count }} of {{ total }} Records Not Mapped{% endblocktrans %}</span>
         {% else %}

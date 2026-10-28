@@ -70,8 +70,7 @@ def health_of(operation: UpstreamOperation | None, now: datetime | None = None) 
 def _record_counts(connector_ids):
     rows = (UpstreamRecord.objects.filter(connector_id__in=connector_ids).values("connector_id")
             .annotate(total=Count("id", distinct=True),
-                      mapped=Count("id", filter=Q(state=RecordState.GOOD, product__isnull=False)
-                                   & (Q(api_scan_configuration__isnull=False) | Q(tests__isnull=False)),
+                      mapped=Count("id", filter=Q(state=RecordState.GOOD, product__isnull=False),
                                    distinct=True),
                       unmapped=Count("id", filter=Q(state=RecordState.NEW), distinct=True),
                       missing=Count("id", filter=Q(state=RecordState.MISSING), distinct=True)))

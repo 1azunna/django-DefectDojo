@@ -39,7 +39,7 @@
         <div class="dd-card__actions">
             <form method="post" action="{% url 'pro_connectors_upstream_run' cid=connector.id operation='sync' %}">
                 {% csrf_token %}
-                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm" title="{% blocktrans with tool=display_name %}Retrieve and import findings from {{ tool }} for all mapped assets.{% endblocktrans %}"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Sync" %}</button>
+                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm" title="{{ sync_tooltip }}"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Sync" %}</button>
             </form>
         </div>
         {% endif %}

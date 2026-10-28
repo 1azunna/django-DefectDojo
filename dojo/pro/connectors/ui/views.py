@@ -145,12 +145,19 @@ def upstream_records(request, cid):
     spec = get_spec(connector.connector_key)
     view = "operations" if request.GET.get("view") == "operations" else "records"
     tile = connector_tiles([connector])[0]
+    sync_tooltip = ""
+    if spec:
+        try:
+            sync_tooltip = str(spec.sync_help) % {"tool": spec.display_name}
+        except Exception:
+            sync_tooltip = str(spec.sync_help)
     context = {
         "connector": connector, "spec": spec, "tile": tile, "view": view,
         "display_name": tile.display_name,
         "can_change": user_has_configuration_permission(request.user, CHANGE_PERMISSION),
         "state_tags": RECORD_STATE_TAGS, "state_descriptions": RECORD_STATE_DESCRIPTIONS,
         "operation_tags": OPERATION_STATUS_TAGS,
+        "sync_tooltip": sync_tooltip,
     }
     if view == "operations":
         context["operations"] = Paginator(connector_operations(connector), PAGE_SIZE).get_page(request.GET.get("page"))

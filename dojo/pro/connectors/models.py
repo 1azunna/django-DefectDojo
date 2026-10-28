@@ -26,6 +26,7 @@ from django.utils.translation import gettext_lazy as _
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
+    ConnectorType,
     Engine,
     OperationStatus,
     OperationTrigger,
@@ -118,11 +119,16 @@ class UpstreamRecord(models.Model):
     @property
     def effective_state(self):
         """GOOD whose asset or API Scan Configuration was deleted reads as STALE (the FKs were nulled)."""
-        if self.state == RecordState.GOOD:
-            from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
+        from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
 
-            spec = get_spec(self.connector.connector_key) if self.connector_id else None
-            if spec and spec.engine in {Engine.FETCH, Engine.ASSETS}:
+        spec = get_spec(self.connector.connector_key) if self.connector_id else None
+        if spec and (spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS):
+            if not self.product_id:
+                return RecordState.NEW
+            return self.state
+
+        if self.state == RecordState.GOOD:
+            if spec and spec.engine == Engine.FETCH:
                 if not self.product_id:
                     return RecordState.STALE
             elif not (self.api_scan_configuration_id and self.product_id):

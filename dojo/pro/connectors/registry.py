@@ -98,6 +98,21 @@ class DiscoveredRecord:
     vendor_key_2: str = ""
     kind: str = RecordKind.PROJECT
     attributes: dict = field(default_factory=dict)
+    asset_name: str = ""
+    fallback_asset_name: str = ""
+    description: str = ""
+    organization_name: str = ""
+    tags: tuple[str, ...] = ()
+    lifecycle: str = ""
+    member_emails: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if not self.asset_name and self.vendor_name:
+            object.__setattr__(self, "asset_name", self.vendor_name)
+        if isinstance(self.tags, (list, set)):
+            object.__setattr__(self, "tags", tuple(self.tags))
+        if isinstance(self.member_emails, (list, set)):
+            object.__setattr__(self, "member_emails", tuple(self.member_emails))
 
 
 @dataclass(frozen=True)
@@ -137,6 +152,10 @@ class ConnectorSpec:
     discover: Callable[[object], list[DiscoveredRecord]] | None = None
     oss_only: bool = False  # not in Pro's catalog, offered because the OSS importer exists
     notes: tuple[object, ...] = field(default_factory=tuple)
+    default_organization: str = ""
+    refresh_assets: bool = True
+    prune_vanished_new: bool = False
+    asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
 
     @property
     def available(self) -> bool:
@@ -152,11 +171,19 @@ class ConnectorSpec:
 
     @property
     def effective_subtypes(self) -> tuple[SubtypeSpec, ...]:
+        if self.connector_type == ConnectorType.ASSETS or self.engine == Engine.ASSETS:
+            return ()
         if self.subtypes:
             return self.subtypes
         if self.scan_type:
             return (SubtypeSpec("default", self.display_name, self.scan_type),)
         return ()
+
+    @property
+    def sync_help(self) -> object:
+        if self.connector_type == ConnectorType.ASSETS or self.engine == Engine.ASSETS:
+            return self.asset_sync_help or _("Update the mapped assets from %(tool)s.")
+        return _("Retrieve and import findings from %(tool)s for all mapped assets.")
 
     @property
     def secret_spec(self) -> SecretSpec:

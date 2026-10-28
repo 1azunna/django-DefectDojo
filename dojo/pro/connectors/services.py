@@ -52,6 +52,7 @@ from dojo.pro.connectors.constants import (
     OPERATION_BUDGET,
     STALLED_AFTER,
     UNFINISHED_STATUSES,
+    ConnectorType,
     Engine,
     OperationStatus,
     OperationTrigger,
@@ -246,7 +247,12 @@ def map_record(record: UpstreamRecord, *, product, engagement=None) -> UpstreamR
         raise ConnectorError(_("The engagement does not belong to the selected asset."))
     connector = record.connector
     spec = spec_for(connector)
-    if spec.engine == Engine.OSS_API:
+    if spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS:
+        _detach_configuration(record.api_scan_configuration)
+        record.api_scan_configuration = None
+        record.tests.all().delete()
+        engagement = None
+    elif spec.engine == Engine.OSS_API:
         config = record.api_scan_configuration
         if record.product_id and record.product_id != product.id and config is not None:
             raise ConnectorError(_("This record is already mapped to another asset. Delete it and map it again."))
@@ -388,17 +394,31 @@ def auto_map_record(
     if not asset_name:
         return "skipped"
 
+    fallback = str(getattr(discovered, "fallback_asset_name", "") or "").strip()
+    target_name = asset_name
+
+    # An asset already mapped by another record of the same connector is not a match
+    if record.connector.records.filter(product__name__iexact=asset_name).exclude(pk=record.pk).exists():
+        if fallback and not record.connector.records.filter(product__name__iexact=fallback).exclude(pk=record.pk).exists():
+            target_name = fallback
+        else:
+            if op is not None:
+                if op.warnings is None:
+                    op.warnings = []
+                op.warnings.append(f"{record.display_name}: the asset {asset_name} is already mapped to another record")
+            return "skipped"
+
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415
-    candidate = get_authorized_products(Permissions.Product_Edit, user).filter(name__iexact=asset_name).first()
+    candidate = get_authorized_products(Permissions.Product_Edit, user).filter(name__iexact=target_name).first()
     if candidate is not None:
         map_record(record, product=candidate)
         return "matched"
 
-    if Product.objects.filter(name__iexact=asset_name).exists():
+    if Product.objects.filter(name__iexact=target_name).exists():
         if op is not None:
             if op.warnings is None:
                 op.warnings = []
-            op.warnings.append(f"{record.display_name}: an asset named {asset_name} exists but {user.username} cannot edit it")
+            op.warnings.append(f"{record.display_name}: an asset named {target_name} exists but {user.username} cannot edit it")
         return "skipped"
 
     org = organization_for(record, discovered, user=user, connector=record.connector, op=op)
@@ -412,8 +432,12 @@ def auto_map_record(
         return "skipped"
 
     try:
-        product = create_asset(name=asset_name, organization=org, user=user, connector=record.connector)
+        product = create_asset(name=target_name, organization=org, user=user, connector=record.connector)
         map_record(record, product=product)
+        if op is not None:
+            if not isinstance(op.summary, dict):
+                op.summary = {}
+            op.summary["assets_created"] = op.summary.get("assets_created", 0) + 1
     except ConnectorError as exc:
         if op is not None:
             if op.warnings is None:
@@ -422,6 +446,144 @@ def auto_map_record(
         return "skipped"
     else:
         return "created"
+
+
+def apply_asset_record(
+    record: UpstreamRecord,
+    discovered,
+    *,
+    user,
+    op: UpstreamOperation | None = None,
+) -> None:
+    """
+    Update mapped asset metadata from discovered asset record (Celery/sync).
+    Requires Product_Edit on record.product.
+    When spec.refresh_assets is True:
+    - renames asset if not colliding with another asset (or uses fallback if free)
+    - updates description
+    - adds lowercased spec-prefixed tags (truncated to 255 chars)
+    - updates lifecycle if empty or matching last written value (_lifecycle)
+    - adds existing member_emails to product.authorized_users
+    Counts go to op.summary (assets_created, assets_updated, renames_skipped, members_added).
+    """
+    if not record.product_id or not record.product:
+        return
+
+    from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415
+    from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
+    from dojo.models import Dojo_User, Product  # noqa: PLC0415
+    from dojo.product_attributes.models import Product_Lifecycle  # noqa: PLC0415
+
+    if not user_has_permission(user, record.product, Permissions.Product_Edit):
+        if op is not None:
+            if op.warnings is None:
+                op.warnings = []
+            op.warnings.append(f"{record.display_name}: {user.username} cannot edit asset {record.product.name}")
+        return
+
+    connector = record.connector
+    spec = spec_for(connector)
+    if not spec or not spec.refresh_assets:
+        return
+
+    product = record.product
+    product_dirty = False
+    record_dirty = False
+
+    # 1. Rename
+    desired_name = str(getattr(discovered, "asset_name", None) or getattr(discovered, "vendor_name", None) or "").strip()
+    if desired_name and desired_name != product.name:
+        collision = Product.objects.filter(name__iexact=desired_name).exclude(pk=product.pk).exists()
+        if collision:
+            fallback = str(getattr(discovered, "fallback_asset_name", "") or "").strip()
+            if fallback and fallback != product.name and not Product.objects.filter(name__iexact=fallback).exclude(pk=product.pk).exists():
+                product.name = fallback
+                product_dirty = True
+            elif op is not None:
+                if op.warnings is None:
+                    op.warnings = []
+                op.warnings.append(f"{record.display_name}: cannot rename {product.name} to {desired_name}: name is taken")
+                if not isinstance(op.summary, dict):
+                    op.summary = {}
+                op.summary["renames_skipped"] = op.summary.get("renames_skipped", 0) + 1
+        else:
+            product.name = desired_name
+            product_dirty = True
+
+    # 2. Description
+    desc = getattr(discovered, "description", "")
+    if desc and desc != product.description:
+        product.description = desc
+        product_dirty = True
+
+    # 3. Tags
+    disc_tags = getattr(discovered, "tags", ()) or ()
+    if disc_tags:
+        existing_tags = {t.name.lower() for t in product.tags.all()}
+        prefix = f"{spec.key}:"
+        tags_added = False
+        for tag in disc_tags:
+            tag_str = str(tag).strip().lower()
+            if not tag_str:
+                continue
+            tag_name = tag_str if tag_str.startswith(prefix) else f"{prefix}{tag_str}"
+            tag_name = tag_name[:255]
+            if tag_name not in existing_tags:
+                product.tags.add(tag_name)
+                existing_tags.add(tag_name)
+                tags_added = True
+        if tags_added:
+            product_dirty = True
+
+    # 4. Lifecycle
+    disc_lifecycle = getattr(discovered, "lifecycle", "")
+    if disc_lifecycle:
+        lc_value = str(disc_lifecycle).strip().lower()
+        if lc_value:
+            lc_row = Product_Lifecycle.objects.filter(value=lc_value).first()
+            if lc_row is None:
+                if op is not None:
+                    if op.warnings is None:
+                        op.warnings = []
+                    op.warnings.append(f"{record.display_name}: lifecycle option with value '{lc_value}' does not exist")
+            else:
+                last_written = (record.attributes or {}).get("_lifecycle")
+                current_lc_val = product.lifecycle.value if product.lifecycle else None
+                if product.lifecycle is None or (last_written and current_lc_val == last_written):
+                    if product.lifecycle_id != lc_row.id:
+                        product.lifecycle = lc_row
+                        product_dirty = True
+                    if record.attributes is None:
+                        record.attributes = {}
+                    if record.attributes.get("_lifecycle") != lc_row.value:
+                        record.attributes["_lifecycle"] = lc_row.value
+                        record_dirty = True
+
+    # 5. Member Emails
+    disc_emails = getattr(discovered, "member_emails", ()) or ()
+    if disc_emails:
+        emails = [str(e).strip().lower() for e in disc_emails if str(e).strip()]
+        if emails:
+            matching_users = list(Dojo_User.objects.filter(email__in=emails))
+            current_user_ids = set(product.authorized_users.values_list("id", flat=True))
+            users_to_add = [u for u in matching_users if u.id not in current_user_ids]
+            if users_to_add:
+                product.authorized_users.add(*users_to_add)
+                product_dirty = True
+                if op is not None:
+                    if not isinstance(op.summary, dict):
+                        op.summary = {}
+                    op.summary["members_added"] = op.summary.get("members_added", 0) + len(users_to_add)
+
+    if product_dirty:
+        product.save()
+        if op is not None:
+            if not isinstance(op.summary, dict):
+                op.summary = {}
+            op.summary["assets_updated"] = op.summary.get("assets_updated", 0) + 1
+
+    if record_dirty:
+        record.save(update_fields=["attributes"])
 
 
 @transaction.atomic
@@ -643,8 +805,13 @@ def request_operation(connector: UpstreamConnector, operation: str, *, user=None
         raise ConnectorError(_("Discovery is not available for %(tool)s.") % {"tool": spec.display_name})
     if not connector.has_secret:
         raise ConnectorError(_("No secret is stored for this connector. Edit the configuration to add one."))
-    if operation == OperationType.SYNC and not syncable_records(connector).exists():
-        raise ConnectorError(_("There are no mapped records to sync. Map a record to an asset first."))
+    if operation == OperationType.SYNC:
+        if spec and (spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS):
+            has_records = connector.records.filter(product__isnull=False, state__in=[RecordState.GOOD, RecordState.MISSING]).exists()
+        else:
+            has_records = syncable_records(connector).exists()
+        if not has_records:
+            raise ConnectorError(_("There are no mapped records to sync. Map a record to an asset first."))
     # Lock the connector row so two overlapping requests (a beat and a click, or two beats) cannot both pass
     # the "already queued" check and queue the same sync twice.
     with transaction.atomic():
@@ -951,7 +1118,72 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
     op.summary["subtypes"] = subtype_counts
 
 
+def _run_asset_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
+    if op.warnings is None:
+        op.warnings = []
+    if op.summary is None:
+        op.summary = {}
+
+    user = op.requested_by or connector.created_by
+    if user is None:
+        op.warnings.append(_("No user to attribute asset sync to: the connector's creator was deleted."))
+        return
+
+    if spec.fetcher:
+        fetcher_cls = import_string(spec.fetcher)
+        ctx = fetch_context(connector, spec)
+        fetcher = fetcher_cls(ctx)
+        res = fetcher.check()
+        op.summary["visible"] = res.visible
+        if res.warnings:
+            op.warnings.extend(res.warnings)
+        found = fetcher.discover()
+    elif spec.discover:
+        found = spec.discover(_runtime_tool_configuration(connector))
+    else:
+        found = []
+
+    now = timezone.now()
+    discovered_map = {(item.vendor_id[:200], item.vendor_key_2[:200]): item for item in found}
+
+    records = list(
+        connector.records.filter(product__isnull=False)
+        .filter(state__in=[RecordState.GOOD, RecordState.MISSING])
+        .select_related("product"),
+    )
+
+    processed = 0
+    for record in records:
+        key = (record.vendor_id, record.vendor_key_2)
+        if key in discovered_map:
+            item = discovered_map[key]
+            if record.state == RecordState.MISSING:
+                record.state = RecordState.GOOD
+            record.last_seen = now
+            record.last_synced_at = now
+            record.vendor_name = item.vendor_name[:500]
+            record.kind = getattr(item, "kind", RecordKind.PROJECT)
+            raw_attrs = getattr(item, "attributes", {}) or {}
+            cleaned_attrs = clean_attributes(spec, raw_attrs, connector.options or {}, op.warnings)
+            for k, v in (record.attributes or {}).items():
+                if k.startswith("_") and k not in cleaned_attrs:
+                    cleaned_attrs[k] = v
+            record.attributes = cleaned_attrs
+            record.save(update_fields=["state", "last_seen", "last_synced_at", "vendor_name", "kind", "attributes"])
+            apply_asset_record(record, item, user=user, op=op)
+            processed += 1
+        elif record.state == RecordState.GOOD:
+            record.state = RecordState.MISSING
+            record.save(update_fields=["state"])
+            processed += 1
+
+    op.records_processed = processed
+
+
 def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
+    if spec.engine == Engine.ASSETS or spec.connector_type == ConnectorType.ASSETS:
+        _run_asset_sync(op, connector, spec)
+        return
     if spec.engine == Engine.FETCH:
         _run_fetch_sync(op, connector, spec)
         return
@@ -1037,8 +1269,14 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
         record.last_seen = now
         record.vendor_name = item.vendor_name[:500]
         record.kind = kind
+        for k, v in (record.attributes or {}).items():
+            if k.startswith("_") and k not in cleaned_attrs:
+                cleaned_attrs[k] = v
         record.attributes = cleaned_attrs
-        if record.state == RecordState.MISSING:
+        if (spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS) and not record.product_id:
+            record.state = RecordState.NEW
+            record.mapped_at = None
+        elif record.state == RecordState.MISSING:
             record.state = RecordState.GOOD
         updated.append(record)
 
@@ -1050,8 +1288,14 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
                 updated.append(record)
 
     UpstreamRecord.objects.bulk_create(created)
-    UpstreamRecord.objects.bulk_update(updated, ["last_seen", "vendor_name", "kind", "attributes", "state"])
+    UpstreamRecord.objects.bulk_update(updated, ["last_seen", "vendor_name", "kind", "attributes", "state", "mapped_at"])
     op.records_processed = len(seen)
+
+    if spec.prune_vanished_new:
+        vanished = connector.records.filter(state=RecordState.NEW, mapped_at__isnull=True)
+        ids_to_delete = [r.id for r in vanished if (r.vendor_id, r.vendor_key_2) not in seen]
+        if ids_to_delete:
+            connector.records.filter(id__in=ids_to_delete).delete()
 
     if connector.auto_map:
         user = op.requested_by or connector.created_by

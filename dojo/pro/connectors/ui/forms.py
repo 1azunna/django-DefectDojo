@@ -13,6 +13,8 @@ from dojo.models import Engagement, Product_Type
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
+    ConnectorType,
+    Engine,
     RecordState,
     RemapMode,
 )
@@ -201,6 +203,9 @@ class UpstreamConnectorForm(forms.Form):
                     self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
             else:
                 self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+
+        if spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS:
+            self.fields.pop("minimum_severity", None)
 
         if connector is not None and not self.is_bound:
             self.initial.update(self._initial_from(connector))
