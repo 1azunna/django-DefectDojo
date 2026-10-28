@@ -14,3 +14,4 @@
 | Slack and Microsoft Teams egress | rules | P1 | done | 3766cbc22 | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress` (21 passed) | None |
 | Jira egress (Create a JIRA Issue) | rules | P1 | done | 5a82dbe4f | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress` (29 passed) | None |
 | Connector framework: native finding connectors | connectors | P1 | done | 4b6817c95 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_upstream unittests.pro.test_connectors_review unittests.pro.test_connectors_framework` (60 passed) | None |
+| Record remap: Move / Start Fresh | connectors | P1 | done | e9856ba55 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_remap` (11 passed) | None |
