@@ -65,7 +65,7 @@
                         <td>{% include "pro/connectors/_record_state.html" %}</td>
                         <td><span class="font-semibold">{{ record.display_name }}</span>{% if record.vendor_name %}<br><span class="text-xs text-text-muted font-mono">{{ record.vendor_id }}{% if record.vendor_key_2 %} / {{ record.vendor_key_2 }}{% endif %}</span>{% endif %}</td>
                         <td>{% if record.product %}<a href="{% url 'view_product' record.product_id %}">{{ record.product.name }}</a>{% else %}<span class="text-text-muted">{% trans "Does Not Exist" %}</span>{% endif %}</td>
-                        <td>{% if record.test %}<a href="{% url 'view_test' record.test_id %}">{{ record.test }}</a>{% else %}<span class="dd-unavailable" title="{% trans 'Created by the first sync of this record.' %}"></span>{% endif %}</td>
+                        <td>{% with test=record.primary_test %}{% if test %}<a href="{% url 'view_test' test.id %}">{{ test }}</a>{% else %}<span class="dd-unavailable" title="{% trans 'Created by the first sync of this record.' %}"></span>{% endif %}{% endwith %}</td>
                         <td class="whitespace-nowrap"><time datetime="{{ record.first_seen|date:'c' }}" title="{{ record.first_seen }}">{{ record.first_seen|date:"M. d, Y" }}</time></td>
                         <td class="whitespace-nowrap">{% if record.last_seen %}<time datetime="{{ record.last_seen|date:'c' }}" title="{{ record.last_seen }}">{{ record.last_seen|date:"M. d, Y" }}</time>{% else %}<span class="dd-unavailable" title="{% trans 'Discovery has not seen this record; it was added by hand.' %}"></span>{% endif %}</td>
                     </tr>
@@ -94,7 +94,9 @@
             {% else %}
             <span class="dd-btn dd-btn--outlined dd-btn--sm opacity-50 cursor-not-allowed" aria-disabled="true" title="{% blocktrans with tool=display_name %}The open-source {{ tool }} client cannot list projects, so records are added by their key.{% endblocktrans %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Discover" %}</span>
             {% endif %}
+            {% if spec.engine == "oss_api" %}
             <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" data-pro-open-dialog="pro-add-record"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Record" %}</button>
+            {% endif %}
         </div>
         {% endif %}
     </div>
@@ -129,7 +131,7 @@
         {% include "pro/connectors/_pager.html" with page=unmapped param="unmapped_page" extra=search_qs %}
         {% else %}
             <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-ungroup" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No unmapped records found." %}</p>
-                <p class="dd-empty__text">{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects, or add a record by its key." %}{% elif spec %}{% blocktrans with key=spec.record_key.label|default:"key" %}Add a record by its {{ key }} and map it to an asset to start importing.{% endblocktrans %}{% endif %}</p>
+                <p class="dd-empty__text">{% if spec.engine == "oss_api" %}{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects, or add a record by its key." %}{% elif spec %}{% blocktrans with key=spec.record_key.label|default:"key" %}Add a record by its {{ key }} and map it to an asset to start importing.{% endblocktrans %}{% endif %}{% elif spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects." %}{% endif %}</p>
                 {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
         {% endif %}
     </div>
@@ -142,8 +144,12 @@
         <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-edit-record-title">{% trans "Edit Record" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
         <div class="dd-dialog__body flex flex-col gap-4">
             <fieldset class="flex flex-col gap-3">
-                <legend class="font-bold mb-1">{% trans "Asset Mapping" %}</legend>
+                <legend class="font-bold mb-1">{% blocktrans with tool=display_name %}{{ tool }} Data{% endblocktrans %}</legend>
                 <label class="flex flex-col gap-1"><span class="font-semibold">{% blocktrans with tool=display_name %}Asset from {{ tool }}{% endblocktrans %}</span><input type="text" class="dd-input" disabled data-pro-record-vendor></label>
+                <div class="flex flex-col gap-2" data-pro-record-attributes hidden></div>
+            </fieldset>
+            <fieldset class="flex flex-col gap-3">
+                <legend class="font-bold mb-1">{% trans "Asset Mapping" %}</legend>
                 <label class="flex flex-col gap-1"><span class="font-semibold">{% trans "Asset in DefectDojo" %}</span>
                     <select name="product" class="dd-select" data-pro-product-select>
                         <option value="">{% trans "Select Asset Name" %}</option>
@@ -169,6 +175,7 @@
     </form>
 </dialog>
 
+{% if spec.engine == "oss_api" %}
 <dialog class="dd-dialog m-auto" id="pro-add-record" aria-labelledby="pro-add-record-title">
     <form method="post" action="{% url 'pro_connectors_upstream_record_add' cid=connector.id %}">
         {% csrf_token %}
@@ -197,6 +204,7 @@
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Add Record" %}</button></div>
     </form>
 </dialog>
+{% endif %}
 {% endif %}
 
 {% else %}

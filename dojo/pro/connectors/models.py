@@ -24,9 +24,11 @@ from django.utils.translation import gettext_lazy as _
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
+    Engine,
     OperationStatus,
     OperationTrigger,
     OperationType,
+    RecordKind,
     RecordState,
 )
 
@@ -38,6 +40,7 @@ class UpstreamConnector(models.Model):
                                      help_text=_("The catalog entry this connector was created from."))
     secret = models.TextField(blank=True, default="", editable=False,
                               help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    options = models.JSONField(default=dict, blank=True)
     minimum_severity = models.CharField(max_length=16, choices=MINIMUM_SEVERITY_CHOICES, default="Info",
                                         verbose_name=_("Minimum Severity"))
     enabled = models.BooleanField(default=True, help_text=_("Scheduled discoveries and syncs run only when enabled."))
@@ -75,16 +78,17 @@ class UpstreamRecord(models.Model):
     vendor_key_2 = models.CharField(max_length=200, blank=True, default="",
                                     help_text=_("Stored as Service key 2 of the API Scan Configuration."))
     vendor_name = models.CharField(max_length=500, blank=True, default="")
+    kind = models.CharField(max_length=16, choices=RecordKind.choices, default=RecordKind.PROJECT)
+    attributes = models.JSONField(default=dict, blank=True)
     state = models.CharField(max_length=16, choices=RecordState.choices, default=RecordState.NEW)
     product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     engagement = models.ForeignKey("dojo.Engagement", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
     api_scan_configuration = models.ForeignKey("dojo.Product_API_Scan_Configuration", null=True, blank=True,
                                                on_delete=models.SET_NULL, related_name="+")
-    test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-                             help_text=_("The test each sync reimports into, set by the first sync."))
     first_seen = models.DateTimeField(default=timezone.now)
     last_seen = models.DateTimeField(null=True, blank=True, help_text=_("When discovery last found the record."))
+    last_synced_at = models.DateTimeField(null=True, blank=True)
     mapped_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
@@ -106,13 +110,76 @@ class UpstreamRecord(models.Model):
     @property
     def effective_state(self):
         """GOOD whose asset or API Scan Configuration was deleted reads as STALE (the FKs were nulled)."""
-        if self.state == RecordState.GOOD and not (self.api_scan_configuration_id and self.product_id):
-            return RecordState.STALE
+        if self.state == RecordState.GOOD:
+            from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
+
+            spec = get_spec(self.connector.connector_key) if self.connector_id else None
+            if spec and spec.engine in {Engine.FETCH, Engine.ASSETS}:
+                if not self.product_id:
+                    return RecordState.STALE
+            elif not (self.api_scan_configuration_id and self.product_id):
+                return RecordState.STALE
         return self.state
 
     @property
     def is_mapped(self):
         return self.effective_state in {RecordState.GOOD, RecordState.MISSING} and self.product_id is not None
+
+    @property
+    def primary_test(self):
+        from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
+
+        spec = get_spec(self.connector.connector_key) if self.connector_id else None
+        first_subtype = spec.effective_subtypes[0].key if spec and spec.effective_subtypes else "default"
+        if hasattr(self, "_prefetched_objects_cache") and "tests" in self._prefetched_objects_cache:
+            for t in self.tests.all():
+                if t.subtype == first_subtype:
+                    return t.test
+            for t in self.tests.all():
+                if t.test:
+                    return t.test
+            return None
+        test_row = self.tests.filter(subtype=first_subtype).select_related("test").first()
+        if test_row and test_row.test:
+            return test_row.test
+        test_row = self.tests.select_related("test").first()
+        return test_row.test if test_row else None
+
+    @property
+    def test(self):
+        return self.primary_test
+
+    @test.setter
+    def test(self, value):
+        if self.pk:
+            UpstreamRecordTest.objects.update_or_create(
+                record=self,
+                subtype="default",
+                defaults={"test": value, "imported_at": self.mapped_at or timezone.now()},
+            )
+
+    @property
+    def test_id(self):
+        t = self.primary_test
+        return t.id if t else None
+
+
+class UpstreamRecordTest(models.Model):
+    record = models.ForeignKey(UpstreamRecord, on_delete=models.CASCADE, related_name="tests")
+    subtype = models.CharField(max_length=64)
+    test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    enabled = models.BooleanField(default=True)
+    minimum_severity = models.CharField(max_length=16, blank=True, default="")
+    imported_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("subtype", "id")
+        constraints = [
+            models.UniqueConstraint(fields=("record", "subtype"), name="pro_connectors_record_test_unique_subtype"),
+        ]
+
+    def __str__(self):
+        return f"{self.record.display_name} [{self.subtype}]"
 
 
 class UpstreamOperation(models.Model):
@@ -126,6 +193,8 @@ class UpstreamOperation(models.Model):
     start_time = models.DateTimeField(null=True, blank=True)
     end_time = models.DateTimeField(null=True, blank=True)
     errors = models.JSONField(default=list, blank=True)
+    warnings = models.JSONField(default=list, blank=True)
+    summary = models.JSONField(default=dict, blank=True)
     records_processed = models.PositiveIntegerField(default=0)
     findings_new = models.PositiveIntegerField(default=0)
     findings_closed = models.PositiveIntegerField(default=0)
@@ -154,6 +223,8 @@ class UpstreamOperationImport(models.Model):
     operation = models.ForeignKey(UpstreamOperation, on_delete=models.CASCADE, related_name="imports")
     record = models.ForeignKey(UpstreamRecord, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     record_label = models.CharField(max_length=500, blank=True, default="")
+    subtype = models.CharField(max_length=64, blank=True, default="")
+    skipped_reason = models.CharField(max_length=200, blank=True, default="")
     test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     test_import = models.ForeignKey("dojo.Test_Import", null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name="+")

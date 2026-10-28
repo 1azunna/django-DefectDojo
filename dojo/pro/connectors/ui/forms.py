@@ -68,6 +68,34 @@ def schedule_sentence(noun: str, interval_hours: int, at: time) -> str:
         "noun": noun, "hours": interval_hours, "time": format_time(at)}
 
 
+class DisabledChoiceSelect(forms.Select):
+
+    def __init__(self, *args, disabled_choices: dict[str, str] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.disabled_choices = disabled_choices or {}
+
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
+        if value in self.disabled_choices:
+            option["attrs"]["disabled"] = True
+            option["attrs"]["title"] = self.disabled_choices[value]
+        return option
+
+
+class DisabledCheckboxSelectMultiple(forms.CheckboxSelectMultiple):
+
+    def __init__(self, *args, disabled_choices: dict[str, str] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.disabled_choices = disabled_choices or {}
+
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
+        if value in self.disabled_choices:
+            option["attrs"]["disabled"] = True
+            option["attrs"]["title"] = self.disabled_choices[value]
+        return option
+
+
 class UpstreamConnectorForm(forms.Form):
 
     """The New / Edit Connector form, built from the catalog spec of the tool."""
@@ -91,11 +119,24 @@ class UpstreamConnectorForm(forms.Form):
         self.spec = spec
         self.connector = connector
         super().__init__(*args, **kwargs)
+
+        sec_spec = spec.secret_spec
+        self.fields["secret"].label = sec_spec.label
+        self.fields["secret"].max_length = sec_spec.max_length
+        if sec_spec.widget == "textarea":
+            self.fields["secret"].widget = forms.Textarea(attrs={"rows": 4, "autocomplete": "new-password"})
+
         if connector is not None:
             self.fields["secret"].required = False
             self.fields["secret"].help_text = _("A secret is stored. Leave this empty to keep it.") \
                 if connector.has_secret else _("No secret is stored. Enter one to run this connector.")
-        if spec.secret_help:
+            for name in spec.immutable_fields:
+                if name in self.fields:
+                    self.fields[name].disabled = True
+        else:
+            self.fields["secret"].help_text = sec_spec.help_text or self.fields["secret"].help_text
+
+        if spec.secret_help and not sec_spec.help_text:
             self.fields["secret"].help_text = f"{self.fields['secret'].help_text} {spec.secret_help}"
         if spec.location_help:
             self.fields["location"].help_text = spec.location_help
@@ -105,8 +146,12 @@ class UpstreamConnectorForm(forms.Form):
             self.fields["location"].initial = spec.location_default
         elif spec.location_default:
             self.fields["location"].initial = spec.location_default
+
         for field_spec in spec.import_fields:
             self.fields[field_spec.name] = self._import_field(field_spec)
+            if connector is not None and field_spec.immutable:
+                self.fields[field_spec.name].disabled = True
+
         self.schedules = [("sync", _("Synchronization"))]
         if spec.supports_discovery:
             self.schedules.insert(0, ("discovery", _("Discovery")))
@@ -130,34 +175,92 @@ class UpstreamConnectorForm(forms.Form):
     @staticmethod
     def _import_field(field_spec):
         common = {"label": field_spec.label, "help_text": field_spec.help_text, "required": field_spec.required}
+        if field_spec.default is not None:
+            common["initial"] = field_spec.default
+        if field_spec.disabled_reason:
+            common["disabled"] = True
+
+        field: forms.Field
         if field_spec.kind == "multichoice":
-            return forms.MultipleChoiceField(choices=field_spec.choices, widget=forms.CheckboxSelectMultiple,
-                                             **common)
-        if field_spec.kind == "date":
-            return forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), **common)
-        return forms.CharField(max_length=200, strip=True,
-                               widget=forms.TextInput(attrs={"placeholder": field_spec.placeholder}), **common)
+            widget = (DisabledCheckboxSelectMultiple(disabled_choices=field_spec.disabled_choices)
+                      if field_spec.disabled_choices else forms.CheckboxSelectMultiple)
+            field = forms.MultipleChoiceField(choices=field_spec.choices, widget=widget, **common)
+        elif field_spec.kind == "choice":
+            widget = (DisabledChoiceSelect(disabled_choices=field_spec.disabled_choices)
+                      if field_spec.disabled_choices else forms.Select)
+            field = forms.ChoiceField(choices=field_spec.choices, widget=widget, **common)
+        elif field_spec.kind == "bool":
+            field = forms.BooleanField(required=False, label=field_spec.label, help_text=field_spec.help_text,
+                                       initial=bool(field_spec.default))
+        elif field_spec.kind == "int":
+            field = forms.IntegerField(min_value=field_spec.min_value, max_value=field_spec.max_value, **common)
+        elif field_spec.kind == "date":
+            field = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}), **common)
+        elif field_spec.kind in {"textarea", "json"}:
+            field = forms.CharField(widget=forms.Textarea(attrs={"rows": 4, "placeholder": field_spec.placeholder}),
+                                    **common)
+        else:
+            field = forms.CharField(max_length=200, strip=True,
+                                    widget=forms.TextInput(attrs={"placeholder": field_spec.placeholder}), **common)
+        field.disabled_reason = field_spec.disabled_reason
+        field.disabled_choices = field_spec.disabled_choices
+        return field
 
     def _initial_from(self, connector) -> dict:
         tool = connector.tool_configuration
         initial = {"label": tool.name, "location": tool.url or "", "minimum_severity": connector.minimum_severity,
                    "enabled": connector.enabled}
-        initial.update(self.spec.initial_from_extras(tool.extras))
+        if self.spec.engine == "oss_api":
+            initial.update(self.spec.initial_from_extras(tool.extras))
+        else:
+            initial.update(self.spec.initial_from_options(connector.options or {}))
         for prefix, _noun in self.schedules:
             hour, minute, ampm = split_time(getattr(connector, f"{prefix}_time"))
             initial.update({f"{prefix}_interval_hours": getattr(connector, f"{prefix}_interval_hours"),
                             f"{prefix}_hour": hour, f"{prefix}_minute": minute, f"{prefix}_ampm": ampm})
         return initial
 
+    def clean_secret(self):
+        secret = (self.cleaned_data.get("secret") or "").strip()
+        if secret and self.spec.secret_spec.validate:
+            from django.utils.module_loading import import_string  # noqa: PLC0415
+            try:
+                fn = import_string(self.spec.secret_spec.validate)
+                fn(secret)
+            except forms.ValidationError:
+                raise
+            except Exception as exc:
+                raise forms.ValidationError(str(exc)) from exc
+        return secret
+
     def clean_location(self):
         if self.spec.location_fixed:
             return self.spec.location_default
         value = (self.cleaned_data.get("location") or "").strip()
+        if self.spec.normalize_location:
+            value = self.spec.normalize_location(value)
         parsed = urlparse(value)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise forms.ValidationError(_("Enter a full http:// or https:// URL."))
         if parsed.username or parsed.password:
             raise forms.ValidationError(_("Do not put credentials in the URL; use the Secret field."))
+        if self.spec.location_hosts:
+            hostname = (parsed.hostname or "").lower()
+            allowed = False
+            for h in self.spec.location_hosts:
+                h_lower = h.lower()
+                if h_lower.startswith("."):
+                    if hostname.endswith(h_lower) or hostname == h_lower.lstrip("."):
+                        allowed = True
+                        break
+                elif hostname == h_lower:
+                    allowed = True
+                    break
+            if not allowed:
+                raise forms.ValidationError(
+                    _("This connector only sends its credentials to %(hosts)s.")
+                    % {"hosts": ", ".join(self.spec.location_hosts)},
+                )
         return value
 
     def clean_opened_after(self):
@@ -177,9 +280,54 @@ class UpstreamConnectorForm(forms.Form):
             parts = [cleaned.get(f"{prefix}_{name}") for name in ("hour", "minute", "ampm")]
             if None not in parts and "" not in parts:
                 cleaned[f"{prefix}_time"] = join_time(*parts)
-        extras = self.spec.extras_for(cleaned) if not self.errors else None
-        if extras and len(extras) > 255:
-            raise forms.ValidationError(_("The import options are too long to be stored (255 characters at most)."))
+
+        for field_spec in self.spec.import_fields:
+            val = cleaned.get(field_spec.name)
+            if field_spec.kind == "json" and val:
+                import json  # noqa: PLC0415
+                try:
+                    json.loads(val)
+                except Exception as exc:
+                    self.add_error(field_spec.name, _("Invalid JSON: %(err)s") % {"err": exc})
+            if field_spec.disabled_choices and val:
+                chosen = val if isinstance(val, (list, tuple)) else [val]
+                for ch in chosen:
+                    if ch in field_spec.disabled_choices:
+                        self.add_error(field_spec.name, field_spec.disabled_choices[ch])
+            if field_spec.validate and val not in {None, ""}:
+                from django.utils.module_loading import import_string  # noqa: PLC0415
+                try:
+                    fn = import_string(field_spec.validate)
+                    fn(val)
+                except forms.ValidationError as exc:
+                    self.add_error(field_spec.name, exc)
+                except Exception as exc:
+                    self.add_error(field_spec.name, str(exc))
+
+        if self.spec.validate_form and not self.errors:
+            from django.utils.module_loading import import_string  # noqa: PLC0415
+            try:
+                fn = import_string(self.spec.validate_form)
+                fn(cleaned)
+            except forms.ValidationError:
+                raise
+            except Exception as exc:
+                raise forms.ValidationError(str(exc)) from exc
+
+        if self.spec.engine == "oss_api":
+            extras = self.spec.extras_for(cleaned) if not self.errors else None
+            if extras and len(extras) > 255:
+                raise forms.ValidationError(_("The import options are too long to be stored (255 characters at most)."))
+        else:
+            opts = self.spec.options_for(cleaned) if not self.errors else {}
+            import json  # noqa: PLC0415
+            try:
+                encoded = json.dumps(opts)
+                if len(encoded) > 16384:
+                    raise forms.ValidationError(_("The import options are too long to be stored (16 KB at most)."))
+            except TypeError as exc:
+                raise forms.ValidationError(_("The import options cannot be serialized to JSON: %(err)s") % {"err": exc})
+
         return cleaned
 
     def schedule_rows(self):
@@ -218,6 +366,7 @@ class RecordForm(forms.Form):
     def __init__(self, *args, products, record=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.record = record
+        self.warnings: list[str] = []
         self.fields["product"].queryset = products
         self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products).select_related("product")
         style_widgets(self)
@@ -233,6 +382,22 @@ class RecordForm(forms.Form):
                 and self.record.api_scan_configuration_id and product.id != self.record.product_id):
             self.add_error("product", _("This record is already mapped to another asset. Delete it and add it "
                                         "again to map it elsewhere; findings already imported stay where they are."))
+        if self.record is not None and self.record.connector_id:
+            from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
+            spec = get_spec(self.record.connector.connector_key)
+            if (spec and getattr(spec, "tenant_covers_projects", False)
+                    and state == RecordState.GOOD and product is not None):
+                from dojo.pro.connectors.constants import RecordKind  # noqa: PLC0415
+                from dojo.pro.connectors.models import UpstreamRecord  # noqa: PLC0415
+                other_qs = UpstreamRecord.objects.filter(connector_id=self.record.connector_id,
+                                                         product__isnull=False).exclude(id=self.record.id)
+                conflict = (
+                    (self.record.kind == RecordKind.TENANT and other_qs.filter(kind=RecordKind.PROJECT).exists())
+                    or (self.record.kind == RecordKind.PROJECT and other_qs.filter(kind=RecordKind.TENANT).exists())
+                )
+                if conflict:
+                    self.warnings.append(_("The tenant record also imports the findings of every project; "
+                                           "mapping both imports them twice."))
         return cleaned
 
 

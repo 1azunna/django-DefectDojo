@@ -3,10 +3,18 @@
 <div class="flex flex-col gap-1" data-field="{{ field.name }}">
     {% if field.field.widget.input_type == "checkbox" %}
         <label class="inline-flex items-center gap-2 font-semibold" for="{{ field.id_for_label }}">{{ field }} {{ field.label }}
-            {% if field.help_text %}<i class="fa-regular fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-hidden="true"></i>{% endif %}</label>
+            {% if field.field.disabled_reason %}
+                <span class="dd-unavailable" title="{{ field.field.disabled_reason }}"></span>
+            {% elif field.help_text %}
+                <i class="fa-regular fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-hidden="true"></i>
+            {% endif %}</label>
     {% else %}
         <label class="font-semibold" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
-            {% if field.help_text %}<i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i>{% endif %}</label>
+            {% if field.field.disabled_reason %}
+                <span class="dd-unavailable" title="{{ field.field.disabled_reason }}"></span>
+            {% elif field.help_text %}
+                <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i>
+            {% endif %}</label>
         {{ field }}
     {% endif %}
     {% if field.help_text %}<p class="sr-only" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</p>{% endif %}

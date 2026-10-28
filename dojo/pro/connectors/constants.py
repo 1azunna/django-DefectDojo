@@ -5,9 +5,21 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 
+class Engine(models.TextChoices):
+    OSS_API = "oss_api", _("OSS API")
+    FETCH = "fetch", _("Fetch")
+    ASSETS = "assets", _("Assets")
+
+
 class ConnectorType(models.TextChoices):
     FINDINGS = "findings", _("Finding Connector")
     ASSETS = "assets", _("Asset Connector")
+
+
+class RecordKind(models.TextChoices):
+    PROJECT = "project", _("Project")
+    TENANT = "tenant", _("Tenant")
+    ASSET = "asset", _("Asset")
 
 
 class RecordState(models.TextChoices):
@@ -89,6 +101,13 @@ MINIMUM_SEVERITY_CHOICES = (
     ("High", _("High")),
     ("Critical", _("Critical")),
 )
+
+# Resource limits and operation budget
+MAX_REPORT_BYTES = 50 * 1024 * 1024
+MAX_FINDINGS_PER_REPORT = 250_000
+OPERATION_BUDGET = timedelta(minutes=100)
+ATTRIBUTE_VALUE_MAX = 1000
+ATTRIBUTES_MAX_BYTES = 16384
 
 # An operation still queued or running after this long never reported back ("Sync Stalled").
 STALLED_AFTER = timedelta(hours=2)

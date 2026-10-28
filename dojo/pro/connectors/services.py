@@ -16,33 +16,56 @@ only inside the Celery task, into an in-memory copy of the Tool_Configuration th
 External calls (discovery, sync) run only in Celery (``tasks.run_operation``), queued through
 ``request_operation`` by an explicit admin action or by the scheduler (``dispatch_due``).
 """
-from __future__ import annotations
-
+import json
 import logging
+import time
 from datetime import datetime, timedelta
 
 import crum
 from celery.exceptions import SoftTimeLimitExceeded
+from django.core.files.base import ContentFile
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
+from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 
+import dojo.utils_ssrf
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.importers.services import import_scan, reimport_scan
 from dojo.models import Engagement, Product_API_Scan_Configuration, Test, Tool_Configuration, Tool_Type
 from dojo.pro.connectors.constants import (
+    ATTRIBUTE_VALUE_MAX,
+    ATTRIBUTES_MAX_BYTES,
     MANAGED_DESCRIPTION,
+    OPERATION_BUDGET,
     STALLED_AFTER,
     UNFINISHED_STATUSES,
+    Engine,
     OperationStatus,
     OperationTrigger,
     OperationType,
+    RecordKind,
     RecordState,
 )
-from dojo.pro.connectors.models import UpstreamConnector, UpstreamOperation, UpstreamOperationImport, UpstreamRecord
-from dojo.pro.connectors.registry import ConnectorSpec, get_spec
+from dojo.pro.connectors.fetchers.base import (
+    FeatureDisabled,
+    FetchContext,
+    RateLimited,
+    RecordGone,
+    RecordView,
+)
+from dojo.pro.connectors.importers import ConnectorImporter, ConnectorReImporter
+from dojo.pro.connectors.models import (
+    UpstreamConnector,
+    UpstreamOperation,
+    UpstreamOperationImport,
+    UpstreamRecord,
+    UpstreamRecordTest,
+)
+from dojo.pro.connectors.registry import ConnectorSpec, get_spec, subtype_on
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event, redact_text
 from dojo.tool_config.factory import create_API
@@ -57,6 +80,48 @@ MAX_ERROR_LENGTH = 2000
 class ConnectorError(Exception):
 
     """A connector action that cannot be carried out; the message is safe to show to the user."""
+
+
+def fetch_context(connector: UpstreamConnector, spec: ConnectorSpec) -> FetchContext:
+    secret = prepare_for_view(connector.secret) if connector.secret else ""
+    session = dojo.utils_ssrf.make_ssrf_safe_session()
+    deadline = time.monotonic() + OPERATION_BUDGET.total_seconds()
+    return FetchContext(
+        connector_id=connector.id,
+        label=connector.label,
+        location=connector.location,
+        secret=secret,
+        options=connector.options or {},
+        minimum_severity=connector.minimum_severity,
+        session=session,
+        deadline=deadline,
+    )
+
+
+def clean_attributes(spec: ConnectorSpec, attributes: dict, options: dict,
+                     warnings: list | None = None) -> dict:
+    if not attributes:
+        return {}
+    allowed_keys = set(spec.custom_attribute_keys or ())
+    if spec.dynamic_attribute_keys:
+        fn = import_string(spec.dynamic_attribute_keys)
+        allowed_keys.update(fn(options) or ())
+
+    cleaned = {}
+    for k, v in attributes.items():
+        if k in allowed_keys or k.startswith("_"):
+            val = v[:ATTRIBUTE_VALUE_MAX] if isinstance(v, str) and len(v) > ATTRIBUTE_VALUE_MAX else v
+            cleaned[k] = val
+
+    try:
+        encoded = json.dumps(cleaned)
+        if len(encoded) > ATTRIBUTES_MAX_BYTES:
+            if warnings is not None:
+                warnings.append(_("Attributes exceeded maximum size (16 KB) and were omitted."))
+            return {}
+    except Exception:
+        return {}
+    return cleaned
 
 
 # --------------------------------------------------------------------------------------------------
@@ -80,29 +145,49 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
     sync_interval_hours, sync_time, discovery_interval_hours, discovery_time, plus the spec's import fields.
     """
     if connector is None:
-        tool_type = (Tool_Type.objects.filter(name=spec.tool_type_name).order_by("id").first()
-                     or Tool_Type.objects.create(name=spec.tool_type_name,
+        tool_type_name = spec.tool_type_name or f"{spec.display_name} Connector"
+        tool_type = (Tool_Type.objects.filter(name=tool_type_name).order_by("id").first()
+                     or Tool_Type.objects.create(name=tool_type_name,
                                                  description=f"{spec.display_name} (API import)"))
         tool = Tool_Configuration(tool_type=tool_type)
         connector = UpstreamConnector(connector_key=spec.key, created_by=user)
     else:
         tool = connector.tool_configuration
+
     tool.name = data["label"]
     tool.url = spec.location_default if spec.location_fixed else data["location"]
     tool.authentication_type = "API"
-    tool.extras = spec.extras_for(data)
     tool.description = MANAGED_DESCRIPTION
     tool.api_key = None  # the connector holds the secret, encrypted
-    tool.save()
 
+    if spec.engine in {Engine.FETCH, Engine.ASSETS}:
+        opts = spec.options_for(data)
+        if connector.pk:
+            for f in spec.import_fields:
+                if f.immutable and f.name in (connector.options or {}):
+                    opts[f.name] = connector.options[f.name]
+        connector.options = opts
+        tool.extras = None
+    else:
+        tool.extras = spec.extras_for(data)
+        if spec.build_options:
+            opts = spec.options_for(data)
+            connector.options = opts
+
+    tool.save()
     connector.tool_configuration = tool
     if data.get("secret"):
         connector.secret = dojo_crypto_encrypt(data["secret"])
+
     for name in ("minimum_severity", "enabled", "sync_interval_hours", "sync_time"):
+        if connector.pk and name in spec.immutable_fields:
+            continue
         if name in data:
             setattr(connector, name, data[name])
     if spec.supports_discovery:
         for name in ("discovery_interval_hours", "discovery_time"):
+            if connector.pk and name in spec.immutable_fields:
+                continue
             if name in data:
                 setattr(connector, name, data[name])
     connector.save()
@@ -143,21 +228,45 @@ def map_record(record: UpstreamRecord, *, product, engagement=None) -> UpstreamR
         raise ConnectorError(_("The engagement does not belong to the selected asset."))
     connector = record.connector
     spec = spec_for(connector)
-    config = record.api_scan_configuration
-    if record.product_id and record.product_id != product.id and config is not None:
-        raise ConnectorError(_("This record is already mapped to another asset. Delete it and map it again."))
-    if config is None or config.product_id != product.id:
-        config = Product_API_Scan_Configuration.objects.create(
-            product=product,
-            tool_configuration=connector.tool_configuration,
-            service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
-            service_key_2=record.vendor_key_2 or None,
-        )
+    if spec.engine == Engine.OSS_API:
+        config = record.api_scan_configuration
+        if record.product_id and record.product_id != product.id and config is not None:
+            raise ConnectorError(_("This record is already mapped to another asset. Delete it and map it again."))
+        if config is None or config.product_id != product.id:
+            config = Product_API_Scan_Configuration.objects.create(
+                product=product,
+                tool_configuration=connector.tool_configuration,
+                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
+                service_key_2=record.vendor_key_2 or None,
+            )
+        record.api_scan_configuration = config
+        for subtype in spec.effective_subtypes:
+            UpstreamRecordTest.objects.get_or_create(
+                record=record,
+                subtype=subtype.key,
+                defaults={"enabled": True},
+            )
+    else:
+        _detach_configuration(record.api_scan_configuration)
+        record.api_scan_configuration = None
+        for subtype in spec.effective_subtypes:
+            if subtype.attribute is not None:
+                val = (record.attributes or {}).get(subtype.attribute)
+                if val != subtype.attribute_value:
+                    continue
+            UpstreamRecordTest.objects.get_or_create(
+                record=record,
+                subtype=subtype.key,
+                defaults={"enabled": True},
+            )
+
+    # Clears imported_at on rows whose test was deleted
+    record.tests.filter(test__isnull=True).update(imported_at=None)
+
     if record.engagement_id != getattr(engagement, "id", None):
-        record.test = None  # a new engagement gets a new test on the next sync
+        record.tests.update(test=None, imported_at=None)
     record.product = product
     record.engagement = engagement
-    record.api_scan_configuration = config
     record.state = RecordState.GOOD
     record.mapped_at = timezone.now()
     record.save()
@@ -180,7 +289,11 @@ def set_record_state(record: UpstreamRecord, state: str) -> UpstreamRecord:
     if state == RecordState.IGNORED:
         record.state = RecordState.IGNORED
     elif state in {RecordState.GOOD, RecordState.NEW}:
-        record.state = RecordState.GOOD if (record.api_scan_configuration_id and record.product_id) else RecordState.NEW
+        spec = spec_for(record.connector)
+        if spec.engine in {Engine.FETCH, Engine.ASSETS}:
+            record.state = RecordState.GOOD if record.product_id else RecordState.NEW
+        else:
+            record.state = RecordState.GOOD if (record.api_scan_configuration_id and record.product_id) else RecordState.NEW
     else:
         raise ConnectorError(_("This state is set by discovery and syncs, not by hand."))
     record.save(update_fields=["state"])
@@ -199,8 +312,11 @@ def delete_record(record: UpstreamRecord) -> None:
 # --------------------------------------------------------------------------------------------------
 
 def syncable_records(connector: UpstreamConnector):
-    return connector.records.filter(state=RecordState.GOOD, api_scan_configuration__isnull=False,
-                                    product__isnull=False)
+    spec = get_spec(connector.connector_key)
+    qs = connector.records.filter(state=RecordState.GOOD, product__isnull=False)
+    if spec and spec.engine == Engine.OSS_API:
+        qs = qs.filter(api_scan_configuration__isnull=False)
+    return qs
 
 
 def request_operation(connector: UpstreamConnector, operation: str, *, user=None,
@@ -289,35 +405,240 @@ def _import_record(connector: UpstreamConnector, spec: ConnectorSpec, record: Up
     config = _runtime_api_scan_configuration(record, tool)
     _preflight(tool, config)
     engagement = _connector_engagement(connector, spec, record, user)
-    test = record.test if record.test_id and record.test and record.test.engagement_id == engagement.id else None
+    row, _ = record.tests.get_or_create(subtype="default", defaults={"enabled": True})
+    test = row.test if row.test_id and row.test and row.test.engagement_id == engagement.id else None
     # auto_create_context only lets the facade create the "Development" environment when it is missing
     options = {"user": user, "scan_file": None, "scan_type": spec.scan_type, "api_scan_configuration": config,
                "minimum_severity": connector.minimum_severity, "environment": "Development",
                "auto_create_context": True}
+    first_subtype = spec.effective_subtypes[0] if spec.effective_subtypes else None
+    if first_subtype and first_subtype.parser:
+        parser_inst = import_string(first_subtype.parser)(options=connector.options or {})
+        options["importer_class"] = ConnectorImporter
+        options["reimporter_class"] = ConnectorReImporter
+        options["parser"] = parser_inst
+
     if test is not None:
         test.api_scan_configuration = config  # the reimporter keeps the test's instance when the pks match
         result = reimport_scan(test=test, close_old_findings=True, **options)
     else:
         result = import_scan(engagement=engagement, test_title=record.display_name[:255], **options)
-    if record.test_id != result.test.id:
-        record.test = result.test
-        record.save(update_fields=["test"])
+    if row.test_id != result.test.id:
+        row.test = result.test
+        row.imported_at = timezone.now()
+        row.save(update_fields=["test", "imported_at"])
     return result
 
 
 def _safe_error(exc: BaseException) -> str:
-    text, _redacted = redact_text(str(exc) or exc.__class__.__name__)
+    text, _was_redacted = redact_text(str(exc) or exc.__class__.__name__)
     return text[:MAX_ERROR_LENGTH]
 
 
+def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
+    user = op.requested_by or connector.created_by
+    if user is None:
+        raise ConnectorError(_("No user to attribute the imports to: the connector's creator was deleted."))
+    fetcher_cls = import_string(spec.fetcher)
+    ctx = fetch_context(connector, spec)
+    fetcher = fetcher_cls(ctx)
+
+    records = list(
+        syncable_records(connector)
+        .order_by(F("last_synced_at").asc(nulls_first=True))
+        .select_related("product", "engagement")
+        .prefetch_related("tests__test"),
+    )
+    deferred = []
+    skipped_count = 0
+    subtype_counts = {}
+    subtypes_by_key = {st.key: st for st in spec.effective_subtypes}
+    single_subtype = len(spec.effective_subtypes) == 1
+
+    for idx, record in enumerate(records):
+        if time.monotonic() > ctx.deadline:
+            deferred.extend(records[idx:])
+            break
+
+        view = RecordView(
+            vendor_id=record.vendor_id,
+            vendor_key_2=record.vendor_key_2,
+            vendor_name=record.vendor_name,
+            kind=record.kind,
+            attributes=record.attributes or {},
+        )
+
+        if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
+            err_msg = _("%(user)s is not allowed to import findings into %(asset)s.") % {
+                "user": user.username, "asset": record.product.name,
+            }
+            op.errors.append(f"{record.display_name}: {err_msg}")
+            continue
+
+        engagement = _connector_engagement(connector, spec, record, user)
+        record_failed = False
+        rate_limited = False
+
+        for row in record.tests.all().order_by("id"):
+            subtype = subtypes_by_key.get(row.subtype)
+            if not subtype:
+                continue
+
+            is_enabled = row.enabled and subtype_on(subtype, connector.options or {})
+
+            if row.imported_at is not None and not row.test_id:
+                reason = "The underlying test was deleted. Re-map this record to re-enable."
+                skipped_count += 1
+                UpstreamOperationImport.objects.create(
+                    operation=op, record=record, record_label=record.display_name[:500],
+                    subtype=subtype.key, test=None, test_import=None,
+                    reimport=False, succeeded=False, skipped_reason=reason,
+                )
+                continue
+
+            if not is_enabled:
+                if row.test_id and row.test:
+                    try:
+                        empty_file = ContentFile(subtype.empty_report, name=subtype.file_name)
+                        importer_kwargs = {}
+                        if subtype.parser:
+                            parser_inst = import_string(subtype.parser)(options=connector.options or {})
+                            importer_kwargs["reimporter_class"] = ConnectorReImporter
+                            importer_kwargs["parser"] = parser_inst
+
+                        with crum.impersonate(user):
+                            result = reimport_scan(
+                                test=row.test, scan_file=empty_file, scan_type=subtype.scan_type,
+                                close_old_findings=True, user=user, auto_create_context=True,
+                                minimum_severity=row.minimum_severity or connector.minimum_severity,
+                                **importer_kwargs,
+                            )
+                        op.findings_closed += result.closed
+                        UpstreamOperationImport.objects.create(
+                            operation=op, record=record, record_label=record.display_name[:500],
+                            subtype=subtype.key, test=row.test, test_import=result.test_import,
+                            reimport=True, succeeded=True, findings_closed=result.closed,
+                        )
+                    except Exception:
+                        logger.warning("Upstream connector %s: close-old failed for record %s subtype %s",
+                                       connector.id, record.id, subtype.key, exc_info=True)
+                continue
+
+            outcome = UpstreamOperationImport(
+                operation=op, record=record, record_label=record.display_name[:500],
+                subtype=subtype.key,
+            )
+            try:
+                report = fetcher.fetch(view, subtype)
+                scan_file = ContentFile(report.content, name=report.file_name)
+                min_sev = row.minimum_severity or connector.minimum_severity
+
+                importer_kwargs = {}
+                if subtype.parser:
+                    parser_inst = import_string(subtype.parser)(options=connector.options or {})
+                    importer_kwargs["importer_class"] = ConnectorImporter
+                    importer_kwargs["reimporter_class"] = ConnectorReImporter
+                    importer_kwargs["parser"] = parser_inst
+
+                with crum.impersonate(user):
+                    if row.test_id and row.test and row.test.engagement_id == engagement.id:
+                        result = reimport_scan(
+                            test=row.test, scan_file=scan_file, scan_type=subtype.scan_type,
+                            close_old_findings=True, user=user, auto_create_context=True,
+                            minimum_severity=min_sev, **importer_kwargs,
+                        )
+                        outcome.reimport = True
+                    else:
+                        title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
+                        result = import_scan(
+                            engagement=engagement, scan_file=scan_file, scan_type=subtype.scan_type,
+                            test_title=title, user=user, auto_create_context=True,
+                            minimum_severity=min_sev, active=True, verified=True,
+                            **importer_kwargs,
+                        )
+                        outcome.reimport = False
+
+                row.test = result.test
+                row.imported_at = timezone.now()
+                row.save(update_fields=["test", "imported_at"])
+
+                outcome.succeeded = True
+                outcome.test = result.test
+                outcome.test_import = result.test_import
+                outcome.findings_new = result.new
+                outcome.findings_closed = result.closed
+                outcome.findings_reactivated = result.reactivated
+                outcome.findings_untouched = result.untouched
+                outcome.save()
+
+                op.findings_new += result.new
+                op.findings_closed += result.closed
+                op.findings_reactivated += result.reactivated
+                op.findings_untouched += result.untouched
+
+                subtype_counts[subtype.key] = subtype_counts.get(subtype.key, 0) + (result.new or 0)
+            except FeatureDisabled as exc:
+                outcome.succeeded = False
+                outcome.skipped_reason = str(exc)
+                outcome.save()
+                skipped_count += 1
+            except RecordGone as exc:
+                record.state = RecordState.MISSING
+                record.save(update_fields=["state"])
+                outcome.succeeded = False
+                outcome.error = _safe_error(exc)
+                outcome.save()
+                op.errors.append(f"{record.display_name}: {outcome.error}")
+                record_failed = True
+                break
+            except RateLimited as exc:
+                outcome.succeeded = False
+                outcome.error = _safe_error(exc)
+                outcome.save()
+                op.errors.append(f"{record.display_name}: {outcome.error}")
+                rate_limited = True
+                record_failed = True
+                break
+            except Exception as exc:
+                logger.warning("Upstream connector %s: import of record %s subtype %s failed",
+                               connector.id, record.id, subtype.key, exc_info=True)
+                outcome.succeeded = False
+                outcome.error = _safe_error(exc)
+                outcome.save()
+                op.errors.append(f"{record.display_name} [{subtype.label}]: {outcome.error}")
+
+        if rate_limited:
+            deferred.extend(records[idx + 1:])
+            break
+
+        if not record_failed:
+            record.last_synced_at = timezone.now()
+            record.save(update_fields=["last_synced_at"])
+            op.records_processed += 1
+
+    if op.summary is None:
+        op.summary = {}
+    if deferred:
+        op.summary["deferred"] = len(deferred)
+        msg = _("%(count)s record(s) deferred to the next run.") % {"count": len(deferred)}
+        op.warnings.append(msg)
+    op.summary["skipped"] = skipped_count
+    op.summary["subtypes"] = subtype_counts
+
+
 def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
+    if spec.engine == Engine.FETCH:
+        _run_fetch_sync(op, connector, spec)
+        return
+
     user = op.requested_by or connector.created_by
     if user is None:
         raise ConnectorError(_("No user to attribute the imports to: the connector's creator was deleted."))
     tool = _runtime_tool_configuration(connector)
-    records = list(syncable_records(connector).select_related("product", "engagement", "test"))
+    records = list(syncable_records(connector).select_related("product", "engagement").prefetch_related("tests__test"))
     for record in records:
-        outcome = UpstreamOperationImport(operation=op, record=record, record_label=record.display_name[:500])
+        outcome = UpstreamOperationImport(operation=op, record=record, record_label=record.display_name[:500],
+                                          subtype="default")
         try:
             # The import runs as this user: it may only write where they could import by hand
             if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
@@ -345,12 +666,30 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
             op.findings_closed += result.closed
             op.findings_reactivated += result.reactivated
             op.findings_untouched += result.untouched
+            record.last_synced_at = timezone.now()
+            record.save(update_fields=["last_synced_at"])
         outcome.save()
         op.records_processed += 1
 
 
 def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
-    found = spec.discover(_runtime_tool_configuration(connector))
+    if op.warnings is None:
+        op.warnings = []
+    if op.summary is None:
+        op.summary = {}
+
+    if spec.engine in {Engine.FETCH, Engine.ASSETS}:
+        fetcher_cls = import_string(spec.fetcher)
+        ctx = fetch_context(connector, spec)
+        fetcher = fetcher_cls(ctx)
+        res = fetcher.check()
+        op.summary["visible"] = res.visible
+        if res.warnings:
+            op.warnings.extend(res.warnings)
+        found = fetcher.discover()
+    else:
+        found = spec.discover(_runtime_tool_configuration(connector))
+
     now = timezone.now()
     existing = {(r.vendor_id, r.vendor_key_2): r for r in connector.records.all()}
     seen, created, updated = set(), [], []
@@ -359,28 +698,40 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
         if key in seen:
             continue
         seen.add(key)
+        kind = getattr(item, "kind", RecordKind.PROJECT)
+        raw_attrs = getattr(item, "attributes", {}) or {}
+        cleaned_attrs = clean_attributes(spec, raw_attrs, connector.options or {}, op.warnings)
         record = existing.get(key)
         if record is None:
-            created.append(UpstreamRecord(connector=connector, vendor_id=key[0], vendor_key_2=key[1],
-                                          vendor_name=item.vendor_name[:500], state=RecordState.NEW,
-                                          first_seen=now, last_seen=now))
+            created.append(UpstreamRecord(
+                connector=connector, vendor_id=key[0], vendor_key_2=key[1],
+                vendor_name=item.vendor_name[:500], kind=kind, attributes=cleaned_attrs,
+                state=RecordState.NEW, first_seen=now, last_seen=now,
+            ))
             continue
         record.last_seen = now
         record.vendor_name = item.vendor_name[:500]
+        record.kind = kind
+        record.attributes = cleaned_attrs
         if record.state == RecordState.MISSING:
             record.state = RecordState.GOOD
         updated.append(record)
+
+    threshold = now - (spec.missing_grace or timedelta(0))
     for key, record in existing.items():
         if key not in seen and record.state == RecordState.GOOD:
-            record.state = RecordState.MISSING
-            updated.append(record)
+            if record.last_seen is None or record.last_seen <= threshold:
+                record.state = RecordState.MISSING
+                updated.append(record)
+
     UpstreamRecord.objects.bulk_create(created)
-    UpstreamRecord.objects.bulk_update(updated, ["last_seen", "vendor_name", "state"])
+    UpstreamRecord.objects.bulk_update(updated, ["last_seen", "vendor_name", "kind", "attributes", "state"])
     op.records_processed = len(seen)
 
 
-def execute_operation(operation_id: int) -> UpstreamOperation | None:
+def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOperation | None:
     """Run a queued operation (Celery). Idempotent: an operation that is no longer queued is left alone."""
+    operation_id = operation_or_id.id if isinstance(operation_or_id, UpstreamOperation) else int(operation_or_id)
     claimed = UpstreamOperation.objects.filter(pk=operation_id, status=OperationStatus.QUEUED).update(
         status=OperationStatus.RUNNING, start_time=timezone.now())
     if not claimed:
@@ -422,12 +773,32 @@ def _record_diagnostic(op: UpstreamOperation, connector: UpstreamConnector) -> N
             summary = f"{noun} completed: {op.records_processed} record(s) found"
     else:
         summary = f"{noun} failed: {op.errors[0] if op.errors else op.status}"
+
+    summary_extras = []
+    skipped = (op.summary or {}).get("skipped", 0)
+    deferred = (op.summary or {}).get("deferred", 0)
+    if skipped:
+        summary_extras.append(f"; {skipped} skipped")
+    if deferred:
+        summary_extras.append(f"; {deferred} deferred")
+    if summary_extras:
+        summary += "".join(summary_extras)
+
     status = {OperationStatus.SUCCESS: Status.SUCCESS, OperationStatus.TIMEOUT: Status.TIMEOUT}.get(op.status,
                                                                                                     Status.FAILED)
     record_event(
         source=Source.CONNECTOR, operation=op.operation.lower(), status=status, summary=summary, provider=tool,
         trigger=Trigger.SCHEDULED if op.trigger == OperationTrigger.SCHEDULED else Trigger.UI,
-        detail={"operation_id": op.id, "records": op.records_processed, "errors": op.errors[:20]},
+        detail={
+            "operation_id": op.id,
+            "records": op.records_processed,
+            "errors": op.errors[:20],
+            "visible": (op.summary or {}).get("visible", 0),
+            "subtypes": (op.summary or {}).get("subtypes", {}),
+            "skipped": skipped,
+            "deferred": deferred,
+            "warnings": (op.warnings or [])[:20],
+        },
         actor=op.requested_by, config_label=connector.label, config_id=connector.id, related_object=connector,
         origin=op, started_at=op.start_time, finished_at=op.end_time,
     )

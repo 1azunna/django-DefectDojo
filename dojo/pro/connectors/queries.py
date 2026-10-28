@@ -69,11 +69,12 @@ def health_of(operation: UpstreamOperation | None, now: datetime | None = None) 
 
 def _record_counts(connector_ids):
     rows = (UpstreamRecord.objects.filter(connector_id__in=connector_ids).values("connector_id")
-            .annotate(total=Count("id"),
-                      mapped=Count("id", filter=Q(state=RecordState.GOOD, product__isnull=False,
-                                                  api_scan_configuration__isnull=False)),
-                      unmapped=Count("id", filter=Q(state=RecordState.NEW)),
-                      missing=Count("id", filter=Q(state=RecordState.MISSING))))
+            .annotate(total=Count("id", distinct=True),
+                      mapped=Count("id", filter=Q(state=RecordState.GOOD, product__isnull=False)
+                                   & (Q(api_scan_configuration__isnull=False) | Q(tests__isnull=False)),
+                                   distinct=True),
+                      unmapped=Count("id", filter=Q(state=RecordState.NEW), distinct=True),
+                      missing=Count("id", filter=Q(state=RecordState.MISSING), distinct=True)))
     return {row["connector_id"]: row for row in rows}
 
 
@@ -139,7 +140,7 @@ def connector_tiles(connectors=None, now=None) -> list[ConnectorTile]:
 
 
 def connector_records(connector: UpstreamConnector, *, mapped: bool, search: str = ""):
-    records = connector.records.select_related("product", "engagement", "test__test_type")
+    records = connector.records.select_related("product", "engagement").prefetch_related("tests__test__test_type")
     records = records.exclude(state=RecordState.NEW) if mapped else records.filter(state=RecordState.NEW)
     if search:
         records = records.filter(Q(vendor_name__icontains=search) | Q(vendor_id__icontains=search)

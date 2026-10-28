@@ -1,30 +1,31 @@
 """
 The upstream connector catalog.
 
-Pro's catalog lists 145 upstream tools. This edition can only pull from the tools that have an OSS
-API importer (``dojo/tools/api_*``), each driven through a ``Tool_Configuration`` plus one
-``Product_API_Scan_Configuration`` per mapped record. Those tools are ``SUPPORTED``; every other
-catalog entry is listed as not available in this edition, never simulated.
+Upstream connectors pull findings or asset inventory from external vendor tools into DefectDojo.
+The framework supports three pulling engines:
 
-A ``ConnectorSpec`` describes how a supported tool maps onto the OSS models:
+* ``Engine.OSS_API``: pulls through an OSS API importer (``dojo/tools/api_*``) driven by a
+  ``Tool_Configuration`` and per-record ``Product_API_Scan_Configuration``.
+* ``Engine.FETCH``: a connector fetcher subclassing ``dojo.pro.connectors.fetchers.base.Fetcher``
+  communicates directly with the vendor API, returning complete reports per record and subtype.
+  Reports are imported via scan parsers using ``ConnectorImporter`` and ``ConnectorReImporter``.
+* ``Engine.ASSETS``: a connector fetcher pulls asset and inventory data directly into assets.
 
-* ``tool_type_name`` / ``scan_type``: the OSS Tool_Type the parser requires and the scan type it imports.
-* ``location``: the URL stored in ``Tool_Configuration.url`` (fixed for clients that ignore it).
-* ``import_fields`` + ``build_extras`` / ``parse_extras``: tool options stored in ``Tool_Configuration.extras``
-  in exactly the format the OSS API client parses.
-* ``record_key`` / ``record_key_2``: what ``service_key_1`` / ``service_key_2`` hold for a record.
-* ``discover``: lists the tool's projects through the OSS API client, for tools whose client can.
+Subtypes and Scan Types:
+A finding connector can define multiple subtypes (data classes or sub-scan-types), each mapped
+to its own test and imported with either an OSS parser or a fork parser in
+``dojo/pro/connectors/parsers/``.
 """
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.connectors.constants import ConnectorType
+from dojo.pro.connectors.constants import ConnectorType, Engine, RecordKind
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -35,10 +36,51 @@ class FieldSpec:
     name: str
     label: object
     help_text: object = ""
-    kind: str = "text"  # text | date | multichoice
+    kind: str = "text"  # text | date | multichoice | textarea | int | bool | choice | json
     required: bool = False
     choices: tuple[tuple[str, object], ...] = ()
     placeholder: object = ""
+    min_value: int | None = None
+    max_value: int | None = None
+    default: object = None
+    immutable: bool = False
+    disabled_reason: object = ""
+    disabled_choices: dict[str, str] = field(default_factory=dict)
+    validate: str | None = None
+
+
+@dataclass(frozen=True)
+class SecretSpec:
+    label: object = _("Secret")
+    help_text: object = ""
+    widget: str = "password"  # password | textarea
+    max_length: int = 900
+    validate: str | None = None
+
+
+@dataclass(frozen=True)
+class SubtypeSpec:
+    key: str
+    label: object
+    scan_type: str
+    parser: str | None = None
+    option: str | None = None
+    option_value: object = None
+    attribute: str | None = None
+    attribute_value: object = None
+    empty_report: bytes = b"[]"
+    file_name: str = "report.json"
+
+
+def subtype_on(subtype: SubtypeSpec, options: dict) -> bool:
+    if not subtype.option:
+        return True
+    val = options.get(subtype.option)
+    if subtype.option_value is None:
+        return bool(val)
+    if isinstance(val, (list, tuple, set)) and not isinstance(val, (str, bytes)):
+        return subtype.option_value in val
+    return val == subtype.option_value
 
 
 @dataclass(frozen=True)
@@ -54,6 +96,8 @@ class DiscoveredRecord:
     vendor_id: str
     vendor_name: str
     vendor_key_2: str = ""
+    kind: str = RecordKind.PROJECT
+    attributes: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -62,6 +106,15 @@ class ConnectorSpec:
     display_name: str
     connector_type: str = ConnectorType.FINDINGS
     icon: str = "fa-solid fa-gears"
+    engine: str = Engine.OSS_API
+    fetcher: str | None = None
+    subtypes: tuple[SubtypeSpec, ...] = ()
+    custom_attribute_keys: tuple[str, ...] = ()
+    secret: SecretSpec | None = None
+    location_hosts: tuple[str, ...] = ()
+    normalize_location: Callable[[str], str] | None = None
+    missing_grace: timedelta = timedelta(0)
+    immutable_fields: tuple[str, ...] = ()
     # Only set for tools this edition can pull from
     scan_type: str | None = None
     tool_type_name: str | None = None
@@ -72,6 +125,11 @@ class ConnectorSpec:
     import_fields: tuple[FieldSpec, ...] = ()
     build_extras: Callable[[dict], str | None] | None = None
     parse_extras: Callable[[str | None], dict] | None = None
+    build_options: Callable[[dict], dict] | None = None
+    parse_options: Callable[[dict], dict] | None = None
+    validate_form: str | None = None
+    dynamic_attribute_keys: str | None = None
+    tenant_covers_projects: bool = False
     record_key: KeySpec | None = None
     record_key_2: KeySpec | None = None
     # False when the OSS importer does not read service_key_1 (the record key is only a label)
@@ -82,11 +140,31 @@ class ConnectorSpec:
 
     @property
     def available(self) -> bool:
-        return self.scan_type is not None
+        if self.engine == Engine.OSS_API:
+            return self.scan_type is not None
+        return self.fetcher is not None
 
     @property
     def supports_discovery(self) -> bool:
+        if self.engine in {Engine.FETCH, Engine.ASSETS}:
+            return True
         return self.discover is not None
+
+    @property
+    def effective_subtypes(self) -> tuple[SubtypeSpec, ...]:
+        if self.subtypes:
+            return self.subtypes
+        if self.scan_type:
+            return (SubtypeSpec("default", self.display_name, self.scan_type),)
+        return ()
+
+    @property
+    def secret_spec(self) -> SecretSpec:
+        if self.secret is not None:
+            return self.secret
+        if self.secret_help:
+            return SecretSpec(help_text=self.secret_help)
+        return SecretSpec()
 
     @property
     def type_label(self):
@@ -97,6 +175,28 @@ class ConnectorSpec:
 
     def initial_from_extras(self, extras: str | None) -> dict:
         return self.parse_extras(extras) if self.parse_extras else {}
+
+    def options_for(self, cleaned: dict) -> dict:
+        if self.engine in {Engine.FETCH, Engine.ASSETS}:
+            opts = {}
+            for f in self.import_fields:
+                if f.name in cleaned:
+                    opts[f.name] = cleaned[f.name]
+            return opts
+        if self.build_options:
+            return self.build_options(cleaned) or {}
+        return {}
+
+    def initial_from_options(self, options: dict) -> dict:
+        if self.engine in {Engine.FETCH, Engine.ASSETS}:
+            opts = {}
+            for f in self.import_fields:
+                if f.name in options:
+                    opts[f.name] = options[f.name]
+            return opts
+        if self.parse_options:
+            return self.parse_options(options) or {}
+        return {}
 
 
 # --------------------------------------------------------------------------------------------------

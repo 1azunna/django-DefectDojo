@@ -1,0 +1,393 @@
+"""The fetcher contract and common helpers for FETCH and ASSETS connector engines."""
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from django.conf import settings
+from django.utils.translation import gettext as _
+
+from dojo.pro.connectors.constants import (
+    MAX_FINDINGS_PER_REPORT,
+    MAX_REPORT_BYTES,
+)
+from dojo.pro.diagnostics.services import redact_text
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    import requests
+
+    from dojo.pro.connectors.registry import DiscoveredRecord, SubtypeSpec
+
+
+@dataclass(frozen=True)
+class FetchContext:
+    connector_id: int
+    label: str
+    location: str  # normalised Location URL
+    secret: str  # decrypted, in memory only
+    options: dict  # UpstreamConnector.options
+    minimum_severity: str
+    session: requests.Session  # egress-checked
+    deadline: float  # time.monotonic() value at which the operation budget ends
+
+
+@dataclass(frozen=True)
+class RecordView:  # what a fetcher sees of a record; never an ORM object
+    vendor_id: str
+    vendor_key_2: str
+    vendor_name: str
+    kind: str
+    attributes: dict
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    visible: int  # containers the credentials can see
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Report:
+    content: bytes  # the parser's input
+    file_name: str
+    count: int | None = None
+
+
+class FetchError(Exception):
+
+    """Message safe to show to admins, never containing the secret."""
+
+    def __init__(self, message: str, *, status: int | None = None, payload: dict | None = None):
+        super().__init__(message)
+        self.status = status
+        self.payload = payload
+
+
+class AuthError(FetchError):
+
+    """Credentials refused: the operation fails."""
+
+
+class RateLimited(FetchError):  # noqa: N818
+
+    """Quota exhausted: this record fails, the run stops, the rest is deferred."""
+
+
+class FeatureDisabled(FetchError):  # noqa: N818
+
+    """The vendor reports this data class off: subtype skipped, nothing closed."""
+
+
+class RecordGone(FetchError):  # noqa: N818
+
+    """The record's container no longer exists: record MISSING, nothing closed."""
+
+
+class Fetcher:
+
+    def __init__(self, ctx: FetchContext):
+        self.ctx = ctx
+
+    def check(self) -> CheckResult:
+        """Authenticate and count what is visible."""
+        return CheckResult(visible=0)
+
+    def discover(self) -> Iterable[DiscoveredRecord]:
+        """List the vendor's containers as records."""
+        return ()
+
+    def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report:
+        """FETCH engines only: return one report for a record and subtype."""
+        raise NotImplementedError
+
+
+def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: str = "GET", json_body=None,
+             return_response: bool = False):
+    """Fetch JSON from vendor API respecting redirects, rates, and timeouts."""
+    timeout = getattr(settings, "REQUESTS_TIMEOUT", 30)
+    current_url = url
+    current_params = params
+    parsed_origin = urllib.parse.urlsplit(url)
+    origin = (parsed_origin.scheme.lower(), parsed_origin.netloc.lower())
+
+    resp = None
+    for redirect_idx in range(6):
+        if redirect_idx > 5:
+            msg = _("Too many redirects.")
+            raise FetchError(msg)
+        resp = ctx.session.request(
+            method,
+            current_url,
+            params=current_params if redirect_idx == 0 else None,
+            headers=headers,
+            json=json_body if redirect_idx == 0 else None,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+        if resp.status_code in {301, 302, 303, 307, 308}:
+            loc = resp.headers.get("Location")
+            if not loc:
+                break
+            new_url = urllib.parse.urljoin(current_url, loc)
+            new_origin = urllib.parse.urlsplit(new_url)
+            if (new_origin.scheme.lower(), new_origin.netloc.lower()) != origin:
+                msg = _("Cross-host redirect to %(url)s is refused.") % {"url": new_url}
+                raise FetchError(msg)
+            current_url = new_url
+            if resp.status_code == 303:
+                method = "GET"
+                json_body = None
+            continue
+        break
+
+    if resp is None:
+        msg = _("No response received.")
+        raise FetchError(msg)
+
+    payload = None
+    if resp.text.strip():
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = None
+
+    if resp.status_code == 401:
+        msg = _("Authentication failed (401).")
+        raise AuthError(msg, status=401, payload=payload)
+
+    remaining = resp.headers.get("X-RateLimit-Remaining") or resp.headers.get("RateLimit-Remaining")
+    is_exhausted = remaining is not None and str(remaining).strip() == "0"
+    if resp.status_code == 429 or (resp.status_code == 403 and is_exhausted):
+        retry_after = resp.headers.get("Retry-After")
+        if retry_after:
+            msg = _("Rate limit exceeded. Retry after %(retry)s.") % {"retry": retry_after}
+        else:
+            msg = _("Rate limit exceeded.")
+        raise RateLimited(msg, status=resp.status_code, payload=payload)
+
+    if resp.status_code >= 400:
+        redacted_body, _was_redacted = redact_text(resp.text[:200])
+        msg = _("API request failed with status %(status)s: %(body)s") % {
+            "status": resp.status_code,
+            "body": redacted_body,
+        }
+        raise FetchError(msg, status=resp.status_code, payload=payload)
+
+    data = payload if payload is not None else {}
+    if return_response:
+        return data, resp
+    return data
+
+
+def paginate_link(ctx: FetchContext, url: str, params=None, *, max_pages: int = 100, headers=None):
+    """RFC 8288 Link: <...>; rel="next" pagination."""
+    current_url = url
+    current_params = params
+    page_count = 0
+
+    while True:
+        if time.monotonic() > ctx.deadline:
+            msg = _("The run used its time budget before this record finished.")
+            raise FetchError(msg)
+
+        data, resp = get_json(ctx, current_url, params=current_params, headers=headers, return_response=True)
+        if isinstance(data, list):
+            yield from data
+        elif isinstance(data, dict):
+            yield data
+
+        next_url = resp.links.get("next", {}).get("url") if hasattr(resp, "links") else None
+        if not next_url:
+            break
+
+        page_count += 1
+        if page_count >= max_pages:
+            msg = _("Pagination exceeded maximum pages (%(max)s).") % {"max": max_pages}
+            raise FetchError(msg)
+
+        current_url = next_url
+        current_params = None
+
+
+def paginate_token(ctx: FetchContext, url: str, params=None, *, items_field: str = "items",
+                   page_token_param: str = "pageToken",  # noqa: S107
+                   next_token_field: str = "nextPageToken",  # noqa: S107
+                   max_pages: int = 100, headers=None):
+    """Google pageToken/nextPageToken pagination."""
+    current_params = dict(params or {})
+    page_count = 0
+
+    while True:
+        if time.monotonic() > ctx.deadline:
+            msg = _("The run used its time budget before this record finished.")
+            raise FetchError(msg)
+
+        data = get_json(ctx, url, params=current_params, headers=headers)
+        if isinstance(data, dict):
+            yield from data.get(items_field) or []
+            next_token = data.get(next_token_field)
+            if not next_token:
+                break
+            page_count += 1
+            if page_count >= max_pages:
+                msg = _("Pagination exceeded maximum pages (%(max)s).") % {"max": max_pages}
+                raise FetchError(msg)
+            current_params[page_token_param] = next_token
+        else:
+            break
+
+
+def paginate_page(ctx: FetchContext, url: str, params=None, *, items_path: str = "result",
+                  page_param: str = "page", per_page_param: str = "per_page",
+                  max_pages: int = 100, headers=None):
+    """Cloudflare page/per_page pagination."""
+    current_params = dict(params or {})
+    current_page = int(current_params.get(page_param, 1))
+    items_seen = 0
+    page_count = 0
+
+    while True:
+        if time.monotonic() > ctx.deadline:
+            msg = _("The run used its time budget before this record finished.")
+            raise FetchError(msg)
+
+        data = get_json(ctx, url, params=current_params, headers=headers)
+        if isinstance(data, dict):
+            items = data.get(items_path) or []
+            result_info = data.get("result_info") or {}
+        elif isinstance(data, list):
+            items = data
+            result_info = {}
+        else:
+            items = []
+            result_info = {}
+
+        yield from items
+        items_seen += len(items)
+
+        total_pages = result_info.get("total_pages")
+        total_count = result_info.get("total_count") or result_info.get("count")
+        per_page = int(current_params.get(per_page_param, 50))
+
+        if total_pages is not None and current_page >= total_pages:
+            break
+        if total_count is not None and items_seen >= total_count:
+            break
+        if len(items) < per_page:
+            break
+
+        page_count += 1
+        if page_count >= max_pages:
+            msg = _("Pagination exceeded maximum pages (%(max)s).") % {"max": max_pages}
+            raise FetchError(msg)
+
+        current_page += 1
+        current_params[page_param] = current_page
+
+
+def graphql_pages(ctx: FetchContext, url: str, query: str, variables=None, *,
+                  connection_path: str | list[str], headers=None, max_pages: int = 100):
+    """Relay pageInfo { hasNextPage endCursor } GraphQL pagination."""
+    current_vars = dict(variables or {})
+    page_count = 0
+    parts = connection_path.split(".") if isinstance(connection_path, str) else list(connection_path)
+
+    while True:
+        if time.monotonic() > ctx.deadline:
+            msg = _("The run used its time budget before this record finished.")
+            raise FetchError(msg)
+
+        data = get_json(ctx, url, method="POST", json_body={"query": query, "variables": current_vars}, headers=headers)
+        if isinstance(data, dict) and data.get("errors"):
+            msg = _("GraphQL errors: %(errors)s") % {
+                "errors": redact_text(str(data["errors"])[:200])[0],
+            }
+            raise FetchError(msg, payload={"errors": data["errors"]})
+
+        curr = data
+        for p in parts:
+            curr = curr.get(p, {}) if isinstance(curr, dict) else {}
+
+        page_info = curr.get("pageInfo", {}) if isinstance(curr, dict) else {}
+        has_next = page_info.get("hasNextPage")
+        cursor = page_info.get("endCursor")
+
+        yield from curr.get("edges") or curr.get("nodes") or [] if isinstance(curr, dict) else []
+
+        if not has_next or not cursor:
+            break
+
+        page_count += 1
+        if page_count >= max_pages:
+            msg = _("Pagination exceeded maximum pages (%(max)s).") % {"max": max_pages}
+            raise FetchError(msg)
+
+        current_vars["after"] = cursor
+
+
+class ReportBuffer:
+
+    """
+    Collects JSON items or raw bytes in a SpooledTemporaryFile(max_size=5 * 1024 * 1024).
+
+    Raises FetchError past MAX_REPORT_BYTES or MAX_FINDINGS_PER_REPORT.
+    """
+
+    def __init__(self, record_label: str = "record", *, max_bytes: int = MAX_REPORT_BYTES,
+                 max_items: int = MAX_FINDINGS_PER_REPORT):
+        self.record_label = record_label
+        self.max_bytes = max_bytes
+        self.max_items = max_items
+        self.file = tempfile.SpooledTemporaryFile(max_size=5 * 1024 * 1024, mode="w+b")  # noqa: SIM115
+        self.bytes_written = 0
+        self.count = 0
+        self._is_json_array = False
+        self._first_item = True
+
+    def add_json_item(self, item: dict | list) -> None:
+        self.count += 1
+        if self.count > self.max_items:
+            msg = _("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the connector's import options.") % {
+                "record": self.record_label,
+            }
+            raise FetchError(msg)
+        if not self._is_json_array:
+            self._write(b"[\n")
+            self._is_json_array = True
+        if not self._first_item:
+            self._write(b",\n")
+        self._first_item = False
+        chunk = json.dumps(item).encode("utf-8")
+        self._write(chunk)
+
+    def write_chunk(self, chunk: bytes) -> None:
+        self._write(chunk)
+
+    def write(self, chunk: bytes) -> None:
+        self._write(chunk)
+
+    def _write(self, chunk: bytes) -> None:
+        self.bytes_written += len(chunk)
+        if self.bytes_written > self.max_bytes:
+            msg = _("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the connector's import options.") % {
+                "record": self.record_label,
+            }
+            raise FetchError(msg)
+        self.file.write(chunk)
+
+    def to_report(self, file_name: str = "report.json") -> Report:
+        if self._is_json_array:
+            self._write(b"\n]")
+            self._is_json_array = False
+        self.file.seek(0)
+        content = self.file.read()
+        return Report(content=content, file_name=file_name, count=self.count)
+
+    def close(self) -> None:
+        self.file.close()

@@ -36,6 +36,7 @@ from dojo.pro.connectors.constants import (
     RECORD_STATE_DESCRIPTIONS,
     RECORD_STATE_TAGS,
     VIEW_PERMISSION,
+    Engine,
     OperationType,
     RecordState,
 )
@@ -165,7 +166,7 @@ def upstream_records(request, cid):
             "products": products,
             "engagements": Engagement.objects.filter(product__in=products, active=True)
             .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT],
-            "add_form": AddRecordForm(spec=spec, products=products) if spec else None,
+            "add_form": AddRecordForm(spec=spec, products=products) if (spec and spec.engine == Engine.OSS_API) else None,
             "record_form": RecordForm(products=products),
         })
     add_breadcrumb(title=_("Upstream Connectors"), url=reverse("pro_connectors_upstream"), top_level=True,
@@ -183,7 +184,8 @@ def _record_rows(connector, page):
         "action": reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
         "vendor": record.display_name, "product": record.product_id or "",
         "engagement": record.engagement_id or "", "state": record.effective_state,
-        "mapped": bool(record.api_scan_configuration_id),
+        "mapped": bool(record.product_id),
+        "attributes": {k: v for k, v in (record.attributes or {}).items() if not k.startswith("_")},
     })) for record in page.object_list]
 
 
@@ -216,7 +218,7 @@ def upstream_run(request, cid, operation):
 def upstream_record_add(request, cid):
     connector = _connector_or_404(cid)
     spec = get_spec(connector.connector_key)
-    if spec is None:
+    if spec is None or spec.engine in {Engine.FETCH, Engine.ASSETS}:
         raise Http404
     form = AddRecordForm(request.POST, spec=spec, products=_editable_products(request.user))
     if not form.is_valid():
@@ -260,6 +262,8 @@ def upstream_record_edit(request, cid, rid):
         messages.error(request, str(exc))
     else:
         messages.success(request, _("Record Updated"))
+        for warning in getattr(form, "warnings", []):
+            messages.warning(request, warning)
     return redirect(_records_url(connector))
 
 

@@ -172,6 +172,32 @@
         var form = dialog.querySelector('form');
         form.setAttribute('action', data.action);
         dialog.querySelector('[data-pro-record-vendor]').value = data.vendor;
+        var attrsContainer = dialog.querySelector('[data-pro-record-attributes]');
+        if (attrsContainer) {
+            attrsContainer.textContent = '';
+            var attrs = data.attributes || {};
+            var keys = Object.keys(attrs);
+            if (keys.length > 0) {
+                attrsContainer.hidden = false;
+                keys.forEach(function (key) {
+                    var label = document.createElement('label');
+                    label.className = 'flex flex-col gap-1';
+                    var span = document.createElement('span');
+                    span.className = 'font-semibold text-xs text-text-muted';
+                    span.textContent = key;
+                    var input = document.createElement('input');
+                    input.type = 'text';
+                    input.className = 'dd-input dd-input--sm';
+                    input.disabled = true;
+                    input.value = typeof attrs[key] === 'object' ? JSON.stringify(attrs[key]) : String(attrs[key]);
+                    label.appendChild(span);
+                    label.appendChild(input);
+                    attrsContainer.appendChild(label);
+                });
+            } else {
+                attrsContainer.hidden = true;
+            }
+        }
         var product = form.querySelector('[name="product"]');
         var engagement = form.querySelector('[name="engagement"]');
         var state = form.querySelector('[name="state"]');

@@ -6,6 +6,7 @@ from dojo.pro.connectors.models import (
     UpstreamOperation,
     UpstreamOperationImport,
     UpstreamRecord,
+    UpstreamRecordTest,
 )
 
 
@@ -18,11 +19,18 @@ class UpstreamConnectorAdmin(admin.ModelAdmin):
     raw_id_fields = ("tool_configuration", "created_by")
 
 
+class UpstreamRecordTestInline(admin.TabularInline):
+    model = UpstreamRecordTest
+    extra = 0
+    raw_id_fields = ("test",)
+
+
 @admin.register(UpstreamRecord)
 class UpstreamRecordAdmin(admin.ModelAdmin):
-    list_display = ("id", "connector", "vendor_id", "vendor_key_2", "vendor_name", "state", "product")
-    list_filter = ("state",)
-    raw_id_fields = ("connector", "product", "engagement", "api_scan_configuration", "test")
+    list_display = ("id", "connector", "vendor_id", "vendor_key_2", "vendor_name", "kind", "state", "product")
+    list_filter = ("kind", "state")
+    raw_id_fields = ("connector", "product", "engagement", "api_scan_configuration")
+    inlines = (UpstreamRecordTestInline,)
 
 
 class UpstreamOperationImportInline(admin.TabularInline):
