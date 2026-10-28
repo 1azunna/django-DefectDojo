@@ -10,7 +10,12 @@ Handlers run once the import's data is committed (``transaction.on_commit``: at 
 under autocommit, which is how the importers run), each in its own atomic block, so a
 handler's database error is rolled back alone and can never poison the import's
 transaction or the next handler.
+
+The module also hosts context-scoped controls:
+- ``import_in_progress()``: signals skip per-save work while an importer writes findings.
+- ``strict_api_pull()`` / ``api_pull_is_strict()``: connector syncs raise on partial failures.
 """
+import contextlib
 import contextvars
 import logging
 from collections.abc import Callable
@@ -36,6 +41,26 @@ def unmark_import_in_progress(token: contextvars.Token) -> None:
 
 def import_in_progress() -> bool:
     return _import_in_progress.get()
+
+
+# Set during upstream connector syncs so API pulls raise on partial failures instead of
+# silently continuing and closing unreturned findings.
+_strict_api_pull = contextvars.ContextVar("pro_strict_api_pull", default=False)
+
+
+@contextlib.contextmanager
+def strict_api_pull():
+    """Context manager setting strict API pull mode for the duration of the block."""
+    token = _strict_api_pull.set(True)
+    try:
+        yield
+    finally:
+        _strict_api_pull.reset(token)
+
+
+def api_pull_is_strict() -> bool:
+    """Return whether strict API pull mode is currently enabled."""
+    return _strict_api_pull.get()
 
 
 @dataclass(frozen=True)

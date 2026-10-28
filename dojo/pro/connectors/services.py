@@ -45,6 +45,7 @@ from dojo.models import (
     Tool_Configuration,
     Tool_Type,
 )
+from dojo.pro import hooks
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
     ATTRIBUTES_MAX_BYTES,
@@ -910,16 +911,32 @@ def _import_record(connector: UpstreamConnector, spec: ConnectorSpec, record: Up
         options["reimporter_class"] = ConnectorReImporter
         options["parser"] = parser_inst
 
-    if test is not None:
-        test.api_scan_configuration = config  # the reimporter keeps the test's instance when the pks match
-        result = reimport_scan(test=test, close_old_findings=True, **options)
-    else:
-        result = import_scan(engagement=engagement, test_title=record.display_name[:255], **options)
+    with hooks.strict_api_pull():
+        if test is not None:
+            test.api_scan_configuration = config  # the reimporter keeps the test's instance when the pks match
+            result = reimport_scan(test=test, close_old_findings=True, **options)
+        else:
+            result = import_scan(engagement=engagement, test_title=record.display_name[:255], **options)
     if row.test_id != result.test.id:
         row.test = result.test
         row.imported_at = timezone.now()
         row.save(update_fields=["test", "imported_at"])
     return result
+
+
+def _cleanup_empty_test_on_failure(engagement, title: str, start_time: datetime | None) -> None:
+    if engagement is None or not title:
+        return
+    try:
+        qs = Test.objects.filter(engagement=engagement, title=title)
+        if start_time is not None:
+            qs = qs.filter(created__gte=start_time - timedelta(seconds=5))
+        for t in qs:
+            if not Finding.objects.filter(test=t).exists():
+                t.delete()
+    except Exception:
+        logger.exception("Failed to clean up empty test after import failure for engagement %s",
+                         getattr(engagement, "id", None))
 
 
 def _safe_error(exc: BaseException) -> str:
@@ -1032,8 +1049,10 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                     importer_kwargs["reimporter_class"] = ConnectorReImporter
                     importer_kwargs["parser"] = parser_inst
 
+                had_test = bool(row.test_id and row.test and row.test.engagement_id == engagement.id)
+                title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
                 with crum.impersonate(user):
-                    if row.test_id and row.test and row.test.engagement_id == engagement.id:
+                    if had_test:
                         result = reimport_scan(
                             test=row.test, scan_file=scan_file, scan_type=subtype.scan_type,
                             close_old_findings=True, user=user, auto_create_context=True,
@@ -1041,7 +1060,6 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                         )
                         outcome.reimport = True
                     else:
-                        title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
                         result = import_scan(
                             engagement=engagement, scan_file=scan_file, scan_type=subtype.scan_type,
                             test_title=title, user=user, auto_create_context=True,
@@ -1098,6 +1116,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 outcome.error = _safe_error(exc)
                 outcome.save()
                 op.errors.append(f"{record.display_name} [{subtype.label}]: {outcome.error}")
+                if not had_test:
+                    _cleanup_empty_test_on_failure(engagement, title, op.start_time)
 
         if rate_limited:
             deferred.extend(records[idx + 1:])
@@ -1196,6 +1216,9 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
     for record in records:
         outcome = UpstreamOperationImport(operation=op, record=record, record_label=record.display_name[:500],
                                           subtype="default")
+        engagement = _connector_engagement(connector, spec, record, user)
+        row = record.test_for_subtype("default") or record.tests.filter(subtype="default").first()
+        had_test = bool(row and row.test_id and row.test and row.test.engagement_id == engagement.id)
         try:
             # The import runs as this user: it may only write where they could import by hand
             if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
@@ -1210,6 +1233,8 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
                            exc_info=True)
             outcome.error = _safe_error(exc)
             op.errors.append(f"{record.display_name}: {outcome.error}")
+            if not had_test:
+                _cleanup_empty_test_on_failure(engagement, record.display_name[:255], op.start_time)
         else:
             outcome.succeeded = True
             outcome.reimport = result.mode_resolved == "reimport"

@@ -12,6 +12,7 @@ from lxml import etree
 from dojo.location.feature import locations_enabled
 from dojo.models import Finding, Sonarqube_Issue
 from dojo.notifications.helper import create_notification
+from dojo.pro.hooks import api_pull_is_strict  # Pro: strict api pull guard for connectors
 from dojo.tools.locations import LocationData
 
 from .api_client import SonarQubeAPI
@@ -262,6 +263,8 @@ class SonarQubeApiImporter:
                 source="SonarQube API",
                 obj=test.engagement.product,
             )
+            if api_pull_is_strict():
+                raise  # Pro: connector syncs fail instead of importing a partial result
 
         return items
 
@@ -390,6 +393,8 @@ class SonarQubeApiImporter:
                 source="SonarQube API",
                 obj=test.engagement.product,
             )
+            if api_pull_is_strict():
+                raise  # Pro: connector syncs fail instead of importing a partial result
 
         return items
 
