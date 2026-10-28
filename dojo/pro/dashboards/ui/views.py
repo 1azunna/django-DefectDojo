@@ -7,6 +7,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -19,8 +20,8 @@ from dojo.pro.dashboards.widgets import widget_data
 # Pro's order of the Shared Templates groups.
 CATEGORY_ORDER = ("Command Center", "Overview", "Triage", "Operations", "Tooling", "Personal")
 KIOSK_MAX_LAYOUTS = 10
-KIOSK_ROTATE = (0, 15, 30, 60, 120, 300)
-KIOSK_REFRESH = (0, 60, 300, 900, 3600)
+KIOSK_ROTATE = (0, 20, 30, 45, 120)
+KIOSK_REFRESH = (60, 300, 900)
 
 
 def _wants_json(request):
@@ -212,7 +213,12 @@ def _choice(value, allowed, default):
 @login_required
 @require_GET
 def kiosk(request):
-    """Present on TV: layouts full screen, no navigation, rotating and refreshing on a timer."""
+    """The unified TV wall: Command Center scene and layouts in one rotation."""
+    rotate = _choice(request.GET.get("rotate"), KIOSK_ROTATE, 30)
+    refresh = _choice(request.GET.get("refresh"), KIOSK_REFRESH, 300)
+    theme = request.GET.get("theme") if request.GET.get("theme") in {"dark", "light"} else "dark"
+
+    include_scene = request.GET.get("scene") == "command-center"
     ids = [int(part) for part in (request.GET.get("layouts") or "").split(",")[:KIOSK_MAX_LAYOUTS]
            if part.strip().isdigit()]
     layouts = []
@@ -220,20 +226,87 @@ def kiosk(request):
         layout = services.get_visible_layout(request.user, layout_id)
         if layout is not None:
             layouts.append(layout)
-    if not layouts:
-        default = services.resolve_default(request.user)
-        layouts = [default] if default else []
-    theme = request.GET.get("theme") if request.GET.get("theme") in {"dark", "light"} else ""
+
+    # with neither scene nor layouts, show the scene
+    if not include_scene and not layouts:
+        include_scene = True
+
+    slides = []
+    today = timezone.localdate()
+    scene_context = None
+    if include_scene:
+        from dojo.pro.command_center import services as cc_services  # noqa: PLC0415
+        scene = cc_services.build_scene(request.user, cc_services.DEFAULT_WINDOW, today)
+        scene_context = cc_services.scene_page_context(request, scene, cc_services.DEFAULT_WINDOW, today, today)
+        slides.append({
+            "kind": "scene",
+            "id": "scene-command-center",
+            "title": "Command Center",
+            "context": scene_context,
+            "scene": scene,
+            "config": scene_context["config"],
+        })
+
     preference = services.preference_for(request.user)
-    return render(request, "pro/dashboards/kiosk.html", {
-        "layouts": layouts,
-        "kiosk_json": {
-            "layouts": [services.layout_payload(layout, request.user, preference) for layout in layouts],
-            "dataUrls": {layout.pk: reverse("pro_dashboard_widget_data", args=[layout.pk, "WIDGET"]) for layout in layouts},
-            "rotate": _choice(request.GET.get("rotate"), KIOSK_ROTATE, 30),
-            "refresh": _choice(request.GET.get("refresh"), KIOSK_REFRESH, 300),
-            "widgetTypes": {key: {"label": str(label), "icon": icon} for key, (label, icon) in WIDGET_TYPES.items()},
-            "staticTypes": sorted(STATIC_WIDGET_TYPES),
-        },
+    slides.extend({
+        "kind": "layout",
+        "id": f"layout-{layout.pk}",
+        "title": layout.name,
+        "layout": layout,
+        "payload": services.layout_payload(layout, request.user, preference),
+        "dataUrl": reverse("pro_dashboard_widget_data", args=[layout.pk, "WIDGET"]),
+    } for layout in layouts)
+
+    kiosk_json = {
+        "slides": [{"kind": s["kind"], "id": s["id"], "title": s["title"]} for s in slides],
+        "layouts": [s["payload"] for s in slides if s["kind"] == "layout"],
+        "dataUrls": {s["layout"].pk: s["dataUrl"] for s in slides if s["kind"] == "layout"},
+        "rotate": rotate,
+        "refresh": refresh,
         "theme": theme,
+        "pulseUrl": reverse("pro_dashboard_kiosk_pulse"),
+        "sceneUrl": reverse("pro_home_scene") if include_scene else "",
+        "widgetTypes": {key: {"label": str(label), "icon": icon} for key, (label, icon) in WIDGET_TYPES.items()},
+        "staticTypes": sorted(STATIC_WIDGET_TYPES),
+    }
+
+    return render(request, "pro/dashboards/kiosk.html", {
+        "slides": slides,
+        "layouts": layouts,
+        "scene_context": scene_context,
+        "scene": scene_context["scene"] if scene_context else None,
+        "config": scene_context["config"] if scene_context else {},
+        "generated": scene_context["generated"] if scene_context else timezone.now(),
+        "kiosk_json": kiosk_json,
+        "theme": theme,
+        "rotate": rotate,
+        "refresh": refresh,
+        "now": timezone.now(),
     })
+
+
+@login_required
+@require_GET
+def kiosk_pulse(request):
+    """Critical finding pulse: returns the latest active Critical finding ID (cached 30s per user)."""
+    from django.core.cache import cache  # noqa: PLC0415
+
+    from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
+    from dojo.finding.queries import get_authorized_findings  # noqa: PLC0415
+
+    cache_key = f"dd_pro_kiosk_pulse_{request.user.id}"
+    data = cache.get(cache_key)
+    if data is None:
+        latest = (
+            get_authorized_findings(Permissions.Finding_View, user=request.user)
+            .filter(active=True, severity="Critical")
+            .order_by("-id")
+            .values_list("id", flat=True)
+            .first()
+        )
+        data = {
+            "latest_critical_id": latest,
+            "generated_at": timezone.now().isoformat(),
+        }
+        cache.set(cache_key, data, 30)
+    return JsonResponse(data)

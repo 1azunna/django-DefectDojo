@@ -1149,29 +1149,38 @@
     }
 
     function wireTv(config) {
-        var dlg = document.getElementById('dd-dash-tv');
+        var dlg = document.getElementById('dd-dash-tv') || document.getElementById('cc-tv');
         if (!dlg) { return; }
         var input = document.getElementById('dd-dash-tv-url');
         var open = document.getElementById('dd-dash-tv-open');
         function build() {
-            var ids = Array.prototype.slice.call(dlg.querySelectorAll('input[name=tv-layout]:checked')).map(function (c) { return c.value; });
+            var sceneChecked = dlg.querySelector('input[name=tv-scene]:checked');
+            var layoutIds = Array.prototype.slice.call(dlg.querySelectorAll('input[name=tv-layout]:checked')).map(function (c) { return c.value; });
             var params = new URLSearchParams();
-            if (ids.length) { params.set('layouts', ids.join(',')); }
-            params.set('rotate', document.getElementById('dd-dash-tv-rotate').value);
-            params.set('refresh', document.getElementById('dd-dash-tv-refresh').value);
-            params.set('theme', document.getElementById('dd-dash-tv-theme').value);
-            var url = new URL(config.kioskUrl + '?' + params.toString(), window.location.href).href;
-            input.value = url;
-            open.href = url;
+            if (sceneChecked) { params.set('scene', 'command-center'); }
+            if (layoutIds.length) { params.set('layouts', layoutIds.join(',')); }
+            var rotEl = document.getElementById('dd-dash-tv-rotate');
+            var refEl = document.getElementById('dd-dash-tv-refresh');
+            var thEl = document.getElementById('dd-dash-tv-theme');
+            if (rotEl) { params.set('rotate', rotEl.value); }
+            if (refEl) { params.set('refresh', refEl.value); }
+            if (thEl) { params.set('theme', thEl.value); }
+            var kioskUrl = config.kioskUrl || '/dashboard-v2/kiosk';
+            var url = new URL(kioskUrl + '?' + params.toString(), window.location.href).href;
+            if (input) { input.value = url; }
+            if (open) { open.href = url; }
         }
         dlg.addEventListener('change', build);
         dlg.addEventListener('dd:dash-open', build);
-        document.getElementById('dd-dash-tv-copy').addEventListener('click', function () {
-            build();
-            if (navigator.clipboard) {
-                navigator.clipboard.writeText(input.value).then(function () { DD.toast('Wall URL copied.', 'success'); }, function () { input.select(); });
-            } else { input.select(); }
-        });
+        var copyBtn = document.getElementById('dd-dash-tv-copy');
+        if (copyBtn) {
+            copyBtn.addEventListener('click', function () {
+                build();
+                if (navigator.clipboard) {
+                    navigator.clipboard.writeText(input.value).then(function () { DD.toast('Wall URL copied.', 'success'); }, function () { input.select(); });
+                } else { input.select(); }
+            });
+        }
     }
 
     function wirePalette(config, dash) {
@@ -1275,7 +1284,7 @@
     function kiosk() {
         var cfg = readJSON('dd-dash-kiosk');
         var grid = document.getElementById('dd-dash-grid');
-        if (!cfg || !grid) { return; }
+        if (!cfg || !grid || cfg.wallManaged) { return; }
         var titleEl = document.getElementById('dd-kiosk-title');
         var updatedEl = document.getElementById('dd-kiosk-updated');
         var clockEl = document.getElementById('dd-kiosk-clock');
@@ -1304,6 +1313,11 @@
 
     window.DDDashboards = {
         mount: function (grid, layout, opts) { var d = new Dashboard(grid, layout, opts || {}); d.loadAll(); return d; },
+        refresh: function (dash) {
+            if (dash && dash.loadAll) { return dash.loadAll(); }
+            if (window.DDDashboards.current) { return window.DDDashboards.current.loadAll(); }
+            return Promise.resolve();
+        },
         kiosk: kiosk,
         renderers: R
     };

@@ -180,13 +180,97 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
 
     def test_kiosk_shows_only_visible_layouts(self):
         self.client.force_login(self.reader)
-        url = reverse("pro_dashboard_kiosk") + f"?layouts={self.mine.pk},{self.reader_private.pk},{self.catalog.pk}&theme=dark&rotate=60"
+        url = reverse("pro_dashboard_kiosk") + f"?layouts={self.mine.pk},{self.reader_private.pk},{self.catalog.pk}&theme=dark&rotate=45"
         response = self.client.get(url)
         self.assertEqual(200, response.status_code)
         ids = [layout["id"] for layout in response.context["kiosk_json"]["layouts"]]
         self.assertEqual([self.reader_private.pk, self.catalog.pk], ids)  # admin's private layout is skipped
-        self.assertEqual(60, response.context["kiosk_json"]["rotate"])
-        self.assertContains(response, 'class="dojo-dark"')
+        self.assertEqual(45, response.context["kiosk_json"]["rotate"])
+        self.assertContains(response, 'class="dojo-dark dd-js cc-kiosk"')
+
+    def test_wall_renders_scene_and_layouts(self):
+        url = reverse("pro_dashboard_kiosk") + f"?scene=command-center&layouts={self.mine.pk}"
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        slides = response.context["slides"]
+        self.assertEqual(2, len(slides))
+        self.assertEqual("scene", slides[0]["kind"])
+        self.assertEqual("layout", slides[1]["kind"])
+        self.assertEqual(self.mine.pk, slides[1]["layout"].pk)
+        self.assertContains(response, 'data-slide="scene-command-center"')
+        self.assertContains(response, f'data-slide="layout-{self.mine.pk}"')
+
+    def test_wall_drops_invisible_layouts(self):
+        self.client.force_login(self.reader)
+        url = reverse("pro_dashboard_kiosk") + f"?layouts={self.mine.pk},{self.reader_private.pk}"
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        layouts = response.context["layouts"]
+        self.assertEqual([self.reader_private.pk], [item.pk for item in layouts])
+        slide_layout_ids = [s["layout"].pk for s in response.context["slides"] if s["kind"] == "layout"]
+        self.assertEqual([self.reader_private.pk], slide_layout_ids)
+
+    def test_wall_rejects_unknown_params(self):
+        url = reverse("pro_dashboard_kiosk") + "?rotate=999&refresh=888&theme=funky"
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(30, response.context["rotate"])
+        self.assertEqual(300, response.context["refresh"])
+        self.assertEqual("dark", response.context["theme"])
+
+    def test_old_kiosk_redirects(self):
+        from urllib.parse import parse_qs, urlparse  # noqa: PLC0415
+        response = self.client.get(reverse("pro_kiosk") + "?rotate=45&refresh=60&theme=light")
+        self.assertEqual(302, response.status_code)
+        target = response.url
+        self.assertTrue(target.startswith(reverse("pro_dashboard_kiosk")))
+        parsed = urlparse(target)
+        qs = parse_qs(parsed.query)
+        self.assertEqual(["command-center"], qs.get("scene"))
+        self.assertEqual(["45"], qs.get("rotate"))
+        self.assertEqual(["60"], qs.get("refresh"))
+        self.assertEqual(["light"], qs.get("theme"))
+
+    def test_pulse_scoped_to_user(self):
+        from django.core.cache import cache  # noqa: PLC0415
+        cache.clear()
+        self.client.force_login(self.admin)
+        res_admin = self.client.get(reverse("pro_dashboard_kiosk_pulse"))
+        self.assertEqual(200, res_admin.status_code)
+        admin_data = res_admin.json()
+        self.assertEqual(self.b_crit.pk, admin_data["latest_critical_id"])
+
+        self.client.force_login(self.reader)
+        res_reader = self.client.get(reverse("pro_dashboard_kiosk_pulse"))
+        self.assertEqual(200, res_reader.status_code)
+        reader_data = res_reader.json()
+        self.assertEqual(self.a_crit.pk, reader_data["latest_critical_id"])
+
+    def test_wall_get_has_no_writes(self):
+        url = reverse("pro_dashboard_kiosk") + f"?scene=command-center&layouts={self.mine.pk}"
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        for q in queries.captured_queries:
+            sql = q["sql"].strip().upper()
+            self.assertFalse(sql.startswith("INSERT INTO"), f"Write detected: {sql}")
+            self.assertFalse(sql.startswith("UPDATE "), f"Write detected: {sql}")
+            self.assertFalse(sql.startswith("DELETE FROM"), f"Write detected: {sql}")
+
+    def test_pulse_query_bound(self):
+        from django.core.cache import cache  # noqa: PLC0415
+        cache.clear()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("pro_dashboard_kiosk_pulse"))
+        self.assertEqual(200, response.status_code)
+        self.assertLessEqual(len(queries.captured_queries), 5)
+        self.assertTrue(any("dojo_finding" in q["sql"] for q in queries.captured_queries))
+
+        # Second call is cached: finding table is never queried
+        with CaptureQueriesContext(connection) as cached_queries:
+            response2 = self.client.get(reverse("pro_dashboard_kiosk_pulse"))
+        self.assertEqual(200, response2.status_code)
+        self.assertFalse(any("dojo_finding" in q["sql"] for q in cached_queries.captured_queries))
 
     def test_pages_require_login(self):
         self.client.logout()

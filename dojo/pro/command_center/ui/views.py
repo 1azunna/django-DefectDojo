@@ -1,5 +1,5 @@
 """Command Center pages: Home (the scene), its JSON feed, the posture and drill drawers, and the TV kiosk."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from django.contrib.auth.decorators import login_required
 from django.db.models import Count, Q
@@ -31,24 +31,7 @@ def _scene_request(request):
 
 
 def _page_context(request, scene, window, as_of, today):
-    return {
-        "scene": scene,
-        "generated": datetime.fromisoformat(scene["generated_at"]),
-        "table": services.numbers_table(scene),
-        "window": window,
-        "windows": services.WINDOWS,
-        "as_of": as_of,
-        "today": today,
-        "history_days": services.HISTORY_DAYS,
-        "scrub_value": services.HISTORY_DAYS - (today - as_of).days,
-        "config": {
-            "sceneUrl": reverse("pro_home_scene"),
-            "homeUrl": reverse("pro_home"),
-            "kioskUrl": request.build_absolute_uri(reverse("pro_kiosk")),
-            "today": today.isoformat(),
-            "historyDays": services.HISTORY_DAYS,
-        },
-    }
+    return services.scene_page_context(request, scene, window, as_of, today)
 
 
 @login_required
@@ -58,8 +41,13 @@ def home(request):
     scene = services.build_scene(request.user, window, as_of)
     add_breadcrumb(title=_("Home"), top_level=True, request=request)
     context = _page_context(request, scene, window, as_of, today)
+    from dojo.pro.dashboards import services as dash_services  # noqa: PLC0415
+
     context.update({"rotations": ROTATIONS, "refreshes": REFRESHES, "themes": THEMES,
-                    "default_rotate": DEFAULT_ROTATE, "default_refresh": DEFAULT_REFRESH})
+                    "default_rotate": DEFAULT_ROTATE, "default_refresh": DEFAULT_REFRESH,
+                    "own_layouts": list(dash_services.own_layouts(request.user)),
+                    "shared_layouts": list(dash_services.shared_layouts(request.user)),
+                    "is_home": True})
     return render(request, "pro/command_center/home.html", context)
 
 
@@ -171,9 +159,7 @@ def drill(request, kind):
 @login_required
 @require_GET
 def kiosk(request):
-    """The TV view: the scene alone, no navigation, with a clock and a periodic data refresh."""
-    window, _as_of, today = _scene_request(request)
-
+    """The TV view redirects to the unified wall on dashboards."""
     def choice(name, allowed, default):
         try:
             value = int(request.GET.get(name, default))
@@ -181,11 +167,14 @@ def kiosk(request):
             return default
         return value if value in allowed else default
 
-    rotate = choice("rotate", {value for value, _label in ROTATIONS}, DEFAULT_ROTATE)
-    refresh = choice("refresh", {value for value, _label in REFRESHES}, DEFAULT_REFRESH)
-    theme = request.GET.get("theme") if request.GET.get("theme") in {"dark", "light"} else "dark"
-    scene = services.build_scene(request.user, window, today)
-    context = _page_context(request, scene, window, today, today)
-    context.update({"rotate": rotate, "refresh": refresh, "theme": theme, "kiosk": True})
-    context["config"].update({"kiosk": True, "refresh": refresh, "rotate": rotate, "window": window})
-    return render(request, "pro/command_center/kiosk.html", context)
+    query_parts = []
+    if "rotate" in request.GET:
+        query_parts.append(("rotate", choice("rotate", {v for v, _ in ROTATIONS}, DEFAULT_ROTATE)))
+    if "refresh" in request.GET:
+        query_parts.append(("refresh", choice("refresh", {v for v, _ in REFRESHES}, DEFAULT_REFRESH)))
+    if "theme" in request.GET and request.GET.get("theme") in {"dark", "light"}:
+        query_parts.append(("theme", request.GET.get("theme")))
+
+    query_parts.append(("scene", "command-center"))
+    base = reverse("pro_dashboard_kiosk")
+    return redirect(f"{base}?{urlencode(query_parts)}")

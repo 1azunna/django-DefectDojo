@@ -969,7 +969,7 @@
     if (backLink) { backLink.addEventListener('click', goLive); }
 
     /* Present on TV */
-    var dialog = document.getElementById('cc-tv');
+    var dialog = document.getElementById('dd-dash-tv') || document.getElementById('cc-tv');
     function wallUrl() {
         if (!config.kioskUrl) { return ''; }
         var params = new URLSearchParams();
@@ -977,8 +977,14 @@
             var field = dialog && dialog.querySelector('[data-cc-tv-field="' + name + '"]');
             if (field) { params.set(name, field.value); }
         });
-        params.set('scene', 'command-center');
-        params.set('window', String(state.window));
+        if (dialog) {
+            var sceneChecked = dialog.querySelector('input[name=tv-scene]:checked');
+            if (sceneChecked) { params.set('scene', 'command-center'); }
+            var layoutIds = Array.prototype.slice.call(dialog.querySelectorAll('input[name=tv-layout]:checked')).map(function (c) { return c.value; });
+            if (layoutIds.length) { params.set('layouts', layoutIds.join(',')); }
+        } else {
+            params.set('scene', 'command-center');
+        }
         return config.kioskUrl + '?' + params.toString();
     }
     function updateWallUrl() {
@@ -990,7 +996,7 @@
         if (open) { open.href = url; }
     }
     if (dialog) {
-        dialog.querySelectorAll('[data-cc-tv-field]').forEach(function (f) { f.addEventListener('change', updateWallUrl); });
+        dialog.querySelectorAll('[data-cc-tv-field], input[type=checkbox]').forEach(function (f) { f.addEventListener('change', updateWallUrl); });
         var copy = dialog.querySelector('[data-cc-tv-copy]');
         if (copy) {
             copy.addEventListener('click', function () {
@@ -1017,7 +1023,7 @@
     }
 
     /* Kiosk: clock and periodic refresh */
-    if (kiosk) {
+    if (kiosk && !config.wallManaged) {
         var clockNode = q('[data-cc-clock]');
         var tick = function () {
             if (!clockNode) { return; }
@@ -1030,4 +1036,9 @@
     }
 
     render(scene);
+
+    window.DDCommandCenter = {
+        refresh: load,
+        render: render
+    };
 })();

@@ -5,6 +5,7 @@ from dojo.pro.dashboards.ui import views
 urlpatterns = [
     re_path(r"^dashboard-v2/?$", views.dashboards, name="pro_dashboards"),
     re_path(r"^dashboard-v2/kiosk/?$", views.kiosk, name="pro_dashboard_kiosk"),
+    re_path(r"^dashboard-v2/kiosk/pulse/?$", views.kiosk_pulse, name="pro_dashboard_kiosk_pulse"),
     re_path(r"^dashboard-v2/new$", views.layout_create, name="pro_dashboard_create"),
     re_path(r"^dashboard-v2/(?P<layout_id>\d+)/?$", views.dashboard, name="pro_dashboard"),
     re_path(r"^dashboard-v2/(?P<layout_id>\d+)/save$", views.layout_save, name="pro_dashboard_save"),

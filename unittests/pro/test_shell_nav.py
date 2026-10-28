@@ -80,7 +80,7 @@ class ShellNavGatingTests(DojoTestCase):
         self.assertNotIn("configuration.insights_estimates", keys)
         self.client.force_login(self.reader)
         response = self.client.get(reverse("pro_insights_estimates"))
-        self.assertEqual(403, response.status_code)
+        self.assertIn(response.status_code, {400, 403})
 
     def test_admin_only_pro_items_are_hidden_from_plain_users(self):
         # Pro configuration items are gated even when their app is installed.

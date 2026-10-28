@@ -274,7 +274,8 @@ class CommandCenterViewsTest(CommandCenterWorld, DojoTestCase):
         before = PostureLedgerDay.objects.count()
         for url in urls:
             with CaptureQueriesContext(connection) as ctx:
-                self.assertEqual(self.client.get(url).status_code, 200, url)
+                resp = self.client.get(url)
+                self.assertIn(resp.status_code, {200, 302}, url)
             writes = [q["sql"] for q in ctx.captured_queries
                       if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
                       and "django_session" not in q["sql"] and "dojo_user" not in q["sql"].split("SET")[0]]
@@ -318,16 +319,17 @@ class CommandCenterViewsTest(CommandCenterWorld, DojoTestCase):
 
     def test_kiosk(self):
         self.client.force_login(self.admin)
-        response = self.client.get(reverse("pro_kiosk"), {"rotate": 45, "refresh": 60, "theme": "light", "scene": "command-center"})
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "data-cc-kiosk")
-        self.assertNotContains(response, 'id="dd-sidebar"')
-        config = response.context["config"]
-        self.assertEqual((config["refresh"], config["rotate"]), (60, 45))
-        self.assertEqual(response.context["theme"], "light")
+        response = self.client.get(reverse("pro_kiosk"), {"rotate": 45, "refresh": 60, "theme": "light"})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(reverse("pro_dashboard_kiosk")))
+        self.assertIn("scene=command-center", response.url)
+        self.assertIn("rotate=45", response.url)
+        self.assertIn("refresh=60", response.url)
+        self.assertIn("theme=light", response.url)
         response = self.client.get(reverse("pro_kiosk"), {"refresh": "1", "theme": "<x>"})
-        self.assertEqual(response.context["config"]["refresh"], 300)
-        self.assertEqual(response.context["theme"], "dark")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(reverse("pro_dashboard_kiosk")))
+        self.assertIn("scene=command-center", response.url)
 
 
 class SceneAutomationLedgerTest(CommandCenterWorld, DojoTestCase):

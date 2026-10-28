@@ -648,3 +648,26 @@ def numbers_table(scene) -> list[dict]:
                                ("scanned_30d", _("Scanned Within 30d"), "")):
         add(_("Strip"), label, strip[key], suffix)
     return rows
+
+
+def scene_page_context(request, scene, window, as_of, today):
+    from datetime import datetime  # noqa: PLC0415
+
+    return {
+        "scene": scene,
+        "generated": datetime.fromisoformat(scene["generated_at"]),
+        "table": numbers_table(scene),
+        "window": window,
+        "windows": WINDOWS,
+        "as_of": as_of,
+        "today": today,
+        "history_days": HISTORY_DAYS,
+        "scrub_value": HISTORY_DAYS - (today - as_of).days,
+        "config": {
+            "sceneUrl": reverse("pro_home_scene"),
+            "homeUrl": reverse("pro_home"),
+            "kioskUrl": request.build_absolute_uri(reverse("pro_dashboard_kiosk")),
+            "today": today.isoformat(),
+            "historyDays": HISTORY_DAYS,
+        },
+    }
