@@ -1,0 +1,34 @@
+[
+  {
+    "id": 1001,
+    "node_id": "MDU6SXNzdWUxMDAx",
+    "number": 42,
+    "title": "SQL Injection in User Profile endpoint",
+    "body": "User input is concatenated directly into query.",
+    "state": "open",
+    "html_url": "https://github.com/test-org/repo-1/issues/42",
+    "created_at": "2024-04-01T08:00:00Z",
+    "user": {
+      "login": "security-researcher"
+    },
+    "labels": [
+      {
+        "name": "security"
+      },
+      {
+        "name": "blocker"
+      }
+    ]
+  },
+  {
+    "id": 1002,
+    "node_id": "PR_1002",
+    "number": 43,
+    "title": "Fix SQL injection",
+    "state": "open",
+    "html_url": "https://github.com/test-org/repo-1/pull/43",
+    "pull_request": {
+      "url": "https://api.github.com/repos/test-org/repo-1/pulls/43"
+    }
+  }
+]

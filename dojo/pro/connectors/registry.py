@@ -238,6 +238,86 @@ SONARQUBE_ISSUE_TYPES = (
 )
 OSS_SONARQUBE_ISSUE_TYPES = {"VULNERABILITY", "BUG", "CODE_SMELL"}
 
+SEVERITY_CHOICES = (
+    ("Critical", _("Critical")),
+    ("High", _("High")),
+    ("Medium", _("Medium")),
+    ("Low", _("Low")),
+    ("Info", _("Info")),
+)
+SEVERITY_RANKS = {
+    "critical": ("Critical", 5),
+    "high": ("High", 4),
+    "medium": ("Medium", 3),
+    "low": ("Low", 2),
+    "info": ("Info", 1),
+}
+
+
+def parse_issue_severity_labels(value: str | None) -> dict[str, tuple[str, int]]:
+    """
+    Parses 'Severity=label1,label2; ...' into a dict mapping lowercase label to (Severity_Title, rank).
+    If value is blank, defaults to matching critical, high, medium, low, info as-is.
+    """
+    if not value or not value.strip():
+        return dict(SEVERITY_RANKS)
+
+    mapping = {}
+    for part in value.split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        sev_raw, labels_raw = part.split("=", 1)
+        sev_key = sev_raw.strip().lower()
+        if sev_key not in SEVERITY_RANKS:
+            continue
+        sev_info = SEVERITY_RANKS[sev_key]
+        for label in labels_raw.split(","):
+            lbl = label.strip().lower()
+            if lbl:
+                mapping[lbl] = sev_info
+    return mapping
+
+
+def validate_issue_severity_labels(value: str | None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+    from django.utils.translation import gettext as _  # noqa: PLC0415
+
+    if not value or not value.strip():
+        return
+
+    valid_severities = {"critical", "high", "medium", "low", "info"}
+    seen_labels: dict[str, str] = {}
+
+    for part in value.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            msg = _("Invalid clause '%(clause)s'. Expected format 'Severity=label1,label2'.") % {"clause": part}
+            raise ValidationError(msg)
+        sev_raw, labels_raw = part.split("=", 1)
+        sev_name = sev_raw.strip()
+        sev_lower = sev_name.lower()
+        if sev_lower not in valid_severities:
+            msg = _("Unknown severity '%(sev)s'. Valid severities are Critical, High, Medium, Low, Info.") % {"sev": sev_name}
+            raise ValidationError(msg)
+
+        for label in labels_raw.split(","):
+            lbl = label.strip()
+            if not lbl:
+                continue
+            lbl_lower = lbl.lower()
+            if lbl_lower in seen_labels and seen_labels[lbl_lower] != sev_lower:
+                msg = _("Label '%(label)s' cannot be mapped to multiple severities (found in %(sev1)s and %(sev2)s).") % {
+                    "label": lbl,
+                    "sev1": seen_labels[lbl_lower].capitalize(),
+                    "sev2": sev_name.capitalize(),
+                }
+                raise ValidationError(msg)
+            seen_labels[lbl_lower] = sev_lower
+
+
 
 def normalize_sonarqube_location(url: str) -> str:
     cleaned = (url or "").strip().rstrip("/")
@@ -477,6 +557,124 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                                          "mapping."), placeholder="All hosts"),
         record_key_is_service_key=False,
         oss_only=True,
+    ),
+    ConnectorSpec(
+        key="github-security",
+        display_name="GitHub Advanced Security",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.github.GitHubSecurityFetcher",
+        location_default="https://api.github.com",
+        location_help=_(
+            "https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise Server.",
+        ),
+        secret_help=_(
+            "A personal access token (fine-grained: read-only Code scanning alerts, Dependabot alerts and Secret "
+            "scanning alerts on the organization's repositories, plus read-only Issues for issue import; classic: repo "
+            "and security_events).",
+        ),
+        custom_attribute_keys=(
+            "REPO_ID",
+            "FULL_NAME",
+            "HTML_URL",
+            "DEFAULT_BRANCH",
+            "VISIBILITY",
+            "ORGANIZATION",
+        ),
+        import_fields=(
+            FieldSpec(
+                "organization",
+                _("Organization"),
+                _("The organization login."),
+                required=True,
+            ),
+            FieldSpec(
+                "issue_labels",
+                _("Issue Labels"),
+                _(
+                    "Comma-separated labels. An issue must carry every listed label; no issue is imported while this is "
+                    "blank.",
+                ),
+            ),
+            FieldSpec(
+                "issue_severity_labels",
+                _("Issue Severity Labels"),
+                _(
+                    "Map labels to severities in the format 'Severity=label1,label2; ...'. Blank matches the severities "
+                    "critical, high, medium, low, info as-is.",
+                ),
+                validate="dojo.pro.connectors.registry.validate_issue_severity_labels",
+            ),
+            FieldSpec(
+                "default_issue_severity",
+                _("Default Issue Severity"),
+                _("The severity assigned to qualifying issues with no recognised label."),
+                kind="choice",
+                choices=SEVERITY_CHOICES,
+                default="Medium",
+            ),
+        ),
+        subtypes=(
+            SubtypeSpec(
+                "code_scanning",
+                _("Code Scanning"),
+                "Github SAST Scan",
+                empty_report=b"[]",
+                file_name="code_scanning.json",
+            ),
+            SubtypeSpec(
+                "dependabot",
+                _("Dependabot"),
+                "Github Vulnerability Scan",
+                empty_report=b'{"data": {"repository": {"url": "", "vulnerabilityAlerts": {"nodes": []}}}}',
+                file_name="dependabot.json",
+            ),
+            SubtypeSpec(
+                "secret_scanning",
+                _("Secret Scanning"),
+                "Github Secrets Detection Report Scan",
+                empty_report=b"[]",
+                file_name="secret_scanning.json",
+            ),
+            SubtypeSpec(
+                "issues",
+                _("Issues"),
+                "GitHub:Issues - Connectors Import",
+                parser="dojo.pro.connectors.parsers.github_issues.GitHubIssuesParser",
+                option="issue_labels",
+                empty_report=b"[]",
+                file_name="issues.json",
+            ),
+        ),
+        record_key=KeySpec(_("Repository"), _("The GitHub repository.")),
+    ),
+    ConnectorSpec(
+        key="github",
+        display_name="GitHub",
+        connector_type=ConnectorType.ASSETS,
+        engine=Engine.ASSETS,
+        fetcher="dojo.pro.connectors.fetchers.github.GitHubRepositoriesFetcher",
+        location_default="https://api.github.com",
+        location_fixed=True,
+        location_hosts=("api.github.com",),
+        location_help=_("The GitHub connector always connects to https://api.github.com."),
+        secret_help=_(
+            "A personal access token (fine-grained 'Metadata: Read-only' on the repositories or the organization; "
+            "classic repo, or public_repo for public only, plus read:org; SSO organizations need the token authorized).",
+        ),
+        default_organization="GitHub Connector",
+        refresh_assets=True,
+        record_key=KeySpec(_("Repository"), _("The GitHub repository.")),
+        custom_attribute_keys=(
+            "REPO_ID",
+            "FULL_NAME",
+            "DESCRIPTION",
+            "HTML_URL",
+            "OWNER",
+            "OWNER_TYPE",
+            "VISIBILITY",
+            "ARCHIVED",
+        ),
     ),
 )}
 

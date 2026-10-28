@@ -1,0 +1,38 @@
+[
+  {
+    "number": 1,
+    "created_at": "2024-01-19T14:11:18Z",
+    "updated_at": "2024-01-19T14:11:20Z",
+    "url": "https://api.github.com/repos/test-org/repo-1/code-scanning/alerts/1",
+    "html_url": "https://github.com/test-org/repo-1/security/code-scanning/1",
+    "state": "open",
+    "rule": {
+      "id": "py/clear-text-storage-sensitive-data",
+      "severity": "error",
+      "description": "Clear-text storage of sensitive information",
+      "name": "py/clear-text-storage-sensitive-data",
+      "tags": [
+        "external/cwe/cwe-312",
+        "security"
+      ],
+      "security_severity_level": "high"
+    },
+    "tool": {
+      "name": "CodeQL",
+      "version": "2.16.2"
+    },
+    "most_recent_instance": {
+      "ref": "refs/heads/main",
+      "state": "open",
+      "commit_sha": "abc12345",
+      "message": {
+        "text": "This expression stores sensitive data as clear text."
+      },
+      "location": {
+        "path": "src/auth.py",
+        "start_line": 15,
+        "end_line": 15
+      }
+    }
+  }
+]

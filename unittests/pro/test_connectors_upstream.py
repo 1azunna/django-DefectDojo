@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from dojo.models import Engagement, Product_API_Scan_Configuration, Test, Test_Import, Tool_Configuration
 from dojo.pro.connectors import services
-from dojo.pro.connectors.constants import Health, OperationStatus, OperationTrigger, OperationType, RecordState
+from dojo.pro.connectors.constants import Engine, Health, OperationStatus, OperationTrigger, OperationType, RecordState
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamOperation, UpstreamRecord
 from dojo.pro.connectors.queries import connector_tiles, health_of
 from dojo.pro.connectors.registry import SUPPORTED, catalog, get_spec
@@ -69,8 +69,9 @@ class CatalogTest(ConnectorWorldMixin, DojoTestCase):
         from dojo.tool_config.factory import SCAN_APIS  # noqa: PLC0415 -- test-only import
         from dojo.tools.factory import PARSERS, requires_tool_type  # noqa: PLC0415 -- test-only import
 
-        self.assertEqual(set(SCAN_APIS), {spec.tool_type_name for spec in SUPPORTED.values()})
-        for spec in SUPPORTED.values():
+        oss_specs = [spec for spec in SUPPORTED.values() if spec.engine == Engine.OSS_API]
+        self.assertEqual(set(SCAN_APIS), {spec.tool_type_name for spec in oss_specs})
+        for spec in oss_specs:
             self.assertIn(spec.scan_type, PARSERS)
             self.assertEqual(spec.tool_type_name, requires_tool_type(spec.scan_type))
         entries = catalog()

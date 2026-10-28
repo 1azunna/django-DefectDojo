@@ -1,0 +1,63 @@
+{
+  "data": {
+    "repository": {
+      "url": "https://github.com/test-org/repo-1",
+      "vulnerabilityAlerts": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        },
+        "nodes": [
+          {
+            "id": "node_dep_1",
+            "number": 101,
+            "state": "OPEN",
+            "createdAt": "2024-02-01T12:00:00Z",
+            "vulnerableManifestPath": "requirements.txt",
+            "vulnerableRequirements": "= 1.0.0",
+            "securityVulnerability": {
+              "severity": "HIGH",
+              "package": {
+                "name": "requests",
+                "ecosystem": "PIP"
+              },
+              "vulnerableVersionRange": "< 2.0.0",
+              "firstPatchedVersion": {
+                "identifier": "2.0.0"
+              },
+              "advisory": {
+                "ghsaId": "GHSA-xxxx-yyyy-zzzz",
+                "summary": "High severity vulnerability in requests",
+                "description": "Vulnerability description in requests library",
+                "identifiers": [
+                  {
+                    "type": "CVE",
+                    "value": "CVE-2024-0001"
+                  }
+                ],
+                "references": [
+                  {
+                    "url": "https://example.com/advisory"
+                  }
+                ],
+                "cvssSeverities": {
+                  "cvssV3": {
+                    "score": 7.5,
+                    "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+                  }
+                },
+                "cwes": {
+                  "nodes": [
+                    {
+                      "cweId": "CWE-20"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
