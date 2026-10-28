@@ -116,8 +116,40 @@
         <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
     <div class="dd-dialog__body">
-        <p class="text-text-muted" style="margin-top: 0;">{% trans "Widgets from the shared templates. The widget is added at the bottom of the layout; drag it into place." %}</p>
-        <div id="dd-dash-palette"></div>
+        <div class="dd-tabs" style="margin-bottom: 1rem; border-bottom: 1px solid var(--dd-color-border, #e5e7eb); display: flex; gap: 1rem;">
+            <button type="button" class="dd-tab is-active" data-dash-add-tab="by-type">{% trans "By Type" %}</button>
+            <button type="button" class="dd-tab" data-dash-add-tab="from-catalog">{% trans "From Catalog" %}</button>
+            <button type="button" class="dd-tab" data-dash-add-tab="from-reports">{% trans "From Reports" %}</button>
+        </div>
+        <div id="dd-dash-add-by-type" class="dd-dash-add-panel">
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Add a blank widget by type with default configuration." %}</p>
+            <div id="dd-dash-types-grid" class="dd-dash-palette"></div>
+        </div>
+        <div id="dd-dash-add-from-catalog" class="dd-dash-add-panel" hidden>
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Widgets from the shared templates. The widget is added at the bottom of the layout; drag it into place." %}</p>
+            <div id="dd-dash-palette"></div>
+        </div>
+        <div id="dd-dash-add-from-reports" class="dd-dash-add-panel" hidden>
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Add widgets from existing report blocks." %}</p>
+            <div id="dd-dash-reports-grid" class="dd-dash-palette">
+                <p class="text-text-muted">{% trans "No report blocks available yet." %}</p>
+            </div>
+        </div>
     </div>
+</dialog>
+
+{# Widget Settings #}
+<dialog class="dd-dialog dd-dash-dialog" id="dd-dash-widget-settings" aria-labelledby="dd-dash-widget-settings-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="dd-dash-widget-settings-title">{% trans "Widget Settings" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <form id="dd-dash-widget-settings-form" class="dd-dialog__body">
+        <div id="dd-dash-widget-settings-fields"></div>
+        <div class="dd-dialog__actions" style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 0.5rem;">
+            <button type="button" class="dd-btn dd-btn--outlined" data-dash-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+        </div>
+    </form>
 </dialog>
 {% endif %}

@@ -793,7 +793,13 @@
             header.appendChild(this.refreshBtn);
             header.appendChild(this.button('fas fa-file-export', 'Download CSV', function () { self.exportCsv(); }));
         }
-        this.removeBtn = this.button('fas fa-xmark', 'Remove Widget', function () { self.dash.removeWidget(self); });
+        this.gearBtn = this.button('fas fa-gear', 'Configure Widget', function () { self.dash.openSettings(self); });
+        this.gearBtn.hidden = true;
+        header.appendChild(this.gearBtn);
+        this.copyBtn = this.button('fas fa-copy', 'Duplicate Widget', function () { self.dash.duplicateWidget(self); });
+        this.copyBtn.hidden = true;
+        header.appendChild(this.copyBtn);
+        this.removeBtn = this.button('fas fa-trash', 'Remove Widget', function () { self.dash.removeWidget(self); });
         this.removeBtn.hidden = true;
         header.appendChild(this.removeBtn);
         card.appendChild(header);
@@ -857,8 +863,31 @@
             return Promise.resolve();
         }
         if (this.unsaved) {
-            this.body.replaceChildren(emptyState('fas fa-floppy-disk', 'Not saved yet', 'Save the layout to load this widget’s data.'));
-            return Promise.resolve();
+            if (!this.loadedAt) { this.body.replaceChildren(el('div', 'dd-skeleton', '')); this.body.firstChild.style.flex = '1 1 auto'; }
+            if (this.refreshBtn) { this.refreshBtn.disabled = true; }
+            var previewUrl = this.dash.previewUrl;
+            if (!previewUrl) {
+                this.renderInto({});
+                return Promise.resolve();
+            }
+            return enqueue(function () {
+                return DD.fetchJSON(previewUrl, {
+                    method: 'POST',
+                    body: { type: self.def.type, config: self.def.config || {} }
+                });
+            })
+                .then(function (data) {
+                    self.loadedAt = Date.now();
+                    self.renderInto(data);
+                })
+                .catch(function (err) {
+                    self.loadedAt = Date.now();
+                    self.showError((err.data && err.data.error) || err.message);
+                })
+                .finally(function () {
+                    if (self.refreshBtn) { self.refreshBtn.disabled = false; }
+                    self.tick();
+                });
         }
         if (!this.loadedAt) { this.body.replaceChildren(el('div', 'dd-skeleton', '')); this.body.firstChild.style.flex = '1 1 auto'; }
         if (this.refreshBtn) { this.refreshBtn.disabled = true; }
@@ -899,9 +928,13 @@
         this.grid = grid;
         this.layout = layout;
         this.dataUrl = opts.dataUrl;
+        this.saveUrl = opts.saveUrl;
+        this.previewUrl = opts.previewUrl;
         this.widgetTypes = opts.widgetTypes || {};
+        this.widgetSchemas = opts.widgetSchemas || {};
         this.staticTypes = opts.staticTypes || [];
         this.onChange = opts.onChange || function () {};
+        this.save = opts.save || function () {};
         this.widgets = [];
         this.editing = false;
         this.render();
@@ -979,8 +1012,10 @@
         var self = this;
         this.editing = on;
         this.widgets.forEach(function (w) {
-            w.removeBtn.hidden = !on;
-            w.resizer.hidden = !on;
+            if (w.gearBtn) { w.gearBtn.hidden = !on; }
+            if (w.copyBtn) { w.copyBtn.hidden = !on; }
+            if (w.removeBtn) { w.removeBtn.hidden = !on; }
+            if (w.resizer) { w.resizer.hidden = !on; }
             if (on && !w.dragBound) { self.bindDrag(w); }
         });
     };
@@ -1049,6 +1084,184 @@
         this.layout.widgets = this.layout.widgets.filter(function (d) { return d.id !== w.def.id; });
         this.settle(null);
         this.onChange();
+    };
+
+    Dashboard.prototype.duplicateWidget = function (w) {
+        var size = Object.assign({}, w.pos);
+        var bottom = this.widgets.reduce(function (m, item) { return Math.max(m, item.pos.y + item.pos.h); }, 0);
+        var isBreak = w.def.type === 'section_break';
+        var newTitle = isBreak ? (w.def.title || '') : ((w.def.title || '') + ' (Copy)');
+        var def = {
+            id: uuid(),
+            type: w.def.type,
+            title: newTitle,
+            config: JSON.parse(JSON.stringify(w.def.config || {})),
+            refresh_interval: w.def.refresh_interval || 0
+        };
+        var pos = {
+            x: 0, y: bottom, w: size.w || 6, h: size.h || 4,
+            min_w: size.min_w || 1, min_h: size.min_h || 1, max_w: size.max_w || COLUMNS, max_h: size.max_h || 20
+        };
+        this.layout.widgets.push(def);
+        var copy = new Widget(this, def, pos);
+        copy.unsaved = true;
+        this.widgets.push(copy);
+        this.grid.appendChild(copy.el);
+        this.setEditing(true);
+        copy.load();
+        copy.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        this.onChange();
+    };
+
+    Dashboard.prototype.openSettings = function (w) {
+        var self = this;
+        var dlg = document.getElementById('dd-dash-widget-settings');
+        var form = document.getElementById('dd-dash-widget-settings-form');
+        var container = document.getElementById('dd-dash-widget-settings-fields');
+        if (!dlg || !form || !container) { return; }
+        container.replaceChildren();
+
+        var schema = (this.widgetSchemas && this.widgetSchemas[w.def.type]) || [];
+        var cfg = w.def.config || {};
+
+        schema.forEach(function (field) {
+            var row = el('div', 'dd-form-group', null, { style: 'margin-bottom: 1rem;' });
+            var label = el('label', 'dd-label', field.label);
+            label.style.display = 'block';
+            label.style.marginBottom = '0.25rem';
+            label.style.fontWeight = '500';
+            row.appendChild(label);
+
+            var val;
+            if (field.key === 'title') {
+                val = w.def.title !== undefined ? w.def.title : '';
+            } else if (field.key === 'refresh_interval') {
+                val = w.def.refresh_interval !== undefined ? w.def.refresh_interval : (field.default || 0);
+            } else {
+                val = cfg[field.key] !== undefined ? cfg[field.key] : (field.default !== undefined ? field.default : '');
+            }
+
+            if (field.kind === 'text') {
+                var input = el('input', 'dd-input dd-input--sm');
+                input.type = 'text';
+                input.name = field.key;
+                input.value = val;
+                input.style.width = '100%';
+                row.appendChild(input);
+            } else if (field.kind === 'number') {
+                var numInput = el('input', 'dd-input dd-input--sm');
+                numInput.type = 'number';
+                numInput.name = field.key;
+                if (val !== '' && val !== null && val !== undefined) { numInput.value = val; }
+                if (field.min !== undefined && field.min !== null) { numInput.min = field.min; }
+                if (field.max !== undefined && field.max !== null) { numInput.max = field.max; }
+                numInput.style.width = '100%';
+                row.appendChild(numInput);
+            } else if (field.kind === 'select') {
+                var sel = el('select', 'dd-select dd-select--sm');
+                sel.name = field.key;
+                sel.style.width = '100%';
+                (field.choices || []).forEach(function (c) {
+                    var opt = el('option', null, c[1]);
+                    opt.value = c[0];
+                    if (String(c[0]) === String(val)) { opt.selected = true; }
+                    sel.appendChild(opt);
+                });
+                row.appendChild(sel);
+            } else if (field.kind === 'bool') {
+                var chkBox = el('input');
+                chkBox.type = 'checkbox';
+                chkBox.name = field.key;
+                chkBox.checked = Boolean(val);
+                chkBox.style.marginRight = '0.5rem';
+                row.replaceChildren();
+                var boolLabel = el('label', 'dd-label');
+                boolLabel.appendChild(chkBox);
+                boolLabel.appendChild(document.createTextNode(field.label));
+                row.appendChild(boolLabel);
+            } else if (field.kind === 'filters') {
+                var filterArea = el('textarea', 'dd-input dd-input--sm');
+                filterArea.name = field.key;
+                filterArea.rows = 4;
+                filterArea.style.width = '100%';
+                filterArea.style.fontFamily = 'monospace';
+                filterArea.style.fontSize = '0.85rem';
+                filterArea.placeholder = 'e.g. {"severity": "Critical", "status_any": "Active"}';
+                filterArea.value = (val && Object.keys(val).length > 0) ? JSON.stringify(val, null, 2) : '';
+                row.appendChild(filterArea);
+                var help = el('small', 'text-text-muted', 'Filter criteria as JSON object (e.g. status_any, severity, active, verified).');
+                help.style.display = 'block';
+                help.style.marginTop = '0.25rem';
+                row.appendChild(help);
+            }
+            container.appendChild(row);
+        });
+
+        function onSubmit(e) {
+            e.preventDefault();
+            form.removeEventListener('submit', onSubmit);
+
+            var formData = new FormData(form);
+            var updatedConfig = Object.assign({}, w.def.config || {});
+
+            schema.forEach(function (field) {
+                var key = field.key;
+                if (key === 'title') {
+                    w.def.title = formData.get('title') || '';
+                } else if (key === 'refresh_interval') {
+                    w.def.refresh_interval = Number(formData.get('refresh_interval')) || 0;
+                } else if (field.kind === 'bool') {
+                    updatedConfig[key] = formData.get(key) !== null;
+                } else if (field.kind === 'number') {
+                    var raw = formData.get(key);
+                    if (raw !== null && raw !== '') {
+                        updatedConfig[key] = Number(raw);
+                    } else {
+                        delete updatedConfig[key];
+                    }
+                } else if (field.kind === 'filters') {
+                    var text = (formData.get(key) || '').trim();
+                    if (text) {
+                        try {
+                            updatedConfig[key] = JSON.parse(text);
+                        } catch (err) {
+                            DD.toast('Invalid JSON in filters: ' + err.message, 'error');
+                            return;
+                        }
+                    } else {
+                        updatedConfig[key] = {};
+                    }
+                } else {
+                    var strVal = formData.get(key);
+                    if (strVal !== null && strVal !== '') {
+                        updatedConfig[key] = strVal;
+                    } else {
+                        delete updatedConfig[key];
+                    }
+                }
+            });
+
+            w.def.config = updatedConfig;
+            var meta = self.widgetTypes[w.def.type] || { icon: 'fas fa-square', label: w.def.type };
+            var titleSpan = w.header.querySelector('.dd-dash-widget__title span');
+            if (titleSpan) {
+                titleSpan.textContent = w.def.title || meta.label;
+            }
+            w.el.setAttribute('aria-label', w.def.title || meta.label);
+
+            dlg.close();
+            w.unsaved = true;
+            w.destroyCharts();
+            w.load();
+            self.onChange();
+
+            if (typeof self.save === 'function') {
+                self.save();
+            }
+        }
+
+        form.addEventListener('submit', onSubmit);
+        dlg.showModal();
     };
 
     Dashboard.prototype.addWidget = function (item) {
@@ -1184,8 +1397,47 @@
     }
 
     function wirePalette(config, dash) {
+        var addDlg = document.getElementById('dd-dash-add');
+        if (addDlg) {
+            addDlg.querySelectorAll('[data-dash-add-tab]').forEach(function (tabBtn) {
+                tabBtn.addEventListener('click', function () {
+                    var target = tabBtn.getAttribute('data-dash-add-tab');
+                    addDlg.querySelectorAll('[data-dash-add-tab]').forEach(function (b) { b.classList.remove('is-active'); });
+                    tabBtn.classList.add('is-active');
+                    addDlg.querySelectorAll('.dd-dash-add-panel').forEach(function (p) { p.hidden = true; });
+                    var panel = document.getElementById('dd-dash-add-' + target);
+                    if (panel) { panel.hidden = false; }
+                });
+            });
+        }
+
+        var typesGrid = document.getElementById('dd-dash-types-grid');
+        if (typesGrid && config.widgetTypes) {
+            typesGrid.replaceChildren();
+            Object.keys(config.widgetTypes).forEach(function (type) {
+                var meta = config.widgetTypes[type] || { icon: 'fas fa-square', label: type };
+                var b = el('button');
+                b.type = 'button';
+                b.appendChild(icon(meta.icon));
+                var text = el('span');
+                text.appendChild(el('span', null, meta.label));
+                text.appendChild(el('small', null, type));
+                b.appendChild(text);
+                b.addEventListener('click', function () {
+                    if (addDlg) { addDlg.close(); }
+                    dash.addWidget({
+                        type: type,
+                        title: meta.label,
+                        config: {}
+                    });
+                });
+                typesGrid.appendChild(b);
+            });
+        }
+
         var host = document.getElementById('dd-dash-palette');
         if (!host) { return; }
+        host.replaceChildren();
         var groups = {};
         (config.palette || []).forEach(function (item) { (groups[item.template] = groups[item.template] || []).push(item); });
         Object.keys(groups).forEach(function (name) {
@@ -1201,7 +1453,7 @@
                 text.appendChild(el('small', null, meta.label));
                 b.appendChild(text);
                 b.addEventListener('click', function () {
-                    document.getElementById('dd-dash-add').close();
+                    if (addDlg) { addDlg.close(); }
                     dash.addWidget(item);
                 });
                 grid.appendChild(b);
@@ -1226,8 +1478,25 @@
         var dirty = false;
         var original = JSON.stringify({ widgets: layout.widgets, layout: layout.layout });
         var dash = new Dashboard(grid, layout, {
-            dataUrl: config.dataUrl, widgetTypes: config.widgetTypes, staticTypes: config.staticTypes,
-            onChange: function () { dirty = true; empty.hidden = dash.widgets.length > 0; }
+            dataUrl: config.dataUrl,
+            saveUrl: config.saveUrl,
+            previewUrl: config.previewUrl,
+            widgetTypes: config.widgetTypes,
+            widgetSchemas: config.widgetSchemas,
+            staticTypes: config.staticTypes,
+            onChange: function () { dirty = true; empty.hidden = dash.widgets.length > 0; },
+            save: function () {
+                var snap = dash.snapshot();
+                return DD.fetchJSON(config.saveUrl, { method: 'POST', body: { widgets: snap.widgets, layout: snap.layout, updated: layout.updated } })
+                    .then(function (res) {
+                        Object.assign(layout, res.layout);
+                        original = JSON.stringify({ widgets: layout.widgets, layout: layout.layout });
+                        dirty = false;
+                        dash.widgets.forEach(function (w) { w.unsaved = false; });
+                        DD.toast(res.message || 'Layout saved.', 'success');
+                    })
+                    .catch(function (err) { DD.toast((err.data && err.data.message) || err.message, 'error'); });
+            }
         });
         dash.loadAll();
         wirePalette(config, dash);
@@ -1260,19 +1529,12 @@
         document.getElementById('dd-dash-edit-save').addEventListener('click', function () {
             var btn = this;
             btn.disabled = true;
-            var snap = dash.snapshot();
-            DD.fetchJSON(config.saveUrl, { method: 'POST', body: { widgets: snap.widgets, layout: snap.layout, updated: layout.updated } })
-                .then(function (res) {
-                    Object.assign(layout, res.layout);
-                    original = JSON.stringify({ widgets: layout.widgets, layout: layout.layout });
-                    dirty = false;
-                    setEditing(false);
-                    dash.render();
-                    dash.loadAll();
-                    DD.toast(res.message || 'Layout saved.', 'success');
-                })
-                .catch(function (err) { DD.toast((err.data && err.data.message) || err.message, 'error'); })
-                .finally(function () { btn.disabled = false; });
+            dash.save().finally(function () {
+                btn.disabled = false;
+                setEditing(false);
+                dash.render();
+                dash.loadAll();
+            });
         });
         window.addEventListener('beforeunload', function (e) { if (dash.editing && dirty) { e.preventDefault(); e.returnValue = ''; } });
         if (config.startEditing) { setEditing(true); }

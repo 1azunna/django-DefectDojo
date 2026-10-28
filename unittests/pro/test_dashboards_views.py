@@ -278,3 +278,44 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(302, response.status_code)
         url = reverse("pro_dashboard_widget_data", args=[self.catalog.pk, self.widget_id(self.catalog, "Last 7 Days")])
         self.assertEqual(302, self.client.get(url).status_code)
+
+    def test_preview_returns_data_for_unsaved_config(self):
+        url = reverse("pro_dashboard_widget_preview", args=[self.mine.pk])
+        payload = {"type": "count", "config": {"model": "finding", "filters": {"severity": "Critical", "status_any": "Active"}}}
+        response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(200, response.status_code)
+        data = response.json()
+        self.assertEqual("count", data["type"])
+        self.assertGreaterEqual(data["count"], 2)
+
+    def test_preview_denied_for_non_owner(self):
+        services.set_shared(self.mine, shared=True)
+        self.client.force_login(self.reader)
+        url = reverse("pro_dashboard_widget_preview", args=[self.mine.pk])
+        payload = {"type": "count", "config": {"model": "finding"}}
+        response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(403, response.status_code)
+
+    def test_preview_requires_post_and_csrf(self):
+        url = reverse("pro_dashboard_widget_preview", args=[self.mine.pk])
+        self.assertEqual(405, self.client.get(url).status_code)
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        response = client.post(url, data=json.dumps({"type": "count", "config": {}}), content_type="application/json")
+        self.assertEqual(403, response.status_code)
+
+    def test_preview_scoped_to_requesting_user(self):
+        url = reverse("pro_dashboard_widget_preview", args=[self.reader_private.pk])
+        payload = {"type": "count", "config": {"model": "finding", "filters": {"severity": "Critical", "status_any": "Active"}}}
+        self.client.force_login(self.reader)
+        response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(1, response.json()["count"])
+
+    def test_preview_has_no_writes(self):
+        url = reverse("pro_dashboard_widget_preview", args=[self.mine.pk])
+        payload = {"type": "count", "config": {"model": "finding"}}
+        before = table_counts()
+        response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(before, table_counts())

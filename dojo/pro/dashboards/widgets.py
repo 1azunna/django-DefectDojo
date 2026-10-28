@@ -17,6 +17,7 @@ from django.utils.translation import gettext as _
 
 from dojo.pro.dashboards.constants import (
     CHART_TYPES,
+    COUNT_COLORS,
     DATE_GROUP_BY,
     FINDING_GROUP_BY,
     MAX_BINS,
@@ -83,9 +84,27 @@ def _severity_order(values):
 
 def count_data(config, ctx):
     model = _model(config, tuple(MODEL_UNITS))
+    measure = config.get("measure") or "rows"
+    if measure not in {"rows", "unique_cwes", "unique_vulnerability_ids"}:
+        raise WidgetConfigError(_("Unsupported measure: %(m)s") % {"m": str(measure)[:40]})
+    if measure != "rows" and model != "finding":
+        raise WidgetConfigError(_("Measure is only supported for the finding model."))
     filters = config.get("filters") or {}
-    count = ctx.filtered(model, filters).count()
-    return {"count": count, "model": model, "unit": str(MODEL_UNITS[model][1]), "drill": model_drill(model, filters)}
+    qs = ctx.filtered(model, filters)
+    if model == "finding":
+        if measure == "unique_cwes":
+            count = qs.exclude(cwe__isnull=True).exclude(cwe=0).aggregate(n=Count("cwe", distinct=True))["n"] or 0
+        elif measure == "unique_vulnerability_ids":
+            from dojo.finding.models import Vulnerability_Id  # noqa: PLC0415
+            count = Vulnerability_Id.objects.filter(finding__in=qs).values("vulnerability_id").distinct().count()
+        else:
+            count = qs.count()
+    else:
+        count = qs.count()
+    out = {"count": count, "model": model, "unit": str(MODEL_UNITS[model][1]), "drill": model_drill(model, filters)}
+    if measure != "rows":
+        out["measure"] = measure
+    return out
 
 
 def _bucket_start(value, bucket):
@@ -133,6 +152,19 @@ def aggregate_data(config, ctx):
     chart_type = config.get("chart_type") or "bar"
     if chart_type not in CHART_TYPES:
         raise WidgetConfigError(_("Unsupported chart type"))
+    measure = config.get("measure") or "rows"
+    if measure not in {"rows", "unique_cwes", "unique_vulnerability_ids"}:
+        raise WidgetConfigError(_("Unsupported measure: %(m)s") % {"m": str(measure)[:40]})
+    if measure != "rows" and model != "finding":
+        raise WidgetConfigError(_("Measure is only supported for the finding model."))
+
+    if measure == "unique_cwes":
+        count_agg = Count("cwe", distinct=True)
+    elif measure == "unique_vulnerability_ids":
+        count_agg = Count("vulnerability_id__vulnerability_id", distinct=True)
+    else:
+        count_agg = Count("id")
+
     filters = config.get("filters") or {}
     if group_by == "risk" and not _risk_scoring_available():
         raise WidgetUnavailable(RISK_UNAVAILABLE)
@@ -141,6 +173,7 @@ def aggregate_data(config, ctx):
     payload = {
         "group_by": group_by, "group_by_label": str(label), "model": model,
         "model_label": str(MODEL_UNITS[model][0]), "aggregation": "count", "chart_type": chart_type,
+        "measure": measure,
         "stacked": bool(config.get("stacked")), "palette": group_by if group_by in {"severity", "risk"} else None,
     }
     if group_by in DATE_GROUP_BY:
@@ -148,7 +181,7 @@ def aggregate_data(config, ctx):
         if bucket not in TIME_BUCKETS:
             raise WidgetConfigError(_("Unsupported time bucket"))
         rows = (qs.exclude(**{f"{path}__isnull": True}).annotate(bucket=TRUNC[bucket](path))
-                .values("bucket").annotate(n=Count("id")).order_by("bucket"))
+                .values("bucket").annotate(n=count_agg).order_by("bucket"))
         counts = {}
         for row in rows:
             key = _bucket_start(row["bucket"], bucket)
@@ -170,7 +203,7 @@ def aggregate_data(config, ctx):
         values = [path, "test__test_type_id"]
     # Never more than MAX_LIMIT groups (a pie of every asset is unbounded); the cut is reported, not hidden.
     limit = parse_int(config.get("limit") or MAX_LIMIT, "limit", 1, MAX_LIMIT)
-    rows = list(qs.values(*values).annotate(n=Count("id")).order_by("-n", path)[:limit + 1])
+    rows = list(qs.values(*values).annotate(n=count_agg).order_by("-n", path)[:limit + 1])
     truncated = len(rows) > limit
     rows = rows[:limit]
     labels, data, drills = [], [], []
@@ -686,3 +719,154 @@ def widget_data(widget, user):
     except WidgetUnavailable as unavailable:
         payload.update({"availability": "unavailable", "reason": str(unavailable.args[0]) if unavailable.args else ""})
     return payload
+
+
+def validate_config(widget_type, config):
+    """
+    Validates a widget configuration without querying the database.
+    Raises WidgetConfigError if any key or value is invalid.
+    """
+    if widget_type in STATIC_WIDGET_TYPES:
+        if not isinstance(config, dict):
+            raise WidgetConfigError(_("Widget config must be an object"))
+        return
+    if widget_type not in HANDLERS:
+        raise WidgetConfigError(_("Unknown widget type: %(type)s") % {"type": str(widget_type)[:40]})
+    if not isinstance(config, dict):
+        raise WidgetConfigError(_("Widget config must be an object"))
+
+    class _DummyGradeSettings:
+        product_grade_a = 90
+        product_grade_b = 80
+        product_grade_c = 70
+        product_grade_d = 60
+        product_grade_f = 50
+
+    class _DummyContext:
+        def grade_settings(self):
+            return _DummyGradeSettings()
+
+    dummy = _DummyContext()
+    from dojo.pro.dashboards.filtering import build_q  # noqa: PLC0415
+
+    if widget_type == "count":
+        model = _model(config, tuple(MODEL_UNITS))
+        measure = config.get("measure") or "rows"
+        if measure not in {"rows", "unique_cwes", "unique_vulnerability_ids"}:
+            raise WidgetConfigError(_("Unsupported measure: %(m)s") % {"m": str(measure)[:40]})
+        if measure != "rows" and model != "finding":
+            raise WidgetConfigError(_("Measure is only supported for the finding model."))
+        if "color" in config and config["color"] and config["color"] not in COUNT_COLORS:
+            raise WidgetConfigError(_("Unsupported count color: %(c)s") % {"c": str(config["color"])[:40]})
+        build_q(model, config.get("filters") or {}, dummy)
+
+    elif widget_type == "graph":
+        model = _model(config)
+        group_by = config.get("group_by") or "severity"
+        if group_by not in FINDING_GROUP_BY:
+            raise WidgetConfigError(_("Unsupported group by: %(field)s") % {"field": str(group_by)[:40]})
+        if (config.get("aggregation") or "count") != "count":
+            raise WidgetConfigError(_("Only count aggregation is supported"))
+        chart_type = config.get("chart_type") or "bar"
+        if chart_type not in CHART_TYPES:
+            raise WidgetConfigError(_("Unsupported chart type"))
+        measure = config.get("measure") or "rows"
+        if measure not in {"rows", "unique_cwes", "unique_vulnerability_ids"}:
+            raise WidgetConfigError(_("Unsupported measure: %(m)s") % {"m": str(measure)[:40]})
+        if measure != "rows" and model != "finding":
+            raise WidgetConfigError(_("Measure is only supported for the finding model."))
+        if group_by in DATE_GROUP_BY:
+            bucket = config.get("time_bucket") or "month"
+            if bucket not in TIME_BUCKETS:
+                raise WidgetConfigError(_("Unsupported time bucket"))
+        build_q(model, config.get("filters") or {}, dummy)
+
+    elif widget_type == "top_n":
+        mode = config.get("mode") or "records"
+        if mode == "aggregate":
+            group_by = config.get("group_by") or "product"
+            if group_by not in TOP_GROUP_LABELS:
+                raise WidgetConfigError(_("Unsupported group by"))
+            parse_bool(config.get("show_pct", True))
+            model = "finding"
+        else:
+            metric = config.get("metric")
+            if metric not in TOP_RECORD_METRICS:
+                raise WidgetConfigError(_("Unsupported metric"))
+            model = TOP_RECORD_METRICS[metric][0]
+            _model(config, (model,))
+        _limit(config)
+        build_q(model, config.get("filters") or {}, dummy)
+
+    elif widget_type == "gauge":
+        model = _model(config, tuple(MODEL_UNITS))
+        if "max" in config and config["max"] is not None:
+            parse_int(config["max"], "max", 1, 1_000_000)
+        if "warning" in config and config["warning"] is not None:
+            parse_int(config["warning"], "warning", 0, 1_000_000)
+        if "ok" in config and config["ok"] is not None:
+            parse_int(config["ok"], "ok", 0, 1_000_000)
+        build_q(model, config.get("filters") or {}, dummy)
+
+    elif widget_type == "velocity":
+        _window(config)
+        bucket = config.get("bucket") or "week"
+        if bucket not in TIME_BUCKETS:
+            raise WidgetConfigError(_("Unsupported bucket"))
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "mttr_mttd":
+        _window(config)
+        bucket = config.get("bucket") or "month"
+        if bucket not in TIME_BUCKETS:
+            raise WidgetConfigError(_("Unsupported bucket"))
+        metric = config.get("metric") or "both"
+        if metric not in {"mttr", "mttd", "both"}:
+            raise WidgetConfigError(_("Unsupported metric"))
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "aging":
+        _window(config)
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "priority_histogram":
+        bins = config.get("bins")
+        if bins is not None:
+            parse_int(bins, "bins", 2, MAX_BINS)
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "sla_burndown":
+        _window(config)
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "risk_matrix":
+        if (config.get("x_dim") or "severity") != "severity":
+            raise WidgetConfigError(_("Unsupported matrix dimension"))
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "heatmap":
+        date_field = config.get("date_field") or "mitigated"
+        if date_field not in HEATMAP_FIELDS:
+            raise WidgetConfigError(_("Unsupported date field"))
+        _window(config, default=365)
+        build_q("finding", config.get("filters") or {}, dummy)
+
+    elif widget_type == "rate_chart":
+        if (config.get("group_by") or "test_type") != "test_type":
+            raise WidgetConfigError(_("Unsupported group by"))
+        parse_bool(config.get("invert", False), "invert")
+        parse_int(config.get("min_denominator") or 1, "min_denominator", 1, 100000)
+        build_q("finding", config.get("filters") or {}, dummy)
+        build_q("finding", config.get("pass_filters") or {}, dummy)
+
+    elif widget_type == "scan_coverage":
+        for w in parse_items(config.get("windows"), "windows", (30, 90, 180, 365)):
+            parse_int(w, "windows", 1, MAX_WINDOW_DAYS)
+        build_q("product", config.get("filters") or {}, dummy)
+
+    elif widget_type == "recent_activity":
+        _limit(config)
+
+    elif widget_type == "my_work":
+        parse_list(config.get("buckets") or list(MY_WORK_BUCKETS), MY_WORK_BUCKETS, "bucket")
+        _limit(config)

@@ -12,10 +12,9 @@ from django.utils.translation import gettext as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
-from dojo.pro.dashboards import services
+from dojo.pro.dashboards import forms, services, widgets
 from dojo.pro.dashboards.constants import STATIC_WIDGET_TYPES, WIDGET_TYPES
 from dojo.pro.dashboards.filtering import WidgetConfigError
-from dojo.pro.dashboards.widgets import widget_data
 
 # Pro's order of the Shared Templates groups.
 CATEGORY_ORDER = ("Command Center", "Overview", "Triage", "Operations", "Tooling", "Personal")
@@ -61,8 +60,10 @@ def _render_layout(request, layout):
     config = {
         "dataUrl": reverse("pro_dashboard_widget_data", args=[layout.pk, "WIDGET"]) if layout else None,
         "saveUrl": reverse("pro_dashboard_save", args=[layout.pk]) if layout else None,
+        "previewUrl": reverse("pro_dashboard_widget_preview", args=[layout.pk]) if layout else None,
         "kioskUrl": reverse("pro_dashboard_kiosk"),
         "widgetTypes": widget_types,
+        "widgetSchemas": forms.get_widget_schemas(),
         "staticTypes": sorted(STATIC_WIDGET_TYPES),
         "palette": _palette(),
         "startEditing": request.GET.get("edit") == "1" and layout is not None and layout.can_manage(user),
@@ -114,8 +115,31 @@ def widget_data_view(request, layout_id, widget_id):
     if widget is None:
         raise Http404(_("Widget not found."))
     try:
-        data = widget_data(widget, request.user)
+        data = widgets.widget_data(widget, request.user)
     except WidgetConfigError as error:
+        return JsonResponse({"error": str(error)}, status=400)
+    return JsonResponse(data)
+
+
+@login_required
+@require_POST
+def widget_preview(request, layout_id):
+    """Computes widget data for an unsaved widget config (POST, read-only preview). Owner only."""
+    layout = _visible_or_404(request, layout_id)
+    if not layout.can_manage(request.user):
+        return JsonResponse({"error": _("Only the owner can preview widgets on this layout.")}, status=403)
+    try:
+        body = json.loads(request.body or b"{}", parse_constant=_reject_constant)
+    except ValueError:
+        return JsonResponse({"error": _("The payload is malformed.")}, status=400)
+    if not isinstance(body, dict):
+        return JsonResponse({"error": _("The payload is malformed.")}, status=400)
+    widget_type = body.get("type")
+    config = body.get("config") or {}
+    try:
+        widgets.validate_config(widget_type, config)
+        data = widgets.widget_data({"type": widget_type, "config": config}, request.user)
+    except (WidgetConfigError, ValueError) as error:
         return JsonResponse({"error": str(error)}, status=400)
     return JsonResponse(data)
 

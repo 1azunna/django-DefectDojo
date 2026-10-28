@@ -180,3 +180,12 @@ class LayoutValidationTest(DojoTestCase):
                              expected_updated=layout.updated.isoformat())
         layout.refresh_from_db()
         self.assertEqual(["a"], [w["id"] for w in layout.widgets])
+
+    def test_save_rejects_invalid_widget_config(self):
+        user = Dojo_User.objects.create(username="dash-dave")
+        layout = services.create_layout(user, "Dave")
+        bad_widgets = [{"id": "w1", "type": "count", "title": "Bad", "config": {"measure": "unsupported"}}]
+        pos = {"w1": {"x": 0, "y": 0, "w": 3, "h": 2}}
+        with self.assertRaises(services.LayoutError) as ctx:
+            services.save_layout(layout, bad_widgets, pos)
+        self.assertIn("Unsupported measure", str(ctx.exception))

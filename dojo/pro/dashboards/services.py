@@ -134,6 +134,11 @@ def clean_layout(widgets, positions):
         config = widget.get("config") or {}
         if not isinstance(config, dict) or len(json.dumps(config)) > MAX_CONFIG_BYTES:
             raise LayoutError(_("A widget's settings are malformed or too large."))
+        from dojo.pro.dashboards.widgets import validate_config  # noqa: PLC0415
+        try:
+            validate_config(widget_type, config)
+        except Exception as err:
+            raise LayoutError(str(err)) from err
         refresh = _int(widget.get("refresh_interval") or 0, 0, 3600, _("Refresh interval"))
         clean_widgets.append({"id": widget_id, "type": widget_type, "title": title, "config": config,
                               "refresh_interval": refresh})

@@ -284,3 +284,25 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
         self.assertIn(work["items"][0]["expires_in_days"], (9, 10))
         self.assertEqual(0, data(self.outsider, "my_work", buckets=["my_risk_acceptances"])["buckets"]
                          ["my_risk_acceptances"]["total"])
+
+    def test_measure_unique_cwes(self):
+        Finding.objects.filter(pk=self.a_crit.pk).update(cwe=79)
+        Finding.objects.filter(pk=self.a_high.pk).update(cwe=79)
+        rows_res = data(self.reader, "count", model="finding", filters={"active": "true"})
+        self.assertEqual(2, rows_res["count"])
+        cwe_res = data(self.reader, "count", model="finding", measure="unique_cwes", filters={"active": "true"})
+        self.assertEqual(1, cwe_res["count"])
+        Finding.objects.filter(pk=self.a_high.pk).update(cwe=89)
+        cwe_res2 = data(self.reader, "count", model="finding", measure="unique_cwes", filters={"active": "true"})
+        self.assertEqual(2, cwe_res2["count"])
+
+    def test_measure_unique_vulnerability_ids(self):
+        from dojo.finding.models import Vulnerability_Id  # noqa: PLC0415
+        Vulnerability_Id.objects.filter(finding__in=[self.a_crit, self.a_high]).delete()
+        Vulnerability_Id.objects.create(finding=self.a_crit, vulnerability_id="CVE-2024-0001")
+        Vulnerability_Id.objects.create(finding=self.a_high, vulnerability_id="CVE-2024-0001")
+        vuln_res = data(self.reader, "count", model="finding", measure="unique_vulnerability_ids", filters={"active": "true"})
+        self.assertEqual(1, vuln_res["count"])
+        Vulnerability_Id.objects.create(finding=self.a_high, vulnerability_id="CVE-2024-0002")
+        vuln_res2 = data(self.reader, "count", model="finding", measure="unique_vulnerability_ids", filters={"active": "true"})
+        self.assertEqual(2, vuln_res2["count"])
