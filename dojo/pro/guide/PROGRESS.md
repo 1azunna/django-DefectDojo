@@ -20,4 +20,6 @@
 | Connector framework: asset connectors | connectors | P1 | done | 675963388 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_assets` (124 passed across all connector suites) | None |
 | Partial-failure guard for API pulls | connectors | P1 | done | 5ce0c3d7e | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_partial_failure` (4 passed; 132 passed in `unittests.test_import_reimport`) | None |
 | SonarQube connector | connectors | P1 | done | 3db359e4d | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_sonarqube` (10 passed; 64 passed across connector suites) | None |
+| GitHub connectors | connectors | P1 | done | 89c41dd67 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_github` (18 passed; 156 passed across connector suites) | None |
+
 
