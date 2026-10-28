@@ -22,6 +22,7 @@
 | SonarQube connector | connectors | P1 | done | 3db359e4d | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_sonarqube` (10 passed; 64 passed across connector suites) | None |
 | GitHub connectors | connectors | P1 | done | 89c41dd67 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_github` (18 passed; 156 passed across connector suites) | None |
 | Finding-change events and cascades | rules | P2 | done | fd3afb294 | `./run-pro-unittest.sh quick unittests.pro.test_rules_triggers` (19 passed; 114 passed across rules suites) | None |
+| Wiz connector | connectors | P1 | done | 2bb651809 | `./run-pro-unittest.sh connectors unittests.pro.test_connectors_wiz` (11 passed; 157 passed across all connector suites) | None |
 
 
 
