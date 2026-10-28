@@ -1,0 +1,2378 @@
+# Connectors and import: connector framework, SonarQube, Wiz, Backstage, Google Cloud, GitHub, GitLab and Cloudflare connectors, downstream Jira parity, Universal Parser, Smart Upload
+
+Pro's **Connect** area pulls data in (Upstream: a catalog of 145 tools, 135 finding connectors and 10 asset
+connectors, each with scheduled Discover and Sync runs that produce Records mapped to assets), pushes data out
+(Downstream: 18 ticketing, incident and messaging services, with Jira mappings, assignments, two-way sync, ticket
+templates and errors) and imports files (Import: Add Findings, Smart Upload, Unassigned Findings, Universal
+Importer, Universal Parser). This fork already has `dojo/pro/connectors/` (label `pro_connectors`): models
+`UpstreamConnector`, `UpstreamRecord`, `UpstreamOperation`, `UpstreamOperationImport` (`models.py`); the catalog
+`registry.PRO_CATALOG` plus the six pullable tools in `registry.SUPPORTED` (the OSS `dojo/tools/api_*` importers);
+`services.py` (save/delete connector, `map_record`, `add_record`, `request_operation`, `execute_operation`,
+`dispatch_due`), which syncs through `dojo.importers.services.import_scan`/`reimport_scan`; Celery tasks
+`tasks.run_operation` and `tasks.dispatch_due_connectors` (beat entry `pro-connectors-dispatch-due` in
+`dojo/settings/settings.dist.py`); the read-only downstream tiles in `downstream.py`; the global Add Findings
+service in `imports.py`; views in `ui/views.py` (URL names `pro_connectors_upstream*`, `pro_connectors_downstream`,
+`pro_add_findings`); templates in `dojo/templates/pro/connectors/`; JS in `dojo/static/dojo/js/pro/connectors.js`;
+tests in `unittests/pro/test_connectors_*.py`.
+
+**Owner's direction and order.** Build the scaffolding every connector plugs into, then SonarQube, Wiz,
+Backstage, every Google Cloud connector, every GitHub connector, GitLab and Cloudflare. Every other catalog entry is
+added later on the same scaffolding, as one registry entry plus one fetcher. The entries follow that order:
+1. **Connector scaffolding (P1):** [native finding connectors](#connector-framework-native-finding-connectors) and
+   [asset connectors](#connector-framework-asset-connectors) (engines, specs, fetchers, subtypes, record kinds and
+   attributes), then the record services every connector shares:
+   [partial-failure guard](#partial-failure-guard-for-api-pulls), [remap](#record-remap-move--start-fresh),
+   [auto-mapping](#auto-mapping-and-asset-creation), [records table parity](#records-table-parity) and
+   [egress policy](#connector-egress-policy).
+2. **Target connectors (P1):** [SonarQube](#sonarqube-connector), [Wiz](#wiz-connector),
+   [Backstage](#backstage-connector), [Google Cloud](#google-cloud-connectors) (SCC, Artifact Analysis, Google
+   Cloud assets), [GitHub](#github-connectors) (Advanced Security, GitHub assets), [GitLab](#gitlab-connectors)
+   (assets; plus the P2 fork-only [security reports](#gitlab-security-reports-fork-only), since Pro's catalog has
+   no GitLab findings connector), [Cloudflare](#cloudflare-connector).
+3. **[Later connectors](#later-connectors) (P3):** the rest of Pro's catalog, including
+   [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan).
+4. **Import and downstream features (P2/P3):** Universal Parser, Ticket Routing, Two-Way Sync card, Jira push
+   errors, Smart Upload and Unassigned Findings, Connector Field Mappings, ticket template Test Render, Messaging
+   Alerts, Asynchronous Add Findings, External Tools page.
+
+New import features live in a new app `dojo/pro/ingest/` (label `pro_ingest`) for Universal Parser, Smart Upload and
+External Tools. Every import, connector syncs included, plugs into the importer facade through its
+`importer_class`/`reimporter_class` parameters, so it keeps OSS deduplication, Test_Import history, notifications
+and the `dojo/pro/hooks.py` post-import hook. Migration file names below (`0002_connector_framework`,
+`0003_auto_mapping`, `0004_record_finalized`) assume index order (`pro_connectors` is at `0001_initial` today);
+when building out of order, take the next free number and keep the suffix.
+
+**Sources.** The Pro demo could not be opened for this revision (the browser pane refused to navigate), so the Pro
+reference for the target connectors comes from the earlier demo capture (the catalog of 145 entries, the SonarQube
+and Backstage forms, the `custom_attribute_keys` of `sonarqube`, `dependency-track` and `backstage`) and from
+DefectDojo's public documentation (`https://docs.defectdojo.com/connectors/toolreference/<tool>/`,
+`https://docs.defectdojo.com/connectors/upstream/about/`, the Pro changelog). Pro's `custom_attribute_keys` and
+`tool_specific_fields` for Wiz, GitHub, GitLab, Google and Cloudflare were not captured: the field labels below are
+the documentation's, the attribute keys and option names are this build's, in Pro's style. Vendor endpoints come
+from the vendors' public API references; each fetcher is checked against a recorded response before it ships
+(see the framework's Watch for).
+
+## Feature index
+
+| Feature | Priority | Size | Depends on | Owner decision needed |
+|---|---|---|---|---|
+| [Connector framework: native finding connectors](#connector-framework-native-finding-connectors) | P1 | L | — | no |
+| [Connector framework: asset connectors](#connector-framework-asset-connectors) | P1 | M | Connector framework: native finding connectors; Auto-mapping and asset creation | no |
+| [Partial-failure guard for API pulls](#partial-failure-guard-for-api-pulls) | P1 | S | — | yes: approve two `Pro:` lines in `dojo/tools/api_sonarqube/importer.py`, or take the fork-only fallback |
+| [Record remap: Move / Start Fresh](#record-remap-move--start-fresh) | P1 | M | Connector framework: native finding connectors | no |
+| [Auto-mapping and asset creation](#auto-mapping-and-asset-creation) | P1 | M | Record remap | yes: which organization receives auto-created assets |
+| [Records table parity](#records-table-parity) | P1 | S | Auto-mapping | no |
+| [Connector egress policy](#connector-egress-policy) | P1 | M | — | yes: private-network allowlist setting, and how OSS client sessions are pinned |
+| [SonarQube connector](#sonarqube-connector) | P1 | S | Partial-failure guard; Connector framework: native finding connectors | no |
+| [Wiz connector](#wiz-connector) | P1 | L | Connector framework: native finding connectors | no |
+| [Backstage connector](#backstage-connector) | P1 | L | Connector framework: asset connectors | yes: may the connector create organizations and groups (global permissions) |
+| [Google Cloud connectors](#google-cloud-connectors) | P1 | L | Connector framework: native finding connectors; Connector framework: asset connectors | no |
+| [GitHub connectors](#github-connectors) | P1 | L | Connector framework: native finding connectors; Connector framework: asset connectors | no |
+| [GitLab connectors](#gitlab-connectors) | P1 | M | Connector framework: asset connectors | no |
+| [GitLab security reports (fork-only)](#gitlab-security-reports-fork-only) | P2 | M | GitLab connectors; Connector framework: native finding connectors | yes: build a fork-only GitLab findings connector (Pro's catalog has none) |
+| [Cloudflare connector](#cloudflare-connector) | P1 | M | Connector framework: native finding connectors | no |
+| [Later connectors](#later-connectors) | P3 | L | Connector framework: native finding connectors; Connector framework: asset connectors | yes: which catalog entries come next, and in what order |
+| [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan) | P3 | S | — | no |
+| [Universal Parser](#universal-parser) | P2 | L | Connector framework: native finding connectors (`ParserOverrideMixin`) | yes: whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types |
+| [Ticket Routing: Jira connectors, mappings and assignments](#ticket-routing-jira-connectors-mappings-and-assignments) | P2 | L | — | no |
+| [Two-Way Sync card](#two-way-sync-card) | P2 | S | Ticket Routing | no |
+| [Jira push errors](#jira-push-errors) | P2 | M | Ticket Routing | yes: approve two `Pro:` lines in `dojo/jira/helper.py` |
+| [Smart Upload and Unassigned Findings](#smart-upload-and-unassigned-findings) | P2 | L | Universal Parser | yes: retention of unrouted findings; whether existing asset endpoints count as assignment rules |
+| [Connector Field Mappings](#connector-field-mappings) | P3 | L | Universal Parser | yes: apply to connector syncs only, or to every import of the scan type |
+| [Ticket template Test Render](#ticket-template-test-render) | P3 | M | Ticket Routing | no |
+| [Messaging Alerts](#messaging-alerts) | P3 | M | `dojo/pro/rules`; Slack and Teams destinations need "Slack and Microsoft Teams egress" (`rules-engine.md`, P1, no owner decision) | no |
+| [Asynchronous Add Findings](#asynchronous-add-findings) | P3 | M | — | yes: where queued scan files are stored and for how long |
+| [External Tools page](#external-tools-page) | P3 | S | — | yes: whether to list third-party OSS import clients |
+
+Shared vocabulary used below: **connector user** = `op.requested_by or connector.created_by` (scheduled runs act
+as the creator, exactly as `services._run_sync` does today); **configuration permission** = the model permissions
+in `dojo/pro/connectors/constants.py` (`VIEW_PERMISSION`, `ADD_PERMISSION`, `CHANGE_PERMISSION`,
+`DELETE_PERMISSION`) checked with `user_is_configuration_authorized`; **engine** = how a spec pulls
+(`Engine.OSS_API`, `Engine.FETCH`, `Engine.ASSETS`, defined by the framework); **fetcher** = the fork class that
+talks to a vendor API for a FETCH or ASSETS spec; **subtype** = one data class of a finding connector (Pro's
+sub-scan-type), imported into its own test; **complete-or-raise** = a fetcher returns the whole report for a
+record and subtype, or raises: it never returns part of one.
+
+## Connector framework: native finding connectors
+
+**Pro reference.**
+- **Catalog contract** (`GET /api/vue/connector_configs/all_configs/`, `available[]`): `{name, display_name,
+  scan_type, connector_type: "findings"|"assets", custom_attribute_keys: [str], tool_specific_fields: {secret: "",
+  ...tool keys}}`; 145 entries, 135 findings and 10 assets. Captured examples: `sonarqube` has `scan_type`
+  `"SonarQube - Connectors Import"` and keys `["COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"]`;
+  `dependency-track` has `["PROJECT_ID", "PROJECT_NAME"]`; `backstage` has 15 keys `ENTITY_UID` ... `ANNOTATIONS`.
+- **Form** (`/ui/connections/upstream/new/:type`, every connector): Authentication Configuration (Secret*, help
+  "The secret key or token used to authenticate a user with the tool."; some tools relabel it or add a credential
+  field, e.g. Google's "Service Account Key" and Wiz's "Client ID"); Access Configuration (Location URL*, help "An
+  accessible URL for the tool."; Label*; for a tool with one fixed API host the Location is prefilled); Import
+  Configuration (the tool's fields, Minimum Severity); Discovery Configuration (Frequency, Time, Enable
+  Auto-Mapping); Synchronization Configuration (Frequency, Time).
+- **Runs**: Discover lists the vendor's containers (projects, repositories, zones, tenants) as Records; Sync imports
+  every mapped record's findings into its asset. Each tool imports under its own Test_Type
+  `<Tool> - Connectors Import`, with sub-scan-types `<Tool>:<Subtype> - Connectors Import` (the Import page lists
+  `Snyk:SAST - Connectors Import`). A records-table row expands into "Scan Types for <Tool>: <name>" (Scan Type |
+  Enabled | Minimum Severity, "Inherit (Connector Default)"; empty text "This connector has no per-scan-type
+  configuration."; disabled toggle tooltip "The underlying test was deleted. Re-map this record to re-enable.").
+- **Behaviour** (Pro documentation and changelog): a data class the vendor reports as disabled is skipped, not
+  resolved (GitHub Advanced Security 403/404 count as "feature disabled", not token errors); deselecting a data
+  class closes its existing findings on the next sync; a tool-reported finding status survives a sync; Discover and
+  Sync say why a run was refused; a connector that authenticates but sees nothing shows a data-visibility warning.
+- **OSS mirrors Pro connectors**: some OSS parsers carry Pro's connector scan type and parse what Pro's connector
+  produces (`dojo/tools/googlescc/parser.py`: `"Google Cloud SCC - Connectors Import"`, "Mirrors
+  pkg/tools/googlescc/connector/converter.go field for field"), with their dedupe entries copied from Pro's settings
+  into `HASHCODE_FIELDS_PER_SCANNER` (`dojo/settings/settings.dist.py`, block starting "Copied verbatim from the
+  Socket and Lacework blocks"), so a file import and a connector sync deduplicate against each other.
+
+**Current state.**
+- `registry.ConnectorSpec` (`dojo/pro/connectors/registry.py`) describes OSS API-pull tools only: `available` is
+  `scan_type is not None`, `SUPPORTED` holds the six specs backed by `dojo/tools/api_*`, and every other
+  `PRO_CATALOG` entry renders as not available. `DiscoveredRecord` has `vendor_id`, `vendor_name`, `vendor_key_2`.
+- `services._import_record` imports with `scan_file=None` through the record's `Product_API_Scan_Configuration`;
+  `map_record` always creates one; `syncable_records` requires it; `UpstreamRecord.effective_state` reads STALE
+  without it. A record has one test (`UpstreamRecord.test`).
+- Tool options live in `Tool_Configuration.extras` (CharField 255; `UpstreamConnectorForm.clean` refuses longer).
+  The form's secret is a `PasswordInput` with `max_length=900`; `UpstreamConnectorForm._import_field` renders the
+  kinds `text`, `date` and `multichoice`. The secret is encrypted on `UpstreamConnector.secret` (TextField) and
+  decrypted only inside the task (`services._runtime_tool_configuration`).
+- `services._run_discovery` upserts records and flags vanished GOOD records MISSING; `_record_diagnostic` writes one
+  `record_event(source=Source.CONNECTOR, ...)` per operation; `dispatch_due` schedules both runs; an operation older
+  than `STALLED_AFTER` (2 hours, `constants.py`) reads "Sync Stalled".
+- The importer facade passes `importer_class`/`reimporter_class` and `**extra` to the importer constructor
+  (`dojo/importers/services.py`, `import_scan`, `reimport_scan`); `BaseImporter.get_parser()`
+  (`dojo/importers/base_importer.py:357`) is the single parser lookup; `BaseImporter.get_or_create_test_type`
+  creates the Test_Type by name, so a scan type needs no factory registration to import.
+
+**Build.**
+1. `constants.py`:
+   - `class Engine(models.TextChoices)`: `OSS_API = "oss_api"` (an OSS `dojo/tools/api_*` importer through
+     `Product_API_Scan_Configuration`, as today), `FETCH = "fetch"` (a fetcher returns one report per record and
+     subtype, imported with a parser), `ASSETS = "assets"` (a fetcher returns asset data; see
+     [asset connectors](#connector-framework-asset-connectors)).
+   - `class RecordKind(models.TextChoices)`: `PROJECT = "project", _("Project")` (a vendor container whose findings
+     go to one asset: a SonarQube project, Wiz project, repository, GCP project, Cloudflare zone),
+     `TENANT = "tenant", _("Tenant")` (the account-wide record: Wiz tenant, Cloudflare account, SCC findings outside
+     any project), `ASSET = "asset", _("Asset")` (a record of an asset connector).
+   - `MAX_REPORT_BYTES = 50 * 1024 * 1024`, `MAX_FINDINGS_PER_REPORT = 250_000`,
+     `OPERATION_BUDGET = timedelta(minutes=100)` (below `STALLED_AFTER`), `ATTRIBUTE_VALUE_MAX = 1000`,
+     `ATTRIBUTES_MAX_BYTES = 16384`.
+2. `registry.py`:
+   - `FieldSpec`: new `kind` values `textarea`, `int` (with `min_value`, `max_value`), `bool`, `choice`, `json`; new
+     attributes `default`, `immutable` (disabled on the Edit page), `disabled_reason` (rendered disabled with that
+     reason, for a Pro option this build cannot honour), `disabled_choices: dict[str, str]` (choice value → reason:
+     the choice is listed but cannot be picked, e.g. Google SCC's Asset Grouping) and `validate` (dotted path of a
+     `callable(value) -> None` that raises `ValidationError`, run in the form's `clean_<name>`).
+   - `SecretSpec(label=_("Secret"), help_text="", widget="password", max_length=900, validate=None)`: `widget` is
+     `"password"` or `"textarea"`; `validate` is the dotted path of a `callable(str) -> None` that raises
+     `ValidationError`. A spec that sets no `secret` gets `SecretSpec(help_text=spec.secret_help)`: the existing
+     `secret_help` field stays the shorthand, and "secret help" in the vendor entries means it.
+   - `SubtypeSpec(key, label, scan_type, parser=None, option=None, option_value=None, attribute=None,
+     attribute_value=None, empty_report=b"[]", file_name="report.json")`: `parser` is the dotted path of a parser
+     class run through `ConnectorImporter` (None: the OSS factory parser of `scan_type`); `option`/`option_value`
+     name the import field that turns the subtype on for the whole connector (`import_types` contains `"issues"`;
+     `option_value=None` means "the option is not empty", e.g. GitHub's Issue Labels; no option: always on), read
+     by `subtype_on(subtype, options) -> bool`; `attribute`/`attribute_value` limit the subtype to records whose
+     `attributes[attribute]` equals that value (`map_record` creates no row for other records; GitLab security
+     reports); `empty_report` is what that parser reads as "no findings" (used to close a deselected subtype).
+   - `ConnectorSpec` gains `engine` (default `Engine.OSS_API`), `fetcher` (dotted path of a `Fetcher` subclass,
+     resolved with `django.utils.module_loading.import_string` inside the task so the registry stays import-light),
+     `subtypes: tuple[SubtypeSpec, ...]`, `custom_attribute_keys: tuple[str, ...]`, `secret: SecretSpec | None`,
+     `location_hosts: tuple[str, ...]` (allowed host names, or `.suffix` entries; empty means any public host),
+     `normalize_location: Callable[[str], str] | None`, `missing_grace: timedelta = timedelta(0)`,
+     `immutable_fields: tuple[str, ...]` (base form fields locked on Edit, e.g. Pro's Wiz `"minimum_severity"`),
+     `build_options`/`parse_options` (callables, OSS_API specs only: options the OSS client does not read, stored in
+     `UpstreamConnector.options` next to `build_extras`/`parse_extras`, e.g. SonarQube's hotspot choice),
+     `validate_form` (dotted path of a `callable(cleaned: dict) -> None` raising `ValidationError`, run at the end of
+     the form's `clean` for a rule that spans fields, e.g. SonarCloud needs an organization),
+     `dynamic_attribute_keys` (dotted path of a `callable(options: dict) -> tuple[str, ...]`: attribute names the
+     connector's own options add, e.g. Backstage's Annotation Mappings), `tenant_covers_projects: bool = False`
+     (True when the TENANT record also imports every PROJECT record's findings, as Wiz's does), and the property
+     `effective_subtypes` (`subtypes`, or one `SubtypeSpec("default", display_name, scan_type)` for an OSS_API
+     spec). `available` is true for an OSS_API spec with a `scan_type` and for any spec with a `fetcher`;
+     `supports_discovery` is true for every FETCH and ASSETS spec.
+   - `DiscoveredRecord` gains `kind: str = RecordKind.PROJECT` and `attributes: dict = field(default_factory=dict)`
+     (asset fields arrive with the asset framework).
+   - `ConnectorSpec.options_for(cleaned) -> dict` and `initial_from_options(options) -> dict` for FETCH and ASSETS
+     specs (JSON values of `import_fields`); OSS_API specs keep `build_extras`/`parse_extras`.
+3. Models, migration `0002_connector_framework` (`dojo/pro/connectors/migrations/`):
+   - `UpstreamConnector.options = JSONField(default=dict, blank=True)`: the tool options of FETCH and ASSETS specs
+     (never a secret).
+   - `UpstreamRecord`: `kind` (CharField 16, `RecordKind`, default `PROJECT`), `attributes` (JSONField, default
+     dict), `last_synced_at` (DateTime, null).
+   - New `UpstreamRecordTest`: `record` (FK CASCADE, `related_name="tests"`), `subtype` (CharField 64), `test` (FK
+     `dojo.Test`, SET_NULL, `related_name="+"`), `enabled` (default True), `minimum_severity` (CharField 16, blank
+     means inherit the connector's), `imported_at` (DateTime, null); `UniqueConstraint(record, subtype)`. In the same
+     migration, a `RunPython` step creates one `subtype="default"` row per record whose `test` is set (copy
+     `test_id`, `imported_at = mapped_at`), then `RemoveField` drops `UpstreamRecord.test`. Add the property
+     `UpstreamRecord.primary_test` (the test of the row for the spec's first subtype) and move every reader of
+     `record.test` to it or to `record.tests` (`grep -rn "\.test\b\|test_id\|\"test\"\|test__" dojo/pro/connectors
+     dojo/templates/pro/connectors unittests/pro/test_connectors_*.py`; this includes
+     `queries.connector_records`, whose `select_related(..., "test__test_type")` becomes
+     `prefetch_related("tests__test__test_type")`).
+   - `UpstreamOperation`: `warnings` (JSONField list) and `summary` (JSONField dict: `visible`, `deferred`,
+     `skipped`, per-subtype counts). `UpstreamOperationImport`: `subtype` (CharField 64, blank), `skipped_reason`
+     (CharField 200, blank).
+4. New `dojo/pro/connectors/fetchers/__init__.py` (empty) and `fetchers/base.py`, the fetcher contract:
+   ```python
+   @dataclass(frozen=True)
+   class FetchContext:
+       connector_id: int
+       label: str
+       location: str           # normalised Location URL
+       secret: str             # decrypted, in memory only
+       options: dict           # UpstreamConnector.options
+       minimum_severity: str
+       session: requests.Session  # egress-checked; see step 7
+       deadline: float         # time.monotonic() value at which the operation budget ends
+
+   @dataclass(frozen=True)
+   class RecordView:           # what a fetcher sees of a record; never an ORM object
+       vendor_id: str
+       vendor_key_2: str
+       vendor_name: str
+       kind: str
+       attributes: dict
+
+   @dataclass(frozen=True)
+   class CheckResult:
+       visible: int            # containers the credentials can see
+       warnings: tuple[str, ...] = ()
+
+   @dataclass(frozen=True)
+   class Report:
+       content: bytes          # the parser's input
+       file_name: str
+       count: int | None = None
+
+   class FetchError(Exception):          # message safe to show to admins, never containing the secret
+       def __init__(self, message, *, status: int | None = None, payload: dict | None = None): ...
+       # status: the HTTP status; payload: the parsed JSON error body, kept in memory so a fetcher can classify
+       # a 403/404 (stored nowhere, shown nowhere)
+   class AuthError(FetchError): ...      # credentials refused: the operation fails
+   class RateLimited(FetchError): ...    # quota exhausted: this record fails, the run stops, the rest is deferred
+   class FeatureDisabled(FetchError): ...  # the vendor reports this data class off: subtype skipped, nothing closed
+   class RecordGone(FetchError): ...     # the record's container no longer exists: record MISSING, nothing closed
+
+   class Fetcher:
+       def __init__(self, ctx: FetchContext): ...
+       def check(self) -> CheckResult: ...                    # authenticate and count what is visible
+       def discover(self) -> Iterable[DiscoveredRecord]: ...
+       def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report: ...  # FETCH engines only
+   ```
+   Helpers in the same module, used by every fetcher: `get_json(ctx, url, *, params=None, headers=None,
+   method="GET", json=None)` (timeout `settings.REQUESTS_TIMEOUT`; always `allow_redirects=False`: it follows at
+   most 5 redirects itself, only to the same scheme and host, and raises `FetchError` on any other, so a custom
+   auth header such as `PRIVATE-TOKEN` or `X-Api-Key` never leaves the host; 401 raises `AuthError`; 429, or a 403
+   or 429 with `X-RateLimit-Remaining: 0` or `RateLimit-Remaining: 0`, raises `RateLimited` with the
+   `Retry-After` value in the message; any other status of 400 or more raises `FetchError(status=..., payload=...)`
+   with the status and the first 200 characters of the body passed through
+   `dojo.pro.diagnostics.services.redact_text`). Every helper below calls `get_json`: `paginate_link(ctx, url,
+   params, *, max_pages)` (RFC 8288 `Link: <...>; rel="next"`); `paginate_token(ctx, url, params, *, items_field,
+   max_pages)` (Google `pageToken`/`nextPageToken`); `paginate_page(ctx, url, params, *, items_path, max_pages)`
+   (Cloudflare `page`/`per_page`: stops at `result_info.total_pages` when the response has it, otherwise once the
+   items seen reach the total count the endpoint reports or a page comes back short);
+   `graphql_pages(ctx, url, query, variables, *, connection_path, headers, max_pages)`
+   (Relay `pageInfo { hasNextPage endCursor }`; a response with `errors` raises
+   `FetchError(payload={"errors": [...]})`, so a fetcher can turn a `FORBIDDEN` error into `FeatureDisabled`);
+   `ReportBuffer`
+   (collects JSON items or CSV rows in a `tempfile.SpooledTemporaryFile(max_size=5 * 1024 * 1024)` and raises
+   `FetchError(_("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the
+   connector's import options."))` past `MAX_REPORT_BYTES` or `MAX_FINDINGS_PER_REPORT`). Every helper checks
+   `ctx.deadline` between pages and raises `FetchError(_("The run used its time budget before this record
+   finished."))`; reaching `max_pages` with more pages left raises too (complete-or-raise).
+5. New `dojo/pro/connectors/importers.py`: `ParserOverrideMixin` (pops a `parser` keyword in `__init__` and returns
+   it from `get_parser()`, falling back to `super().get_parser()`), `ConnectorImporter(ParserOverrideMixin,
+   DefaultImporter)`, `ConnectorReImporter(ParserOverrideMixin, DefaultReImporter)`, and
+   `EnrichingParser(base, enrich)` (delegates `get_findings`, then calls `enrich(finding)` on each; for tags or
+   fields the OSS parser does not set). The parser reaches the importer through the facade's `**extra`. Universal
+   Parser and Smart Upload reuse `ParserOverrideMixin` from here.
+6. Scan types. New package `dojo/pro/connectors/parsers/` (empty `__init__.py`) holds fork parsers. Choose a
+   subtype's scan type in this order:
+   - an OSS parser that reads what the vendor API returns, or that mirrors Pro's connector: use its scan type, and
+     the fetcher writes exactly that parser's input format;
+   - otherwise a fork parser in `dojo/pro/connectors/parsers/`, named with Pro's scan type
+     (`<Tool>[:<Subtype>] - Connectors Import`), never registered in `dojo.tools.factory.PARSERS` (it runs through
+     `ConnectorImporter`), with its dedupe entry in `dojo/settings/settings.dist.py` as two `Pro:` lines of literal
+     dicts (settings never import app code): `HASHCODE_FIELDS_PER_SCANNER.update({...})` immediately before
+     `if len(env("DD_HASHCODE_FIELDS_PER_SCANNER")) > 0:` and `DEDUPLICATION_ALGORITHM_PER_PARSER.update({...})`
+     immediately before `if len(env("DD_DEDUPLICATION_ALGORITHM_PER_PARSER")) > 0:`, so both environment overrides
+     still apply to the fork's entries. The first connector that needs one adds both lines. When upstream
+     later ships a parser with the same scan type, delete the fork parser and its block entries; the Test_Type and
+     its findings carry on.
+7. `services.py` (dispatch on `spec.engine`; the OSS_API paths stay as they are):
+   - `fetch_context(connector, spec) -> FetchContext` (task only): decrypted secret (`prepare_for_view`), options,
+     `session = dojo.utils_ssrf.make_ssrf_safe_session()` until [Connector egress policy](#connector-egress-policy)
+     replaces it with `egress.session(policy)`, `deadline = time.monotonic() + OPERATION_BUDGET.total_seconds()`.
+   - `save_connector`: Tool_Type name `spec.tool_type_name or f"{spec.display_name} Connector"`; FETCH and ASSETS
+     specs store `connector.options = spec.options_for(data)` and leave `tool.extras = None`; an OSS_API spec with
+     `build_options` stores its result in `connector.options` next to `tool.extras`; `immutable` fields and
+     `immutable_fields` keep their stored value on edit.
+   - `map_record`: a FETCH spec creates no API Scan Configuration; it creates the record's `UpstreamRecordTest` rows
+     (one per subtype whose `attribute` rule matches the record, `enabled=True`) and clears `imported_at` on rows
+     whose test was deleted.
+   - `syncable_records`: OSS_API as today; FETCH: GOOD records with a product.
+   - `UpstreamRecord.effective_state`: for a FETCH spec, STALE when GOOD and `product_id` is null (one
+     `get_spec(self.connector.connector_key)` lookup; records read through `connector.records` already carry
+     `record.connector` without a query).
+   - `clean_attributes(spec, attributes, options) -> dict`: keeps only `spec.custom_attribute_keys`, the names
+     `spec.dynamic_attribute_keys(options)` returns when set, and keys starting with `_` (written only by the
+     framework, see the asset framework); truncates strings to `ATTRIBUTE_VALUE_MAX`, and returns `{}` with an
+     operation warning when the JSON exceeds `ATTRIBUTES_MAX_BYTES`.
+   - One fetcher instance per operation (`import_string(spec.fetcher)(fetch_context(...))`), so a fetcher may list
+     once and serve every record its slice (SCC, Cloudflare).
+   - `_run_discovery` (every engine) stores `kind` and `clean_attributes(...)` of each discovered record; FETCH and
+     ASSETS call `fetcher.check()` first (store `visible` and its warnings on the operation), then `discover()`; a
+     vanished GOOD record becomes MISSING only once `last_seen < now - spec.missing_grace`. OSS_API discovery
+     functions keep their signature and may now return attributes.
+   - `_run_sync` for FETCH: records ordered by `last_synced_at` (nulls first); per record, as the connector user and
+     only with `Import_Scan_Result` on the asset (as today), per `UpstreamRecordTest` row (a row is **enabled** when
+     `row.enabled` and `subtype_on(subtype, connector.options)`):
+     - **enabled**: `report = fetcher.fetch(view, subtype)`, then `import_scan` (first time) or
+       `reimport_scan(test=row.test, close_old_findings=True, ...)` with
+       `scan_file=ContentFile(report.content, name=report.file_name)`, `scan_type=subtype.scan_type`,
+       `minimum_severity=row.minimum_severity or connector.minimum_severity`, and, when `subtype.parser` is set,
+       `importer_class=ConnectorImporter`/`reimporter_class=ConnectorReImporter` with
+       `parser=import_string(subtype.parser)(options=connector.options)` (fork parsers take the connector's options;
+       the OSS_API `_import_record` honours `subtype.parser` the same way); test title `record.display_name[:255]`
+       for a single-subtype spec, `f"{record.display_name} ({subtype.label})"[:255]` otherwise; then set `row.test`
+       and `row.imported_at`.
+     - **disabled, with a test**: reimport `subtype.empty_report`, so OSS closes that test's findings through its
+       own close-old path; disabled without a test: nothing.
+     - **imported once, test deleted**: skipped with "The underlying test was deleted. Re-map this record to
+       re-enable."
+     - `FeatureDisabled`: skipped with its message; `RecordGone`: record MISSING; `RateLimited`: this record fails
+       and the run stops, the records not reached are deferred; any other error fails that subtype only.
+     - When `OPERATION_BUDGET` is spent, the records not reached go to `op.summary["deferred"]` with the warning
+       "%(count)s record(s) deferred to the next run.".
+     - One `UpstreamOperationImport` per record and subtype (with `subtype` and `skipped_reason`); then set
+       `record.last_synced_at`.
+     - `row.minimum_severity` may only raise the connector's minimum (the Records table's select offers the levels
+       at or above it, Pro's "Inherit (Minimum: <X>)"), so a fetcher that filters at `ctx.minimum_severity` on the
+       vendor side (Wiz, Google Cloud SCC) never drops a finding the import would keep.
+   - `_record_diagnostic`: the summary adds "; %(n)s skipped" and "; %(n)s deferred" when non-zero; `detail` gains
+     `visible`, `subtypes`, `skipped`, `deferred` and `warnings[:20]`. Pro-style refusal reasons stay the
+     `ConnectorError` messages `request_operation` already raises.
+8. `ui/forms.py`:
+   - `UpstreamConnectorForm`: the secret field from `spec.secret` (label, help, widget, `max_length`, `validate`);
+     the new field kinds; each field's `validate` in `clean_<name>` and `spec.validate_form` at the end of `clean`;
+     `immutable` fields and `immutable_fields` disabled on Edit; fields with `disabled_reason` rendered disabled and
+     `disabled_choices` options listed but refused on submit; `clean_location` applies `spec.normalize_location` and
+     refuses hosts outside `spec.location_hosts` with "This connector only sends its credentials to %(hosts)s."; the
+     255-character extras check applies to OSS_API specs only, and FETCH/ASSETS options must serialise to at most
+     16 KB of JSON.
+   - `RecordForm`: when `spec.tenant_covers_projects` and the user maps a TENANT record while a PROJECT record of
+     the same connector is mapped, or the reverse, add the non-blocking warning "The tenant record also imports the
+     findings of every project; mapping both imports them twice."
+   - FETCH and ASSETS records come from Discover only (fetchers read `attributes`, which only discovery writes):
+     `upstream_record_add` returns 404 for those specs, and `upstream_records.html` offers neither the Add Record
+     form nor its empty-state sentence for them; `spec.record_key` only labels the record column there.
+9. Templates: `upstream_form.html` renders the textarea, int, bool, choice and json kinds, disabled-with-reason
+   fields and choices (`dd-unavailable` tooltip); the Edit Record dialog in `upstream_records.html` lists the
+   record's attributes read-only under "<Tool> Data" (the keys `clean_attributes` keeps, without the `_`-prefixed
+   ones, rendered with `textContent`).
+10. Rewrite the `registry.py` module docstring to describe the three engines, the fetcher contract and the
+    scan-type rule.
+
+**Done when.**
+- `unittests/pro/test_connectors_framework.py` passes with a fake FETCH spec and fake fetcher patched into
+  `registry.SUPPORTED` (two subtypes: one on the OSS `Cloudflare Insights` parser fed from
+  `unittests/scans/cloudflare_insights/many_findings.json`, one on a test-only fork parser):
+  `test_discovery_stores_kind_and_attributes`, `test_unknown_attribute_keys_are_dropped`,
+  `test_sync_imports_each_subtype_into_its_own_test`, `test_second_sync_reimports_without_duplicates`,
+  `test_deselected_subtype_closes_its_findings`, `test_feature_disabled_skips_and_closes_nothing`,
+  `test_failure_mid_pagination_fails_record_and_closes_nothing`, `test_oversized_report_fails_record`,
+  `test_budget_defers_remaining_records`, `test_missing_grace_delays_missing`,
+  `test_deleted_test_skips_until_remap`, `test_fork_parser_runs_through_connector_importer`,
+  `test_options_round_trip_and_secret_never_rendered`, `test_secret_validator_rejects_bad_value`,
+  `test_location_outside_allowed_hosts_is_refused`, `test_migration_moves_record_test_to_record_tests`,
+  `test_subtype_option_and_attribute_rules` (`option_value=None` follows a non-empty option; `attribute` limits
+  the rows `map_record` creates), `test_field_and_form_validators_run`, `test_tenant_and_project_mapping_warns`
+  (only for a spec with `tenant_covers_projects`), `test_cross_host_redirect_is_refused` (a custom auth header
+  never reaches the redirect target), `test_add_record_by_key_is_refused_for_fetch_specs` (POST
+  `pro_connectors_upstream_record_add` returns 404), and `test_views_never_call_a_fetcher` (fetchers run only in
+  `tasks.run_operation`).
+- GET `pro_connectors_upstream_new` with the fake spec's key returns 200 for a staff user and 403 for a user
+  without `ADD_PERMISSION`, and renders every new field kind.
+- `unittests/pro/test_connectors_upstream.py`, `unittests/pro/test_connectors_review.py` and
+  `unittests.test_import_reimport` still pass; the six OSS_API connectors sync exactly as before.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Every sync is a full pull: reimport closes what a report omits, so a fetcher never fetches incrementally and is
+  complete-or-raise. Pro streams page by page and keeps incremental cursors; this build trades that for
+  `MAX_REPORT_BYTES` and `MAX_FINDINGS_PER_REPORT`, and says so in the error.
+- 403 and 404 mean different things per vendor: classify them in the fetcher (a 403 with a quota header at zero is
+  `RateLimited`, never `FeatureDisabled`).
+- Credentials go only to the connector's location and the vendor's own fixed hosts named in its entry (token
+  endpoints, Google's Resource Manager). `requests` drops
+  `Authorization` on a cross-host redirect but keeps custom headers (`PRIVATE-TOKEN`, `X-Api-Key`), which is why
+  `get_json` never lets `requests` follow a redirect; a fetcher never calls `ctx.session` directly.
+- Access tokens (Wiz, Google) live in memory for one task; nothing derived from the secret is stored or logged.
+- Before a fetcher's spec is registered, record a sanitized response for each endpoint it calls under
+  `unittests/scans/pro/<tool>/` and test against it; the endpoint lists in this section come from public API
+  references and may need adjusting to what the vendor actually returns.
+
+## Connector framework: asset connectors
+
+**Pro reference.** Ten catalog entries are asset connectors (`azure`, `azuredevops`, `backstage`, `bitbucket`,
+`github`, `gitlab`, `google-cloud`, `jsmassets`, `runzero`, `servicenowcmdb`), shown with the `fa-boxes-stacked`
+badge (tooltip "Asset Connector") and filtered under "Asset". They import inventory, not findings: Discover lists
+the vendor's items as NEW records; a mapped record (by hand or by Auto-Mapping) becomes an asset, grouped under an
+organization derived from the tool (a GitLab namespace, a GitHub organization, a Google Cloud folder, a Backstage
+system). A record whose item was deleted upstream is flagged MISSING on the next Sync; "DefectDojo never silently
+deletes an Asset". Asset connectors never enter STALE. Pro also sets an asset's type from the vendor data
+(changelog 3.4.200).
+
+**Current state.** None: `ConnectorType.ASSETS` exists (`constants.py`) and `registry.PRO_CATALOG` lists the ten
+entries as not available. Asset creation by name arrives with [Record remap](#record-remap-move--start-fresh)
+(`services.create_asset`), and name matching with [Auto-mapping](#auto-mapping-and-asset-creation). Authorization
+in this OSS base is legacy membership (`dojo/authorization/roles_permissions.py`, `Action` docstring): there are no
+roles, and `Dojo_Group` (`dojo/authorization/models.py`) is an unmanaged shell; `Product.authorized_users` is the
+membership list.
+
+**Build.**
+1. `registry.py`: `DiscoveredRecord` gains the asset fields `asset_name: str = ""` (default `vendor_name`),
+   `fallback_asset_name: str = ""` (a name that stays unique across the vendor, such as a repository's
+   `owner/name`; used when `asset_name` belongs to another record, see step 3), `description: str = ""`,
+   `organization_name: str = ""`, `tags: tuple[str, ...] = ()`, `lifecycle: str = ""` (one of `"construction"`,
+   `"production"`, `"retirement"`, or empty), `member_emails: tuple[str, ...] = ()`.
+   `ConnectorSpec` gains `default_organization: str = ""` (e.g. "GitHub Connector", "Backstage / Uncategorized"),
+   `refresh_assets: bool = True` (False: a mapped asset's metadata is never updated, as Pro's Google Cloud
+   connector), `prune_vanished_new: bool = False` (True: `_run_discovery` deletes a NEW record that was never
+   mapped, `mapped_at` null, once discovery no longer returns it, as Pro's GitLab records list does) and
+   `asset_sync_help` (the Sync button tooltip, default "Update the mapped assets from %(tool)s.").
+   ASSETS specs have no subtypes and no Minimum Severity (the form hides it).
+2. `services.py`:
+   - `map_record` for ASSETS: no API Scan Configuration and no record tests; record GOOD with the chosen product.
+   - `syncable_records` for ASSETS: GOOD records with a product; `effective_state` reads NEW (not STALE) for an
+     asset record whose asset was deleted, and the record maps again on the next Discover when Auto-Mapping is on.
+   - `organization_for(...)` ([Auto-mapping](#auto-mapping-and-asset-creation)) gains `spec.default_organization`
+     as the name to use when the discovered record carries none, before the connector's `auto_map_organization`.
+   - `apply_asset_record(record, discovered, *, user, op)` (Celery, as the connector user, requires
+     `Permissions.Product_Edit` on the asset): when `spec.refresh_assets`, rename the asset to `asset_name` unless
+     another asset has that name (then to `fallback_asset_name` when set and free, else keep the old name with a
+     warning), set the description, add tags (lower-cased, prefixed by the spec, e.g. `backstage:` or `github:`,
+     truncated to fit the tag field), set the lifecycle through the `Product_Lifecycle` row whose `value` is
+     `construction`, `production` or `retirement` (`dojo/product_attributes/models.py`: `value` is the immutable
+     machine string, `name` the admin-editable label; no such row: skip with a warning) only when the asset's
+     lifecycle is empty or equals the value this connector last wrote (kept in `record.attributes["_lifecycle"]`;
+     `clean_attributes` keeps keys starting with `_`, which only the framework writes),
+     and add users whose email matches `member_emails` to `Product.authorized_users` (users are never created).
+     Counts go to `op.summary` (`assets_created`, `assets_updated`, `renames_skipped`, `members_added`).
+   - `_run_sync` for ASSETS = `_run_asset_sync(op, connector, spec)`: one `discover()` pass, then
+     `apply_asset_record` for each GOOD record found, MISSING for GOOD records not found, GOOD again for MISSING
+     records found again; assets are never deleted and no finding is created.
+   - `_run_discovery` with `spec.prune_vanished_new`: after the bulk writes, delete the records that are NEW,
+     never mapped and not returned by this discovery (they own no test, configuration or asset).
+3. Auto-mapping for ASSETS specs matches and creates by `discovered.asset_name`, in the organization
+   `organization_for(...)` returns (the connector's `auto_map_organization` is the last fallback, not the rule),
+   with `create_asset(...)` from [Record remap](#record-remap-move--start-fresh). An asset already mapped by another
+   record of the same connector is not a match: the record then uses `discovered.fallback_asset_name` (match or
+   create) when it has one, and otherwise stays NEW with the warning "%(record)s: the asset %(name)s is already
+   mapped to another record".
+4. Upstream page: asset tiles keep "%(count)s of %(total)s Records Mapped"; the Sync button tooltip is
+   `spec.asset_sync_help`; the records table shows "Asset" for the DefectDojo column as for finding connectors.
+
+**Done when.**
+- `unittests/pro/test_connectors_assets.py` passes with a fake ASSETS spec and fetcher:
+  `test_mapping_creates_no_api_configuration_or_tests`, `test_sync_updates_name_description_tags_and_lifecycle`,
+  `test_rename_collision_keeps_name_with_warning`, `test_manual_lifecycle_is_not_overwritten`,
+  `test_member_emails_add_existing_users_only`, `test_vanished_item_becomes_missing_and_returns`,
+  `test_deleted_asset_reads_new_not_stale`, `test_organization_not_created_without_global_permission`,
+  `test_refresh_assets_false_never_updates_metadata`, `test_same_name_uses_fallback_asset_name` (and stays NEW
+  with the warning when there is none), `test_prune_vanished_new_deletes_only_unmapped_new_records`,
+  `test_lifecycle_is_found_by_value_not_label` (a renamed `Product_Lifecycle` row is still used), and
+  `test_asset_sync_creates_no_findings`.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Product names are unique across the instance: two vendor items with the same name collide. Use the vendor's
+  unique path as `fallback_asset_name` (step 3); without one, keep the second record unmapped with a warning rather
+  than inventing a suffix.
+- Tags are lower-cased by `TagField(force_lowercase=True)` and limited in length: normalise and truncate before
+  saving.
+- Pro's asset types and asset hierarchy (parent assets) have no OSS model; see "Deliberately not planned".
+- Organizations created from `spec.default_organization` ("GitHub Connector", "Backstage / Uncategorized",
+  "Google Cloud") are what Pro calls the organization a connector created by default. `remediation-explorer.md`
+  lists Pro's "Unplaced" reason as not feasible because connectors never created one; once this framework ships,
+  that reason can be computed from these names.
+
+## Partial-failure guard for API pulls
+
+**Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
+the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
+its detail ("The last sync failed." when there is none). A sync that silently imports half of a tool's data does
+not exist in Pro's contract.
+
+**Current state.** `services._preflight` (`dojo/pro/connectors/services.py`, `def _preflight`) runs the OSS
+client's `test_product_connection` before each record import, so authentication and project errors already fail
+the record. The gap: `SonarQubeApiImporter.get_findings` (`dojo/tools/api_sonarqube/importer.py:67`) calls
+`import_issues` and then `import_hotspots`; each wraps its loop in `except Exception` (lines 255 and 383) that logs,
+sends a `sonarqube_failed` notification and returns what it gathered so far. `services._import_record` reimports
+with `close_old_findings=True`, so when the hotspot call fails every hotspot finding of the test is closed as
+mitigated and the operation reads Success. The same applies when the [SonarQube connector](#sonarqube-connector)'s
+`SonarQubeConnectorParser` calls `import_issues` and `import_hotspots` directly. Native fetchers (FETCH and ASSETS
+engines) need no guard: the framework makes them complete-or-raise.
+
+**Build.**
+1. `dojo/pro/hooks.py`: add a context variable `_strict_api_pull` (default False), a context manager
+   `strict_api_pull()` that sets it for the block, and `api_pull_is_strict() -> bool`. Document both in the module
+   docstring next to `import_in_progress()`.
+2. Owner-approved upstream touch, `dojo/tools/api_sonarqube/importer.py`: in both `except Exception as e:` blocks,
+   after `logger.exception(...)` and the notification, add `if api_pull_is_strict(): raise  # Pro: connector
+   syncs fail instead of importing a partial result` (one import line at the top, also marked `Pro:`). Outside a
+   connector sync the OSS behaviour is unchanged.
+3. `services._import_record`: wrap the `import_scan`/`reimport_scan` call in `with hooks.strict_api_pull():`.
+   The exception then fails that record's `UpstreamOperationImport` (error text through `_safe_error`), the
+   operation ends `failed`, and nothing is closed because the reimporter raises before processing findings.
+4. First-import cleanup: when the failing record had no test yet (`UpstreamRecord.test`, or its
+   `UpstreamRecordTest` row once the framework is built), delete the empty test the importer created before parsing
+   (filter the connector engagement for a test titled as the framework titles it, created after the operation's
+   `start_time`, with no findings) inside the same `except` path, so a retry starts clean.
+   The same cleanup applies to a FETCH subtype whose first import fails after the test was created.
+5. Fork-only fallback if the owner declines step 2: pass `close_old_findings=False` for SonarQube records and
+   attach a `logging.Handler` to logger `dojo.tools.api_sonarqube.importer` for the duration of the import; when it
+   captures an ERROR record, mark the record import failed with the captured message. State in the operation's
+   errors that "Old findings were not closed because part of the SonarQube pull failed."
+
+**Done when.**
+- `unittests/pro/test_connectors_partial_failure.py` exists and passes:
+  `test_hotspot_failure_fails_the_sync_and_closes_nothing` (mock `SonarQubeAPI.find_hotspots` to raise on the
+  second sync; assert the operation status is `failed`, its errors name the record, and the open hotspot findings
+  of the first sync are still active), `test_issue_failure_fails_the_sync`,
+  `test_first_import_failure_leaves_no_empty_test`, and `test_oss_api_import_outside_connectors_is_unchanged`
+  (an OSS `import_scan` with an API scan configuration still swallows the error, as upstream does).
+- The Diagnostics event for the failed sync (`record_event`, source `connector`) reads "Sync failed: <record>:
+  <error>".
+- The existing `unittests/pro/test_connectors_upstream.py` and `unittests.test_import_reimport` still pass.
+- ruff, `manage.py check` and `makemigrations --check` are clean (no migration in this feature).
+
+**Watch for.**
+- Re-raise only after the OSS notification so OSS users still get `sonarqube_failed`.
+- Do not catch the re-raised exception inside `_import_record`; `_run_sync` already turns it into a per-record
+  failure and keeps going with the next record.
+
+## Record remap: Move / Start Fresh
+
+**Pro reference.** Records table row menu: "Edit Record" (`fa-pencil`) and "Delete Record" (`fa-trash-can`, confirm
+"Delete this record?"). The **Edit Record** dialog:
+- Section "Asset Mapping": "Asset from <Tool>" (disabled input showing the vendor name) then "Asset in DefectDojo"
+  (searchable select over the assets the user can edit, placeholder "Select Asset Name"; typing a name that does
+  not exist offers to create that asset).
+- "Existing Findings" radio group, shown only when the record is mapped (GOOD) and the selected asset differs from
+  the current one:
+  - **Move** (default): "Move this record's findings, with their history, to the new asset."
+  - **Start Fresh**: "Close the findings on the current asset and import a new set into the new one."
+- "State" select (Good / Ignored). Footer button "Update Record", confirm "Update this record?".
+- Toasts: "Record Updated"; a NEW record mapped to a newly created asset: "Asset Created — The asset was created and
+  the record is now GOOD."
+- Behaviour: **Move** carries the connector tests and their findings to the new asset's connector engagement with
+  notes, files, history, finding groups, risk acceptances and endpoints/locations; the next sync updates the same
+  tests, so findings match instead of duplicating; SLA dates and priority are recalculated; the old asset's
+  connector engagement is removed when it is left empty, unless it has notes, files or a risk acceptance.
+  **Start Fresh** leaves the tests on the old asset as history, closes their open findings with a note, and the
+  next sync imports a new set into the new asset. Auto-mapping always uses Move.
+- Permission: change permission on connectors plus edit permission on both the current and the new asset.
+
+**Current state.** `services.map_record` (`dojo/pro/connectors/services.py:137`) refuses a mapped record with "This
+record is already mapped to another asset. Delete it and map it again." (line 148); `RecordForm.clean`
+(`ui/forms.py`, `class RecordForm`) adds the same error, and `upstream_records.html` shows the
+`data-pro-remap-note` paragraph. `views.upstream_record_edit` already checks `Permissions.Product_Edit` on the
+current asset, and `RecordForm` limits the target to `_editable_products(user)`. The connector engagement is
+created by `services._connector_engagement` and named "<Tool> Connector - <label>"; one engagement per connector
+and asset holds the record's tests: one test today (`UpstreamRecord.test`), one per subtype once the
+[connector framework](#connector-framework-native-finding-connectors) replaces that field with `record.tests`
+(`UpstreamRecordTest`). Only OSS_API records own a `Product_API_Scan_Configuration`; ASSETS records own no test.
+
+**Build.**
+1. `constants.py`: `class RemapMode(models.TextChoices)`: `MOVE = "move", _("Move")`,
+   `START_FRESH = "start_fresh", _("Start Fresh")`, with the two Pro help strings in `REMAP_MODE_HELP`.
+2. `services.py`:
+   - Split `_connector_engagement` into `connector_engagement(connector, spec, product, user, *, create=True)`
+     (same name, same fields) and keep the record bookkeeping in the caller.
+   - `create_asset(*, name, organization, user, connector) -> Product`: requires
+     `user_has_permission(user, organization, Permissions.Product_Type_Add_Product)` (else `ConnectorError`);
+     refuses a name that already exists (Product names are unique); description
+     `'Created by the %(tool)s upstream connector "%(label)s".'`.
+   - `remap_record(record, *, product, mode, user, engagement=None) -> UpstreamRecord`, `@transaction.atomic`.
+     Unmapped or same-asset records, and every ASSETS record (no findings to carry), delegate to `map_record`.
+     Otherwise, with `tests` = the record's tests that exist (`record.tests`, one per subtype):
+     - **Move**: let `old = record.product`. For an OSS_API record, create the new API Scan Configuration on
+       `product` (as `map_record` does), point each test's `api_scan_configuration` at it, then delete the old one
+       with `_detach_configuration` (no test references it any more); FETCH records have no configuration. Move the
+       tests together: if their engagement holds no other test and the new asset has no connector engagement, set
+       `engagement.product = product`, save, and call
+       `dojo.engagement.services.reassign_engagement_product_endpoints(engagement, old, product)`. Otherwise
+       create a staging engagement on `old`, move the tests into it (same asset), move the staging engagement to
+       `product` with the same OSS helper, then move the tests into the new asset's connector engagement if one
+       exists and delete the empty staging engagement (or rename the staging engagement to the connector
+       engagement name). Risk acceptances live on `Engagement.risk_acceptance`: move each acceptance whose
+       `accepted_findings` all belong to the moved tests to the target engagement; when an acceptance mixes
+       findings of the moved tests and other tests, refuse with `ConnectorError(_("A risk acceptance covers
+       findings of other records. Split it first, or use Start Fresh."))`. Delete the old connector engagement
+       when it is now empty and has no notes, files or risk acceptances.
+     - **Start Fresh**: collect the ids of the active findings of every test of the record, detach the old API
+       Scan Configuration (OSS_API), clear each subtype row's `test` and `imported_at` (or `record.test` before the
+       framework), map to `product`, and on commit dispatch `tasks.close_remapped_findings(finding_ids, user.id,
+       record.id)`.
+     - Both: on commit, `dojo.utils.schedule_product_grade(old.id)` and `(product.id)`,
+       `dojo.pro.prioritization.tasks.schedule_product_recalculation(product.id)` and `(old.id)`, and when the two
+       assets use different SLA configurations dispatch
+       `dojo.sla_config.helpers.async_update_sla_expiration_dates_sla_config_sync(product.sla_configuration_id,
+       [product.id])`.
+3. `tasks.py`: `close_remapped_findings(finding_ids, user_id, record_id)` runs as that user (`crum.impersonate`)
+   and calls `dojo.finding.helper.close_finding(finding=f, user=user, is_mitigated=True, mitigated=now,
+   mitigated_by=user, false_p=False, out_of_scope=False, duplicate=False, note_entry=<note>)` for each still-active
+   finding; note text: `'Closed by Start Fresh: the %(tool)s record "%(record)s" was remapped to %(asset)s.'`.
+   It ends with one `record_event(source=Source.CONNECTOR, operation="remap", ...)` summarising the count.
+4. `ui/forms.py` `RecordForm`: drop the "already mapped" error; add `remap_findings` (`RadioSelect`, choices
+   `RemapMode`, initial MOVE, required only when the record is mapped and the asset changes), `asset_name`
+   (create-by-name, `CharField`, optional) and `organization` (`ModelChoiceField` over
+   `get_authorized_product_types(Permissions.Product_Type_Add_Product)`, required with `asset_name`). Exactly one
+   of `product` and `asset_name` is required for state GOOD.
+5. `ui/views.py` `upstream_record_edit`: keep the Product_Edit check on the current asset; the new asset comes from
+   the scoped queryset; create the asset with `services.create_asset` when `asset_name` is set; call
+   `services.remap_record`; flash "Asset Created: The asset was created and the record is now GOOD." or
+   "Record Updated", and for Start Fresh add "The next sync imports a new set into %(asset)s."
+6. `upstream_records.html` and `connectors.js`: in the Edit Record dialog add the read-only "Asset from <Tool>"
+   input, a "Create a new asset" option that reveals the name and organization fields, and the "Existing Findings"
+   fieldset shown only when `data-mapped-product` is set and differs from the selected asset; replace the remap
+   note; submit through a `confirm("Update this record?")` step. Keep every action a POST form that works without
+   JS.
+
+**Done when.**
+- `unittests/pro/test_connectors_remap.py` passes with: `test_move_carries_test_findings_notes_and_endpoints`
+  (findings, notes, finding groups and endpoints or locations end on the new asset; the next sync reimports into
+  the same test, no duplicates), `test_move_carries_every_subtype_test` (a FETCH record with two subtypes),
+  `test_remap_of_asset_record_only_changes_the_asset`, `test_move_into_existing_connector_engagement`,
+  `test_move_refuses_mixed_risk_acceptance`, `test_move_removes_empty_old_engagement_but_keeps_one_with_notes`,
+  `test_start_fresh_closes_old_findings_with_a_note` (run the task eagerly; findings are mitigated through
+  `close_finding`, the old test stays), `test_remap_requires_edit_on_both_assets` (403 when the user cannot edit
+  the current asset; the target select never lists an asset they cannot edit, and a forged id returns the form
+  error), `test_create_asset_requires_add_product_on_organization`, and `test_get_records_page_has_no_writes`.
+- POST `pro_connectors_upstream_record_edit` returns a redirect for an authorized user and 403 for a user without
+  change permission.
+- The dialog matches Pro's labels and copy in light and dark themes; the radio group appears only for a mapped
+  record whose asset changes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Keep the fork's engagement name "<Tool> Connector - <label>"; renaming to Pro's "Global Connectors - ..." would
+  split existing data across two engagements.
+- Moving a test between assets without `reassign_engagement_product_endpoints` leaves endpoints/locations on the
+  old asset; always move through an engagement so the OSS helper runs.
+- Start Fresh closes findings through `close_finding` (Jira, endpoint statuses and notifications follow); never
+  update `active`/`is_mitigated` in bulk.
+
+## Auto-mapping and asset creation
+
+**Pro reference.** New/Edit Connector form, section "Discovery Configuration", after Frequency and Time: checkbox
+**"Enable Auto-Mapping"**, checked by default, help "When enabled, new assets will be mapped and created
+automatically." It can be turned on or off at any time. Behaviour:
+- Each newly discovered record is mapped automatically and lands in **Mapped Records**; with Auto-Mapping off it
+  lands in **Unmapped Records** as NEW.
+- The asset is chosen by (1) the tool's own identifier, (2) container image repository, (3) name match, (4) a new
+  asset. Steps 1 and 2 need Pro's "Asset Identity" feature, off by default; without it matching is by name only.
+  Name matching is global.
+- A manual remap overrides auto-mapping and later syncs follow it. Auto-mapping always uses Move.
+- An IGNORED record put back to NEW returns to its mapping on the next Discover when Auto-Map is on.
+- After submit, when the credentials see no projects the connector still saves and shows a **No Data Visible**
+  warning (the tile's "Connected, but Nothing Visible" line).
+
+**Current state.** `UpstreamConnectorForm` (`ui/forms.py`) has no auto-mapping field and `UpstreamConnector`
+(`models.py`) has no auto-map columns. `services._run_discovery` creates NEW records (`bulk_create`) and flags
+vanished GOOD records MISSING; nothing is mapped or created. Asset creation by name arrives with
+[Record remap](#record-remap-move--start-fresh) (`services.create_asset`).
+
+**Build.**
+1. `models.py` `UpstreamConnector`: `auto_map = BooleanField(default=False, verbose_name=_("Enable
+   Auto-Mapping"))` and `auto_map_organization = ForeignKey("dojo.Product_Type", null=True, blank=True,
+   on_delete=SET_NULL, related_name="+")`. Warnings go to `UpstreamOperation.warnings` (added by the connector
+   framework). Migration `0003_auto_mapping` in `dojo/pro/connectors/migrations/`: existing connectors keep
+   `False`, so an upgrade never starts creating assets by itself; the New form's initial is `True` (Pro's default).
+2. `ui/forms.py` `UpstreamConnectorForm`: add `auto_map` (Pro label and help) and, pending the owner decision,
+   `auto_map_organization` labelled "Organization for New Assets" (help "Assets created by auto-mapping are added
+   to this organization."), required when `auto_map` is checked, queryset
+   `get_authorized_product_types(Permissions.Product_Type_Add_Product)`. Render both in the Discovery
+   Configuration fieldset of `upstream_form.html`; `connectors.js` shows the organization select only while the
+   checkbox is checked. Hide both for specs without discovery (`spec.supports_discovery` is False).
+3. `services.py`: `auto_map_record(record, *, user, discovered=None) -> str` returning one of `"matched"`,
+   `"created"`, `"skipped"`. Order: exact case-insensitive name match of the asset name (`discovered.asset_name` for
+   asset connectors, else `record.vendor_name`, falling back to `display_name`) within
+   `get_authorized_products(Permissions.Product_Edit, user)`; else `create_asset(...)` in `organization_for(record,
+   discovered, *, user, connector) -> Product_Type | None`; TENANT records follow the same rule; then
+   `map_record(...)` (no finalization, see [Records table parity](#records-table-parity)). When an asset with that
+   name exists but the user cannot edit it, or no organization is found, leave the record NEW and append to
+   `op.warnings` "<record>: an asset named <name> exists but <user> cannot edit it" or "<record>: no organization is
+   set for new assets". `organization_for` returns, in order: the organization named by the discovered record's
+   `organization_name` (asset connectors, Google Cloud SCC's Organization Placement; the [asset
+   framework](#connector-framework-asset-connectors) adds `spec.default_organization` as the next name), then
+   `connector.auto_map_organization`. A named organization is used when one with that exact name exists, and created
+   only when `user_has_global_permission(user, Permissions.Product_Type_Add)`; otherwise the record gets the warning
+   "%(record)s: %(user)s cannot create the organization %(name)s" and stays NEW.
+4. `_run_discovery`: after the bulk writes, when `connector.auto_map`, run `auto_map_record` (inside
+   `crum.impersonate(user)`, user = connector user) for every record created in this run and for every NEW record
+   that has never been mapped (`mapped_at` is null). Count results in `op.records_processed` as today and add
+   `matched`/`created` counts to the operation's `record_event` detail and summary ("Discovery completed: N
+   record(s) found, M mapped, K assets created").
+5. Operation status: warnings never fail an operation. The Errors dialog (`upstream_records.html`) lists
+   `errors` under "Errors" and `warnings` under "Warnings"; the Errors column shows the icon when either is
+   non-empty.
+
+**Done when.**
+- `unittests/pro/test_connectors_automap.py` passes with `test_discovery_maps_by_name`,
+  `test_discovery_creates_asset_in_configured_organization`,
+  `test_existing_name_not_editable_is_left_new_with_a_warning`,
+  `test_auto_map_off_leaves_records_new`, `test_manual_remap_is_not_overridden_by_next_discovery`,
+  `test_migration_keeps_existing_connectors_unmapped` (default False on rows created before the field), and
+  `test_organization_choices_are_scoped` (an organization the user cannot add assets to is not offered, and a
+  forged id is a form error).
+- The New Connector page shows "Enable Auto-Mapping" checked by default with Pro's help text, in light and dark
+  themes; the Edit page shows the stored value.
+- No asset is created by a GET; discovery runs only in Celery.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Scheduled discoveries act as the connector's creator: a creator without Product_Type_Add_Product on the
+  organization creates nothing and every record gets a warning; say so in the form help for the organization.
+- Pro's tool-identifier and container-repository matching (Asset Identity) are not built; matching is by name only,
+  as in Pro with Asset Identity off.
+
+## Records table parity
+
+**Pro reference.** Records page (`/ui/connections/upstream/:cid/records`): a full-width segmented control
+"Records From <Tool> - <label>" | "Operations From <Tool> - <label>". Records view: two cards, "Mapped Records"
+(`fa-object-group`, Sync button `fa-rotate`) and "Unmapped Records" (`fa-object-ungroup`, Discover button
+`fa-magnifying-glass`). Each table has column groups "<Tool> Data" and "DefectDojo Data" and the columns: row menu,
+State (tag coloured NEW blue, GOOD green, IGNORED gray, STALE yellow, MISSING orange, ERROR red, with the state
+description as tooltip; the column filters by state, several states selectable), vendor-equivalent name (searchable
+"Search by vendor equivalent asset"), Asset (`product.name`, or "Does Not Exist"), First Seen, Last Seen,
+**Finalized** (the time the record mapping was finalized by a user). Empty states: "No mapped records found." /
+"No unmapped records found." with "Clear Filters". A row expands ("Expand subtypes" / "Collapse subtypes") into the
+nested table "Scan Types for <Tool>: <name>": Scan Type | Enabled (toggle; disabled with the tooltip "The
+underlying test was deleted. Re-map this record to re-enable.") | Minimum Severity (select, "Inherit (Connector
+Default)" or "Inherit (Minimum: <X>)"); empty text "This connector has no per-scan-type configuration."
+
+**Current state.** `upstream_records.html` renders both cards with column groups (3 tool, 4 DefectDojo), the
+vendor search, State, record key, Asset, an extra **Test** column, First Seen and Last Seen; there is no Finalized
+column, no state filter and no subtype table. `UpstreamRecord` has `mapped_at` (set by every `map_record`,
+including future auto-mapping) but no finalization fields. `views.upstream_records` pages both tables
+(`_record_rows`). Per-subtype rows (`UpstreamRecordTest`: `enabled`, `minimum_severity`, `test`, `imported_at`)
+arrive with the [connector framework](#connector-framework-native-finding-connectors).
+
+**Build.**
+1. `models.py` `UpstreamRecord`: `finalized_at` (DateTime, null) and `finalized_by` (FK `dojo.Dojo_User`,
+   SET_NULL, null). Migration `0004_record_finalized` (pro_connectors).
+2. `services.py`: `finalize(record, user)` sets both; call it from the Edit Record and Add Record views after a
+   successful map/remap and from `set_record_state` when a user ignores or restores a record. Auto-mapping and
+   discovery never finalize.
+3. `queries.connector_records(connector, *, mapped, search, states=())`: filter `state__in=states` when given
+   (validated against `RecordState`).
+4. `upstream_records.html`: columns exactly menu | State | <record key label> | Asset | First Seen | Last Seen |
+   Finalized, groups "<Tool> Data" (menu, State, name) and "DefectDojo Data" (Asset, First Seen, Last Seen,
+   Finalized). Move the Test link into the row menu as "View Test" (`view_test`; one "View Test: <subtype>" item
+   per subtype test). Finalized renders `M. d, Y` with title "Finalized by <user>", or muted "Not Finalized". Add a
+   multi-select state filter (checkbox menu in the State header, GET `?state=NEW&state=GOOD`) that keeps the search
+   term and is cleared by "Clear Filters".
+5. Subtype table: finding-connector rows expand (`<details>`, no JS needed) into "Scan Types for <Tool>: <name>"
+   with one line per `UpstreamRecordTest` (the subtype label as Scan Type, the scan type in its tooltip), an
+   Enabled toggle and a Minimum Severity select ("Inherit (Minimum: <connector's level>)" plus only the levels at
+   or above it, as the framework's sync requires; a lower posted value is a form error), each a POST form to
+   `connections/upstream/<int:cid>/records/<int:rid>/subtypes/<slug:subtype>` →
+   `pro_connectors_upstream_record_subtype` (`CHANGE_PERMISSION` plus `Permissions.Product_Edit` on the record's
+   asset; 404 for a subtype the spec does not have). The toggle is disabled with Pro's tooltip when the test was
+   deleted after an import; single-subtype specs show Pro's empty text; asset records have no expansion. The rows
+   come from one `prefetch_related("tests")` on the page's records.
+
+**Done when.**
+- `unittests/pro/test_connectors_records_parity.py` passes with `test_manual_mapping_finalizes_record`,
+  `test_auto_mapping_does_not_finalize`, `test_state_filter_accepts_several_states`,
+  `test_unknown_state_is_ignored`, `test_subtype_toggle_and_severity_override`,
+  `test_subtype_change_requires_edit_on_asset`, and the existing
+  `test_records_and_operations_pages_do_not_query_per_row`
+  (`unittests/pro/test_connectors_upstream.py`) still passes with the new column (`finalized_by` is
+  `select_related`).
+- The records page matches Pro's column order, group headers and empty states in light and dark themes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- "Not Finalized" is a real state, not a missing metric: do not render it as the unavailable "—".
+
+## Connector egress policy
+
+**Pro reference.** The connector form asks for "Location URL*", help "An accessible URL for the tool."; Pro pulls
+from on-premises tools (SonarQube Server, Dependency-Track, Backstage, GitHub Enterprise Server, self-managed
+GitLab) as readily as from SaaS ones. A refused location is
+reported as a failed operation with its reason.
+
+**Current state.** `services.check_location` (`dojo/pro/connectors/services.py:230`) calls
+`dojo.utils_ssrf.validate_url_for_ssrf` before every operation and refuses any location that resolves to a
+private, loopback or link-local address, so tools on a private network cannot be pulled from
+(`test_private_location_is_refused` in `unittests/pro/test_connectors_upstream.py`). After the check, the OSS
+clients make their own requests: `SonarQubeAPI`, `CobaltAPI` and `BugcrowdAPI` build a plain `requests.Session()`,
+`EdgescanAPI` calls `requests.get`, `BlackduckAPI` uses `blackduck.Client`, `VulnersAPI` uses the `vulners`
+library (`dojo/tools/api_*/api_client.py`). They follow redirects and are not pinned to the checked address, so a
+public host can redirect a request to an internal one. `registry._discover_sonarqube` uses the OSS client's
+session the same way. The OSS importers construct these clients themselves (`dojo/tools/api_*/importer.py`,
+`prepare_client`). Native fetchers of the [connector framework](#connector-framework-native-finding-connectors)
+get `dojo.utils_ssrf.make_ssrf_safe_session()` from `services.fetch_context`, which is pinned but refuses every
+private address, so self-managed targets (SonarQube Server, Backstage, GitHub Enterprise Server, self-managed
+GitLab) are unreachable until this feature ships.
+
+**Build.**
+1. Settings (owner decision, one `Pro:` block in `dojo/settings/settings.dist.py` next to the beat block):
+   `PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS = env.list("DD_PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS", default=[])`,
+   a list of CIDRs (e.g. `10.20.0.0/16`). Empty keeps today's behaviour.
+2. New `dojo/pro/connectors/egress.py`:
+   - `EgressPolicy.from_settings()`: parsed networks; `allows(ip) -> bool` is true for globally routable
+     addresses and for addresses inside an allowed network, and always false for loopback, link-local
+     (`169.254.0.0/16`, `fe80::/10`), unspecified and multicast addresses, whatever the allowlist says.
+   - `check_url(url, policy)`: scheme http/https, resolve every address, require `policy.allows` for all of them,
+     raise `dojo.utils_ssrf.SSRFError` otherwise (same messages as `validate_url_for_ssrf`).
+   - `enforce(policy)`: a context manager that, for its duration, makes every new urllib3 connection opened by
+     `requests` resolve once, check the address with `policy.allows` and connect to that checked address (the
+     pattern of `dojo.utils_ssrf.make_ssrf_safe_session`; write the adapter in this module, do not import that
+     module's underscore-prefixed classes). Owner decision on the mechanism: (a, fork-only) patch
+     `requests.adapters.HTTPAdapter.init_poolmanager` and `proxy_manager_for` for the block, which covers every
+     client including `blackduck.Client` and `vulners`, and is process-wide while it runs (stricter for any other
+     thread in the same worker process); or (b) propose upstream that the OSS clients build their sessions with
+     `make_ssrf_safe_session()` and accept a policy.
+3. `services.check_location` uses `egress.check_url(connector.location, EgressPolicy.from_settings())`;
+   `execute_operation` runs discovery and sync inside `with egress.enforce(policy):`, and `services.fetch_context`
+   builds `session = egress.session(policy)` (a `requests.Session` with this module's pinned adapter mounted for
+   http and https) in place of `make_ssrf_safe_session()`. A redirect to a refused address then fails the operation
+   with "The location was refused: <reason>".
+4. `upstream_form.html`: under Location URL, when the allowlist is non-empty, add the muted note "Private
+   addresses in <networks> are allowed by this instance's configuration."
+
+**Done when.**
+- `unittests/pro/test_connectors_egress.py` passes with `test_private_address_refused_by_default`,
+  `test_allowlisted_private_address_is_accepted`, `test_link_local_and_loopback_always_refused` (even when
+  `0.0.0.0/0` or `127.0.0.0/8` is allowlisted), `test_redirect_to_internal_address_fails_the_operation` (a mocked
+  socket resolution of the redirect target to `10.x` outside the allowlist), and
+  `test_enforce_restores_the_adapter_after_the_block`.
+- `test_private_location_is_refused` still passes with an empty allowlist.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Cloud metadata (`169.254.169.254`) must stay unreachable whatever the allowlist holds.
+- Keep `enforce` out of web requests: it belongs in the Celery task only.
+- With `HTTPS_PROXY` set, `requests` connects through `HTTPAdapter.proxy_manager_for`, which the pinned adapter
+  must cover too; otherwise the address check applies to the proxy, not to the vendor.
+
+## SonarQube connector
+
+**Pro reference.** Catalog `sonarqube` (finding connector), `scan_type` "SonarQube - Connectors Import",
+`custom_attribute_keys` `["COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"]`. Form: Secret*, Location URL*,
+Label*; Import Configuration: **Minimum Severity*** (select, default Info) and **Security Issue Types***
+(multiselect, default "Security Vulnerabilities, Security Hotspots"); Discovery and Synchronization Configuration.
+Documentation: the Location is the server root, `https://sonarcloud.io/` for SonarCloud or e.g.
+`https://my.sonarqube.com/` for SonarQube Server (no `/api`); the Secret is an API key, a User token on SonarQube
+Server (My Account > Security > Generate Token), with access to the projects, their vulnerabilities and hotspots.
+Records are projects.
+
+**Current state.** `registry.SUPPORTED["sonarqube"]` (OSS_API engine): scan type `SonarQube API Import`,
+`tool_type_name="SonarQube"`, location help "The SonarQube Web API URL, including /api, for example
+https://sonarcloud.io/api.", import fields `issue_types` (VULNERABILITY, BUG, CODE_SMELL) and `organization`, stored
+by `_sonarqube_extras` as `"<TYPES>|OrgID=<org>"` in `Tool_Configuration.extras`; record key Project Key, key 2
+Organization; `_discover_sonarqube` pages `api/components/search?qualifiers=TRK` (500 per page, at most 20 pages)
+with the OSS client's session; hotspots follow the instance-wide `SONARQUBE_API_PARSER_HOTSPOTS` (the spec's
+`notes`). OSS pieces it drives: `SonarQubeAPI` (`dojo/tools/api_sonarqube/api_client.py`; `Tool_Configuration.url`
+is used as `sonar_api_url`, so it must end in `/api`; extras entries other than `OrgID=` must be valid issue types or
+the constructor raises "Detected unsupported issue type!"), `SonarQubeApiImporter` (`importer.py`: `import_issues`,
+`import_hotspots`, and `get_findings`, which reads the global setting), `ApiSonarQubeParser` (`parser.py`). Missing:
+Pro's Location format, Security Issue Types with hotspots as a choice, record attributes, and the
+[partial-failure guard](#partial-failure-guard-for-api-pulls).
+
+**Build.**
+1. sonarqube spec (engine stays OSS_API; it uses the framework's `build_options`/`parse_options`, `validate_form`,
+   `custom_attribute_keys` and `subtypes`):
+   - `normalize_location`: strip spaces and the trailing `/`, append `/api` unless the path already ends with
+     `/api`. Location help: "The SonarQube server URL, for example https://sonarcloud.io/ or
+     https://sonarqube.example.com/. /api is added when missing." Stored URLs that end in `/api` are unchanged.
+   - Replace the Issue Types field with Pro's **Security Issue Types** (name `issue_types`, multichoice, required):
+     `VULNERABILITY` "Security Vulnerabilities", `HOTSPOT` "Security Hotspots", then this build's `BUG` "Bugs" and
+     `CODE_SMELL` "Code Smells"; initial VULNERABILITY and HOTSPOT. `_sonarqube_extras` writes only the OSS issue
+     types into extras; `build_options` stores `{"hotspots": "HOTSPOT" in issue_types}`; `parse_options` reads it
+     back, and a connector created before this change (no `hotspots` key) reads
+     `settings.SONARQUBE_API_PARSER_HOTSPOTS`, so its behaviour does not change.
+   - Secret help: "A SonarQube user token (My Account > Security > Generate Token) that can browse the projects,
+     their issues and their security hotspots." Drop the hotspot sentence from `notes`.
+   - `custom_attribute_keys=("COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME")`; `_discover_sonarqube` returns
+     them in `DiscoveredRecord.attributes` (`key`, the organization used, `name`).
+   - `subtypes=(SubtypeSpec("default", _("SonarQube"), "SonarQube API Import", parser=
+     "dojo.pro.connectors.parsers.sonarqube.SonarQubeConnectorParser"),)`: the key stays `"default"`, the subtype
+     the framework migration gives every existing record, so existing tests keep being reimported.
+   - `validate_form`: when the location host is `sonarcloud.io`, Organization is required ("SonarCloud needs the
+     organization key.").
+2. New `dojo/pro/connectors/parsers/sonarqube.py` `SonarQubeConnectorParser(options)`: the `ApiSonarQubeParser`
+   scan-type methods, and `get_findings(file, test)` that calls `SonarQubeApiImporter().import_issues(test)` only
+   when at least one of VULNERABILITY, BUG, CODE_SMELL is selected (the OSS client imports vulnerabilities when no
+   type is given, so skip the call instead), then `import_hotspots(test)` when
+   `options.get("hotspots", settings.SONARQUBE_API_PARSER_HOTSPOTS)` (the parser receives the raw
+   `connector.options`, so it applies the same fallback as `parse_options`). The OSS_API `_import_record` passes it
+   through `ConnectorImporter`/`ConnectorReImporter` (framework step 7), inside the partial-failure guard's
+   `strict_api_pull()`.
+
+**Done when.**
+- `unittests/pro/test_connectors_sonarqube.py` passes: `test_location_without_api_is_normalised`,
+  `test_location_ending_in_api_is_unchanged`, `test_hotspots_only_skips_the_issue_call`,
+  `test_vulnerabilities_only_skips_the_hotspot_call`, `test_existing_connector_follows_global_hotspot_setting`,
+  `test_extras_never_contain_hotspot` (the OSS `SonarQubeAPI` constructor accepts the stored extras),
+  `test_discovery_sets_component_attributes`, `test_sonarcloud_requires_organization`, and
+  `test_existing_record_keeps_its_test_after_migration` (the `"default"` row's test is reimported, no new test).
+- `pro_connectors_upstream_new` (`connections/upstream/new/sonarqube`) shows Minimum Severity and Security Issue
+  Types with Pro's defaults in light and dark themes, and `pro_connectors_upstream_edit` shows a stored `/api`
+  location unchanged; `unittests/pro/test_connectors_upstream.py` still passes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- `SonarQubeAPI` raises on any unknown extras entry: `HOTSPOT` must never reach `Tool_Configuration.extras`.
+- Issues and hotspots stay in one test per record under `SonarQube API Import`, the scan type the OSS dedupe settings
+  cover; Pro's own "SonarQube - Connectors Import" type is not used.
+
+## Wiz connector
+
+**Pro reference** (DefectDojo docs, `connectors/toolreference/wiz/`, and changelog; the demo form was not
+captured). Catalog `wiz` (finding connector).
+- **Service account**: a Wiz service account of type Custom Integration (GraphQL API) with scopes `read:projects`
+  (needed even with no Projects, because discovery always asks for the Project list), `read:issues` and
+  `read:vulnerabilities`, scoped to every Project to import (or to all). An account missing one of these
+  authenticates and imports nothing.
+- **Fields**: **Client ID**, **Secret** (the client secret), **Import Finding Types** (Issues, Vulnerability
+  Findings; both selected by default), **Minimum Severity** (cannot be changed after the connector is created).
+- **Records**: one per Wiz Project, plus one tenant-level record named after the tenant (example "Wiz Tenant abc12")
+  that covers the whole tenant, including resources no Project covers. A tenant without Projects uses the tenant
+  record alone. Mapping a Project record and the tenant record imports that Project's findings into two assets.
+- **Issues**: a Wiz Control fired on a resource. Each Issue is tagged with the NIST 800-53, PCI DSS and CIS
+  requirements its Control maps to (example tag `nist_sp_800-53_revision_5:ac-6(3)`); other frameworks appear in the
+  description only.
+- **Vulnerability Findings**: one CVE on one package on one asset; a tenant with a few thousand assets can hold
+  millions. Deselecting Vulnerability Findings skips that query; changing the selection triggers one full resync;
+  deselecting a class closes its findings on the next sync.
+- **Asset Exposure** (Pro only): network exposure and vulnerable-asset exposure recorded as asset evidence, never as
+  findings, ageing out after 30 days; runtime reachability verdict (changelog 3.4.300).
+
+**Current state.** `("wiz", "Wiz", "findings")` is in `registry.PRO_CATALOG`, not available. OSS:
+`dojo/tools/wiz/parser.py` `WizParser` (scan type `Wiz Scan`) reads Wiz's two CSV exports: the Issues report
+(header "Title", `WizParserByTitle`, `unique_id_from_tool` = "Issue ID") and the Vulnerability Findings report
+(headers "Name" and "DetailedName", `WizParserByDetailedName`, `unique_id_from_tool` = "ID"); dedupe settings `Wiz
+Scan`: hash fields title, description, severity, algorithm `DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL_OR_HASH_CODE`. Status
+comes from `WizcliParsers.convert_status` (`dojo/tools/wizcli_common_parsers/parsers.py`: OPEN and IN_PROGRESS
+active, RESOLVED mitigated, IGNORED out of scope). `dojo/tools/wizcli_dir`, `wizcli_iac` and `wizcli_img` parse Wiz
+CLI scans, not API data. OSS has no Wiz API client.
+
+**Build.**
+1. New `dojo/pro/connectors/fetchers/wiz.py` `WizFetcher`:
+   - Token: `POST https://auth.app.wiz.io/oauth/token`, form-encoded `grant_type=client_credentials`,
+     `audience=wiz-api`, `client_id=<options.client_id>`, `client_secret=<secret>`; keep `access_token` in memory
+     (it lasts about 24 hours); 400/401 raise `AuthError(_("Wiz refused the client ID and secret."))`.
+   - GraphQL: `POST <location>` with `Authorization: Bearer <token>` and `{"query", "variables"}`, through
+     `graphql_pages` (`first: 500`, at most 2,000 pages per record).
+   - `check()`: `projects(first: 1) { totalCount }`; `visible = totalCount + 1` (the tenant record); a zero count
+     adds the warning "The service account sees no Wiz projects; only the tenant record is available."
+   - `discover()`: `projects(first: $first, after: $after, filterBy: {includeArchived: false}) { nodes { id name
+     slug } pageInfo { hasNextPage endCursor } }`, one PROJECT record per node (`vendor_id = id`,
+     `vendor_name = name`, attributes `PROJECT_ID`, `PROJECT_NAME`, `PROJECT_SLUG`, `SCOPE = "project"`), plus one
+     TENANT record (`vendor_id = "tenant"`, `vendor_name = f"Wiz Tenant {client_id[:5]}"`, `SCOPE = "tenant"`).
+   - `fetch(record, issues)`: `issuesV2(first, after, filterBy: {status: [OPEN, IN_PROGRESS], project: [<id>]})`
+     (no `project` filter for the tenant record) selecting `id status severity createdAt updatedAt resolvedAt dueAt
+     sourceRule { id name ... on Control { description resolutionRecommendation securitySubCategories { externalId
+     category { framework { name } } } } } entitySnapshot { id type name externalId region cloudPlatform status
+     subscriptionExternalId subscriptionName tags } projects { id name }`. Write one CSV row per issue with the
+     `WizParserByTitle` headers: Title (`sourceRule.name`), Issue ID, Severity, Status, Created At, Updated At, Due
+     At, Resolved Time, Description, Remediation Recommendation, Control ID, Resource Name, Resource Type, Resource
+     external ID, Resource Region, Resource Platform, Resource Status, Resource Tags (JSON), Subscription ID,
+     Subscription Name, Project IDs, Project Names, Wiz URL (`https://app.wiz.io/issues#~(issue~'<id>)`), plus this
+     build's column `Framework Tags` (JSON list, see step 3).
+   - `fetch(record, vulnerabilities)`: `vulnerabilityFindings(first, after, filterBy: {projectId: [<id>], status:
+     [OPEN]})` selecting `id portalUrl name CVEDescription severity vendorSeverity status firstDetectedAt
+     lastDetectedAt remediation detailedName version fixedVersion detectionMethod link locationPath hasExploit
+     hasCisaKevExploit projects { name } vulnerableAsset { ... on VulnerableAssetBase { id type name region
+     providerUniqueId cloudProviderURL cloudPlatform subscriptionExternalId subscriptionId subscriptionName tags } }`.
+     Write `WizParserByDetailedName` headers: ID, Name, DetailedName, Version, FixedVersion, VendorSeverity
+     (`vendorSeverity` or `severity`), FindingStatus, FirstDetected, LastDetected, Remediation, LocationPath,
+     DetectionMethod, Link, WizURL, HasExploit, HasCisaKevExploit, Projects, AssetID, AssetName, AssetRegion,
+     ProviderUniqueId, CloudProviderURL, CloudPlatform, SubscriptionExternalId, SubscriptionId, SubscriptionName,
+     Tags (a JSON object).
+   - Both queries add a `severity` filter at or above the connector's Minimum Severity to cut volume; both stream
+     rows into `ReportBuffer`.
+2. Spec `wiz` (engine FETCH, `fetcher="dojo.pro.connectors.fetchers.wiz.WizFetcher"`):
+   - Location: label stays "Location URL", help "Your tenant's API endpoint (Wiz: User Settings > Tenant), for
+     example https://api.us17.app.wiz.io/graphql.", `normalize_location` appends `/graphql` when missing,
+     `location_hosts=(".app.wiz.io",)`.
+   - Secret help: "The client secret of a Wiz service account of type Custom Integration (GraphQL API) with the
+     scopes read:projects, read:issues and read:vulnerabilities, scoped to the projects to import."
+   - Fields: `client_id` "Client ID" (text, required); `import_types` "Import Finding Types" (multichoice, required,
+     `issues` "Issues", `vulnerabilities` "Vulnerability Findings", initial both, help "Vulnerability Findings can
+     number in the millions; deselect them to import Issues only."); `immutable_fields=("minimum_severity",)` (Pro:
+     Minimum Severity cannot be changed after the connector is created).
+   - `custom_attribute_keys=("PROJECT_ID", "PROJECT_NAME", "PROJECT_SLUG", "SCOPE")`, `tenant_covers_projects=True`
+     (the framework's `RecordForm` then warns when the tenant record and a project record are both mapped).
+   - Subtypes: `SubtypeSpec("issues", _("Issues"), "Wiz Scan", parser=WIZ_ISSUES_PARSER, option="import_types",
+     option_value="issues", empty_report=<the Issues header row>, file_name="wiz-issues.csv")`, where
+     `WIZ_ISSUES_PARSER = "dojo.pro.connectors.parsers.wiz.WizIssuesParser"`, and `SubtypeSpec("vulnerabilities",
+     _("Vulnerability Findings"), "Wiz Scan",
+     option="import_types", option_value="vulnerabilities", empty_report=<the vulnerability header row>,
+     file_name="wiz-vulnerability-findings.csv")` (OSS parser).
+3. New `dojo/pro/connectors/parsers/wiz.py` `WizIssuesParser(options)`: reads the CSV once with `csv.DictReader` for
+   `{Issue ID: Framework Tags}`, rewinds, delegates to `WizParser().get_findings`, and sets `finding.unsaved_tags`
+   from the map. Tags are built from `securitySubCategories` whose framework is NIST SP 800-53, PCI DSS or CIS:
+   `<framework name lower-cased, spaces to "_">:<externalId lower-cased>` (Pro's example
+   `nist_sp_800-53_revision_5:ac-6(3)`), truncated to the tag field's length; other frameworks are listed in the
+   description.
+
+**Done when.**
+- `unittests/pro/test_connectors_wiz.py` passes against recorded fixtures in `unittests/scans/pro/wiz/` (token,
+  projects, two pages of `issuesV2`, two pages of `vulnerabilityFindings`):
+  `test_token_uses_client_credentials_and_secret_is_never_logged`, `test_discovery_lists_projects_and_tenant`,
+  `test_tenant_without_projects_has_only_the_tenant_record`,
+  `test_issues_import_through_oss_wiz_parser_with_framework_tags` (unique id = Issue ID),
+  `test_vulnerabilities_import_through_oss_wiz_parser`, `test_deselecting_vulnerabilities_closes_them`,
+  `test_graphql_error_mid_pagination_closes_nothing`, `test_location_outside_wiz_is_refused`,
+  `test_minimum_severity_is_immutable_on_edit`, and `test_mapping_tenant_and_project_warns`.
+- The Wiz tile on `pro_connectors_upstream` is available under "Finding"; `pro_connectors_upstream_new`
+  (`connections/upstream/new/wiz`) shows Client ID, Secret, Import Finding Types and Minimum Severity, and
+  `pro_connectors_upstream_edit` shows Minimum Severity disabled, in light and dark themes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- `WizParserByDetailedName._parse_tags` calls `.items()` on the parsed Tags value and `FirstDetected` is parsed
+  unconditionally: always write Tags as a JSON object (`"{}"` when empty) and fall back to `lastDetectedAt` when
+  `firstDetectedAt` is missing.
+- Wiz's GraphQL schema documentation needs a Wiz login: confirm every field above against the tenant (record the
+  fixtures from a real response) and drop fields the schema refuses rather than guessing.
+- Wiz for Government (`auth.gov.wiz.io`) and older tenants that authenticate at `https://auth.wiz.io/oauth/token` with
+  audience `beyond-api` are refused by `location_hosts` until one is tested; say so in the location help.
+- Mapping the tenant record and Project records is allowed (Pro allows it) but doubles findings; the warning is the
+  only guard.
+
+## Backstage connector
+
+**Pro reference.** Catalog row "Backstage Connector" with the `fa-boxes-stacked` badge (tooltip "Asset Connector");
+`connector_type: "assets"`, 15 `custom_attribute_keys` from `ENTITY_UID` to `ANNOTATIONS` (the middle keys were not
+captured). It imports the Backstage Software Catalog to build organizations, assets and ownership; it imports no
+findings.
+- **Form** (`/ui/connections/upstream/new/backstage`): Authentication Configuration: Secret* (the static external
+  access token, configured in Backstage under `backend.auth.externalAccess` with type `static`; the docs recommend
+  restricting it to the catalog plugin). Access Configuration: Location URL* (backend root, e.g.
+  `https://backstage.example.com`; the connector appends `/api/catalog`; use the backend URL, not the web UI),
+  Label*. Import Configuration, all optional text inputs with placeholder and help tooltip (blank uses the default):
+  - Namespaces: "e.g. default,payments (leave blank for all namespaces)"
+  - Component Types: "e.g. service ..." (`spec.type` values such as `service,website`; blank imports all)
+  - Page Size: "e.g. 250" (1–500, default 250)
+  - TLS Verification: "true (default) or false" (false only for certificates DefectDojo cannot verify)
+  - Uncategorized Organization: placeholder "Backstage / Uncategorized"
+  - Owner Group Role: "e.g. Maintainer" (the role granted to the owning team on mapped assets)
+  - Annotation Mappings: `{"github.com/project-slug": "GITHUB_PROJECT"}` (annotation key to record attribute name,
+    or to `"tag"` for an asset tag)
+  Then Discovery and Synchronization Configuration as for every connector, with "Enable Auto-Mapping" (one Discover
+  plus Sync builds the whole organization, asset and ownership structure).
+- **Mapping**: System → organization (components without a system go to the Uncategorized organization);
+  Component → asset named from `metadata.title`, falling back to `metadata.name`, with the catalog description;
+  owning group (`spec.owner`/`ownedBy`) → a group linked to the asset with the Owner Group Role (the group
+  description follows `metadata.description` unless an administrator wrote one); owner email → existing user added
+  as asset member (users are never created); `metadata.tags`, type, lifecycle, namespace and domain → asset tags
+  prefixed `backstage:`; lifecycle experimental → Construction, production → Production, deprecated → Retirement
+  (other values skipped; a manually set lifecycle is never overwritten); annotations stored on the record (bounded
+  size). Records are keyed by `metadata.uid`, so renames do not duplicate.
+- **Runs**: Discover finds components (NEW records, or mapped at once with Auto-Mapping); Sync updates mapped
+  assets in place (asset names follow the catalog unless the name collides, so a rename made in DefectDojo is reset),
+  moves ownership, and marks components that left the catalog or carry the `backstage.io/orphan` annotation MISSING.
+  Assets are never deleted. Group membership is not synced; only components become assets (APIs, Resources and
+  Domains are not imported; domains are tags).
+
+**Current state.** `registry.PRO_CATALOG` lists `("backstage", "Backstage", "assets")`, rendered as not available.
+The engine, record attributes, `apply_asset_record` and MISSING handling arrive with
+[Connector framework: asset connectors](#connector-framework-asset-connectors), and `organization_for` with
+[Auto-mapping](#auto-mapping-and-asset-creation); groups and the Owner Group Role cannot be represented in this OSS
+base (legacy membership authorization, no roles, `Dojo_Group` unmanaged).
+
+**Build.**
+1. Spec `backstage` (engine ASSETS, `fetcher="dojo.pro.connectors.fetchers.backstage.BackstageFetcher"`,
+   `tool_type_name="Backstage"`, `default_organization="Backstage / Uncategorized"`, `refresh_assets=True`):
+   secret help "The static external access token defined under backend.auth.externalAccess."; location help "The
+   Backstage backend root URL, for example https://backstage.example.com. /api/catalog is appended."; import
+   fields with Pro's placeholders: `namespaces` (text), `component_types` (text), `page_size` (int 1–500, default
+   250), `tls_verify` (bool, default True; help "Turn off only for a certificate DefectDojo cannot verify, such as
+   an internal CA."), `uncategorized_organization` (text), `owner_group_role` (text, `disabled_reason` per step 4),
+   `annotation_mappings` (json, `validate`: an object whose keys and values are strings, values matching
+   `^[A-Z][A-Z0-9_]{0,63}$` or equal to `"tag"`).
+   `custom_attribute_keys`: this build's 15 keys `ENTITY_UID, ENTITY_REF, NAMESPACE, NAME, TITLE, DESCRIPTION, TYPE,
+   LIFECYCLE, OWNER, SYSTEM, DOMAIN, TAGS, LINKS, OWNER_EMAIL, ANNOTATIONS`; `dynamic_attribute_keys` returns the
+   Annotation Mappings values other than `"tag"`, so `clean_attributes` keeps them.
+2. New `dojo/pro/connectors/fetchers/backstage.py` `BackstageFetcher` (sets `ctx.session.verify` from TLS
+   Verification; `Authorization: Bearer <secret>` on each `get_json` call):
+   - `check()`: `GET {location}/api/catalog/entities/by-query?filter=kind=component&limit=1`, `visible` =
+     `totalItems`.
+   - `discover()`: `GET {location}/api/catalog/entities/by-query` with `filter=kind=component[,metadata.namespace=
+     <ns>][,spec.type=<t>]` (one `filter` parameter per namespace × type combination), `limit=<page size>` and
+     `cursor` from `pageInfo.nextCursor`, at most 100 pages; then `POST {location}/api/catalog/entities/by-refs` with
+     `{"entityRefs": [...]}` for the referenced systems and owners (system title; owner user `spec.profile.email`).
+     One ASSET record per component: `vendor_id = metadata.uid`, `vendor_name` and `asset_name` = `metadata.title`
+     or `metadata.name`, `fallback_asset_name` = the entity ref (`component:<namespace>/<name>`), `description`,
+     `organization_name` = the system's title (no system: the connector's Uncategorized Organization option, or
+     empty so the framework uses `default_organization`), tags `backstage:<tag>`, `backstage:type:<t>`,
+     `backstage:namespace:<ns>`, `backstage:domain:<d>`, `backstage:owner:<group>` plus annotations mapped to
+     `"tag"`, `lifecycle` from `spec.lifecycle` (`experimental` → `"construction"`, `production` → `"production"`,
+     `deprecated` → `"retirement"`, anything else empty), `member_emails` = the owner user's email. A component
+     annotated `backstage.io/orphan` is left out, so the framework marks its record MISSING.
+3. Organization creation needs `user_has_global_permission(user, Permissions.Product_Type_Add)` (the
+   `organization_for` rule);
+   the owner decision below decides whether that is acceptable for this connector.
+4. Owner decision (ownership): this build cannot create groups or grant roles. Proposal: show Owner Group Role as a
+   disabled field with the reason "This edition's authorization has no roles; owners are added as authorized users
+   of the asset.", record the owning team as the `backstage:owner:<group>` tag, and add owner users found by email
+   to `authorized_users`. Alternative: also add the Backstage group's members (resolved by email through `by-refs`)
+   as authorized users. If the owner later approves "RBAC mode with Roles and Groups pages" (`identity.md`, P3,
+   behind `DD_PRO_RBAC_ENABLED`), Owner Group Role becomes buildable there: enable the field only while RBAC mode
+   is on.
+
+**Done when.**
+- `unittests/pro/test_connectors_backstage.py` passes (HTTP mocked with recorded catalog fixtures under
+  `unittests/scans/pro/backstage/`): `test_discover_pages_with_cursor_and_filters`,
+  `test_auto_map_builds_organizations_and_assets`, `test_component_without_system_goes_to_uncategorized`,
+  `test_sync_renames_retags_and_sets_lifecycle_once`, `test_manual_lifecycle_is_not_overwritten`,
+  `test_owner_email_adds_existing_user_only`, `test_orphan_and_removed_components_become_missing`,
+  `test_sync_refuses_assets_the_user_cannot_edit`, `test_asset_record_is_never_stale`,
+  `test_annotation_mappings_become_attributes_and_tags`, and `test_secret_never_rendered`.
+- The Backstage tile on `pro_connectors_upstream` is available, filtered under "Asset", and
+  `pro_connectors_upstream_new` (`connections/upstream/new/backstage`) matches Pro's placeholders, with Owner Group
+  Role disabled with its reason, in light and dark themes.
+- No finding is created by the connector; no asset is deleted by any run.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Backstage instances usually sit on a private network: without the [egress allowlist](#connector-egress-policy)
+  the location is refused, and the error says so.
+- Annotations can be large: keep `ANNOTATIONS` within `ATTRIBUTES_MAX_BYTES` (truncate values, never drop the
+  record).
+
+## Google Cloud connectors
+
+Pro has three Google Cloud catalog entries; they share the service-account authentication and one client module,
+so they are built together: **Google Cloud SCC** (`google-scc`, findings), **Google Artifact Analysis**
+(`gcp-artifact-analysis`, findings) and **Google Cloud** (`google-cloud`, assets).
+
+**Pro reference** (DefectDojo docs `connectors/toolreference/google_cloud_scc/`, `google_artifact_analysis/`,
+`google_cloud/`; changelog 3.4.0).
+- **Shared**: the credential field is labelled **Service Account Key** (not Secret): the entire contents of a
+  service account's JSON key file; a dedicated service account is recommended; neither the key nor the token
+  derived from it is logged. Location defaults to the Google API host and changes only for a non-standard
+  endpoint.
+- **Google Cloud SCC**: Location default `https://securitycenter.googleapis.com`; **Parent Resource**
+  (`organizations/{id}`, `folders/{id}` or `projects/{id}`); Minimum Severity (optional); **Asset Grouping** (under
+  Import Filters; Project (default), Resource Type, Resource); **Organization Placement** (connector's default
+  organization (default), One per Project, One per Folder; applies to assets created afterwards). Prerequisites:
+  Security Command Center activated (Standard tier is free); role Security Center Findings Viewer
+  (`roles/securitycenter.findingsViewer`) at the parent's scope. Uses the SCC v2 API; imports only ACTIVE, un-muted
+  findings, so findings deactivated or muted in SCC are mitigated on the next sync. Records: one per project with
+  open findings at or above Minimum Severity; findings not tied to a project (organization-level policies) go to a
+  separate asset. A resource whose last finding goes inactive keeps its record 14 days, then becomes MISSING. SCC
+  findings carry no resource labels, so no asset tags are synced.
+- **Google Artifact Analysis**: imports container image vulnerability occurrences. Role Container Analysis
+  Occurrences Viewer; fields Location (default host), Service Account Key, **Parent** (optional; narrows to
+  `organizations/{id}`, `folders/{id}` or `projects/{id}`; blank covers every project the account can list),
+  Minimum Severity. Records: one per active project the account can list (not per image or repository).
+- **Google Cloud** (asset connector, no findings): Location default `https://cloudresourcemanager.googleapis.com`;
+  **Parent Resource** `organizations/{id}` or `folders/{id}` (`projects/{id}` is refused: use SCC for a single
+  project; blank when there is no organization imports every readable project as a flat list). Role Browser
+  (`roles/browser`: `resourcemanager.folders.list`, `resourcemanager.projects.list`; custom roles also need
+  `resourcemanager.folders.get` and `resourcemanager.organizations.get`, or the top level is named by its id) granted
+  at the top of the scope, and the Cloud Resource Manager API enabled on the service account's project. Every ACTIVE
+  folder and project becomes a record; projects are named by project ID; a project's organization is the folder it
+  sits in (or the Google Cloud organization). A folder that cannot be read fails the sync. `DELETE_REQUESTED`
+  projects and deleted folders become MISSING. Once mapped, metadata is never refreshed (renames and moves do not
+  follow). Both connectors name assets after the project ID, so SCC findings land on the Google Cloud connector's
+  assets whichever runs first.
+
+**Current state.** `PRO_CATALOG` lists `("gcp-artifact-analysis", "Google Artifact Analysis", "findings")`,
+`("google-cloud", "Google Cloud", "assets")` and `("google-scc", "Google Cloud SCC", "findings")`, not available.
+OSS: `dojo/tools/googlescc/parser.py` `GoogleSCCParser`, scan type `Google Cloud SCC - Connectors Import` (Pro's own
+scan type), reads the ListFindings response (`listFindingsResults[]` of `{finding, resource}`), `unique_id_from_tool`
+= the finding's full resource name, dedupe `["unique_id_from_tool"]` with `DEDUPE_ALGO_HASH_CODE`;
+`dojo/tools/gcloud_artifact_scan/parser.py` `GCloudArtifactScanParser`, scan type `Google Cloud Artifact
+Vulnerability Scan`, reads `package_vulnerability_summary.vulnerabilities.<SEVERITY>[]` (Container Analysis
+occurrences: `noteName`, `resourceUri`, `vulnerability.packageIssue[0]`, `shortDescription`, `relatedUrls`,
+`cvssScore`, `fixAvailable`), no dedupe entry (legacy algorithm). `requirements.txt` has `PyJWT` and `cryptography`
+(enough to sign a service-account assertion); there is no Google client library.
+
+**Build.**
+1. New `dojo/pro/connectors/fetchers/google.py`:
+   - `validate_service_account_key(value)` (the `SecretSpec.validate` of all three specs): JSON object, at most
+     16 KB, `type == "service_account"`, `client_email`, `private_key` (PEM), `private_key_id`, and `token_uri ==
+     "https://oauth2.googleapis.com/token"` (any other token URI is refused: the signed assertion would go there).
+   - `GoogleAuth(ctx)`: `jwt.encode({"iss": client_email, "scope": "https://www.googleapis.com/auth/cloud-platform",
+     "aud": token_uri, "iat": now - 30, "exp": now + 3570}, private_key, algorithm="RS256", headers={"kid":
+     private_key_id})`, then `POST https://oauth2.googleapis.com/token` with
+     `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jwt>`; the access token stays in memory
+     (renewed after 55 minutes); `invalid_grant` raises `AuthError(_("Google refused the service account key."))`.
+     Google API errors map `403` with reason `SERVICE_DISABLED` or `accessNotConfigured` to `FeatureDisabled` (the
+     API is not enabled), other 403s to `FetchError` naming the missing role.
+   - `walk_projects(parent) -> list[ProjectNode]` on `https://cloudresourcemanager.googleapis.com` (allowed in
+     addition to the location for these specs): `GET /v3/folders?parent=<x>&pageSize=1000` and `GET
+     /v3/projects?parent=<x>&pageSize=1000` recursively (`paginate_token`), ACTIVE only, each node keeping its
+     nearest folder's display name; blank parent: `GET /v3/projects:search?query=state:ACTIVE&pageSize=500`;
+     `projects/{id}`: `GET /v3/projects/{id}` alone. An unreadable folder raises (complete-or-raise).
+   - `SCC_PARENT_RE = r"^(organizations|folders|projects)/[A-Za-z0-9_-]+$"` and the Google Cloud variant without
+     `projects`, wrapped as the `FieldSpec.validate` callables `validate_parent` (SCC, Artifact Analysis) and
+     `validate_folder_parent` (Google Cloud: a `projects/...` value raises "For a single project, use the Google
+     Cloud SCC connector.").
+   - The 403 classification reads `FetchError.payload` (`error.details[].reason` or `error.errors[].reason`).
+2. **Google Cloud SCC** (`google-scc`, engine FETCH, `SccFetcher`):
+   - Location default `https://securitycenter.googleapis.com`, `location_hosts=("securitycenter.googleapis.com",
+     ".rep.googleapis.com")` (regional endpoints); secret `SecretSpec(label=_("Service Account Key"),
+     widget="textarea", max_length=16384, validate=GOOGLE_KEY_VALIDATOR, help_text=_("Paste the entire contents of
+     the service account's JSON key file. The account needs Security Center Findings Viewer at the parent's
+     scope."))`, where `GOOGLE_KEY_VALIDATOR = "dojo.pro.connectors.fetchers.google.validate_service_account_key"`.
+   - Fields: `parent` "Parent Resource" (text, required, `validate=validate_parent`), `asset_grouping` "Asset
+     Grouping" (choice Project, Resource Type, Resource, default Project; `disabled_choices` gives Resource Type and
+     Resource the reason "This edition has no parent assets; findings are grouped by project."),
+     `organization_placement` "Organization Placement" (choice
+     `default` "Connector Default Organization", `per_project` "One per Project", `per_folder` "One per Folder").
+   - `custom_attribute_keys=("PROJECT_RESOURCE", "PROJECT_ID", "FOLDER_NAMES", "ORGANIZATION", "SCOPE")`,
+     `missing_grace=timedelta(days=14)`; one subtype, scan type `Google Cloud SCC - Connectors Import` (OSS
+     parser), `file_name="scc-findings.json"`, `empty_report=b'{"listFindingsResults": []}'`.
+   - One listing per operation, cached on the fetcher instance:
+     `GET {location}/v2/{parent}/sources/-/locations/global/findings` with `filter=state="ACTIVE" AND mute!="MUTED"`
+     plus `AND (severity="CRITICAL" OR ...)` down to
+     Minimum Severity, `pageSize=1000`, `pageToken` (`paginate_token`, items `listFindingsResults`). Results are
+     partitioned by `resource.gcpMetadata.project` (falling back to `resource.projectName`): `discover()` yields one
+     PROJECT record per project (`vendor_id` = the project's full resource name, `vendor_name` =
+     `resource.gcpMetadata.projectDisplayName`, the project ID, so it matches the Google Cloud connector's asset
+     name) and one TENANT record `vendor_id="outside-projects"`, `vendor_name=f"{label} (outside projects)"` when
+     some findings have no project; `fetch()` serves each record its slice as `{"listFindingsResults": [...]}`.
+   - Organization Placement feeds `DiscoveredRecord.organization_name` (One per Project: the project ID; One per
+     Folder: `gcpMetadata.folders[0].resourceFolderDisplayName`, the nearest folder, or the project ID for a project
+     directly under the organization); auto-mapping uses `organization_for(...)` when the record carries a name.
+3. **Google Artifact Analysis** (`gcp-artifact-analysis`, engine FETCH, `ArtifactAnalysisFetcher`): Location default
+   `https://containeranalysis.googleapis.com`, `location_hosts=("containeranalysis.googleapis.com",)`; the same
+   secret spec (help names the Container Analysis Occurrences Viewer role); fields `parent` "Parent" (optional,
+   `validate=validate_parent`), Minimum Severity. Records: `walk_projects(parent)`, one PROJECT record per project
+   (`vendor_id` and `vendor_name` = project ID, so auto-mapping lands on the same asset as the other two Google
+   connectors; attributes `PROJECT_ID`, `PROJECT_NUMBER`, `PROJECT_NAME`). One subtype, scan type `Google Cloud
+   Artifact Vulnerability Scan` (OSS parser), `file_name="artifact-analysis.json"`, `empty_report=
+   b'{"package_vulnerability_summary": {"vulnerabilities": {}}}'`. `fetch()`: `GET {location}/v1/projects/
+   {project}/occurrences?filter=kind="VULNERABILITY"&pageSize=1000` (`paginate_token`, items `occurrences`), drop
+   occurrences without `vulnerability.packageIssue`, and group the rest under
+   `vulnerability.effectiveSeverity` (else `vulnerability.severity`) as
+   `{"package_vulnerability_summary": {"vulnerabilities": {"<SEVERITY>": [occurrence, ...]}}}`.
+4. **Google Cloud** (`google-cloud`, engine ASSETS, `GoogleCloudFetcher`): Location default
+   `https://cloudresourcemanager.googleapis.com`, `location_hosts=("cloudresourcemanager.googleapis.com",)`;
+   secret spec as above (help names `roles/browser`); field `parent` "Parent Resource" (optional,
+   `validate=validate_folder_parent`). `discover()` = `walk_projects(parent)`
+   plus, for an organization parent, `GET /v3/organizations/{id}` for its display name; one ASSET record per project
+   (`vendor_id = "projects/<number>"`, `vendor_name` and `asset_name` = project ID, `organization_name` = nearest
+   folder's display name, else the organization's display name, else `default_organization="Google Cloud"`;
+   attributes `PROJECT_ID, PROJECT_NUMBER, DISPLAY_NAME, PARENT, FOLDER_NAME, STATE, LABELS`).
+   `refresh_assets=False`: Sync only flags MISSING and restores GOOD.
+
+**Done when.**
+- `unittests/pro/test_connectors_google.py` passes against fixtures in `unittests/scans/pro/google/` and a test RSA
+  key generated in the test: `test_key_validator_refuses_non_service_account_and_foreign_token_uri`,
+  `test_assertion_is_signed_and_key_never_logged`, `test_scc_one_listing_is_partitioned_by_project`,
+  `test_scc_outside_project_findings_get_tenant_record`, `test_scc_filter_excludes_inactive_and_muted`,
+  `test_scc_record_missing_only_after_14_days`, `test_scc_organization_placement_per_project_and_folder`,
+  `test_artifact_occurrences_import_through_oss_parser`, `test_artifact_occurrence_without_package_issue_is_skipped`,
+  `test_artifact_api_not_enabled_is_feature_disabled`, `test_google_cloud_walk_maps_folders_to_organizations`,
+  `test_google_cloud_refuses_project_parent`, `test_unreadable_folder_fails_the_run`,
+  `test_delete_requested_project_becomes_missing`, `test_google_cloud_never_refreshes_metadata`, and
+  `test_scc_and_google_cloud_share_the_asset_by_project_id`.
+- Three tiles on `pro_connectors_upstream` are available (two under "Finding", one under "Asset");
+  `pro_connectors_upstream_new` for `google-scc`, `gcp-artifact-analysis` and `google-cloud` shows the Service
+  Account Key textarea, and the SCC form lists Resource Type and Resource as disabled Asset Grouping choices, in
+  light and dark themes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- The service account key is a secret like any other: encrypted, write-only, never echoed back in the textarea.
+- `GCloudArtifactScanParser` indexes `packageIssue[0]` without a guard and has no dedupe entry: each image digest's
+  occurrence is its own finding (the description includes `resourceUri`), so expect volume on busy registries.
+- Pro's folder assets, asset hierarchy and SCC Resource Type/Resource grouping are not built (no parent assets in
+  OSS); folders become organizations.
+
+## GitHub connectors
+
+Pro has two GitHub catalog entries; they share personal-access-token authentication and one REST/GraphQL client, so
+they are built together: **GitHub Advanced Security** (`github-security`, findings) and **GitHub** (`github`,
+assets). They can run side by side.
+
+**Pro reference** (DefectDojo docs `connectors/toolreference/github_advanced_security/` and `github/`; changelog).
+- **GitHub Advanced Security**: Location `https://api.github.com`, or `https://<host>/api/v3` for GitHub Enterprise
+  Server; **Organization** (the organization login); Secret: a personal access token (fine-grained: read-only Code
+  scanning alerts, Dependabot alerts and Secret scanning alerts on the organization's repositories, plus read-only
+  Issues for issue import; classic: `repo` and `security_events`); **Minimum Severity**; **Issue Labels**
+  (comma-separated, an issue must carry every listed label; no issue is imported while it is blank); **Issue
+  Severity Labels** (`Severity=label1,label2; ...`, e.g. `Critical=sev-1,blocker; High=sev-2,p1; Medium=sev-3;
+  Low=sev-4; Info=chore`; case-insensitive; the higher severity wins; blank matches the labels critical, high,
+  medium, low, info as-is; an unknown severity or a label under two severities is refused on save); **Default Issue
+  Severity** (default Medium, for qualifying issues with no recognised label). Records: each non-archived
+  repository of the organization. Imports open alerts as sub-scan-types `GitHub:CodeScanning`,
+  `GitHub:Dependabot`, `GitHub:SecretScanning` and, when Issue Labels is set, `GitHub:Issues`. A family not
+  enabled on a repository is skipped, not resolved (403/404 count as feature disabled, changelog 3.3.100). Issues:
+  pull requests excluded; closing an issue resolves its finding on the next sync and reopening reopens the same
+  finding; body as description with repository, number, author and labels; labels become tags; no CWE, CVE,
+  component or file path; a repository with issues disabled is skipped. GHAS must be enabled for alerts, not for
+  issues.
+- **GitHub** (asset connector, no findings): Location `https://api.github.com` (GitHub.com and Enterprise Cloud
+  only; Enterprise Server is not supported); Secret: a personal access token (fine-grained "Metadata: Read-only" on
+  the repositories or the organization; classic `repo`, or `public_repo` for public only, plus `read:org`; SSO
+  organizations need the token authorized). No other field. One record per repository the token can access,
+  including through team membership, named after the repository; repositories of an organization go to a DefectDojo
+  organization named after the GitHub organization's display name (not its login); personal repositories, or
+  organizations without a display name, go to the default "GitHub Connector" organization. With Auto-Mapping off
+  before the first Discover every repository becomes a NEW record and no asset is created. A deleted or
+  inaccessible repository becomes MISSING on the next Sync. Repositories are resolved by URL and owner/name, not
+  display name (changelog 3.4.300).
+
+**Current state.** `PRO_CATALOG` lists `("github", "GitHub", "assets")` and `("github-security", "GitHub Advanced
+Security", "findings")`, not available. OSS parsers: `dojo/tools/github_sast/parser.py` (`Github SAST Scan`, a JSON
+list of code-scanning alerts as the REST API returns them; dedupe `vuln_id_from_tool, severity, file_path, line`,
+`DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL_OR_HASH_CODE`), `dojo/tools/github_vulnerability/parser.py` (`Github Vulnerability
+Scan`, the GraphQL `repository { vulnerabilityAlerts }` response; `unique_id_from_tool` = the alert's node id;
+dedupe `title, severity, component_name, vulnerability_ids, file_path`, `DEDUPE_ALGO_HASH_CODE`),
+`dojo/tools/github_secrets_detection_report/parser.py` (`Github Secrets Detection Report Scan`, a JSON list of
+secret-scanning alerts). No OSS parser reads GitHub issues. `dojo/github/` holds the OSS issue-push integration
+(`GITHUB_Conf`), unrelated to pulling. `ai-sensei.md` ("Sensei repository connections") plans a separate
+write-capable SCM client with its own per-repository token; both GitHub connectors' tokens are read-only and are
+never reused there. Sensei's repository form may offer the GitHub asset connector's discovered repositories
+(`FULL_NAME`) as a picker; the access token is still entered on the Sensei form.
+
+**Build.**
+1. New `dojo/pro/connectors/fetchers/github.py`:
+   - `GitHubApi(ctx)`: REST base = the location; GraphQL URL `https://api.github.com/graphql`, or
+     `https://<host>/api/graphql` for a `/api/v3` location; headers `Authorization: Bearer <token>`,
+     `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`; `per_page=100` with
+     `paginate_link`. `X-RateLimit-Remaining: 0` (403 or 429), or a secondary-limit 403 carrying `Retry-After`,
+     raises `RateLimited(_("GitHub rate limit reached; the run resumes at the next schedule."))`; only then is a 403
+     a rate limit.
+2. **GitHub Advanced Security** (`github-security`, engine FETCH, `GitHubSecurityFetcher`):
+   - Location default `https://api.github.com` (editable; help "https://api.github.com, or https://<host>/api/v3 for
+     GitHub Enterprise Server."); secret help with the token permissions above; fields `organization`
+     "Organization" (text, required), `issue_labels` "Issue Labels" (text), `issue_severity_labels` "Issue Severity
+     Labels" (text, `validate` refuses an unknown severity and a label under two severities, as above),
+     `default_issue_severity` "Default Issue Severity" (choice, default Medium).
+   - `check()`: `GET /orgs/{organization}` (404: "The organization was not found or the token cannot see it."),
+     `visible` = repositories counted by `discover()`'s first page.
+   - `discover()`: `GET /orgs/{organization}/repos?type=all&per_page=100`, skipping `archived`; PROJECT record per
+     repository: `vendor_id = str(id)`, `vendor_name = name`, attributes `REPO_ID, FULL_NAME, HTML_URL,
+     DEFAULT_BRANCH, VISIBILITY, ORGANIZATION`. API calls use `FULL_NAME` refreshed by each discovery (renames).
+   - Subtypes (scan types of the OSS parsers, so file uploads and syncs deduplicate):
+     - `code_scanning` "Code Scanning" → `Github SAST Scan`: `GET /repos/{full_name}/code-scanning/alerts?
+       state=open&per_page=100`; 403/404 (not rate limits) raise `FeatureDisabled(_("Code scanning is not enabled
+       for %(repo)s."))`; `empty_report=b"[]"`.
+     - `dependabot` "Dependabot" → `Github Vulnerability Scan`: GraphQL `query($owner: String!, $name: String!,
+       $after: String) { repository(owner: $owner, name: $name) { url vulnerabilityAlerts(first: 100, after:
+       $after, states: [OPEN]) { pageInfo { hasNextPage endCursor } nodes { id number state createdAt
+       vulnerableManifestPath vulnerableRequirements dependabotUpdate { pullRequest { permalink } }
+       securityVulnerability { severity package { name ecosystem } vulnerableVersionRange firstPatchedVersion {
+       identifier } advisory { ghsaId summary description identifiers { type value } references { url }
+       cvssSeverities { cvssV3 { score vectorString } } cwes(first: 10) { nodes { cweId } } epss { percentage
+       percentile } } } } } } }`; all pages are written as one
+       `{"data": {"repository": {"url": ..., "vulnerabilityAlerts": {"nodes": [...]}}}}`; a `FORBIDDEN` GraphQL error
+       raises `FeatureDisabled`;
+       `empty_report=b'{"data": {"repository": {"url": "", "vulnerabilityAlerts": {"nodes": []}}}}'`.
+     - `secret_scanning` "Secret Scanning" → `Github Secrets Detection Report Scan`:
+       `GET /repos/{full_name}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100`, adding `"repository":
+       {"full_name": ...}` to
+       each alert (the per-repository endpoint omits it); 404 raises `FeatureDisabled`; `empty_report=b"[]"`.
+     - `issues` "Issues" → fork parser `dojo/pro/connectors/parsers/github_issues.py` `GitHubIssuesParser`, scan
+       type `GitHub:Issues - Connectors Import` (Pro's sub-scan-type), `option="issue_labels"` with no
+       `option_value`, so it is on only while Issue Labels is set:
+       `GET /repos/{full_name}/issues?state=open&labels=<issue_labels>&per_page=100` (GitHub applies every listed
+       label), dropping items that have `pull_request`; a repository with `has_issues` false raises
+       `FeatureDisabled`. The parser builds title, description (body, then repository, number, author, labels),
+       severity (label map, highest wins, else Default Issue Severity), `date` = `created_at`, `url` = `html_url`,
+       `unique_id_from_tool` = `node_id`, tags = the labels; no CWE, CVE, component or file path.
+       `empty_report=b"[]"`.
+   - Add the framework's `Pro:` dedupe block to `dojo/settings/settings.dist.py` with
+     `"GitHub:Issues - Connectors Import": ["unique_id_from_tool"]` and
+     `DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL`.
+   - `custom_attribute_keys` as above.
+3. **GitHub** (`github`, engine ASSETS, `GitHubRepositoriesFetcher` in the same module): location fixed
+   `https://api.github.com`, `location_hosts=("api.github.com",)`, `default_organization="GitHub Connector"`,
+   secret help with the token scopes above, record key label "Repository".
+   - `discover()`: `GET /user/repos?per_page=100&affiliation=owner,collaborator,organization_member` (team
+     repositories included), at most 50 pages; `GET /orgs/{login}` once per organization for its `name`. One ASSET
+     record per repository: `vendor_id = str(id)`, `vendor_name` and `asset_name` = `name`,
+     `fallback_asset_name` = `full_name` (two organizations' repositories of the same name), `description`,
+     `organization_name` = the organization's `name` (empty for personal repositories or an organization without a
+     display name, which then fall back to `default_organization`), tags `github:<owner login>` and
+     `github:archived` when archived; attributes `REPO_ID, FULL_NAME, DESCRIPTION, HTML_URL, OWNER, OWNER_TYPE,
+     VISIBILITY, ARCHIVED`.
+   - `refresh_assets=True` (description and tags follow the repository).
+
+**Done when.**
+- `unittests/pro/test_connectors_github.py` passes against fixtures in `unittests/scans/pro/github/`:
+  `test_ghas_discovery_skips_archived_repositories`, `test_code_scanning_imports_through_github_sast`,
+  `test_dependabot_pages_graphql_into_github_vulnerability`, `test_secret_scanning_requests_hide_secret`,
+  `test_disabled_family_is_skipped_not_resolved` (403/404), `test_rate_limit_is_not_feature_disabled`,
+  `test_issues_need_issue_labels_and_exclude_pull_requests`, `test_issue_severity_labels_validation` (unknown
+  severity and duplicate label refused), `test_closed_issue_resolves_and_reopened_issue_reopens_same_finding`,
+  `test_ghes_location_uses_api_graphql`, `test_asset_discovery_follows_link_pagination`,
+  `test_org_repos_go_to_org_display_name`, `test_same_named_repositories_map_by_full_name`,
+  `test_personal_repos_go_to_github_connector_organization`,
+  `test_auto_map_off_creates_no_asset`, `test_asset_sync_flags_missing_repos`, and `test_rate_limit_fails_cleanly`
+  (the operation fails with the rate-limit message and nothing is marked MISSING or closed).
+- Two tiles on `pro_connectors_upstream` are available (one under "Finding", one under "Asset");
+  `pro_connectors_upstream_new` for `github-security` and `github` shows Pro's fields and help text in light and
+  dark themes (the `github` form has a fixed location and no import field); `manage.py check` reports no
+  `dojo/checks.py` error or warning for the new dedupe entry.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Never send the token to any host but the location: the GitHub asset spec's location is fixed; the GHAS location is
+  editable for Enterprise Server, so changing it requires re-entering the secret (existing form rule).
+- The OSS settings key `"Github Secrets Detection Report"` does not match the parser's scan type `Github Secrets
+  Detection Report Scan`, so that scan type deduplicates with the legacy algorithm in OSS too; do not "fix" it in
+  the fork block, which would change file-import behaviour.
+- Dependabot alerts come from GraphQL because the OSS parser reads that shape; keep the selection set above in
+  step with what `GithubVulnerabilityParser` reads.
+
+## GitLab connectors
+
+**Pro reference** (DefectDojo docs `connectors/toolreference/gitlab/#upstream-connector`; changelog 3.3.300).
+Pro's catalog has one GitLab entry, `gitlab`, an asset connector; it imports no findings. Location:
+`https://gitlab.com` or the base URL of a self-managed instance. Secret: a personal access token with the
+`read_api` scope (a dedicated service account is recommended; the connector lists the projects that account is a
+member of). Import Configuration: **Exclude Archived Projects** (off by default, editable later). Each project becomes
+a record named after the project; projects pending deletion are left out; records are grouped into organizations by
+GitLab namespace (a group or a user). With Exclude Archived Projects on, archived projects are left out of Discover
+and Sync: a project mapped before it was archived becomes MISSING (its mapping and data kept), and a never-mapped
+archived project disappears from the records list; turning it off returns MISSING records to GOOD and never-mapped
+projects to NEW on the next Discover. A deleted project becomes MISSING rather than leaving a renamed asset.
+
+**Current state.** `PRO_CATALOG` lists `("gitlab", "GitLab", "assets")`, not available. OSS has GitLab report
+parsers (`dojo/tools/gitlab_sast`, `gitlab_dep_scan`, `gitlab_container_scan`, `gitlab_secret_detection_report`,
+`gitlab_dast`, `gitlab_api_fuzzing`) used by the fork-only sub-part below, and no GitLab API client. GitLab
+sign-in is not in this base (upstream removed its SSO stack); `identity.md` ("SSO core with OIDC and OAuth 2.0
+providers") plans it, unrelated to this connector's token. `ai-sensei.md` ("Sensei repository connections") plans
+its own write-capable `GitLabClient` with its own per-repository token; this connector's `read_api` token is never
+reused there.
+
+**Build.**
+1. New `dojo/pro/connectors/fetchers/gitlab.py`: `GitLabApi(ctx)`: API base `<location>/api/v4`; header
+   `PRIVATE-TOKEN: <token>` on every `get_json` call (a custom header survives a `requests` redirect, which is why
+   the framework's `get_json` follows same-host redirects only); `paginate_link` over keyset pagination
+   (`pagination=keyset&order_by=id&sort=asc`), at most 100 pages; `get_json` already maps 401 to `AuthError` and
+   429 or `RateLimit-Remaining: 0` to `RateLimited`.
+2. Spec `gitlab` (engine ASSETS, `GitLabProjectsFetcher`): location default `https://gitlab.com`,
+   `normalize_location` strips a trailing `/` and a trailing `/api/v4`; secret help "A personal access token with
+   the read_api scope. The connector lists the projects this account is a member of."; field `exclude_archived`
+   "Exclude Archived Projects" (bool, default False).
+   - `check()`: `GET /api/v4/user`; `visible` from the first projects page.
+   - `discover()`: `GET /api/v4/projects?membership=true&per_page=100` (+ `archived=false` when excluded), leaving
+     out projects with `marked_for_deletion_at` (or `marked_for_deletion_on`) set. One ASSET record per project:
+     `vendor_id = str(id)`, `vendor_name = name`, `asset_name` = `name`, `fallback_asset_name` =
+     `path_with_namespace` (the asset framework uses it when an asset named `name` is already mapped to another
+     record; the fetcher never looks at assets); `organization_name = namespace.full_path`; description; tags
+     `gitlab:<topic>` per topic; attributes `PROJECT_ID, PATH_WITH_NAMESPACE, NAMESPACE, NAMESPACE_KIND, WEB_URL,
+     DESCRIPTION, DEFAULT_BRANCH, ARCHIVED, TOPICS`.
+   - `prune_vanished_new=True` (the asset framework's flag): a never-mapped NEW record that discovery no longer
+     returns is deleted, as Pro's records list does for archived projects; `_run_discovery` already turns a MISSING
+     record found again back to GOOD.
+
+**Done when.**
+- `unittests/pro/test_connectors_gitlab.py` passes against fixtures in `unittests/scans/pro/gitlab/`:
+  `test_discovery_follows_keyset_pagination`, `test_pending_deletion_projects_are_left_out`,
+  `test_namespace_becomes_organization`, `test_exclude_archived_marks_mapped_missing_and_prunes_unmapped`,
+  `test_turning_exclude_off_restores_good_and_new`, `test_deleted_project_becomes_missing`,
+  `test_name_collision_falls_back_to_path_with_namespace`, and `test_private_token_not_sent_on_redirect`.
+- The GitLab tile on `pro_connectors_upstream` is available under "Asset", and `pro_connectors_upstream_new`
+  (`connections/upstream/new/gitlab`) shows the Exclude Archived Projects toggle in light and dark themes.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Self-managed GitLab is usually private: the [egress allowlist](#connector-egress-policy) decides whether it is
+  reachable. `identity.md`'s SSO core asks the same question for GitLab sign-in with its own setting
+  (`DD_PRO_SSO_ALLOWED_HOSTS`, an owner decision); neither setting widens the other.
+- Sensei's GitLab `api_base_url` includes `/api/v4` (`https://gitlab.com/api/v4`); this connector's location does
+  not. Strip or add the suffix if Sensei's repository form ever reuses this connector's records.
+
+### GitLab security reports (fork-only)
+
+**Pro reference.** None: Pro's catalog has no GitLab findings connector. This fork-only sub-part (like Vulners,
+`oss_only=True`) imports the security reports GitLab CI already produces, through the OSS GitLab parsers. Build it
+only when the owner confirms.
+
+**Current state.** The OSS parsers read GitLab's security report JSON: `GitLab SAST Report` (`gitlab_sast`, which
+implements `get_tests`, so its test type follows the report's scanner), `GitLab Dependency Scanning Report`
+(`gitlab_dep_scan`), `GitLab Container Scan` (`gitlab_container_scan`), `GitLab Secret Detection Report`
+(`gitlab_secret_detection_report`), `GitLab DAST Report` (`gitlab_dast`), `GitLab API Fuzzing Report Scan`
+(`gitlab_api_fuzzing`).
+
+**Build.**
+1. Spec `gitlab-security` (display "GitLab Security Reports", engine FETCH, `oss_only=True`, same client and token;
+   the token's user needs the Developer role to read reports published with `access: developer`); fields
+   `exclude_archived`, `ref` "Branch" (blank: each project's default branch).
+2. Records are project × security job: `discover()` finds each project's latest successful pipeline on the branch
+   (`GET /api/v4/projects/{id}/pipelines?ref=<ref>&status=success&order_by=id&sort=desc&per_page=1`), lists its jobs
+   (`GET /api/v4/projects/{id}/pipelines/{pipeline_id}/jobs?per_page=100`), and yields one PROJECT record per job
+   whose `artifacts[]` has a `file_type` among `sast`, `dependency_scanning`, `container_scanning`,
+   `secret_detection`, `dast`, `api_fuzzing` (`vendor_id = str(project id)`, `vendor_key_2 = job name`,
+   `vendor_name = f"{path_with_namespace} / {job name}"`, attributes `PROJECT_ID, PATH_WITH_NAMESPACE, JOB_NAME,
+   REPORT_TYPE`). Several records of one project map to the same asset.
+3. Six subtypes, one per report type, with the OSS scan types above, each with the framework's
+   `attribute="REPORT_TYPE"` and `attribute_value=<report type>`, so `map_record` creates only the subtype row that
+   matches the record. `empty_report` is `{"version": "15.0.0", "vulnerabilities": []}`.
+4. `fetch()`: the latest successful pipeline on the branch, the job with the record's name, then
+   `GET /api/v4/projects/{id}/jobs/{job_id}/artifacts?file_type=<report type>` (the job-ID download with
+   `file_type`, the documented way to reach report artifacts; confirm it against the target GitLab version and
+   record a fixture). No such job, or an expired artifact, raises `FeatureDisabled` with the reason, so nothing is
+   closed; discovery flags the record MISSING once the job stops appearing.
+
+**Done when.**
+- `unittests/pro/test_connectors_gitlab_security.py` passes: `test_discovery_yields_one_record_per_security_job`,
+  `test_sast_report_imports_through_oss_parser`, `test_dependency_report_reimport_has_no_duplicates`,
+  `test_expired_artifact_is_skipped_not_resolved`, and `test_only_the_matching_subtype_row_is_created`.
+- The tile on `pro_connectors_upstream` shows "GitLab Security Reports" with an "Open-source build" note (like
+  Vulners), and `pro_connectors_upstream_new` (`connections/upstream/new/gitlab-security`) shows Exclude Archived
+  Projects and Branch; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- `gitlab_sast` derives the test type from the report's scanner and the reimporter refuses a mismatched test type:
+  one SAST job per record keeps one scanner per test.
+
+## Cloudflare connector
+
+**Pro reference** (DefectDojo docs `connectors/toolreference/cloudflare/`). Catalog `cloudflare` (finding
+connector). Imports Security Center insights, the posture issues Cloudflare reports for an account and its zones
+(e.g. a missing DMARC record, DNSSEC not enabled, a certificate problem). Location
+`https://api.cloudflare.com/client/v4`. Secret: a Cloudflare API token (not the legacy Global API Key), created under
+My Profile > API Tokens > Create Token; quickest with the "Read all resources" template, least privilege Zone > Zone >
+Read on all zones plus account-level read access to Security Center. Minimum Severity optional; no Account ID needed:
+accounts and zones are discovered from the token. Records: one per zone (domain) with open insights, plus one
+account-level record for insights not tied to a zone. Only open (active, not dismissed) insights are imported;
+insights resolved or dismissed in Cloudflare are mitigated on the next sync.
+
+**Current state.** `PRO_CATALOG` lists `("cloudflare", "Cloudflare", "findings")` with the
+`fa-brands fa-cloudflare` icon (`BRAND_ICONS`), not available. OSS: `dojo/tools/cloudflare_insights/parser.py`
+`CloudflareInsightsParser`, scan type `Cloudflare Insights`, reads a JSON list of insight objects exactly as the
+API returns them (`severity`, `issue_class`, `issue_type`, `subject`, `dismissed`, `resolve_text`, `payload`;
+Moderate → Medium) or a CSV export; no dedupe entry (legacy algorithm). Fixtures in
+`unittests/scans/cloudflare_insights/`.
+
+**Build.**
+1. New `dojo/pro/connectors/fetchers/cloudflare.py` `CloudflareFetcher`: header `Authorization: Bearer <token>`;
+   `paginate_page` (`result_info.total_pages` on `/accounts` and `/zones`; the insights listing reports a total
+   `result.count` instead, which the helper also handles); a response with `success: false` raises `FetchError`
+   with the first `errors[].message`; 401/403 on `GET /user/tokens/verify` raise `AuthError`.
+   - `check()`: `GET {location}/user/tokens/verify`, then `GET {location}/accounts?per_page=50`; `visible` = the
+     number of accounts.
+   - One listing per account per operation, cached on the fetcher:
+     `GET {location}/accounts/{account_id}/security-center/insights?dismissed=false&per_page=1000&page=N`, items
+     `result.issues`, keeping
+     `status != "resolved"`; zones from `GET {location}/zones?account.id=<id>&per_page=50` for names.
+   - `discover()`: one PROJECT record per zone that has insights (`vendor_id = f"zone:{zone_id}"`, `vendor_name` =
+     zone name, attributes `ACCOUNT_ID, ACCOUNT_NAME, ZONE_ID, ZONE_NAME, SCOPE`), matched through
+     `payload.zone_tag`; one TENANT record per account with insights that have no zone (`vendor_id =
+     f"account:{account_id}"`, `vendor_name = f"{account name} (account)"`).
+   - `fetch()`: the record's slice of the cached listing as a JSON list (the OSS parser's JSON branch).
+2. Spec `cloudflare` (engine FETCH): location fixed `https://api.cloudflare.com/client/v4`,
+   `location_hosts=("api.cloudflare.com",)`; secret help "A Cloudflare API token (not the Global API Key) with
+   Zone > Zone > Read on all zones and read access to Security Center, or the Read all resources template.";
+   Minimum Severity; one subtype, scan type `Cloudflare Insights` (OSS parser),
+   `file_name="cloudflare-insights.json"`, `empty_report=b"[]"`; `custom_attribute_keys` as above;
+   `missing_grace=timedelta(days=14)`
+   (a zone whose insights are all resolved keeps its record, as for SCC).
+
+**Done when.**
+- `unittests/pro/test_connectors_cloudflare.py` passes against fixtures in `unittests/scans/pro/cloudflare/`:
+  `test_discovery_creates_zone_and_account_records`, `test_listing_pages_until_the_reported_total`,
+  `test_dismissed_and_resolved_insights_are_not_imported`, `test_resolved_insight_is_mitigated_next_sync`,
+  `test_success_false_fails_the_record_and_closes_nothing`, and `test_global_api_key_style_secret_is_refused`
+  (the verify call answers 401).
+- The Cloudflare tile on `pro_connectors_upstream` is available under "Finding", and `pro_connectors_upstream_new`
+  (`connections/upstream/new/cloudflare`) shows the fixed location, Secret with Pro's help text and Minimum
+  Severity; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- The OSS parser's legacy dedupe hashes title and description: keep the JSON objects exactly as the API returns
+  them so a file upload of the same insights matches.
+- Insights carry a `user_classification` (`false_positive`, `accept_risk`); the OSS parser ignores it, and this
+  build does not map it either (status changes go through OSS helpers only).
+- Account-owned API tokens verify at `/accounts/{account_id}/tokens/verify`, not `/user/tokens/verify`; confirm
+  against a recorded response which call a token of each kind answers before treating a 401 as refused
+  credentials.
+
+## Later connectors
+
+**Pro reference.** The rest of Pro's catalog (`registry.PRO_CATALOG`; setup per tool at
+`https://docs.defectdojo.com/connectors/toolreference/<tool>/`). Each is added later on the
+[connector framework](#connector-framework-native-finding-connectors) as one registry spec plus one fetcher (and a
+fork parser only when no OSS parser fits), with the same Pro reference / Done when discipline as the target
+connectors.
+
+**Current state.** Grouped by how much of the work OSS already holds:
+- **Pullable today through the OSS API importers** (engine OSS_API, `registry.SUPPORTED`): Black Duck (`blackduck`),
+  Bugcrowd (`bugcrowd`), Cobalt.io (`cobalt`), Edgescan (`edgescan`), plus the fork-only Vulners (`vulners`). Open
+  work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan).
+- **OSS already has a parser that mirrors Pro's connector** (its scan type, or a comment in the parser, says so;
+  the fetcher only has to produce that parser's input): 42Crunch (`fortytwocrunch`), AccuKnox (`accuknox`), Action1
+  (`action1`), Akto (`akto`), Automox (`automox`), Beagle Security (`beagle`), BigID (`bigid`), Bright Security
+  (`bright`), Calico Cloud (`calicocloud`), Codacy (`codacy`), CrowdStrike Falcon (`crowdstrike_spotlight`), Datadog
+  (`datadog`), DeepSource (`deepsource`), Microsoft Defender for Cloud (`defender_for_cloud`), Detectify
+  (`detectify`), Dragos (`dragos`), Elastic Security (`elastic_security_cnvm`, `elastic_security_detections`,
+  `elastic_security_posture`), Endor Labs (`endorlabs`), Escape (`escape`), Fairwinds Insights (`fairwinds`), Finite
+  State (`finitestate`), Fleet (`fleet_policies`, `fleet_vulnerabilities`), FOSSA (`fossa`), GitGuardian
+  (`gitguardian`), Group-IB ASM (`groupib`), HackerOne (`hackerone`), Halo Security (`halosecurity`), HiddenLayer
+  (`hiddenlayer`), Holm Security (`holm_security`), Rapid7 InsightAppSec (`insightappsec`), Intigriti
+  (`intigriti`), Intruder (`intruder`), Klocwork (`klocwork`), Lacework / FortiCNAPP (`lacework`), NetRise
+  (`netrise`), Nightfall AI (`nightfall`), NowSecure (`nowsecure`), Nozomi Networks (`nozomi`), Ostorlab
+  (`ostorlab`), Parasoft DTP (`parasoft`), Probely (`probely`), Quay (`quay`), Qwiet AI (`qwiet`), Socket
+  (`socket`), SOOS (`soos`), Uptycs (`uptycs`), Vanta (`vanta`), CyberArk Certificate Manager (`venafi`),
+  Vulnerability Manager Plus (`vmanplus`), Wallarm (`wallarm`), YesWeHack (`yeswehack`), Zimperium (`zimperium`)
+  (parser directories under `dojo/tools/`).
+- **Other finding connectors** (check `ls dojo/tools` for a file parser of the tool's export first): Acunetix 360,
+  Aikido Security, Akamai, Alert Logic, Anchore Enterprise, AppCheck, Aqua Security, Aqua Supply Chain, Black Duck
+  Continuous Dynamic, Burp Suite Enterprise, Censys, Checkmarx One, Chef Automate, CI Fuzz, Contrast, Palo Alto
+  Cortex Cloud, Palo Alto Cortex XDR, Palo Alto Cortex XSIAM, Palo Alto Cortex XSOAR, Coverity, Cyberwatch, Cycode,
+  CyCognito, Data Theorem, Deepfence ThreatMapper, Microsoft Defender, Dependency-Track, Docker Scout, Fortify,
+  Harbor, HCL AppScan, Have I Been Pwned, ImmuniWeb, InsightCloudSec, IriusRisk, JFrog XRay, Jit, Kenna Security
+  (Cisco Vulnerability Management), Kubescape, Mayhem, Mend, MobSF, NeuVector, Nuclei (ProjectDiscovery Cloud),
+  OpenVAS / Greenbone, Orca Security, Picus Security, PingCastle, Promptfoo, Prowler, Qualys, Qualys TotalAppSec,
+  Rapid7 InsightVM, Rapid7 InsightVM - Cloud Instance, Red Hat Satellite, Scantist, Security Hub, Semgrep, Shodan,
+  Snyk, Sonatype IQ, ReversingLabs Spectra Assure, StackHawk, Sysdig Secure, Tenable Vulnerability Management,
+  Tenable Web App Scanning, Trivy Operator, TruffleHog, Trustwave Fusion, Veracode, Wazuh, WebInspect Enterprise,
+  Zora.
+- **Other asset connectors** (engine ASSETS): Microsoft Azure (`azure`), Azure DevOps (`azuredevops`), Bitbucket
+  (`bitbucket`), JSM Assets (`jsmassets`), runZero (`runzero`; Pro can also import its vulnerabilities as
+  findings), ServiceNow CMDB (`servicenowcmdb`).
+
+**Build.** Per connector, in the order the owner chooses:
+1. Read the tool's documentation page and the vendor's API reference; record sanitized responses under
+   `unittests/scans/pro/<tool>/`.
+2. Pick the scan type by the framework's rule (an OSS parser first; a mirroring parser above means the fetcher
+   writes exactly what that parser reads).
+3. Add the spec to `registry.SUPPORTED` (engine, location, secret spec, fields, `custom_attribute_keys`, subtypes)
+   and the fetcher in `dojo/pro/connectors/fetchers/<tool>.py`; tests in `unittests/pro/test_connectors_<tool>.py`
+   covering discovery, first import, reimport without duplicates, a disabled or failing subtype closing nothing,
+   and the secret never rendered.
+4. Worked example of a report-fetch connector, Dependency-Track (`dependency-track`; Pro `custom_attribute_keys`
+   `["PROJECT_ID", "PROJECT_NAME"]`): header `X-Api-Key: <secret>` (custom header: no redirects); `check()` and
+   `discover()` page `GET {location}/api/v1/project?pageNumber=N&pageSize=100` up to `X-Total-Count` (record
+   `vendor_id = uuid`, `vendor_name = "<name> <version>"`); a 404 on `GET /api/v1/project/{uuid}` raises
+   `RecordGone`; `fetch()` = `GET /api/v1/finding/project/{uuid}/export`
+   (the Finding Packaging Format), imported as `Dependency Track Finding Packaging Format (FPF) Export`
+   (`dojo/tools/dependency_track/parser.py`); tests `test_dependency_track_discovery_pages_projects`,
+   `test_sync_imports_fpf_then_reimports`, `test_oversized_report_fails_the_record`,
+   `test_preflight_failure_imports_nothing` (the 404 case).
+
+**Done when.** Per connector: its tile is available, its tests pass, and its operations and tile health read
+exactly like the target connectors'. ruff, check and makemigrations are clean.
+
+**Watch for.**
+- Keep a mirroring parser's scan type byte-identical; its dedupe settings were copied from Pro's and must keep
+  matching.
+
+### Discovery for Bugcrowd and Edgescan
+
+**Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
+<Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding
+connector discovers its projects.
+
+**Current state.** `registry.SUPPORTED` sets `discover` for Black Duck, Cobalt.io and SonarQube only. Bugcrowd,
+Edgescan and Vulners records are added by key (`AddRecordForm`), and `upstream_records.html` shows a disabled
+Discover button with "The open-source <Tool> client cannot list projects, so records are added by their key."
+`BugcrowdAPI` (`dojo/tools/api_bugcrowd/api_client.py`) exposes `session` and `bugcrowd_api_url` and reads
+`/programs` in `test_connection`; `EdgescanAPI` only exports vulnerabilities.
+
+**Build.**
+1. `registry._discover_bugcrowd(tool_configuration)`: `api = BugcrowdAPI(tool_configuration)`; GET
+   `f"{api.bugcrowd_api_url}/programs"` with `page[limit]=100` and `page[offset]`, following `links.next`, at
+   most 20 pages, `timeout=settings.REQUESTS_TIMEOUT`; one record per item of `type == "program"`:
+   `vendor_id = attributes.code`, `vendor_name = attributes.name or code`. Set `discover=_discover_bugcrowd` on the
+   `bugcrowd` spec.
+2. `registry._discover_edgescan(tool_configuration)`: GET `f"{api.url}/api/v1/assets.json"` with
+   `api.get_headers()`; one record per asset (`vendor_id = str(id)`, `vendor_name = name`). Confirm the endpoint
+   and response shape against Edgescan's API documentation and record a fixture before enabling; if it is not
+   available, leave Edgescan on add-by-key.
+3. Both run inside the operation's egress enforcement once [Connector egress policy](#connector-egress-policy)
+   exists; until then they use the clients exactly as `_discover_sonarqube` does.
+
+**Done when.**
+- `unittests/pro/test_connectors_upstream.py` gains `test_bugcrowd_discovery_pages_programs` and
+  `test_edgescan_discovery_lists_assets` (mocked HTTP), both creating NEW records and flagging vanished GOOD
+  records MISSING through the existing `_run_discovery`.
+- The Discover button is live for both tools and the add-by-key note no longer shows for them.
+- ruff and `manage.py check` are clean.
+
+**Watch for.**
+- Vulners stays add-by-key: its importer reads the whole account (`record_key_is_service_key=False`), so there is
+  nothing to discover.
+
+## Universal Parser
+
+**Pro reference.**
+- **List, `/ui/universal-parser/all`**: card "All Universal Parsers". Toolbar: orange "+ New Universal Parser",
+  "Keyword Search", "Columns" picker, density toggle, clear-filters icon, pagination (10 per page) above and below
+  the table. Columns, each sortable: row menu (kebab: "Edit Field Mappings", "Activate"/"Deactivate"), ID, LABEL
+  (orange link to the parser), ACTIVE (green check), FILE TYPE, SCAN TYPE, CREATED (`Oct. 22, 2026 08:11:29 AM`).
+  Example row: `1 | Custom_CSV_Parser_manual_findings_Import | ✓ | CSV | Universal Parser -
+  Custom_CSV_Parser_manual_findings_Import | Oct. 22, 2026 08:11:29 AM`.
+- **List contract** (`GET /api/vue/universal_parser_configs/?offset&limit`, results): `id:int, label:str,
+  active:bool, file_type:"CSV"|"JSON"|"XML", scan_type:"Universal Parser - <label>", test_type_id:int,
+  static_tool:bool, dynamic_tool:bool, soc:bool, created_at:ISO, mappings:[{defectdojo_field:str,
+  query_path:str, scan_file_field:str}]` (example `{defectdojo_field:"impact", query_path:"risk",
+  scan_file_field:"risk"}`).
+- **New, `/ui/universal-parser/new`**: a 3-step stepper "1 File Upload & Inspection", "2 Field Mapping",
+  "3 Import Preview", with Back / Next / Submit. Leaving mid-way asks "Abandon Universal Parser Progress".
+  - Step 1: Scan File* (Choose), Parser Name* (unique), checkboxes Static Tool, Dynamic Tool, SOC Alerts (each with
+    a help tooltip). The sample should be under 1–2 MB and contain values for every optional field.
+  - Step 2: one row per DefectDojo field, each with a tree select (chips) over the fields detected in the file,
+    shown hierarchically with type icons. Title, Severity and Description need at least one input. Multi fields
+    accept several inputs; each value is rendered under a header named after its input field. A CVE input maps to
+    Vulnerability IDs.
+  - Step 3: "Previewing N of M findings parsed..." (the first 25), "These findings will NOT be imported upon
+    submission.", one row per finding with "View Details" (rendered Markdown). Submit creates the parser and
+    imports nothing.
+- **Supported fields contract** (`universal_parser/supported_fields`): `{<field>: {type, required, multi, target,
+  label, help_text, supported[], kwargs, selection_type}}` over: title*, severity*, description* (multi), date,
+  unsaved_fix_available_date, cwe, unsaved_cwes, cvssv3, cvssv4, mitigation, impact, references,
+  severity_justification, steps_to_reproduce (all multi), component_name, component_version, file_path, line,
+  active, verified, false_p, duplicate, epss_score, epss_percentile, unique_id_from_tool, vuln_id_from_tool,
+  unsaved_tags, unsaved_endpoints, unsaved_vulnerability_ids, unsaved_reachability, unsaved_exposure.
+- **Semantics**: severity accepts any case of Critical, High, Medium, Low, Info; anything else becomes Info. The
+  parser becomes scan type "Universal Parser - <name>" in Add Findings' Scan Type list (Add Findings shows under
+  Scan Type: "When existing scan types do not fit, configure a new scan type with custom field mappings using
+  Universal Parser." linking to the wizard) and is usable from the classic UI and the API. Deactivating hides it
+  from scan type lists; existing tests keep working; there is no delete in the UI.
+- **Editing mappings** ("Edit Field Mappings"): presentation-only edits (references, mitigation, impact, ...)
+  apply immediately; identity-relevant edits (fields used by deduplication: title, severity, description,
+  unique_id_from_tool) need confirmation. Step 3 of the edit shows an impact check: classification, changed
+  fields and the number of existing findings under the scan type. Every edit is kept as a revision.
+- Endpoints (Pro): `universal_parser/supported_fields`, `inspect_file_by_output_fields`, `preview`,
+  `POST universal_parser`, `universal_parser/{id}`, `/{id}/impact`, `/{id}/revisions`,
+  `universal_parser_configs/{id}`. Permissions: Universal Parser View / Edit.
+
+**Current state.** Not built. The sidebar item exists as a locked entry (`dojo/pro/shell/navigation.py`,
+`_connect()`, `NavItem("import.universal_parser", ..., locked=True)`). The importer facade already accepts
+`importer_class` / `reimporter_class` (`dojo/importers/services.py`, `import_scan`, `reimport_scan`), and
+`BaseImporter.get_parser()` (`dojo/importers/base_importer.py:357`) is the single place a parser is looked up. The
+OSS import form takes scan types from the callable `get_choices_sorted` (`dojo/forms.py:274`); the API serializers
+freeze them at import time (`dojo/api_v2/serializers.py:721` and `:804`). `AddFindingsForm` (`dojo/pro/connectors/ui/forms.py`)
+builds its Scan Type choices from the OSS form.
+
+**Build.**
+1. New app `dojo/pro/ingest/` built like the others (`apps.py` `IngestConfig`, `name = "dojo.pro.ingest"`,
+   `label = "pro_ingest"`, `verbose_name = "Pro: Import"`; `admin.py`; `migrations/`; `ui/urls.py`;
+   `api/urls.py` with `add_urls(router)` returning the router). Register `"dojo.pro.ingest"` in `INSTALLED_APPS`
+   after `"dojo.pro.reporting"` (`dojo/settings/settings.dist.py`) and `"ingest"` in `PRO_APPS`
+   (`dojo/pro/urls.py`).
+2. `models.py`:
+   - `UniversalParser`: `label` (CharField 100, unique, immutable after creation), `active` (default True),
+     `file_type` (TextChoices `CSV`, `JSON`), `records_path` (CharField 500, blank: where the finding objects sit
+     in a JSON file; empty for CSV or a top-level array), `static_tool`, `dynamic_tool`, `soc` (bool),
+     `test_type` (FK `dojo.Test_Type`, PROTECT), `identity_generation` (PositiveInteger, default 0),
+     `created_by` (FK `dojo.Dojo_User`, SET_NULL), `created_at`, `updated_at`; property `scan_type` returns
+     `f"Universal Parser - {label}"`.
+   - `UniversalParserMapping`: `parser` (FK, CASCADE, `related_name="mappings"`), `defectdojo_field`,
+     `query_path` (CharField 500), `scan_file_field` (CharField 255), `position`; `UniqueConstraint(parser,
+     defectdojo_field, query_path)`.
+   - `UniversalParserRevision`: `parser`, `number`, `mappings` (JSON snapshot), `identity_change` (bool),
+     `changed_fields` (JSON), `saved_by`, `saved_at`.
+3. `parsing.py`:
+   - `SUPPORTED_FIELDS`: ordered mapping field name → spec (`label`, `type` str|text|int|float|bool|date|list,
+     `required`, `multi`, `target` Finding attribute, `help_text`), in Pro's order. `unsaved_fix_available_date`,
+     `unsaved_reachability` and `unsaved_exposure` have no OSS Finding attribute: keep them in the list with
+     `available=False` and the reason "OSS findings have no field for this value." so the mapping row renders
+     disabled.
+   - `inspect(file, file_type) -> dict`: CSV via `csv.DictReader` (utf-8-sig) giving one field per header with up
+     to 3 sample values; JSON via `json.load`: the finding objects are the top-level array, or else the largest
+     array of objects reachable from the root (its path becomes `records_path`); fields are dotted paths, with
+     `[]` for list elements, typed from samples. Reject files over 2 MB with "The sample file is larger than 2 MB."
+   - `MappedParser(parser_or_spec)`: `get_scan_types()`, `get_label_for_scan_types()`,
+     `get_description_for_scan_types()`, `requires_file() -> True`, `get_findings(file, test)` returning unsaved
+     `Finding` objects. Rules: multi fields join values as Markdown sections headed by `scan_file_field`;
+     severity normalised as above; `cwe` takes the first integer (also from "CWE-79"); `unsaved_endpoints` through
+     `Endpoint.from_uri` (legacy) or the location helpers when `dojo.location.feature.locations_enabled()`; CVE and
+     other ids into `unsaved_vulnerability_ids`; `static_finding`/`dynamic_finding` from the parser flags.
+4. `importers.py`: `IngestImporter(ParserOverrideMixin, DefaultImporter)` and
+   `IngestReImporter(ParserOverrideMixin, DefaultReImporter)`, with `ParserOverrideMixin` imported from
+   `dojo/pro/connectors/importers.py` (built by the connector framework; it pops a `parser` keyword in `__init__`
+   and returns it from `get_parser()`, falling back to `super().get_parser()`). Pass the parser through the facade's
+   `**extra` (it reaches the importer constructor).
+5. `services.py`: `create_parser(*, label, file_type, records_path, flags, mappings, user)` (creates the Test_Type
+   with `get_or_create(name=scan_type)`, sets its `static_tool`/`dynamic_tool`, writes revision 1),
+   `update_mappings(parser, mappings, *, user, acknowledge_identity_change)` (classifies the change, refuses an
+   identity change without acknowledgment, bumps `identity_generation`, writes a revision), `impact(parser,
+   mappings, user) -> {classification, changed_fields, existing_findings}` (count from
+   `get_authorized_findings(Permissions.Finding_View, user).filter(test__test_type=parser.test_type)`),
+   `set_active(parser, active)` (also sets `test_type.active`), and `parser_for_scan_type(name)`.
+6. Add Findings integration (`dojo/pro/connectors/`): `AddFindingsForm` appends the active parsers' scan types to
+   Scan Type; `imports._import` passes `importer_class=IngestImporter, parser=MappedParser(...)` when the scan
+   type belongs to a parser; `add_findings.html` shows the Pro sentence under Scan Type with a link to
+   `pro_universal_parser_new` (rendered only when the user may add parsers).
+7. Owner decision (OSS pages and API): when approved, `ingest/registry.py` `sync_parsers()` registers one
+   `MappedParser` proxy per active parser into `dojo.tools.factory.PARSERS` (the proxy resolves the parser by scan
+   type at parse time, so mapping edits apply without re-registration), called from `IngestConfig.ready()`
+   (wrapped like `factory.get_inactive_test_types`) and on parser create/toggle; plus one `Pro:` line in
+   `ImportScanSerializer`/`ReImportScanSerializer.__init__` refreshing `self.fields["scan_type"].choices` from
+   `get_choices_sorted()`. Without approval, Universal Parser scan types are imported through Pro's Add Findings
+   page only, and the parser page says so.
+8. Views and URLs (`ui/urls.py`), all under `user_is_configuration_authorized` with the `pro_ingest` model
+   permissions (`view_universalparser`, `add_universalparser`, `change_universalparser`):
+   - `universal-parser/all` → `pro_universal_parsers` (GET; `?q=` keyword search on label and scan type,
+     `?o=` sort, 10 per page; one query for the page plus one for the count);
+   - `universal-parser/new` → `pro_universal_parser_new` (GET wizard; POST final submit);
+   - `universal-parser/<int:pid>` → `pro_universal_parser` (GET edit wizard at step 2 with the stored mappings,
+     revisions card; POST save);
+   - `universal-parser/inspect` → `pro_universal_parser_inspect` (POST multipart, returns the inspection JSON;
+     writes nothing; the file is not stored);
+   - `universal-parser/preview` → `pro_universal_parser_preview` (POST multipart file + mappings JSON, returns
+     `{total, shown, findings: [...]}` for the first 25; writes nothing);
+   - `universal-parser/<int:pid>/impact` → `pro_universal_parser_impact` (POST JSON);
+   - `universal-parser/<int:pid>/toggle` → `pro_universal_parser_toggle` (POST).
+9. Templates `dojo/templates/pro/ingest/universal_parsers.html` and `universal_parser_wizard.html` (extend
+   `pro/base_pro.html`; stepper with `dd-*` classes; the Columns picker and density toggle reuse
+   `pro/explorer/_table_tools.html` and its JS); `dojo/static/dojo/js/pro/ingest.js` drives the steps with
+   `DDPro` fetch-with-CSRF, renders inspection trees and previews with `textContent`, and asks "Abandon Universal
+   Parser Progress" on navigation away from a dirty wizard.
+10. Navigation: replace the locked `import.universal_parser` item with `NavItem("import.universal_parser",
+    _("Universal Parser"), "fa-globe", ("pro_universal_parsers",),
+    visible=lambda ctx: ctx.config("pro_ingest.view_universalparser"), active_for=("pro_universal_parser_new",
+    "pro_universal_parser"), keywords=("csv", "json", "custom parser"))` (the list view's own check, as
+    `platform-settings.md` "Nav gating conformance" requires); update `unittests/pro/test_shell_nav.py`.
+
+**Done when.**
+- `unittests/pro/test_ingest_universal_parser.py` passes with: `test_inspect_csv_lists_headers_without_writes`,
+  `test_inspect_json_finds_the_findings_array`, `test_preview_shows_first_25_and_writes_nothing`,
+  `test_create_registers_test_type_and_revision`, `test_required_fields_are_enforced` (title, severity,
+  description), `test_severity_is_normalised_and_unknown_becomes_info`,
+  `test_multi_field_values_are_headed_by_input_field`, `test_import_through_add_findings_dedupes_on_reimport`
+  (second import of the same file into the same test adds nothing new), `test_deactivated_parser_hides_scan_type`,
+  `test_identity_edit_requires_acknowledgment`, `test_impact_counts_only_authorized_findings`,
+  `test_non_configuration_user_is_denied` (403 on every route), and `test_list_query_count_is_bounded`.
+- Each route returns 200 for a superuser and 403 for a user without the `pro_ingest` permissions.
+- Unavailable fields (`unsaved_fix_available_date`, `unsaved_reachability`, `unsaved_exposure`) render as
+  disabled rows with their reason, never silently dropped.
+- The list and wizard match Pro's labels and copy in light and dark themes.
+- ruff, `manage.py check` and `makemigrations --check` are clean; `pro_ingest` migrations only.
+
+**Watch for.**
+- Deduplication for these scan types uses the OSS legacy hash (title, CWE, line, file path, description) because
+  `HASHCODE_FIELDS_PER_SCANNER` has no entry for them; Pro's per-Test_Type hash editing and its transition window
+  that bridges an identity edit are not built: say in the identity-edit confirmation that "Findings imported before
+  this change will not match on reimport."
+- Never `exec`/`eval` a mapping or use a JSONPath library that evaluates expressions; paths are plain key walks.
+- Parse CSV and JSON only from the uploaded file in memory; XML is out of v1 (the file type select offers CSV and
+  JSON).
+
+## Ticket Routing: Jira connectors, mappings and assignments
+
+**Pro reference.** Concepts: an Integration Instance (connector: label, location, credentials) has Issue Tracker
+Mappings (a vendor project plus severity and status mappings), each with Issue Tracker Assignments (one asset or one
+engagement each, saying how its findings are pushed).
+- **`/ui/connections/downstream/jira/all`, "All Jira Connectors"**: button "New Connector"; table columns Actions,
+  Instance Label (searchable), Authentication Location (searchable), Total Mappings, Total Assignments.
+- **`/ui/connections/downstream/jira/:iiid/mapping/all`, "Ticket Routing: All Mappings & Assignments"**: the
+  [Two-Way Sync card](#two-way-sync-card); the **Mappings** table: Label, Total Assignments, Assets Assigned,
+  Engagements Assigned, "⚠️ Total Errors" (click opens the errors table, see [Jira push errors](#jira-push-errors)).
+  Rows expand into the **Assignments** table: Asset or Engagement, Configuration, plus Minimum Severity and Active
+  Findings Only.
+- **Configuration** (per assignment): "Only Explicitly Publish Changes to Target" (manual push only),
+  "Automatically Link New Finding to Target" (create only), "Automatically Update Existing Link on Finding Edit"
+  (updates for already-linked findings only), "Automatically Link New and Update Existing Link on Finding Edit"
+  (both). **Minimum Severity** (help: only auto-create at or above; blank includes all) and **Active Findings
+  Only** filter automatic creation only; updates to linked findings are always sent, and manual pushes ignore both.
+- **Mapping form**: "Issue Tracker Mapping Details" (Label, vendor identifier fields, "Push Notes as Comments";
+  private notes are never posted), "Severity Mapping Details" (Severity Field Name, Info/Low/Medium/High/Critical;
+  Jira defaults `priority`: Lowest, Low, Medium, High, Highest), "Status Mapping Details" (Status Field Name, Active,
+  Closed, False Positive, Risk Accepted; Jira defaults `status`: To Do, Done, Done, Done; a "Coming Back From
+  <Vendor>" section of inbound state chips), "Custom Fields" (Source: Static Value, Finding, Finding Group, Test,
+  Engagement or Asset; Vendor Field; Value; "Apply On": Ticket Creation | Every Update | Transition to
+  Active/Closed/False Positive/Risk Accepted), "Ticket Template".
+- Contracts (bundle): `downstream/connectors/?limit=` → `{count,next,previous,results:[{id, label,
+  authentication:{location, integration_type}, mappings_count, assignments_count}]}`;
+  `downstream/issue_tracker_mappings[/id]`, `downstream/issue_tracker_assignments[/id]`.
+
+**Current state.** `dojo/pro/connectors/downstream.py` `_jira()` renders one tile per `JIRA_Instance` with
+"N Project Configurations" and "N Linked Tickets" lines and up to `MAPPINGS_SHOWN = 25` read-only
+`JIRA_Project` rows scoped to the viewer's assets; "Edit/Delete Configuration" link to the OSS `edit_jira` /
+`delete_jira` pages and "Add Configuration" to `add_jira`. The page is guarded by `VIEW_PERMISSION =
+"dojo.view_jira_instance"`. OSS stores the severity mapping (`info_mapping_severity` ... `critical_mapping_severity`),
+transitions (`open_status_key`, `close_status_key`), inbound resolutions (`accepted_mapping_resolution`,
+`false_positive_mapping_resolution`) and `finding_jira_sync` on `JIRA_Instance`, and per asset or engagement the
+`JIRA_Project` (`project_key`, `component`, `custom_fields`, `default_assignee`, `jira_labels`, `push_all_issues`,
+`push_notes`, `enabled`, epic and notification flags). The global minimum severity is
+`System_Settings.jira_minimum_severity`; `dojo.jira.helper.can_be_pushed_to_jira` requires active (and verified
+when enforced) findings.
+
+**Build.**
+1. New `dojo/pro/connectors/jira_routing.py` (queries, no HTTP): `instances_table(user, *, label="", location="")`
+   (one annotated query: Total Mappings = distinct `project_key` over the instance's `JIRA_Project` rows, Total
+   Assignments = rows, both restricted to assets/engagements in `get_authorized_products(Permissions.Product_View,
+   user)`), `mappings_for(instance, user)` (rows grouped by `project_key`: assignments, assets, engagements),
+   `assignments_for(instance, project_key, user, page)` (paginated 25, `select_related("product",
+   "engagement__product")`), and `configuration_label(project, instance)`:
+   `push_all_issues` → "Automatically Link New and Update Existing Link on Finding Edit"; otherwise
+   `instance.finding_jira_sync` → "Automatically Update Existing Link on Finding Edit"; otherwise "Only Explicitly
+   Publish Changes to Target". "Automatically Link New Finding to Target" has no OSS equivalent (OSS creates and
+   updates together): list it disabled with that reason.
+2. Views (`ui/views.py`), URLs (`ui/urls.py`):
+   - `connections/downstream/jira/all` → `pro_connectors_downstream_jira_all` (GET, `VIEW_PERMISSION`); "New
+     Connector" links to `add_jira`; Actions menu: "Manage Mappings and Assignments", "Edit Configuration"
+     (`edit_jira`), "Delete Configuration" (`delete_jira`), the last two for staff/superusers as today.
+   - `connections/downstream/jira/<int:iid>/mapping/all` → `pro_connectors_downstream_jira_mappings` (GET).
+   - `connections/downstream/jira/<int:iid>/assignment/<int:pid>/edit` →
+     `pro_connectors_downstream_jira_assignment_edit` (POST): validates with the OSS `dojo.jira.forms.JIRAProjectForm`
+     (instance = the `JIRA_Project`), requires `Permissions.Product_Edit` on the asset or
+     `Permissions.Engagement_Edit` on the engagement, 404 for a project of another instance.
+3. Templates `pro/connectors/downstream_jira_all.html` and `downstream_jira_mappings.html`: Mappings table with
+   expandable rows; Assignments table columns: Asset or Engagement (link), Configuration, Minimum Severity (the
+   global value, suffixed "(all assignments)", "All Severities" when blank), Active Findings Only ("Yes", tooltip
+   "Only active findings are pushed, and only verified ones when verified status is enforced."), Push Notes as
+   Comments, Enabled, Actions ("Edit Assignment" dialog with project key, component, labels, default assignee,
+   custom fields JSON, Configuration select bound to `push_all_issues`, Push Notes as Comments, Enabled). A
+   read-only "Severity Mapping Details" and "Status Mapping Details" card shows the instance values with Severity
+   Field Name "priority", Status transitions by id, and the inbound resolutions as "Coming Back From Jira" chips;
+   its "Edit" link goes to `edit_jira`. Custom Fields shows `custom_fields` as Static Value rows; the other sources
+   and "Apply On" render disabled with "OSS Jira sends static custom field values on ticket creation only."
+4. `downstream.py`: the Jira tile keeps its counts; replace the inline 25-row list with the menu item "Manage
+   Mappings and Assignments" (Pro's label) linking to the mappings page.
+
+**Done when.**
+- `unittests/pro/test_connectors_jira_routing.py` passes with `test_all_connectors_counts_are_scoped`,
+  `test_mappings_group_by_project_key`, `test_assignments_are_paginated_and_query_bounded`,
+  `test_configuration_labels_follow_oss_flags`, `test_edit_assignment_requires_edit_on_target` (403 for a user
+  who cannot edit the asset; 404 for a project of another instance), `test_edit_assignment_validates_with_oss_form`,
+  `test_get_pages_have_no_writes`, and `test_non_configuration_user_is_denied`.
+- Both pages return 200 for a staff user and 403 for a non-staff user; the downstream tile links to them.
+- Layout, headings and option labels match Pro in light and dark themes; options OSS cannot express render
+  disabled with their reason.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- `finding_jira_sync` is instance-wide: never change it from an assignment form; link to the instance edit page.
+- Engagement-level `JIRA_Project` rows are `OneToOne` with the engagement: a new assignment for an engagement that
+  already has one edits it instead of creating a second.
+
+## Two-Way Sync card
+
+**Pro reference.** On the mappings page: card "Two-Way Sync" with an On/Off toggle and the text "Changes made to
+tickets in <Vendor> (closed, reopened, commented) come back to their Findings.", an "Open Receiver" link and a
+"Turn On Two-Way Sync" button. Turning it on needs the permission to add Triage Engine rules.
+
+**Current state.** OSS already receives Jira webhooks: `System_Settings.enable_jira_web_hook`,
+`disable_jira_webhook_secret` and `jira_webhook_secret`, served at URL names `jira_web_hook_secret` and
+`jira_web_hook` (`dojo/jira/urls.py`); resolutions map through `accepted_mapping_resolution` and
+`false_positive_mapping_resolution`, and comments become notes. None of it is shown on the Pro pages.
+
+**Build.**
+1. `jira_routing.two_way_sync_state(user) -> dict`: `enabled`, `secret_required`, `receiver_url` (absolute, built
+   with `dojo.utils.get_full_url(reverse("jira_web_hook_secret", args=[secret]))` or `jira_web_hook` when the
+   secret is disabled) returned only for superusers, else None.
+2. POST `connections/downstream/jira/two-way-sync` → `pro_connectors_downstream_two_way_sync`, superuser only:
+   `on`/`off`; turning on sets `enable_jira_web_hook=True` and, when no secret is set and the secret is not
+   disabled, `jira_webhook_secret = uuid4().hex`. Record a `record_event(source=Source.JIRA,
+   operation="two_way_sync", status=Status.SUCCESS, actor=user, ...)`.
+3. Card in `downstream_jira_mappings.html`: On/Off segmented control (POST form), Pro's sentence with "Jira", the
+   receiver URL in a monospace field with a copy button (superusers) or "A superuser can turn this on and share
+   the receiver URL." (others), and the setup steps: "In Jira, create a webhook for 'Issue updated' and 'Comment
+   created' events that posts to this URL." "Open Receiver" copies/reveals the URL.
+4. Handover to the Rules Engine receiver. "Jira receiver (two-way sync)" in `rules-engine.md` is Pro's real
+   mechanism (a Triage Engine webhook receiver, gated by `pro_rules.add_rule`) and adds its own "Turn On Two-Way
+   Sync" menu item on the Jira tile. When it exists (`pro_webhook_receiver_add` reverses), this card switches to
+   it: if a Jira receiver for this instance exists, the card shows its state and "Open Receiver" links to its
+   detail page; otherwise "Turn On Two-Way Sync" links to `reverse("pro_webhook_receiver_add") +
+   "?kind=jira&instance=<id>"` for users with `pro_rules.add_rule`. The OSS toggle above stays only as the fallback
+   for instances without that receiver; never show both buttons at once.
+
+**Done when.**
+- `unittests/pro/test_connectors_two_way_sync.py` passes with `test_superuser_turns_sync_on_and_gets_a_secret`,
+  `test_non_superuser_cannot_toggle` (403), `test_receiver_url_hidden_from_non_superusers`,
+  `test_get_has_no_writes`, and (once the rules receiver exists) `test_card_links_to_rules_receiver_when_available`
+  (one "Turn On Two-Way Sync" button, pointing at `pro_webhook_receiver_add?kind=jira`).
+- The card matches Pro's copy in light and dark themes and reflects the System Settings value after a change on
+  the OSS System Settings page.
+
+**Watch for.**
+- The receiver URL contains the secret: render it only for superusers and never in a GET query string or log.
+
+## Jira push errors
+
+**Pro reference.** Each mapping row has "⚠️ Total Errors"; clicking the count opens the errors table: Finding,
+Finding Group, Error Type, Error Code, Message, Timestamp. Errors are visible only for findings the viewer can
+view; connection errors tied to no finding are visible to anyone who can open the page. Diagnostics shows failed
+attempts across integrations with credentials removed.
+
+**Current state.** OSS reports Jira failures only as notifications: `dojo.jira.helper.log_jira_alert(error, obj)`
+and `log_jira_cannot_be_pushed_reason(error, obj)` call `create_notification(event="jira_update", ...)`; error
+codes such as `error_not_active_or_verified` and `error_below_minimum_threshold` come from `can_be_pushed_to_jira`.
+Nothing queryable records them. `dojo/pro/diagnostics` has `Source.JIRA`, `record_event(...)` and
+`queries.get_authorized_events(user)`.
+
+**Build.**
+1. New `dojo/pro/connectors/jira_errors.py`: `record_jira_error(error, obj, *, error_type)` resolving the finding or
+   finding group, its asset, and its Jira project/instance (`dojo.jira.services.get_project(obj)`), then
+   `record_event(source=Source.JIRA, operation="push", status=Status.FAILED, summary=<first line, 500 chars>,
+   product=<asset>, related_object=obj, config_id=<instance id>, config_label=<instance name>,
+   detail={"finding_id", "finding_group_id", "error_type", "error_code", "jira_project_id", "project_key"})`.
+   Never raises.
+2. Owner-approved upstream touch, `dojo/jira/helper.py`: first line of `log_jira_alert` and of
+   `log_jira_cannot_be_pushed_reason`: `pro_record_jira_error(error, obj, error_type="push_failed" |
+   "cannot_be_pushed")  # Pro: record for the Ticket Routing errors view` (one lazy import, also marked).
+3. `jira_routing.errors_for(instance, project_key, user)`: `get_authorized_events(user)` filtered to source jira,
+   `config_id=instance.id`, `detail__project_key=project_key`, findings restricted to
+   `get_authorized_findings(Permissions.Finding_View, user)`; events without a finding are included. Total Errors
+   counts the same set over the last `RETENTION_DAYS` (`dojo/pro/diagnostics/constants.py`).
+4. GET `connections/downstream/jira/<int:iid>/mapping/<str:key>/errors` → `pro_connectors_downstream_jira_errors`
+   (partial for the dialog, paginated 25) with Pro's six columns; the Total Errors cell links to it. Until this
+   feature ships, the Total Errors column renders unavailable "—" with the tooltip "Push errors are not recorded in
+   this build yet."
+
+**Done when.**
+- `unittests/pro/test_connectors_jira_errors.py` passes with `test_failed_push_is_recorded_once`,
+  `test_cannot_be_pushed_reason_is_recorded_with_its_code`, `test_errors_are_scoped_to_viewable_findings`,
+  `test_connection_error_without_finding_is_visible`, `test_recording_failure_never_breaks_the_push`, and
+  `test_total_errors_matches_the_table`.
+- `unittests.test_jira_import_and_pushing_api` and `unittests.test_jira_webhook` still pass.
+- Credentials never appear in stored events (`record_event` redaction; assert on a token-shaped string).
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- `log_jira_cannot_be_pushed_reason` runs on every push attempt of an ineligible finding; record one event per
+  finding and code per hour (look up the latest matching event first) so the table does not flood.
+
+## Smart Upload and Unassigned Findings
+
+**Pro reference.**
+- **`/ui/smart-upload/import`**: card "Smart Upload for Infrastructure Scans". Fields: Scan File*, Scan Date, Scan
+  Type* (fixed list: "Nexpose Scan - XML Format", "Nuclei Scan - JSON Format", "Nmap Scan - XML Output (Use -oX)",
+  "OpenVAS Parser (and v2) - CSV or XML", "Qualys Scan - CSV or XML (Asset Data Report)", "Tenable Scan - CSV, XML,
+  or .nessus", "Qualys Infrastructure Scan (WebGUI XML)"), Tags, Minimum Severity*, Version, Branch Tag, Commit
+  Hash, Build ID, Group By, Active, Verified, Close Old Findings, Submit. Toasts: "Smart Import Started — New
+  unassigned findings are being imported." then "New Unassigned Findings Added".
+- **Routing**: findings are split across assets by the host they were found on (the fully qualified domain name,
+  falling back to the IP address). A finding whose host matches an assignment goes to that asset; when a host
+  belongs to several assets each gets a copy; anything unmatched goes to Unassigned Findings (the first upload of a
+  tool sends everything there, since no assignments exist yet). Once a finding is assigned, later findings on the
+  same host go to the same asset. Assigned findings land in an engagement named "Smart Upload", under a test named
+  for the scan type (e.g. "Tenable Scan"); later matching uploads reuse that engagement and test.
+- **`/ui/smart-upload/findings`, "Unassigned Findings"**: findings selectable by checkbox; bulk actions "Assign to
+  New Asset", "Assign to Existing Asset", "Disregard Selected Findings". Unassigned findings appear nowhere else
+  (hierarchy, reports, filters, metrics). Disregarded findings are removed, not remembered: uploading the same scan
+  again brings them back.
+
+**Current state.** Not built. Sidebar: `NavItem("import.smart_upload", ..., locked=True)` in
+`dojo/pro/shell/navigation.py`; no Unassigned Findings item. The OSS scan types are `Nexpose Scan`, `Nuclei Scan`,
+`Nmap Scan`, `OpenVAS Parser`, `OpenVAS Parser v2`, `Qualys Scan`, `Tenable Scan` and `Qualys Infrastructure Scan
+(WebGUI XML)` (`dojo/tools/*/parser.py`). The importer override (`IngestImporter`, `IngestReImporter`) arrives
+with [Universal Parser](#universal-parser) in `dojo/pro/ingest/importers.py`, on the `ParserOverrideMixin` of
+`dojo/pro/connectors/importers.py`.
+
+**Build.**
+1. `dojo/pro/ingest/models.py`:
+   - `SmartUpload`: `uploaded_by`, `scan_type`, `file_name`, `options` (JSON: scan_date, tags, minimum_severity,
+     version, branch_tag, commit_hash, build_id, group_by, active, verified, close_old_findings), `status`
+     (queued/running/done/failed), `error`, counts (`parsed`, `routed`, `unassigned`), `created`, `finished`.
+   - `UnassignedFinding`: `upload` (FK), `scan_type`, `host` (CharField 500, db_index), `title`, `severity`,
+     `payload` (JSON: the serialisable Finding fields, endpoints/locations as URIs, vulnerability ids, tags),
+     `created`.
+   - `HostAssignment`: `host`, `product` (FK `dojo.Product`, CASCADE), `created_by`, `created`;
+     `UniqueConstraint(host, product)`.
+2. `services.py`:
+   - `start_smart_upload(*, user, scan_file, scan_type, options) -> SmartUpload`: stores the file in the request
+     (temporary `FileUpload`-free storage under `MEDIA_ROOT/pro_smart_upload/`), dispatches
+     `tasks.run_smart_upload(upload_id)` on commit.
+   - `run_smart_upload(upload)` (Celery): parse with `dojo.tools.factory.get_parser(scan_type)` and a transient
+     unsaved `Test`; compute each finding's host from its first endpoint/location (FQDN, else IP); serialise;
+     for findings whose host has assignments, call `route(findings, product, user)` per product; store the rest as
+     `UnassignedFinding` rows (bulk). Delete the stored file when done. `record_event(source=Source.IMPORT,
+     operation="smart_upload", ...)` with the counts.
+   - `route(findings, product, user)`: requires `Permissions.Import_Scan_Result` on the product; engagement
+     "Smart Upload" on the product (created when missing, `engagement_type="CI/CD"`); the test titled with the scan
+     type in that engagement: `reimport_scan(..., reimporter_class=IngestReImporter, parser=PreParsed(findings),
+     close_old_findings=<upload option>)` when it exists, else `import_scan(..., importer_class=IngestImporter,
+     parser=PreParsed(findings), test_title=scan_type)`. `PreParsed` is a parser whose `get_findings` returns the
+     deserialised unsaved findings.
+   - `assign(unassigned_ids, *, product=None, new_asset_name=None, organization=None, user)`: creates the asset
+     when asked (`Permissions.Product_Type_Add_Product` on the organization), creates `HostAssignment` rows for
+     the selected findings' hosts, routes those findings and deletes the rows; `disregard(ids, user)` deletes rows.
+3. Permissions: uploading and the Unassigned Findings page require configuration permission
+   (`pro_ingest.add_smartupload`, `pro_ingest.view_unassignedfinding`) because unassigned findings belong to no
+   asset yet; assigning additionally requires import permission on the target asset, which the asset select
+   enforces (`get_authorized_products(Permissions.Import_Scan_Result, user)`).
+4. Views, URLs, templates (`dojo/templates/pro/ingest/`):
+   - `smart-upload/import` → `pro_smart_upload` (GET form; POST queues and redirects with "Smart Import Started:
+     New unassigned findings are being imported.");
+   - `smart-upload/findings` → `pro_unassigned_findings` (GET, paginated 50, filter by scan type and host,
+     columns: checkbox, Title, Severity tag, Host, Scan Type, Uploaded; bulk toolbar with the three Pro actions;
+     empty state "No unassigned findings.");
+   - `smart-upload/findings/assign` → `pro_unassigned_findings_assign` (POST, "Assign to New Asset" opens a dialog
+     with asset name and organization, "Assign to Existing Asset" a dialog with the scoped asset select);
+   - `smart-upload/findings/disregard` → `pro_unassigned_findings_disregard` (POST with a confirm).
+   The Scan Type select shows Pro's descriptive labels mapped to the OSS scan type names above.
+5. Navigation: replace the locked `import.smart_upload` item with a live one (`("pro_smart_upload",)`,
+   `visible=lambda ctx: ctx.config("pro_ingest.add_smartupload")`) and add `NavItem("import.unassigned",
+   _("Unassigned Findings"), "fa-inbox", ("pro_unassigned_findings",),
+   visible=lambda ctx: ctx.config("pro_ingest.view_unassignedfinding"))` right after it (each the view's own
+   check, per `platform-settings.md` "Nav gating conformance").
+6. Retention (owner decision): a beat entry `pro-ingest-purge-unassigned` (daily) deleting `UnassignedFinding`
+   rows older than a setting (proposal: 90 days), added to the single `CELERY_BEAT_SCHEDULE.update({...})` block.
+7. Routing seed (owner decision): whether hosts already recorded as endpoints or locations of an asset count as
+   assignments. Proposal: no, as in Pro, where the first upload of a tool sends everything to Unassigned Findings;
+   the alternative seeds `HostAssignment` lookups from the asset's endpoint/location hosts the user can import into.
+
+**Done when.**
+- `unittests/pro/test_ingest_smart_upload.py` passes (Nmap and Tenable sample files from `unittests/scans/`):
+  `test_first_upload_leaves_everything_unassigned`, `test_assign_to_existing_asset_imports_into_smart_upload_test`,
+  `test_later_upload_routes_known_hosts`, `test_host_with_two_assets_is_copied_to_both`,
+  `test_assign_to_new_asset_requires_add_product`, `test_assign_refuses_asset_without_import_permission`,
+  `test_disregard_deletes_and_reupload_brings_back`, `test_reimport_into_existing_test_respects_close_old_option`,
+  `test_unassigned_page_denied_without_configuration_permission`, `test_get_pages_have_no_writes`, and
+  `test_unassigned_list_query_count_is_bounded`.
+- Unassigned findings never appear in finding lists or metrics (they are not `Finding` rows).
+- Both pages match Pro's labels in light and dark themes; each nav item appears exactly for users its view admits
+  (staff, superusers, or an explicit grant of the permission).
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- `reimport_scan` defaults to `close_old_findings=True`: pass the upload's option explicitly, or a routed subset
+  closes the asset's other Smart Upload findings.
+- Serialisation drops parser extras that are not model fields (request/response pairs, attached files); list the
+  dropped attributes in the upload's `record_event` detail rather than losing them silently.
+
+## Connector Field Mappings
+
+**Pro reference.** Connect > Field Mappings (maintainer role). Per scan type, a set of mappings changes how a
+connector's data becomes finding fields: each row has **Target Field**, **Expression** (`{field_name}`
+placeholders over the incoming finding) and optional **Strip Pattern** (a regex removed from the result). Every row
+reads the original finding, so order does not matter; two rows cannot target the same field; missing fields become
+empty strings; results are truncated at 4,000 characters. Mappings rearrange, combine or normalise values the
+connector already sends; they cannot add data it never sent.
+- **List**: scan types with mappings, mapping count, fields written, **Revision** and **Identity Generation**.
+  **New Field Mapping** picks a scan type with no configuration yet.
+- **Editor**: rows Target Field / Expression / Strip Pattern; identity-relevant targets (fields deduplication
+  hashes: Title, Severity, Description, `unique_id_from_tool`) are tagged "Identity". Submit leads to **Review
+  Impact** (identity-relevant or not, which fields move, how many existing findings are affected); saving happens
+  from that step, and identity-relevant edits need acknowledgment. Pro warns against mapping a CVE or rule id
+  straight into `unique_id_from_tool` (it collapses separate occurrences); use a composite key.
+- Configurations cannot be deleted; emptying the mappings resets one. Revisions are kept.
+
+**Current state.** Not built; Pro's `/ui/connections/upstream/field-mappings` is feature-flagged and answered 404
+on the demo, so the spec above comes from Pro's documentation. Connector syncs already run through the importer
+facade (`services._import_record`), and the [connector framework](#connector-framework-native-finding-connectors)
+passes parsers through `ConnectorImporter`, so a parser wrapper can apply mappings.
+
+**Build.**
+1. `models.py` (pro_connectors): `FieldMappingSet` (`scan_type` unique, `revision`, `identity_generation`,
+   `updated_by`, `updated`), `FieldMappingRow` (`mapping_set` FK, `target_field` from `UniversalParser`'s
+   `SUPPORTED_FIELDS` keys, `expression` TextField, `strip_pattern` CharField 200; `UniqueConstraint(mapping_set,
+   target_field)`), `FieldMappingRevision` (snapshot JSON, `identity_change`, `saved_by`, `saved_at`).
+2. `field_mappings.py`: `apply(findings, mapping_set)` (copy originals first; format placeholders from the original
+   values with a restricted formatter that only accepts `{name}`; strip with the compiled pattern; truncate 4000);
+   `MappedFieldsParser(base_parser, mapping_set)` delegating to the OSS parser then applying; `impact(...)` like the
+   Universal Parser's.
+3. Scope (owner decision): recommended, connector syncs only: the framework's sync (`_import_record` and the FETCH
+   branch of `_run_sync`) passes `importer_class=ConnectorImporter`/`reimporter_class=ConnectorReImporter` with
+   `parser=MappedFieldsParser(<the subtype's parser>, mapping_set)` when the subtype's scan type has a set (the
+   base parser is the subtype's fork parser, or the OSS factory parser for its scan type).
+4. Views: `connections/upstream/field-mappings` → `pro_connectors_field_mappings` (list),
+   `connections/upstream/field-mappings/new` → `pro_connectors_field_mapping_new`,
+   `connections/upstream/field-mappings/<int:mid>` → `pro_connectors_field_mapping` (editor + Review Impact,
+   POST to save), all with `CHANGE_PERMISSION` (`VIEW_PERMISSION` for the list).
+5. Navigation: `NavItem("field_mappings", _("Field Mappings"), "fa-right-left", ("pro_connectors_field_mappings",),
+   visible=lambda ctx: ctx.config("pro_connectors.view_upstreamconnector"))` after Downstream in `_connect()`
+   (`VIEW_PERMISSION`, the list view's own check,
+   per `platform-settings.md` "Nav gating conformance").
+
+**Done when.**
+- `unittests/pro/test_connectors_field_mappings.py` passes with `test_expression_reads_original_values`,
+  `test_missing_placeholder_becomes_empty`, `test_strip_pattern_and_truncation`, `test_duplicate_target_refused`,
+  `test_identity_edit_requires_acknowledgment_and_bumps_generation`, `test_sync_applies_mappings`,
+  `test_invalid_or_oversized_pattern_refused`, and `test_non_configuration_user_denied`.
+- List and editor match Pro's labels in light and dark themes; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- Use `str.format_map` with a dict subclass that returns "" for missing keys and refuses attribute or index access
+  (`{a.b}`, `{a[0]}`); never evaluate expressions.
+- Compile strip patterns at save; refuse patterns over 200 characters or with nested quantifiers.
+- Pro's transition window that bridges an identity edit is not built; the Review Impact step must say that
+  findings imported before the change will not match.
+
+## Ticket template Test Render
+
+**Pro reference.** Mapping form section "Ticket Template": Go-template Summary and Description for Finding and for
+Finding Group, a variable reference, and "Test Render" that renders the template against a finding of the mapping.
+
+**Current state.** OSS renders Jira tickets with Django templates chosen by directory
+(`JIRA_Instance.issue_template_dir`, `JIRA_Project.issue_template_dir`, choices `dojo.jira.forms.JIRA_TEMPLATE_CHOICES`)
+through `dojo.jira.helper.jira_summary(obj)` and `jira_description(obj)`, which only render (no writes, no HTTP).
+Nothing previews them.
+
+**Build.**
+1. Mapping page "Ticket Template" card: the effective template directory (project value, else instance value,
+   else the OSS default) and a variable reference listing the context names the OSS templates use (`finding`,
+   `finding_group`, `V3_FEATURE_LOCATIONS`); editable Go templates render disabled with the reason "This edition
+   renders Jira tickets with the template directory chosen on the project."
+2. POST `connections/downstream/jira/<int:iid>/mapping/<str:key>/test-render` →
+   `pro_connectors_downstream_jira_test_render`: body `finding_id` or `finding_group_id`; the object must be in
+   `get_authorized_findings(Permissions.Finding_View, user)` (or the finding group of such findings) and belong to
+   an asset or engagement assigned to this mapping (else 404); returns `{summary, description}` from the OSS
+   helpers. The dialog shows both in monospace with `textContent`, plus a searchable finding picker limited to the
+   mapping's assets.
+
+**Done when.**
+- `unittests/pro/test_connectors_ticket_render.py` passes with `test_render_uses_the_project_template`,
+  `test_finding_outside_mapping_is_404`, `test_unauthorized_finding_is_404`, and `test_render_writes_nothing`
+  (assert no `JIRA_Issue` and no finding change).
+- The card and dialog match Pro's layout in light and dark themes.
+
+**Watch for.**
+- `jira_description` truncates at `JIRA_DESCRIPTION_MAX_LENGTH`; show the rendered length next to the preview.
+
+## Messaging Alerts
+
+**Pro reference.** `/ui/connections/downstream/alerts`, "Messaging Alerts": count pill and a "New Alert" button;
+the note "Each alert is a Triage Engine rule. Anything this form cannot express can be edited in the rule editor.";
+empty state "No messaging alerts yet. Create one to be told in chat when findings arrive."; table columns Name,
+Alert (the destination), Severity ("Critical Only", "High and Above", "Medium and Above", "Low and Above", "Every
+Severity"), Mode, Enabled, Actions; row actions "Edit Alert", "Send Test Message", "Open in Rule Editor", "Delete
+Alert". Messaging connector tiles on the Downstream page carry a "Create Alert" menu item.
+
+**Current state.** The rules app (`dojo/pro/rules/`) has `Rule` (with `template_slug`, `mode`, `enabled`),
+`RuleDelivery`, `services.save_rule(*, user, rule=None, name, description, mode, enabled, graph, note)`,
+`services.set_enabled`, the condition operator `in`, and the notify nodes `notify.alert`, `notify.email`,
+`notify.webhook`; `notify.slack` and `notify.msteams` are listed as unavailable nodes (`nodes.py`). The graph
+helper `_chain` in `templates_library.py` is private. The rule editor is `pro_rule`; deliveries are listed at
+`pro_rule_deliveries`. `downstream.py` `_messaging` builds the messaging tiles.
+
+**Build.**
+1. `dojo/pro/rules/templates_library.py`: expose `chain = _chain` (public name) for other apps.
+2. New `dojo/pro/connectors/alerts.py`: `ALERT_SLUG = "messaging-alert"`; `SEVERITY_FLOORS` mapping each Pro label
+   to the severities it includes; `build_graph(severity_floor, channel, config)` = `chain(("trigger.finding",
+   {"on": "created", "products": [], "conditions": [], "mode": "all"}), ("filter.if", {"conditions": [{"path":
+   "finding.severity", "op": "in", "value": [...]}], "mode": "all"}), (<notify node>, config))`;
+   `alerts_for(user)` = rules with `template_slug=ALERT_SLUG` the user may control
+   (`rules.services.check_control_permission`); `describe(rule)` reads the floor and channel back from the graph
+   and returns None when the graph no longer has this shape (then the row shows "Custom (edit in the rule
+   editor)").
+3. Views (`ui/views.py`), URLs: `connections/downstream/alerts` → `pro_connectors_downstream_alerts` (GET list),
+   `.../alerts/new` → `pro_connectors_downstream_alert_new`, `.../alerts/<int:rule_id>/edit` →
+   `pro_connectors_downstream_alert_edit` (GET/POST, `save_rule` with `template_slug` set),
+   `.../alerts/<int:rule_id>/test` → `pro_connectors_downstream_alert_test` (POST: one `RuleDelivery` with a fixed
+   test payload through the rule's notify node, dispatched in Celery like any delivery), `.../alerts/<int:rule_id>/delete`
+   → `pro_connectors_downstream_alert_delete` (POST). Permission: the rules app's own checks
+   (`check_scope_permission`, `check_control_permission`) plus `VIEW_PERMISSION` of downstream.
+4. Form fields: Name, Alert (destination: In-App Alert, Email, Webhook, Slack, Microsoft Teams), destination
+   settings (recipients or URL; webhook secrets through the rules app's secret storage; the Slack channel), Severity,
+   Mode (Simulate / Live), Enabled. Slack and Microsoft Teams use the `notify.slack` / `notify.msteams` nodes that
+   "Slack and Microsoft Teams egress" (`rules-engine.md`) adds; read their availability from
+   `rules.nodes.unavailable_nodes()`, so while those nodes are missing or unconfigured the two options render
+   disabled with the node's own reason (before that feature ships: "Slack and Teams alerts need the rules engine's
+   Slack and Microsoft Teams nodes, which are not built yet.").
+5. `downstream.py`: add "Create Alert" (`pro_connectors_downstream_alert_new`) to the messaging tiles' menus and a
+   "Messaging Alerts" link in the page actions.
+
+**Done when.**
+- `unittests/pro/test_connectors_alerts.py` passes with `test_new_alert_creates_rule_with_expected_graph`,
+  `test_edited_rule_outside_the_shape_shows_custom`, `test_send_test_message_creates_one_delivery`,
+  `test_delete_requires_control_permission`, `test_unavailable_channels_are_disabled`, and
+  `test_list_get_has_no_writes`.
+- Alerts appear in the rule list and open in the rule editor; the page matches Pro's copy in light and dark themes.
+- ruff, check and makemigrations are clean.
+
+**Watch for.**
+- An alert is a rule: never store alert state elsewhere, so edits in the rule editor and on this page stay one
+  object.
+
+## Asynchronous Add Findings
+
+**Pro reference.** Add Findings (`/ui/import`), in the checkbox row with "Apply Tags to Findings" and "Apply Tags to
+Endpoints": **"Process Findings Asynchronously"**. When checked the page returns at once and the import runs in the
+background.
+
+**Current state.** `AddFindingsForm` (`dojo/pro/connectors/ui/forms.py`) has no such field; `views.add_findings`
+calls `imports.add_findings` synchronously (`dojo/pro/connectors/imports.py`), which resolves or creates the
+organization, asset and engagement (`resolve_engagement`) and imports through `import_scan`.
+
+**Build.**
+1. `models.py` (pro_connectors): `QueuedImport` (`user`, `scan_file` FileField `upload_to="pro_queued_imports/"`,
+   `scan_type`, `target` JSON (organization, asset, engagement names, SCM URI), `options` JSON (the cleaned form
+   values, environment by name, tags as a list), `status` queued/running/done/failed, `error`, `test` FK SET_NULL,
+   counts, `created`, `finished`).
+2. `ui/forms.py`: `process_async = BooleanField(label=_("Process Findings Asynchronously"), required=False,
+   help_text=_("Import in the background; the result appears in Diagnostics and in notifications."))`.
+3. `imports.py`: `check_target(user, target)` performing the same permission checks as `resolve_engagement`
+   without creating anything; `queue_add_findings(user, target, *, scan_file, scan_type, options) -> QueuedImport`;
+   task `tasks.run_queued_import(queued_id)` re-checks permissions as the user (`crum.impersonate`), calls
+   `add_findings`, records `record_event(source=Source.IMPORT, operation="add_findings", ...)` with the counts or
+   the error, deletes the stored file, and sets the status.
+4. `views.add_findings`: when `process_async` is checked, call `check_target` then `queue_add_findings` and flash
+   "Import Queued: the findings are processed in the background." with a link to `pro_diagnostics`.
+5. Owner decision (storage): file location and retention of failed uploads (proposal: delete on completion; purge
+   failed ones after 7 days with a beat entry in the single `CELERY_BEAT_SCHEDULE.update` block).
+
+**Done when.**
+- `unittests/pro/test_connectors_async_import.py` passes with `test_async_import_runs_in_task_and_records_event`,
+  `test_async_refused_without_permission_before_queueing`, `test_permission_rechecked_in_task`,
+  `test_file_deleted_after_run`, and `test_failed_import_leaves_no_half_created_context` (mirrors the synchronous
+  test).
+- The checkbox renders in Pro's position and wording in light and dark themes; ruff, check and makemigrations are
+  clean.
+
+**Watch for.**
+- The uploaded file must be saved before the request ends; never pass a `TemporaryUploadedFile` to Celery.
+
+## External Tools page
+
+**Pro reference.** `/ui/external-tools` ("External Tools", the "Universal Importer" sidebar item): one card per tool,
+**Universal Importer** (`fa-file-arrow-up`; automates getting vulnerabilities into DefectDojo from CI/CD,
+configured by environment variables, CLI options or a config file) and **DefectDojo CLI** (a general utility that
+downloads filtered findings as CSV and imports scan files through the API). Each card is an accordion of versions
+(tag "Version 0.0.16", "Released on Apr. 21, 2026"; newest expanded) listing eight platform downloads (darwin/amd64,
+darwin/arm64, linux/386, linux/amd64, linux/arm64, windows/386, windows/amd64, windows/arm64), saved as
+`download.tar.gz`. Contract `GET /api/vue/external_tools/` → `{tools: [{name, description, font_awesome_icon,
+priority: int, versions: [{version, release_notes: str|null, release_date: ISO, platforms: [{id: int, platform:
+str}]}]}]}`. Empty state: "No external tools available to download." The binaries are proprietary Pro artifacts.
+
+**Current state.** Not built; no sidebar item.
+
+**Build.**
+1. `dojo/pro/ingest/ui/views.py` `external_tools` (login required, GET) at `external-tools` →
+   `pro_external_tools`; template `pro/ingest/external_tools.html` with Pro's two cards and their descriptions in
+   this fork's words. In place of the versions accordion each card shows the info callout "Pro CLI binaries are not
+   distributed with the open-source build." and the open-source way to do the same job: curl examples for
+   `POST /api/v2/import-scan/` and `/api/v2/reimport-scan/` with `auto_create_context=true`,
+   `product_type_name`, `product_name`, `engagement_name`, `scan_type`, `file` (Universal Importer card), and for
+   findings export a `GET /api/v2/findings/?...` example (CLI card); links to the user's API key page
+   (`api_v2_key`) and the API docs (`swagger-ui_oa3`). Examples use a placeholder token, never the user's key.
+2. Owner decision: whether to add a third card listing third-party open-source import clients.
+3. Navigation: `NavItem("import.universal_importer", _("Universal Importer"), "fa-file-arrow-up",
+   ("pro_external_tools",), keywords=("cli", "ci/cd", "download"))` between Unassigned Findings and Universal Parser.
+
+**Done when.**
+- `unittests/pro/test_ingest_external_tools.py` passes with `test_page_renders_for_any_signed_in_user`,
+  `test_anonymous_is_redirected`, `test_no_token_is_rendered`, and `test_get_has_no_writes`.
+- The page matches Pro's card layout in light and dark themes; ruff and check are clean.
+
+**Watch for.**
+- Do not link to or mirror Pro's binaries or their download endpoint.
+
+## Deliberately not planned
+
+| Input item | Reason |
+|---|---|
+| Per-scan-type subtypes for the OSS API-pull tools (Pro's "Scan Types for <Tool>" sub-table on Black Duck, Bugcrowd, Cobalt.io, Edgescan, SonarQube) | Not feasible for these tools: each OSS API parser imports one scan type into one test. Native connectors do get subtypes ([connector framework](#connector-framework-native-finding-connectors) and the sub-table in [Records table parity](#records-table-parity)); SonarQube's issues and hotspots stay in one test, and [Security Issue Types](#sonarqube-connector) chooses what is pulled. |
+| Building every catalog connector now | The owner's direction: scaffolding plus the target connectors first; every other catalog entry is listed under [Later connectors](#later-connectors) and added one spec and fetcher at a time. |
+| Pro's incremental cursors and page-by-page streaming (Wiz, Microsoft Defender for Cloud, CrowdStrike; changelog 3.2.400) | Not compatible with this build's import path: every sync reimports a complete report with `close_old_findings=True`, so a partial or incremental report would close findings. Fetchers do full pulls bounded by `MAX_REPORT_BYTES` and `MAX_FINDINGS_PER_REPORT`. |
+| Wiz Asset Exposure (network exposure, vulnerable-asset exposure, 30-day ageing) and the runtime reachability verdict | OSS has no asset-exposure model; Pro records these as asset evidence, never as findings. Revisit with an exposure feature outside this section. |
+| Mapping Wiz framework tags to Pro's Control Coverage | No control catalog exists in this fork; the NIST 800-53, PCI DSS and CIS tags are still added to findings ([Wiz connector](#wiz-connector)). |
+| Pro's asset types set from vendor data (changelog 3.4.200) | OSS `Product` has no asset-type field to set. |
+| Pro's asset hierarchy: Google Cloud folder assets, SCC Asset Grouping by Resource Type or Resource (parent assets with child resource assets) | OSS has no parent assets: folders become organizations and findings are grouped by project; the two other grouping options render disabled with their reason ([Google Cloud connectors](#google-cloud-connectors)). |
+| GitHub App or OAuth authentication for the GitHub connectors | Pro's forms take a personal access token; the connectors follow them. |
+| Discovery for Vulners | Nothing to discover: the Vulners importer reads the whole account's audit report and the record key is only a label (`record_key_is_service_key=False`, `dojo/pro/connectors/registry.py:285`). |
+| API-pull and connector scan types in Add Findings' Scan Type list | By design: they need an API Scan Configuration or a connector, not a file, and run through Upstream Connectors (`AddFindingsForm`, `dojo/pro/connectors/ui/forms.py:311`). Fork connector parsers (`dojo/pro/connectors/parsers/`) are never registered in `dojo.tools.factory`, so they never appear there either; scan types of OSS parsers that connectors reuse (`Wiz Scan`, `Github SAST Scan`, `Cloudflare Insights`, ...) stay available for file uploads as before. |
+| Messaging delivery health for Slack, Teams and email | Not feasible without instrumenting the OSS notification senders in `dojo/notifications/` at several call sites; webhook status is already shown (`downstream.py:209`), and rule-based alerts record their deliveries through `RuleDelivery` ([Messaging Alerts](#messaging-alerts)). |
+| Editable Go-template ticket templates | Not feasible in OSS: Jira tickets are rendered from Django templates chosen by directory (`JIRA_Project.issue_template_dir`); [Ticket template Test Render](#ticket-template-test-render) previews them instead. |
+| Classic Jira migration banner | Not needed: the OSS Jira integration (`JIRA_Instance`, `JIRA_Project`, `JIRA_Issue`) is this build's downstream connector, so there is nothing to migrate. |
+| "Request Upstream Connector" footer tile | Pro's tile opens DefectDojo Inc.'s Support page (Pro Cloud only); this fork has no support channel to point it at. |
+| Pro's Asset Identity matching (tool identifier, container repository) in auto-mapping | A separate Pro feature, off by default in Pro; [Auto-mapping](#auto-mapping-and-asset-creation) matches by name, as Pro does with it off. |
+| MCP items: `/api/v2/mcp/` versus Pro's `/mcp`, stateless transport, the token-in-prompt workaround, the five read-only tools and example prompts, and the optional `LOGIN_EXEMPT_URLS` change | Owned by the ai-sensei section of this guide. |
+| Requested nav change: MCP item under SENSEI + AI | Already done: `dojo/pro/shell/navigation.py:148`. |
+| Requested `CELERY_BEAT_SCHEDULE` entry `pro-connectors-dispatch-due` | Already done: `dojo/settings/settings.dist.py:1185-1188` (every 5 minutes). |
+| Requested `.dd-dialog { margin: auto; }` fix | Already done: `components/tailwind.css:2023`. |
+| Adversarial review: `dispatch_due`/`request_operation` race | Already fixed: `request_operation` wraps the "already queued" check and the create in `transaction.atomic()` with `UpstreamConnector.objects.select_for_update()` (`dojo/pro/connectors/services.py:219-220`); `dispatch_due` queues only through it. |
+| Adversarial review: residual SSRF through redirects in OSS clients | Planned, not dropped: [Connector egress policy](#connector-egress-policy). Native fetchers use `make_ssrf_safe_session()` from the start. |
+| Dev database artifacts (connector "SonarCloud Demo" with record `demo_project` and test 15, test 17 "Add Findings check", the admin's REST API token) | Owned by `platform-settings.md` "Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data" (step 4: list the records to the owner, delete each through its own page on approval). That list names all of them. |
+| Operational notes (touched `dojo/settings/settings.py` to reload uwsgi; restarted the celeryworker container) | No code change; nothing to build. |
