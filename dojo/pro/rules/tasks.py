@@ -25,6 +25,7 @@ from dojo.pro.rules.constants import (
     DISPATCH_STALL_HOURS,
     FINDING_TRIGGER,
     IMPORT_TRIGGER,
+    MAX_CASCADE_DEPTH,
     QUEUE_MAX_WAITS,
     QUEUE_RETRY_SECONDS,
     RETENTION_DAYS,
@@ -41,7 +42,11 @@ logger = logging.getLogger(__name__)
 @app.task
 def run_rule_task(rule_id, trigger="manual", event=None, triggered_by_id=None, waits=0, **kwargs):
     """Run one rule. When the rule already has a run in progress this run queues behind it."""
-    rule, run = services.claim_run(rule_id, trigger=trigger, event=event or {}, triggered_by_id=triggered_by_id)
+    event = event or {}
+    depth = event.get("depth", 0)
+    source_run_id = event.get("source_run_id")
+    rule, run = services.claim_run(rule_id, trigger=trigger, event=event, triggered_by_id=triggered_by_id,
+                                  depth=depth, source_run_id=source_run_id)
     if rule is None:
         return None
     if run is None:
@@ -63,7 +68,7 @@ def event_finding_ids(rule, payload):
     config = trigger["config"]
     if rule.trigger_type == FINDING_TRIGGER:
         wanted = {"created": ("new",), "closed": ("closed",), "reopened": ("reactivated",),
-                  "any": ("new", "closed", "reactivated")}[config.get("on", "created")]
+                  "updated": (), "any": ("new", "closed", "reactivated")}.get(config.get("on", "created"), ())
         ids = [i for key in wanted for i in payload.get(f"{key}_finding_ids") or []]
         return ids or None
     if rule.trigger_type == IMPORT_TRIGGER:
@@ -100,6 +105,41 @@ def run_rules_for_import(payload, **kwargs):
                            triggered_by_id=payload.get("user_id"), force_async=True)
         started += 1
     return started
+
+
+@app.task
+def run_rules_for_changes(payload, **kwargs):
+    """Fan finding changes out to enabled rules matching the event."""
+    depth = payload.get("depth", 0)
+    if depth > MAX_CASCADE_DEPTH:
+        return 0
+    kind = payload.get("kind")
+    rule_path = payload.get("rule_path") or []
+    rules = list(Rule.objects.filter(
+        enabled=True, trigger_type=FINDING_TRIGGER, trigger_event__in=(kind, "any"),
+    ).exclude(id__in=rule_path).only("id", "graph", "trigger_type", "trigger_event"))
+    if not rules:
+        return 0
+    started = 0
+    for rule in rules:
+        event = {
+            "type": f"finding.{kind}",
+            "source": payload.get("source", "hand"),
+            "finding_ids": list(payload.get("finding_ids") or []),
+            "changed_fields": list(payload.get("changed_fields") or []),
+            "depth": depth,
+            "rule_path": list(rule_path),
+            "source_run_id": payload.get("source_run_id"),
+            "source_rule_id": payload.get("source_rule_id"),
+            "actor_user_id": payload.get("actor_user_id"),
+            "hand_started": False,
+            "occurred_at": payload.get("occurred_at") or timezone.now().isoformat(),
+        }
+        dojo_dispatch_task(run_rule_task, rule.id, trigger=event["type"], event=event,
+                           triggered_by_id=payload.get("actor_user_id"), force_async=True)
+        started += 1
+    return started
+
 
 
 @app.task

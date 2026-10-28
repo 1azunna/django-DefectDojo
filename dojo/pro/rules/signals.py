@@ -27,3 +27,27 @@ def on_import(event):
         "occurred_at": timezone.now().isoformat(),
     }
     transaction.on_commit(lambda: dojo_dispatch_task(run_rules_for_import, payload, force_async=True))
+
+
+def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
+    """Receive field change events on Finding and buffer them for rules evaluation."""
+    from crum import get_current_user  # noqa: PLC0415
+    from dojo.pro import hooks  # noqa: PLC0415
+    from dojo.pro.rules import events  # noqa: PLC0415
+
+    if hooks.import_in_progress():
+        return
+    if events.rule_run_active.get():
+        return
+    if instance.pk is None:
+        return
+    if not changed_fields:
+        return
+    kind = events.classify(changed_fields)
+    if not events.listening(kind):
+        return
+    actor = get_current_user()
+    if not (actor and getattr(actor, "is_authenticated", False)):
+        actor = None
+    events.note(instance.pk, kind, sorted(changed_fields.keys()), source="hand", actor=actor)
+

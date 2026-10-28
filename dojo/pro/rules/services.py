@@ -178,7 +178,10 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
         if changed:
             RuleVersion.objects.create(rule=rule, version=rule.version, name=name, description=description, mode=mode,
                                        graph=clean, schedule=schedule, saved_by=user, note=note[:255])
+        from dojo.pro.rules import events  # noqa: PLC0415
+        events.clear_listener_cache()
     return rule
+
 
 
 def _check_references(graph, secrets, rule):
@@ -239,7 +242,10 @@ def set_enabled(rule, enabled):
     rule.enabled = bool(enabled)
     rule.next_run_at = next_run(rule.schedule) if rule.enabled and rule.schedule else None
     rule.save(update_fields=["enabled", "next_run_at", "updated"])
+    from dojo.pro.rules import events  # noqa: PLC0415
+    events.clear_listener_cache()
     return rule
+
 
 
 def restore_version(rule, version, user):
@@ -296,7 +302,7 @@ def preview(*, graph, user, name, mode=Mode.SIMULATE, limit=PREVIEW_DEFAULT_LIMI
             "scanned": result.scanned, "changed": len(result.changed_ids), "error": result.error}
 
 
-def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0):
+def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0, source_run_id=None):
     """
     Start a run unless the rule already has one in progress (returns None: the caller queues and retries).
 
@@ -313,16 +319,21 @@ def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0):
         if RuleRun.objects.filter(rule=rule, status=RunStatus.RUNNING).exists():
             return rule, None
         run = RuleRun.objects.create(rule=rule, rule_name=rule.name, rule_version=rule.version, mode=rule.mode,
-                                     trigger=trigger, event=event, triggered_by_id=triggered_by_id, depth=depth)
+                                     trigger=trigger, event=event, triggered_by_id=triggered_by_id, depth=depth,
+                                     source_run_id=source_run_id)
     return rule, run
 
 
 def execute_run(rule, run):
     """Execute a claimed run atomically, store its trace, and dispatch live deliveries after commit."""
     from crum import impersonate  # noqa: PLC0415 -- attribute helper side effects to the owner
+    from dojo.pro.rules import events  # noqa: PLC0415
+    from dojo.pro.rules.constants import MAX_CASCADE_DEPTH  # noqa: PLC0415
 
     owner = rule.owner
     result = None
+    cascaded_counts = {}
+    token = events.rule_run_active.set(True)
     try:
         if owner is None or not owner.is_active:
             msg = _("The rule owner no longer exists or is inactive. Save the rule to take ownership.")
@@ -334,20 +345,46 @@ def execute_run(rule, run):
             pending = list(RuleDelivery.objects.filter(run=run, status=DeliveryStatus.PENDING).values_list("id", flat=True))
             if pending:
                 transaction.on_commit(lambda: _dispatch_deliveries(pending))
+
+            current_depth = run.depth
+            if current_depth + 1 <= MAX_CASCADE_DEPTH and result.changed_fields:
+                event_data = run.event or {}
+                current_path = list(event_data.get("rule_path") or [])
+                next_path = [*current_path, rule.id]
+                for finding_id, fields in result.changed_fields.items():
+                    field_vals = result.changed_field_values.get(finding_id, {})
+                    kind = events.classify(field_vals)
+                    events.note(
+                        finding_id,
+                        kind,
+                        sorted(fields),
+                        source="rule",
+                        depth=current_depth + 1,
+                        rule_path=next_path,
+                        source_run_id=run.id,
+                        source_rule_id=rule.id,
+                        actor=owner,
+                    )
+                    cascaded_counts[f"finding.{kind}"] = cascaded_counts.get(f"finding.{kind}", 0) + 1
         status, error = RunStatus.SUCCESS, ""
     except RunError as exc:
         result, status, error = exc.result, RunStatus.ERROR, str(exc)
     except Exception as exc:
         logger.exception("Triage Engine run %s failed", run.id)
         status, error = RunStatus.ERROR, str(exc)[:2000] or exc.__class__.__name__
+    finally:
+        events.rule_run_active.reset(token)
+
     if result is None:
         from dojo.pro.rules.engine import Result  # noqa: PLC0415
 
         result = Result()
     stats = result.stats
+    if cascaded_counts and status == RunStatus.SUCCESS:
+        stats["cascaded_events"] = [{"type": k, "count": v} for k, v in sorted(cascaded_counts.items())]
     if status == RunStatus.ERROR:
         # Everything the run did was rolled back.
-        stats = {**stats, "changed": 0, "left_alone": stats["scanned"], "changed_ids": [], "rolled_back": True}
+        stats = {**stats, "changed": 0, "left_alone": stats["scanned"], "changed_ids": [], "cascaded_events": [], "rolled_back": True}
     RuleRunNode.objects.bulk_create([
         RuleRunNode(run=run, order=t.order, node_id=t.node_id, node_type=t.node_type, label=t.label[:255],
                     status=t.status, input_count=t.input_count, output_counts=t.output_counts,

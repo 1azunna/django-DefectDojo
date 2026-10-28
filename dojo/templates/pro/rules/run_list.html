@@ -94,7 +94,9 @@
                                     {% endif %}
                                 {% endif %}
                                 <p class="text-sm mt-2 mb-0"><a href="{% url 'pro_rule_deliveries' %}?run={{ run.id }}">{% trans "Deliveries of this run" %}</a></p>
+                                {% if run.source_run_id %}<p class="text-sm mt-2 mb-0">{% trans "from run" %} <a href="{% url 'pro_rule_runs' %}?run={{ run.source_run_id }}">#{{ run.source_run_id }}</a></p>{% endif %}
                             </td>
+
                         </tr>
                     {% empty %}
                         <tr><td colspan="11">

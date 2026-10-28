@@ -66,8 +66,11 @@ class Result:
     traces: list = field(default_factory=list)
     error: str = ""
     truncated: bool = False
+    changed_fields: dict = field(default_factory=dict)
+    changed_field_values: dict = field(default_factory=dict)
 
     @property
+
     def stats(self):
         return {"entity": "finding", "scanned": self.scanned, "changed": len(self.changed_ids),
                 "left_alone": max(0, self.scanned - len(self.changed_ids)), "cascaded_events": [],
@@ -120,7 +123,8 @@ class Executor:
         self.run = run
         self.now = now or timezone.now()
         self.ctx = {"rule_name": rule_name, "rule_id": getattr(rule, "id", None), "run_id": getattr(run, "id", None),
-                    "mode": "preview" if preview else mode, "trigger": self.event.get("type", ""), "count": 0}
+                    "mode": "preview" if preview else mode, "trigger": self.event.get("type", ""), "count": 0,
+                    "changed_fields": self.event.get("changed_fields") or []}
         self.result = Result()
         # Preview: findings stay in memory so planned changes carry forward (never saved); _modified holds
         # the ids whose in-memory state differs from the database.
@@ -154,7 +158,7 @@ class Executor:
         ids = list(dict.fromkeys(ids))
         if python_rows:
             ids = [f.id for chunk in _chunks(ids) for f in self._findings(chunk)
-                   if conditions.matches(python_rows, config.get("mode", "all"), f, self.now)]
+                   if conditions.matches(python_rows, config.get("mode", "all"), f, self.now, ctx=self.ctx)]
         if self.preview and len(ids) > self.preview_limit:
             self.result.truncated = True
             ids = ids[:self.preview_limit]
@@ -181,12 +185,13 @@ class Executor:
                 candidates = [i for i in chunk if i in candidates]
             if python_rows:
                 candidates = [f.id for f in self._findings(candidates)
-                              if conditions.matches(python_rows, mode, f, self.now)]
+                              if conditions.matches(python_rows, mode, f, self.now, ctx=self.ctx)]
             passed.update(candidates)
         true_ids = [i for i in ids if i in passed]
         false_ids = [i for i in ids if i not in passed]
         trace.output_counts = {"true": len(true_ids), "false": len(false_ids)}
         return {"true": true_ids, "false": false_ids}
+
 
     def node_limit(self, node, ids, trace):
         kept = ids[:node["config"]["count"]]
@@ -239,6 +244,14 @@ class Executor:
                     continue
                 summary["affected"] += 1
                 self.result.changed_ids.add(finding.id)
+                if not self.preview:
+                    touched = set(change.get("fields", {}).keys())
+                    if change.get("tags"):
+                        touched.add("tags")
+                    if change.get("note") or type_ == "finding.add_note":
+                        touched.add("notes")
+                    self.result.changed_fields.setdefault(finding.id, set()).update(touched)
+                    self.result.changed_field_values.setdefault(finding.id, {}).update(change.get("fields", {}))
         trace.summary = {k: v for k, v in summary.items() if v or k in {"affected", "unchanged"}}
         trace.output_counts = {"out": len(ids)}
         return {"out": ids}

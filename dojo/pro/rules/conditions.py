@@ -108,7 +108,9 @@ FIELDS = {f.path: f for f in (
     _f("product.tags", _("Asset Tags"), LIST, "test__engagement__product__tags__name", group="asset"),
     _f("product_type.name", _("Organization Name"), STRING, "test__engagement__product__prod_type__name",
        group="organization"),
+    _f("ctx.changed_fields", _("Changed Fields"), LIST, None, group="context"),
 )}
+
 
 OPERATORS = {
     "eq": _("equals"), "neq": _("does not equal"), "contains": _("contains"), "not_contains": _("does not contain"),
@@ -468,8 +470,10 @@ def conditions_q(rows, mode, now):
 # Python evaluation
 # --------------------------------------------------------------------------------------------------
 
-def field_value(path, finding):
+def field_value(path, finding, ctx=None):
     """The value of a whitelisted path on a loaded Finding (lists for list fields, None when missing)."""
+    if path == "ctx.changed_fields":
+        return list((ctx or {}).get("changed_fields") or [])
     if path == "finding.tags":
         return [t.name for t in finding.tags.all()]
     if path == "finding.vulnerability_ids":
@@ -504,10 +508,10 @@ def _text(value):
     return "" if value is None else str(value)
 
 
-def evaluate(row, finding, now):
+def evaluate(row, finding, now, ctx=None):
     field = FIELDS[row["path"]]
     op, value = row["op"], row["value"]
-    actual = field_value(field.path, finding)
+    actual = field_value(field.path, finding, ctx=ctx)
     if field.type == LIST:
         items = [_text(v).lower() for v in (actual or [])]
         if op in {"exists", "not_exists"}:
@@ -555,11 +559,12 @@ def evaluate(row, finding, now):
     return not result if negated else result
 
 
-def matches(rows, mode, finding, now):
+def matches(rows, mode, finding, now, ctx=None):
     if not rows:
         return True
-    results = (evaluate(row, finding, now) for row in rows)
+    results = (evaluate(row, finding, now, ctx=ctx) for row in rows)
     return any(results) if mode == "any" else all(results)
+
 
 
 # --------------------------------------------------------------------------------------------------
@@ -574,6 +579,7 @@ TEMPLATE_TOKENS = {
     "product.name": _("Asset Name"), "product_type.name": _("Organization Name"),
     "ctx.rule_name": _("Rule Name"), "ctx.count": _("Item Count"), "ctx.run_id": _("Run ID"),
     "ctx.mode": _("Rule Mode"), "ctx.trigger": _("Trigger"),
+    "ctx.changed_fields": _("Changed Fields"),
 }
 _TOKEN = re.compile(r"\{\{\s*([a-z_]+\.[a-z_]+)\s*\}\}")
 _ANY_TOKEN = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
@@ -599,7 +605,11 @@ def check_template(text, *, allow_finding=True):
 
 def token_values(finding=None, ctx=None):
     values = {f"ctx.{k}": v for k, v in (ctx or {}).items()}
+    if "changed_fields" in (ctx or {}):
+        cf = ctx["changed_fields"]
+        values["ctx.changed_fields"] = ", ".join(cf) if isinstance(cf, (list, tuple, set)) else str(cf)
     if finding is not None:
+
         test = finding.test
         product = test.engagement.product
         values.update({

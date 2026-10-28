@@ -417,7 +417,8 @@ def _int(value):
 @require_GET
 def run_list(request):
     _require(request, "view")
-    runs = RuleRun.objects.select_related("triggered_by", "rule").order_by("-started", "-id")
+    runs = RuleRun.objects.select_related("triggered_by", "rule", "source_run").order_by("-started", "-id")
+
     rule_id, run_id = _int(request.GET.get("rule")), _int(request.GET.get("run"))
     status = request.GET.get("status") if request.GET.get("status") in RunStatus.values else ""
     if rule_id:

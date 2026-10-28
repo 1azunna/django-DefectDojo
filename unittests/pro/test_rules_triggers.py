@@ -8,7 +8,8 @@ from dojo.pro.hooks import ImportEvent
 from dojo.pro.rules import signals, tasks
 from dojo.pro.rules.models import Rule, RuleRun
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
+
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
 
@@ -143,3 +144,195 @@ class PruneTest(RulesWorldMixin, DojoTestCase):
         tasks.prune_rule_history()
         self.assertFalse(RuleRun.objects.filter(id=old.id).exists())
         self.assertTrue(RuleRun.objects.filter(id=fresh.id).exists())
+
+
+class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def setUp(self):
+        super().setUp()
+        self.new = self.make_finding(self.test_a, "Critical", title="New crit")
+
+    def test_hand_close_wakes_closed_rule(self):
+        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["closed-tag"]}), name="On Close")
+        finding = self.make_finding(self.test_a, "High", title="To Close")
+        from dojo.pro.rules import events  # noqa: PLC0415
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            finding.active = False
+            finding.is_mitigated = True
+            finding.save()
+        dispatch.assert_called_once()
+        payload = dispatch.call_args.args[1]
+        self.assertEqual("closed", payload["kind"])
+        self.assertEqual("hand", payload["source"])
+        self.assertEqual([finding.id], payload["finding_ids"])
+
+    def test_import_save_emits_nothing(self):
+        from dojo.pro.hooks import mark_import_in_progress, unmark_import_in_progress  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["closed-tag"]}), name="On Close")
+        finding = self.make_finding(self.test_a, "High", title="Import Finding")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            token = mark_import_in_progress()
+            try:
+                finding.active = False
+                finding.is_mitigated = True
+                finding.save()
+            finally:
+                unmark_import_in_progress(token)
+        dispatch.assert_not_called()
+
+    def test_no_listener_no_dispatch(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        Rule.objects.all().delete()
+        events.clear_listener_cache()
+        finding = self.make_finding(self.test_a, "High", title="No Listener Finding")
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            finding.severity = "Medium"
+            finding.save()
+        dispatch.assert_not_called()
+        # Listener check: first call queries DB, subsequent call hits cache (0 queries)
+        events.clear_listener_cache()
+        with self.assertNumQueries(1):
+            self.assertFalse(events.listening("updated"))
+        with self.assertNumQueries(0):
+            self.assertFalse(events.listening("updated"))
+
+    def test_rule_change_cascades_with_depth(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule1 = self.save(
+            manual(cond("finding.title", "eq", "Cascade Finding")),
+            ("finding.set_severity", {"severity": "Low"}),
+            name="Rule 1",
+        )
+        rule2 = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["cascaded"]}), name="Rule 2")
+        self.make_finding(self.test_a, "High", title="Cascade Finding")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            run1 = self.run_rule(rule1)
+        self.assertEqual(0, run1.depth)
+        self.assertEqual([{"count": 1, "type": "finding.updated"}], run1.stats.get("cascaded_events"))
+        dispatch.assert_called_once()
+        payload = dispatch.call_args.args[1]
+        self.assertEqual("updated", payload["kind"])
+        self.assertEqual(1, payload["depth"])
+        self.assertEqual([rule1.id], payload["rule_path"])
+        self.assertEqual(run1.id, payload["source_run_id"])
+        self.assertEqual(rule1.id, payload["source_rule_id"])
+
+        with patch(TASKS_DISPATCH) as rule_dispatch:
+            started = tasks.run_rules_for_changes(payload)
+        self.assertEqual(1, started)
+        self.assertEqual(rule2.id, rule_dispatch.call_args.args[1])
+        r2_event = rule_dispatch.call_args.kwargs["event"]
+        self.assertEqual(1, r2_event["depth"])
+        self.assertEqual(run1.id, r2_event["source_run_id"])
+
+        tasks.run_rule_task(rule2.id, trigger=r2_event["type"], event=r2_event)
+        run2 = RuleRun.objects.filter(rule=rule2).first()
+        self.assertIsNotNone(run2)
+        self.assertEqual(1, run2.depth)
+        self.assertEqual(run1.id, run2.source_run_id)
+
+
+    def test_cascade_stops_at_depth_3(self):
+        from dojo.pro.rules import events, services  # noqa: PLC0415
+        from dojo.pro.rules.constants import MAX_CASCADE_DEPTH  # noqa: PLC0415
+        rule1 = self.save(finding_trigger("updated"), ("finding.set_severity", {"severity": "Low"}), name="Depth 3 Rule")
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["stopped"]}), name="Depth 4 Rule")
+        finding = self.make_finding(self.test_a, "High", title="Depth 3 Finding")
+        events.clear_listener_cache()
+        claimed, run = services.claim_run(
+            rule1.id, trigger="finding.updated",
+            event={"type": "finding.updated", "depth": MAX_CASCADE_DEPTH, "finding_ids": [finding.id]},
+            depth=MAX_CASCADE_DEPTH,
+        )
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            services.execute_run(claimed, run)
+        self.assertEqual([], run.stats.get("cascaded_events", []))
+        dispatch.assert_not_called()
+
+    def test_rule_never_runs_twice_in_chain(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["cycle"]}), name="Loop Rule")
+        events.clear_listener_cache()
+        payload = {
+            "kind": "updated",
+            "depth": 1,
+            "rule_path": [rule.id],
+            "finding_ids": [self.new.id],
+            "changed_fields": ["severity"],
+        }
+        with patch(TASKS_DISPATCH) as dispatch:
+            started = tasks.run_rules_for_changes(payload)
+        self.assertEqual(0, started)
+        dispatch.assert_not_called()
+
+    def test_preview_emits_nothing(self):
+        from dojo.pro.rules import events, services  # noqa: PLC0415
+        from unittests.pro.test_rules_fixtures import chain, manual  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["preview-woken"]}), name="Listener")
+        self.make_finding(self.test_a, "High", title="Preview Finding")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            res = services.preview(
+                graph=chain(manual(cond("finding.title", "eq", "Preview Finding")), ("finding.set_severity", {"severity": "Low"})),
+                user=self.admin,
+                name="Preview",
+            )
+        self.assertEqual(1, res["changed"])
+        dispatch.assert_not_called()
+
+
+    def test_bulk_save_one_dispatch_per_transaction(self):
+        from django.db import transaction  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Bulk Listener")
+        findings = [self.make_finding(self.test_a, "High", title=f"Bulk {i}") for i in range(5)]
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True), \
+                transaction.atomic():
+            for f in findings:
+                f.active = False
+                f.is_mitigated = True
+                f.save()
+        dispatch.assert_called_once()
+        payload = dispatch.call_args.args[1]
+        self.assertEqual("closed", payload["kind"])
+        self.assertEqual(sorted([f.id for f in findings]), sorted(payload["finding_ids"]))
+
+    def test_changed_fields_condition_and_template(self):
+        from dojo.pro.rules import conditions  # noqa: PLC0415
+        row = cond("ctx.changed_fields", "has", "severity")
+        finding = self.make_finding(self.test_a, "High", title="Cond Finding")
+        now = timezone.now()
+        self.assertTrue(conditions.matches([row], "all", finding, now, ctx={"changed_fields": ["severity", "title"]}))
+        self.assertFalse(conditions.matches([row], "all", finding, now, ctx={"changed_fields": ["description"]}))
+        tokens = conditions.token_values(finding, ctx={"changed_fields": ["severity", "title"]})
+        self.assertEqual("severity, title", tokens["ctx.changed_fields"])
+        rendered = conditions.render_template("Fields changed: {{ ctx.changed_fields }}", tokens)
+        self.assertEqual("Fields changed: severity, title", rendered)
+
+    def test_run_list_renders_source_run_link(self):
+        from django.urls import reverse  # noqa: PLC0415
+        from unittests.pro.test_rules_fixtures import manual  # noqa: PLC0415
+        rule = self.save(manual(), name="Source Rule")
+        run1 = RuleRun.objects.create(rule=rule, rule_name=rule.name, trigger="manual")
+        RuleRun.objects.create(rule=rule, rule_name=rule.name, trigger="finding.closed", depth=1, source_run=run1)
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_rule_runs"))
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, f"#{run1.id}")
+        self.assertContains(response, "from run")
+

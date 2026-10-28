@@ -60,7 +60,15 @@ IMPORT_TRIGGER = "trigger.import"
 EVENT_TRIGGERS = (FINDING_TRIGGER, IMPORT_TRIGGER)
 SCHEDULE_TRIGGER = "trigger.schedule"
 MANUAL_TRIGGER = "trigger.manual"
-FINDING_EVENTS = ("created", "closed", "reopened", "any")
+FINDING_EVENTS = ("created", "updated", "closed", "reopened", "any")
+MAX_CASCADE_DEPTH = 3
+TRACKED_FIELDS = (
+    "active", "verified", "false_p", "is_mitigated", "out_of_scope", "risk_accepted",
+    "under_review", "severity", "title", "component_name", "component_version",
+    "mitigation", "impact",
+)
+LISTENER_CACHE_SECONDS = 60
+
 
 RETENTION_DAYS = 180
 MAX_ATTEMPTS = 6
