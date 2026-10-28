@@ -10,4 +10,5 @@
 | Finding risk fields in the REST API | prioritization | P1 | done | 633d7af26 | `./run-pro-unittest.sh quick unittests.pro.test_prioritization_api` (5 passed) | None |
 | Merge actions, manual membership, hand back | remediation | P1 | done | c42bf945b | `./run-pro-unittest.sh quick unittests.pro.test_remediation_engine unittests.pro.test_remediation_views unittests.pro.test_remediation_merge` (45 passed) | None |
 | Regroup after a risk recalculation | remediation | P1 | done | 2217e2af3 | `./run-pro-unittest.sh quick unittests.pro.test_remediation_engine unittests.pro.test_hooks_import_scope` (21 passed) | None |
+| Delivery sweep and housekeeping | rules | P1 | done | e3fb3568c | `./run-pro-unittest.sh quick unittests.pro.test_rules_egress unittests.pro.test_rules_views` (25 passed) | None |
 
