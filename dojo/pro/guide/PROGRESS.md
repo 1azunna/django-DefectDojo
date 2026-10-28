@@ -7,4 +7,6 @@
 | TV wall: scene and layouts in one rotation | analytics | P1 | done | a4acb9b67 | `./run-pro-unittest.sh quick unittests.pro.test_dashboards_views unittests.pro.test_command_center_scene` (44 passed) | None |
 | Widget settings dialog | analytics | P1 | done | 913e5445a | `./run-pro-unittest.sh quick unittests.pro.test_dashboards_layouts unittests.pro.test_dashboards_widgets unittests.pro.test_dashboards_views` (64 passed) | None |
 | Widget report blocks | analytics | P1 | done | b707d5d07 | `./run-pro-unittest.sh quick unittests.pro.test_reporting_widgets` (9 passed) | None |
+| Finding risk fields in the REST API | prioritization | P1 | done | 633d7af26 | `./run-pro-unittest.sh quick unittests.pro.test_prioritization_api` (5 passed) | None |
+
 

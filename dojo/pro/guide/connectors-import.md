@@ -271,7 +271,9 @@ record and subtype, or raises: it never returns part of one.
    (Cloudflare `page`/`per_page`: stops at `result_info.total_pages` when the response has it, otherwise once the
    items seen reach the total count the endpoint reports or a page comes back short);
    `graphql_pages(ctx, url, query, variables, *, connection_path, headers, max_pages)`
-   (Relay `pageInfo { hasNextPage endCursor }`; a response with `errors` raises `FetchError`); `ReportBuffer`
+   (Relay `pageInfo { hasNextPage endCursor }`; a response with `errors` raises
+   `FetchError(payload={"errors": [...]})`, so a fetcher can turn a `FORBIDDEN` error into `FeatureDisabled`);
+   `ReportBuffer`
    (collects JSON items or CSV rows in a `tempfile.SpooledTemporaryFile(max_size=5 * 1024 * 1024)` and raises
    `FetchError(_("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the
    connector's import options."))` past `MAX_REPORT_BYTES` or `MAX_FINDINGS_PER_REPORT`). Every helper checks
@@ -1407,7 +1409,8 @@ never reused there. Sensei's repository form may offer the GitHub asset connecto
   `test_issues_need_issue_labels_and_exclude_pull_requests`, `test_issue_severity_labels_validation` (unknown
   severity and duplicate label refused), `test_closed_issue_resolves_and_reopened_issue_reopens_same_finding`,
   `test_ghes_location_uses_api_graphql`, `test_asset_discovery_follows_link_pagination`,
-  `test_org_repos_go_to_org_display_name`, `test_personal_repos_go_to_github_connector_organization`,
+  `test_org_repos_go_to_org_display_name`, `test_same_named_repositories_map_by_full_name`,
+  `test_personal_repos_go_to_github_connector_organization`,
   `test_auto_map_off_creates_no_asset`, `test_asset_sync_flags_missing_repos`, and `test_rate_limit_fails_cleanly`
   (the operation fails with the rate-limit message and nothing is marked MISSING or closed).
 - Two tiles on `pro_connectors_upstream` are available (one under "Finding", one under "Asset");
@@ -1440,14 +1443,18 @@ projects to NEW on the next Discover. A deleted project becomes MISSING rather t
 
 **Current state.** `PRO_CATALOG` lists `("gitlab", "GitLab", "assets")`, not available. OSS has GitLab report
 parsers (`dojo/tools/gitlab_sast`, `gitlab_dep_scan`, `gitlab_container_scan`, `gitlab_secret_detection_report`,
-`gitlab_dast`, `gitlab_api_fuzzing`) used by the fork-only sub-part below, and the GitLab OAuth login (identity
-guide); no GitLab API client.
+`gitlab_dast`, `gitlab_api_fuzzing`) used by the fork-only sub-part below, and no GitLab API client. GitLab
+sign-in is not in this base (upstream removed its SSO stack); `identity.md` ("SSO core with OIDC and OAuth 2.0
+providers") plans it, unrelated to this connector's token. `ai-sensei.md` ("Sensei repository connections") plans
+its own write-capable `GitLabClient` with its own per-repository token; this connector's `read_api` token is never
+reused there.
 
 **Build.**
 1. New `dojo/pro/connectors/fetchers/gitlab.py`: `GitLabApi(ctx)`: API base `<location>/api/v4`; header
-   `PRIVATE-TOKEN: <token>` with `allow_redirects=False` (a custom header survives redirects; follow same-host
-   redirects by hand); `paginate_link` over keyset pagination (`pagination=keyset&order_by=id&sort=asc`), at most
-   100 pages; 401 → `AuthError`, 429 or `RateLimit-Remaining: 0` → `RateLimited`.
+   `PRIVATE-TOKEN: <token>` on every `get_json` call (a custom header survives a `requests` redirect, which is why
+   the framework's `get_json` follows same-host redirects only); `paginate_link` over keyset pagination
+   (`pagination=keyset&order_by=id&sort=asc`), at most 100 pages; `get_json` already maps 401 to `AuthError` and
+   429 or `RateLimit-Remaining: 0` to `RateLimited`.
 2. Spec `gitlab` (engine ASSETS, `GitLabProjectsFetcher`): location default `https://gitlab.com`,
    `normalize_location` strips a trailing `/` and a trailing `/api/v4`; secret help "A personal access token with
    the read_api scope. The connector lists the projects this account is a member of."; field `exclude_archived`
@@ -1455,13 +1462,14 @@ guide); no GitLab API client.
    - `check()`: `GET /api/v4/user`; `visible` from the first projects page.
    - `discover()`: `GET /api/v4/projects?membership=true&per_page=100` (+ `archived=false` when excluded), leaving
      out projects with `marked_for_deletion_at` (or `marked_for_deletion_on`) set. One ASSET record per project:
-     `vendor_id = str(id)`, `vendor_name = name`, `asset_name` = `name`, or `path_with_namespace` when an asset of
-     that name already belongs to another record; `organization_name = namespace.full_path`; description;
-     tags `gitlab:<topic>` per topic; attributes `PROJECT_ID, PATH_WITH_NAMESPACE, NAMESPACE, NAMESPACE_KIND,
-     WEB_URL, DESCRIPTION, DEFAULT_BRANCH, ARCHIVED, TOPICS`.
-   - `ConnectorSpec.prune_vanished_new = True` (new flag handled in `_run_discovery`): a NEW record that was never
-     mapped (`mapped_at` null) and is no longer discovered is deleted, as Pro's records list does for archived
-     projects.
+     `vendor_id = str(id)`, `vendor_name = name`, `asset_name` = `name`, `fallback_asset_name` =
+     `path_with_namespace` (the asset framework uses it when an asset named `name` is already mapped to another
+     record; the fetcher never looks at assets); `organization_name = namespace.full_path`; description; tags
+     `gitlab:<topic>` per topic; attributes `PROJECT_ID, PATH_WITH_NAMESPACE, NAMESPACE, NAMESPACE_KIND, WEB_URL,
+     DESCRIPTION, DEFAULT_BRANCH, ARCHIVED, TOPICS`.
+   - `prune_vanished_new=True` (the asset framework's flag): a never-mapped NEW record that discovery no longer
+     returns is deleted, as Pro's records list does for archived projects; `_run_discovery` already turns a MISSING
+     record found again back to GOOD.
 
 **Done when.**
 - `unittests/pro/test_connectors_gitlab.py` passes against fixtures in `unittests/scans/pro/gitlab/`:
@@ -1469,12 +1477,16 @@ guide); no GitLab API client.
   `test_namespace_becomes_organization`, `test_exclude_archived_marks_mapped_missing_and_prunes_unmapped`,
   `test_turning_exclude_off_restores_good_and_new`, `test_deleted_project_becomes_missing`,
   `test_name_collision_falls_back_to_path_with_namespace`, and `test_private_token_not_sent_on_redirect`.
-- The GitLab tile is available under "Asset" with the Exclude Archived Projects toggle in light and dark themes.
+- The GitLab tile on `pro_connectors_upstream` is available under "Asset", and `pro_connectors_upstream_new`
+  (`connections/upstream/new/gitlab`) shows the Exclude Archived Projects toggle in light and dark themes.
 - ruff, `manage.py check` and `makemigrations --check` are clean.
 
 **Watch for.**
 - Self-managed GitLab is usually private: the [egress allowlist](#connector-egress-policy) decides whether it is
-  reachable.
+  reachable. `identity.md`'s SSO core asks the same question for GitLab sign-in with its own setting
+  (`DD_PRO_SSO_ALLOWED_HOSTS`, an owner decision); neither setting widens the other.
+- Sensei's GitLab `api_base_url` includes `/api/v4` (`https://gitlab.com/api/v4`); this connector's location does
+  not. Strip or add the suffix if Sensei's repository form ever reuses this connector's records.
 
 ### GitLab security reports (fork-only)
 
@@ -1499,9 +1511,9 @@ implements `get_tests`, so its test type follows the report's scanner), `GitLab 
    `secret_detection`, `dast`, `api_fuzzing` (`vendor_id = str(project id)`, `vendor_key_2 = job name`,
    `vendor_name = f"{path_with_namespace} / {job name}"`, attributes `PROJECT_ID, PATH_WITH_NAMESPACE, JOB_NAME,
    REPORT_TYPE`). Several records of one project map to the same asset.
-3. Six subtypes, one per report type, with the OSS scan types above; `SubtypeSpec` gains `attribute` and
-   `attribute_value` so `map_record` creates only the subtype row whose `REPORT_TYPE` matches the record.
-   `empty_report` is `{"version": "15.0.0", "vulnerabilities": []}`.
+3. Six subtypes, one per report type, with the OSS scan types above, each with the framework's
+   `attribute="REPORT_TYPE"` and `attribute_value=<report type>`, so `map_record` creates only the subtype row that
+   matches the record. `empty_report` is `{"version": "15.0.0", "vulnerabilities": []}`.
 4. `fetch()`: the latest successful pipeline on the branch, the job with the record's name, then
    `GET /api/v4/projects/{id}/jobs/{job_id}/artifacts?file_type=<report type>` (the job-ID download with
    `file_type`, the documented way to reach report artifacts; confirm it against the target GitLab version and
@@ -1512,8 +1524,9 @@ implements `get_tests`, so its test type follows the report's scanner), `GitLab 
 - `unittests/pro/test_connectors_gitlab_security.py` passes: `test_discovery_yields_one_record_per_security_job`,
   `test_sast_report_imports_through_oss_parser`, `test_dependency_report_reimport_has_no_duplicates`,
   `test_expired_artifact_is_skipped_not_resolved`, and `test_only_the_matching_subtype_row_is_created`.
-- The tile shows "GitLab Security Reports" with an "Open-source build" note (like Vulners); ruff, check and
-  makemigrations are clean.
+- The tile on `pro_connectors_upstream` shows "GitLab Security Reports" with an "Open-source build" note (like
+  Vulners), and `pro_connectors_upstream_new` (`connections/upstream/new/gitlab-security`) shows Exclude Archived
+  Projects and Branch; ruff, check and makemigrations are clean.
 
 **Watch for.**
 - `gitlab_sast` derives the test type from the report's scanner and the reimporter refuses a mismatched test type:
@@ -1540,8 +1553,9 @@ Moderate → Medium) or a CSV export; no dedupe entry (legacy algorithm). Fixtur
 
 **Build.**
 1. New `dojo/pro/connectors/fetchers/cloudflare.py` `CloudflareFetcher`: header `Authorization: Bearer <token>`;
-   `paginate_page` over `result_info.total_pages`; a response with `success: false` raises `FetchError` with the
-   first `errors[].message`; 401/403 on `GET /user/tokens/verify` raise `AuthError`.
+   `paginate_page` (`result_info.total_pages` on `/accounts` and `/zones`; the insights listing reports a total
+   `result.count` instead, which the helper also handles); a response with `success: false` raises `FetchError`
+   with the first `errors[].message`; 401/403 on `GET /user/tokens/verify` raise `AuthError`.
    - `check()`: `GET {location}/user/tokens/verify`, then `GET {location}/accounts?per_page=50`; `visible` = the
      number of accounts.
    - One listing per account per operation, cached on the fetcher:
@@ -1563,17 +1577,22 @@ Moderate → Medium) or a CSV export; no dedupe entry (legacy algorithm). Fixtur
 
 **Done when.**
 - `unittests/pro/test_connectors_cloudflare.py` passes against fixtures in `unittests/scans/pro/cloudflare/`:
-  `test_discovery_creates_zone_and_account_records`, `test_listing_pages_by_total_pages`,
+  `test_discovery_creates_zone_and_account_records`, `test_listing_pages_until_the_reported_total`,
   `test_dismissed_and_resolved_insights_are_not_imported`, `test_resolved_insight_is_mitigated_next_sync`,
   `test_success_false_fails_the_record_and_closes_nothing`, and `test_global_api_key_style_secret_is_refused`
   (the verify call answers 401).
-- The Cloudflare tile is available under "Finding" with Pro's help text; ruff, check and makemigrations are clean.
+- The Cloudflare tile on `pro_connectors_upstream` is available under "Finding", and `pro_connectors_upstream_new`
+  (`connections/upstream/new/cloudflare`) shows the fixed location, Secret with Pro's help text and Minimum
+  Severity; ruff, check and makemigrations are clean.
 
 **Watch for.**
 - The OSS parser's legacy dedupe hashes title and description: keep the JSON objects exactly as the API returns
   them so a file upload of the same insights matches.
 - Insights carry a `user_classification` (`false_positive`, `accept_risk`); the OSS parser ignores it, and this
   build does not map it either (status changes go through OSS helpers only).
+- Account-owned API tokens verify at `/accounts/{account_id}/tokens/verify`, not `/user/tokens/verify`; confirm
+  against a recorded response which call a token of each kind answers before treating a 401 as refused
+  credentials.
 
 ## Later connectors
 
@@ -1809,8 +1828,10 @@ builds its Scan Type choices from the OSS form.
    `DDPro` fetch-with-CSRF, renders inspection trees and previews with `textContent`, and asks "Abandon Universal
    Parser Progress" on navigation away from a dirty wizard.
 10. Navigation: replace the locked `import.universal_parser` item with `NavItem("import.universal_parser",
-    _("Universal Parser"), "fa-globe", ("pro_universal_parsers",), visible=_admin, active_for=("pro_universal_parser_new",
-    "pro_universal_parser"), keywords=("csv", "json", "custom parser"))`; update `unittests/pro/test_shell_nav.py`.
+    _("Universal Parser"), "fa-globe", ("pro_universal_parsers",),
+    visible=lambda ctx: ctx.config("pro_ingest.view_universalparser"), active_for=("pro_universal_parser_new",
+    "pro_universal_parser"), keywords=("csv", "json", "custom parser"))` (the list view's own check, as
+    `platform-settings.md` "Nav gating conformance" requires); update `unittests/pro/test_shell_nav.py`.
 
 **Done when.**
 - `unittests/pro/test_ingest_universal_parser.py` passes with: `test_inspect_csv_lists_headers_without_writes`,
@@ -2082,10 +2103,15 @@ with [Universal Parser](#universal-parser) in `dojo/pro/ingest/importers.py`, on
    - `smart-upload/findings/disregard` → `pro_unassigned_findings_disregard` (POST with a confirm).
    The Scan Type select shows Pro's descriptive labels mapped to the OSS scan type names above.
 5. Navigation: replace the locked `import.smart_upload` item with a live one (`("pro_smart_upload",)`,
-   `visible=_admin`) and add `NavItem("import.unassigned", _("Unassigned Findings"), "fa-inbox",
-   ("pro_unassigned_findings",), visible=_admin)` right after it.
+   `visible=lambda ctx: ctx.config("pro_ingest.add_smartupload")`) and add `NavItem("import.unassigned",
+   _("Unassigned Findings"), "fa-inbox", ("pro_unassigned_findings",),
+   visible=lambda ctx: ctx.config("pro_ingest.view_unassignedfinding"))` right after it (each the view's own
+   check, per `platform-settings.md` "Nav gating conformance").
 6. Retention (owner decision): a beat entry `pro-ingest-purge-unassigned` (daily) deleting `UnassignedFinding`
    rows older than a setting (proposal: 90 days), added to the single `CELERY_BEAT_SCHEDULE.update({...})` block.
+7. Routing seed (owner decision): whether hosts already recorded as endpoints or locations of an asset count as
+   assignments. Proposal: no, as in Pro, where the first upload of a tool sends everything to Unassigned Findings;
+   the alternative seeds `HostAssignment` lookups from the asset's endpoint/location hosts the user can import into.
 
 **Done when.**
 - `unittests/pro/test_ingest_smart_upload.py` passes (Nmap and Tenable sample files from `unittests/scans/`):
@@ -2096,7 +2122,8 @@ with [Universal Parser](#universal-parser) in `dojo/pro/ingest/importers.py`, on
   `test_unassigned_page_denied_without_configuration_permission`, `test_get_pages_have_no_writes`, and
   `test_unassigned_list_query_count_is_bounded`.
 - Unassigned findings never appear in finding lists or metrics (they are not `Finding` rows).
-- Both pages match Pro's labels in light and dark themes; nav items appear for staff and superusers only.
+- Both pages match Pro's labels in light and dark themes; each nav item appears exactly for users its view admits
+  (staff, superusers, or an explicit grant of the permission).
 - ruff, `manage.py check` and `makemigrations --check` are clean.
 
 **Watch for.**
@@ -2145,7 +2172,9 @@ passes parsers through `ConnectorImporter`, so a parser wrapper can apply mappin
    `connections/upstream/field-mappings/<int:mid>` → `pro_connectors_field_mapping` (editor + Review Impact,
    POST to save), all with `CHANGE_PERMISSION` (`VIEW_PERMISSION` for the list).
 5. Navigation: `NavItem("field_mappings", _("Field Mappings"), "fa-right-left", ("pro_connectors_field_mappings",),
-   visible=_admin)` after Downstream in `_connect()`.
+   visible=lambda ctx: ctx.config("pro_connectors.view_upstreamconnector"))` after Downstream in `_connect()`
+   (`VIEW_PERMISSION`, the list view's own check,
+   per `platform-settings.md` "Nav gating conformance").
 
 **Done when.**
 - `unittests/pro/test_connectors_field_mappings.py` passes with `test_expression_reads_original_values`,
@@ -2345,5 +2374,5 @@ str}]}]}]}`. Empty state: "No external tools available to download." The binarie
 | Requested `.dd-dialog { margin: auto; }` fix | Already done: `components/tailwind.css:2023`. |
 | Adversarial review: `dispatch_due`/`request_operation` race | Already fixed: `request_operation` wraps the "already queued" check and the create in `transaction.atomic()` with `UpstreamConnector.objects.select_for_update()` (`dojo/pro/connectors/services.py:219-220`); `dispatch_due` queues only through it. |
 | Adversarial review: residual SSRF through redirects in OSS clients | Planned, not dropped: [Connector egress policy](#connector-egress-policy). Native fetchers use `make_ssrf_safe_session()` from the start. |
-| Dev database artifacts (connector "SonarCloud Demo" with record `demo_project` and test 15, test 17 "Add Findings check", the admin's REST API token) | Operational clean-up of a local database, not a build item; delete them through the UI if unwanted. |
+| Dev database artifacts (connector "SonarCloud Demo" with record `demo_project` and test 15, test 17 "Add Findings check", the admin's REST API token) | Owned by `platform-settings.md` "Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data" (step 4: list the records to the owner, delete each through its own page on approval). Its list names the connector but not tests 15 and 17 or the API token; add them to that list when the step runs. |
 | Operational notes (touched `dojo/settings/settings.py` to reload uwsgi; restarted the celeryworker container) | No code change; nothing to build. |
