@@ -143,6 +143,15 @@ class PushdownEquivalenceTest(RulesWorldMixin, DojoTestCase):
         self.assertIsNone(conditions.condition_q(row, timezone.now()))
         self.assertEqual({self.ids[0]}, self._python(row, timezone.now()))
 
+    def test_changed_fields_condition_compiles_to_none_and_evaluates_in_python(self):
+        row = conditions.normalize(cond("ctx.changed_fields", "has", "severity"))
+        self.assertIsNone(conditions.condition_q(row, timezone.now()))
+        _q, python_rows = conditions.conditions_q([row], "all", timezone.now())
+        self.assertEqual(python_rows, [row])
+        finding = Finding.objects.get(id=self.ids[0])
+        self.assertTrue(conditions.matches([row], "all", finding, timezone.now(), ctx={"changed_fields": ["severity", "description"]}))
+        self.assertFalse(conditions.matches([row], "all", finding, timezone.now(), ctx={"changed_fields": ["status"]}))
+
 
 class RegexGuardTest(DojoTestCase):
     def test_rejects_catastrophic_patterns(self):

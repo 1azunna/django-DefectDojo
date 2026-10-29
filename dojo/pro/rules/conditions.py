@@ -384,7 +384,7 @@ def condition_q(row, now):
     """Compile a normalized row to a Q on Finding, or None when it can only be evaluated in Python."""
     field = FIELDS[row["path"]]
     op, value, lookup = row["op"], row["value"], field.lookup
-    if op == "matches":
+    if op == "matches" or lookup is None:
         return None
     if field.type == LIST:
         if field.path == "finding.vulnerability_ids":
@@ -564,7 +564,6 @@ def matches(rows, mode, finding, now, ctx=None):
         return True
     results = (evaluate(row, finding, now, ctx=ctx) for row in rows)
     return any(results) if mode == "any" else all(results)
-
 
 
 # --------------------------------------------------------------------------------------------------
