@@ -345,12 +345,19 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(2, cwe_res2["count"])
 
     def test_measure_unique_vulnerability_ids(self):
-        from dojo.finding.models import Vulnerability_Id  # noqa: PLC0415
-        Vulnerability_Id.objects.filter(finding__in=[self.a_crit, self.a_high]).delete()
-        Vulnerability_Id.objects.create(finding=self.a_crit, vulnerability_id="CVE-2024-0001")
-        Vulnerability_Id.objects.create(finding=self.a_high, vulnerability_id="CVE-2024-0001")
+        from dojo.vulnerability.models import FindingVulnerabilityReference, Vulnerability  # noqa: PLC0415
+        FindingVulnerabilityReference.objects.filter(finding__in=[self.a_crit, self.a_high]).delete()
+        v1, _ = Vulnerability.objects.get_or_create(vulnerability_id="CVE-2024-0001")
+        v2, _ = Vulnerability.objects.get_or_create(vulnerability_id="CVE-2024-0002")
+        FindingVulnerabilityReference.objects.create(finding=self.a_crit, vulnerability=v1, order=0)
+        FindingVulnerabilityReference.objects.create(finding=self.a_high, vulnerability=v1, order=0)
         vuln_res = data(self.reader, "count", model="finding", measure="unique_vulnerability_ids", filters={"active": "true"})
         self.assertEqual(1, vuln_res["count"])
-        Vulnerability_Id.objects.create(finding=self.a_high, vulnerability_id="CVE-2024-0002")
+        FindingVulnerabilityReference.objects.create(finding=self.a_high, vulnerability=v2, order=1)
         vuln_res2 = data(self.reader, "count", model="finding", measure="unique_vulnerability_ids", filters={"active": "true"})
         self.assertEqual(2, vuln_res2["count"])
+        chart_res = data(self.reader, "graph", model="finding", group_by="severity", measure="unique_vulnerability_ids", filters={"active": "true"})
+        self.assertEqual("unique_vulnerability_ids", chart_res["measure"])
+        sev_data = dict(zip(chart_res["labels"], chart_res["series"][0]["data"], strict=False))
+        self.assertEqual(1, sev_data.get("Critical"))
+        self.assertEqual(2, sev_data.get("High"))

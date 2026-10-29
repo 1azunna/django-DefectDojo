@@ -95,8 +95,8 @@ def count_data(config, ctx):
         if measure == "unique_cwes":
             count = qs.exclude(cwe__isnull=True).exclude(cwe=0).aggregate(n=Count("cwe", distinct=True))["n"] or 0
         elif measure == "unique_vulnerability_ids":
-            from dojo.finding.models import Vulnerability_Id  # noqa: PLC0415
-            count = Vulnerability_Id.objects.filter(finding__in=qs).values("vulnerability_id").distinct().count()
+            from dojo.vulnerability.models import FindingVulnerabilityReference  # noqa: PLC0415
+            count = FindingVulnerabilityReference.objects.filter(finding__in=qs).values("vulnerability_id").distinct().count()
         else:
             count = qs.count()
     else:
@@ -161,7 +161,7 @@ def aggregate_data(config, ctx):
     if measure == "unique_cwes":
         count_agg = Count("cwe", distinct=True)
     elif measure == "unique_vulnerability_ids":
-        count_agg = Count("vulnerability_id__vulnerability_id", distinct=True)
+        count_agg = Count("vulnerability_references__vulnerability", distinct=True)
     else:
         count_agg = Count("id")
 
