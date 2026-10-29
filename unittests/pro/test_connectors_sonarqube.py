@@ -256,7 +256,7 @@ class SonarQubeConnectorTest(ConnectorWorldMixin, DojoTestCase):
         record = records[0]
         self.assertEqual("project-alpha", record.vendor_id)
         self.assertEqual("Project Alpha", record.vendor_name)
-        self.assertEqual("my-org", record.vendor_key_2)
+        self.assertEqual("", record.vendor_key_2)
         self.assertEqual(
             {
                 "COMPONENT_KEY": "project-alpha",

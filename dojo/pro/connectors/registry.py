@@ -490,7 +490,7 @@ def _discover_sonarqube(tool_configuration) -> list[DiscoveredRecord]:
             records.append(DiscoveredRecord(
                 vendor_id=key,
                 vendor_name=name,
-                vendor_key_2=org,
+                vendor_key_2="",
                 attributes={"COMPONENT_KEY": key, "ORGANIZATION_KEY": org, "COMPONENT_NAME": name},
             ))
         if page * SONARQUBE_PAGE_SIZE >= int((data.get("paging") or {}).get("total", 0)):
