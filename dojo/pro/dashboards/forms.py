@@ -79,6 +79,7 @@ FIELDS = {
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
          "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
         {"key": "filters", "label": _("Filters"), "kind": "filters", "default": {}},
+        {"key": "pass_filters", "label": _("Pass Filters"), "kind": "filters", "default": {}},
     ],
     "velocity": [
         {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
@@ -143,6 +144,7 @@ FIELDS = {
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,
          "choices": [(k, str(v)) for k, v in REFRESH_CHOICES]},
         {"key": "filters", "label": _("Filters"), "kind": "filters", "default": {}},
+        {"key": "pass_filters", "label": _("Pass Filters"), "kind": "filters", "default": {}},
     ],
     "scan_coverage": [
         {"key": "title", "label": _("Title"), "kind": "text", "default": ""},

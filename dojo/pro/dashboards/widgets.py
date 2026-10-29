@@ -369,7 +369,8 @@ def risk_matrix_data(config, ctx):
 def priority_histogram_data(config, ctx):
     if not _risk_scoring_available():
         raise WidgetUnavailable(RISK_UNAVAILABLE)
-    bins = parse_int(config.get("bin_count") or 10, "bin_count", 2, MAX_BINS)
+    bins_val = config.get("bins") if "bins" in config and config.get("bins") is not None else config.get("bin_count")
+    bins = parse_int(bins_val or 10, "bins", 2, MAX_BINS)
     qs = ctx.filtered("finding", config.get("filters") or {}).filter(pro_priority__isnull=False)
     bounds = qs.aggregate(lo=Min("pro_priority__priority"), hi=Max("pro_priority__priority"), n=Count("id"))
     if not bounds["n"]:
@@ -403,13 +404,16 @@ FINDING_ROW_FIELDS = ("id", "title", "severity", "sla_expiration_date", "test__e
 
 
 def sla_burndown_data(config, ctx):
-    threshold = parse_int(config.get("days_threshold") or 7, "days_threshold", 0, MAX_WINDOW_DAYS)
+    threshold_val = config.get("window_days") if "window_days" in config and config.get("window_days") is not None else config.get("days_threshold")
+    threshold = parse_int(threshold_val or 7, "window_days", 0, MAX_WINDOW_DAYS)
     include_overdue = parse_bool(config.get("include_overdue", True), "include_overdue")
     severities = parse_list(config.get("severity_filter"), SEVERITIES, "severity")
     limit = _limit(config)
     now_date = today()
-    qs = ctx.base("finding").filter(active=True, sla_expiration_date__isnull=False,
-                                     sla_expiration_date__lte=now_date + timedelta(days=threshold))
+    qs = ctx.filtered("finding", config.get("filters") or {}).filter(
+        active=True, sla_expiration_date__isnull=False,
+        sla_expiration_date__lte=now_date + timedelta(days=threshold),
+    )
     if not include_overdue:
         qs = qs.filter(sla_expiration_date__gte=now_date)
     if severities:
@@ -417,8 +421,10 @@ def sla_burndown_data(config, ctx):
     summary = qs.aggregate(total=Count("id"), overdue=Count("id", filter=Q(sla_expiration_date__lt=now_date)))
     summary["due_soon"] = summary["total"] - summary["overdue"]
     rows = qs.order_by("sla_expiration_date", "numerical_severity", "id").values(*FINDING_ROW_FIELDS)[:limit]
-    return {"rows": [_finding_row(f, now_date) for f in rows], "summary": summary, "days_threshold": threshold,
-            "severity_filter": severities, "include_overdue": include_overdue}
+    return {
+        "rows": [_finding_row(f, now_date) for f in rows], "summary": summary, "days_threshold": threshold,
+        "window_days": threshold, "severity_filter": severities, "include_overdue": include_overdue,
+    }
 
 
 def aging_data(config, ctx):
@@ -430,6 +436,10 @@ def aging_data(config, ctx):
     severities = parse_list(config.get("severity_filter"), SEVERITIES, "severity") or list(SEVERITIES)
     qs = ctx.filtered("finding", config.get("filters") or {}).filter(severity__in=severities)
     now = timezone.localtime()
+    window = _window(config, default=365) if "window_days" in config and config.get("window_days") is not None else None
+    if window is not None:
+        cut_window = now - timedelta(days=window)
+        qs = qs.filter(**{f"{date_field}__gte": cut_window.date() if date_field == "date" else cut_window})
     labels, ranges = [], []
     lower = 0
     for edge in [*boundaries, None]:
@@ -448,10 +458,12 @@ def aging_data(config, ctx):
     result = qs.aggregate(**aggregates) if aggregates else {}
     series = [{"name": s, "data": [result[f"{s}_{b}"] for b in range(len(ranges))]} for s in _severity_order(severities)]
     totals = [sum(row["data"][b] for row in series) for b in range(len(ranges))]
-    return {"labels": labels, "series": series, "totals_by_bucket": totals, "total": sum(totals),
-            "critical_total": sum(next((row["data"] for row in series if row["name"] == "Critical"), [0])),
-            "oldest_bucket": totals[-1] if totals else 0, "boundaries": boundaries, "date_field": date_field,
-            "severity_filter": severities}
+    return {
+        "labels": labels, "series": series, "totals_by_bucket": totals, "total": sum(totals),
+        "critical_total": sum(next((row["data"] for row in series if row["name"] == "Critical"), [0])),
+        "oldest_bucket": totals[-1] if totals else 0, "boundaries": boundaries, "date_field": date_field,
+        "window_days": window or 365, "severity_filter": severities,
+    }
 
 
 # ------------------------------------------------------------------------------------------------
@@ -465,9 +477,12 @@ def gauge_data(config, ctx):
     pass_q = ctx_q(ctx, model, config.get("pass_filters") or {})
     result = base.aggregate(denominator=Count("id", distinct=True), numerator=Count("id", filter=pass_q, distinct=True))
     denominator, numerator = result["denominator"], result["numerator"]
-    thresholds = parse_object(config.get("thresholds"), "thresholds")
-    ok = parse_int(thresholds.get("ok", 80), "ok", 0, 100)
-    warning = parse_int(thresholds.get("warning", 50), "warning", 0, 100)
+    thresholds = parse_object(config.get("thresholds"), "thresholds") if "thresholds" in config and config.get("thresholds") is not None else {}
+    ok_val = config.get("ok") if "ok" in config and config.get("ok") is not None else thresholds.get("ok", 80)
+    warning_val = config.get("warning") if "warning" in config and config.get("warning") is not None else thresholds.get("warning", 50)
+    max_val = parse_int(config.get("max", 100), "max", 1, 1_000_000)
+    ok = parse_int(ok_val, "ok", 0, 100)
+    warning = parse_int(warning_val, "warning", 0, 100)
     invert = parse_bool(config.get("invert", False), "invert")
     pct = round(100.0 * numerator / denominator, 1) if denominator else None
     if pct is None:
@@ -478,7 +493,7 @@ def gauge_data(config, ctx):
         tone = "ok" if pct >= ok else "warn" if pct >= warning else "danger"
     return {"value": pct, "numerator": numerator, "denominator": denominator,
             "label": str(config.get("label") or "")[:60], "thresholds": {"ok": ok, "warning": warning},
-            "invert": invert, "tone": tone, "unit": str(MODEL_UNITS[model][1])}
+            "max": max_val, "invert": invert, "tone": tone, "unit": str(MODEL_UNITS[model][1])}
 
 
 def ctx_q(ctx, model, filters):
@@ -497,7 +512,7 @@ def _bucketed(qs, field, bucket):
 
 def velocity_data(config, ctx):
     window = _window(config)
-    bucket = config.get("time_bucket") or "week"
+    bucket = config.get("bucket") or config.get("time_bucket") or "week"
     if bucket not in TIME_BUCKETS:
         raise WidgetConfigError(_("Unsupported time bucket"))
     qs = ctx.filtered("finding", config.get("filters") or {})
@@ -509,7 +524,8 @@ def velocity_data(config, ctx):
     closed_series = [closed.get(p, 0) for p in periods]
     return {"periods": [p.isoformat() for p in periods], "created": created_series, "closed": closed_series,
             "created_total": sum(created_series), "closed_total": sum(closed_series),
-            "net": sum(created_series) - sum(closed_series), "window_days": window, "time_bucket": bucket}
+            "net": sum(created_series) - sum(closed_series), "window_days": window,
+            "time_bucket": bucket, "bucket": bucket}
 
 
 def _days(duration):
@@ -518,9 +534,12 @@ def _days(duration):
 
 def mttr_mttd_data(config, ctx):
     window = _window(config)
-    bucket = config.get("time_bucket") or "week"
+    bucket = config.get("bucket") or config.get("time_bucket") or "month"
     if bucket not in TIME_BUCKETS:
         raise WidgetConfigError(_("Unsupported time bucket"))
+    metric = config.get("metric") or "both"
+    if metric not in {"mttr", "mttd", "both"}:
+        raise WidgetConfigError(_("Unsupported metric"))
     qs = ctx.filtered("finding", config.get("filters") or {})
     cutoff = day_start(window)
     discovered = Cast("date", DateTimeField())
@@ -541,6 +560,9 @@ def mttr_mttd_data(config, ctx):
                                "discovered). DefectDojo does not record when a finding was first triaged."))},
         "series": {"periods": [p.isoformat() for p in periods], "mttr": [weekly.get(p) for p in periods]},
         "window_days": window,
+        "time_bucket": bucket,
+        "bucket": bucket,
+        "metric": metric,
     }
 
 
@@ -685,7 +707,7 @@ def treemap_data(config, ctx):
         qs.values("test__engagement__product_id")
         .annotate(n=Count("id"))
         .order_by("-n")
-        .values_list("test__engagement__product_id", flat=True)[:MAX_LIMIT]
+        .values_list("test__engagement__product_id", flat=True)[:MAX_LIMIT],
     )
     if not top_asset_ids:
         return {"rows": [], "total": 0}
@@ -699,7 +721,7 @@ def treemap_data(config, ctx):
             "severity",
         )
         .annotate(count=Count("id"))
-        .order_by()
+        .order_by(),
     )
     orgs = {}
     asset_data = {}
@@ -726,7 +748,7 @@ def treemap_data(config, ctx):
 
     total = 0
     result_rows = []
-    for _org_id, org_info in orgs.items():
+    for org_info in orgs.values():
         children = []
         for key in org_info["asset_keys"]:
             ad = asset_data[key]
@@ -739,14 +761,14 @@ def treemap_data(config, ctx):
                 "severity": worst_sev,
             })
             total += val
-        children.sort(key=lambda c: c["value"], reverse=True)
+        children.sort(key=itemgetter("value"), reverse=True)
         result_rows.append({
             "id": org_info["id"],
             "label": org_info["label"],
             "children": children,
             "value": sum(c["value"] for c in children),
         })
-    result_rows.sort(key=lambda o: o["value"], reverse=True)
+    result_rows.sort(key=itemgetter("value"), reverse=True)
     return {"rows": result_rows, "total": total}
 
 
@@ -864,7 +886,7 @@ def validate_config(widget_type, config):
             parse_bool(config.get("show_pct", True))
             model = "finding"
         else:
-            metric = config.get("metric")
+            metric = config.get("metric") or "priority"
             if metric not in TOP_RECORD_METRICS:
                 raise WidgetConfigError(_("Unsupported metric"))
             model = TOP_RECORD_METRICS[metric][0]
@@ -877,21 +899,28 @@ def validate_config(widget_type, config):
         if "max" in config and config["max"] is not None:
             parse_int(config["max"], "max", 1, 1_000_000)
         if "warning" in config and config["warning"] is not None:
-            parse_int(config["warning"], "warning", 0, 1_000_000)
+            parse_int(config["warning"], "warning", 0, 100)
         if "ok" in config and config["ok"] is not None:
-            parse_int(config["ok"], "ok", 0, 1_000_000)
+            parse_int(config["ok"], "ok", 0, 100)
+        if "thresholds" in config and config["thresholds"] is not None:
+            thresholds = parse_object(config["thresholds"], "thresholds")
+            if "warning" in thresholds and thresholds["warning"] is not None:
+                parse_int(thresholds["warning"], "warning", 0, 100)
+            if "ok" in thresholds and thresholds["ok"] is not None:
+                parse_int(thresholds["ok"], "ok", 0, 100)
         build_q(model, config.get("filters") or {}, dummy)
+        build_q(model, config.get("pass_filters") or {}, dummy)
 
     elif widget_type == "velocity":
         _window(config)
-        bucket = config.get("bucket") or "week"
+        bucket = config.get("bucket") or config.get("time_bucket") or "week"
         if bucket not in TIME_BUCKETS:
             raise WidgetConfigError(_("Unsupported bucket"))
         build_q("finding", config.get("filters") or {}, dummy)
 
     elif widget_type == "mttr_mttd":
         _window(config)
-        bucket = config.get("bucket") or "month"
+        bucket = config.get("bucket") or config.get("time_bucket") or "month"
         if bucket not in TIME_BUCKETS:
             raise WidgetConfigError(_("Unsupported bucket"))
         metric = config.get("metric") or "both"
@@ -900,17 +929,17 @@ def validate_config(widget_type, config):
         build_q("finding", config.get("filters") or {}, dummy)
 
     elif widget_type == "aging":
-        _window(config)
+        _window(config, default=365)
         build_q("finding", config.get("filters") or {}, dummy)
 
     elif widget_type == "priority_histogram":
-        bins = config.get("bins")
+        bins = config.get("bins") if "bins" in config else config.get("bin_count")
         if bins is not None:
             parse_int(bins, "bins", 2, MAX_BINS)
         build_q("finding", config.get("filters") or {}, dummy)
 
     elif widget_type == "sla_burndown":
-        _window(config)
+        _window(config, default=90)
         build_q("finding", config.get("filters") or {}, dummy)
 
     elif widget_type == "risk_matrix":

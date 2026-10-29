@@ -5,7 +5,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from dojo.models import Finding, Product, Risk_Acceptance
-from dojo.pro.dashboards import widgets
+from dojo.pro.dashboards import forms, widgets
 from dojo.pro.dashboards.filtering import WidgetConfigError, build_q, finding_drill, model_drill
 from dojo.pro.dashboards.queries import QueryContext
 from dojo.pro.prioritization.constants import RiskBand
@@ -259,6 +259,54 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(1, len(result["rows"]))
         self.assertEqual((1, 5), (result["rows"][0]["numerator"], result["rows"][0]["denominator"]))
         self.assertEqual([], data(self.reader, "rate_chart", pass_filters={"false_p": "true"}, min_denominator=6)["rows"])
+
+    def test_an4_settings_dialog_fields_and_handlers(self):
+        # 1. forms.py contains pass_filters for gauge and rate_chart
+        self.assertIn("pass_filters", [f["key"] for f in forms.FIELDS["gauge"]])
+        self.assertIn("pass_filters", [f["key"] for f in forms.FIELDS["rate_chart"]])
+
+        # 2. priority_histogram respects bins
+        hist = data(self.admin, "priority_histogram", filters={"active": "true"}, bins=5)
+        self.assertEqual(5, len(hist["bins"]))
+
+        # 3. velocity respects bucket
+        velocity = data(self.reader, "velocity", window_days=30, bucket="month")
+        self.assertEqual("month", velocity["time_bucket"])
+        self.assertEqual("month", velocity["bucket"])
+
+        # 4. mttr_mttd respects bucket and metric
+        mttr_only = data(self.reader, "mttr_mttd", window_days=30, bucket="week", metric="mttr")
+        self.assertEqual("week", mttr_only["time_bucket"])
+        self.assertEqual("mttr", mttr_only["metric"])
+
+        # 5. gauge respects top-level max, warning, ok
+        gauge = data(self.reader, "gauge", model="finding", filters={"active": "true"},
+                     pass_filters={"sla_days_remaining_greater_than_equal_to": 0},
+                     ok=90, warning=75, max=100)
+        self.assertEqual({"ok": 90, "warning": 75}, gauge["thresholds"])
+        self.assertEqual(100, gauge["max"])
+        self.assertEqual("danger", gauge["tone"])
+
+        # 6. sla_burndown respects window_days
+        sla = data(self.reader, "sla_burndown", window_days=7, include_overdue=True)
+        self.assertEqual(7, sla["days_threshold"])
+        self.assertEqual(7, sla["window_days"])
+        self.assertEqual(2, sla["summary"]["total"])
+
+        # 7. aging respects window_days
+        aging_all = data(self.reader, "aging", filters={"active": "true"}, date_field="date", window_days=365)
+        self.assertEqual(2, aging_all["total"])
+        aging_30 = data(self.reader, "aging", filters={"active": "true"}, date_field="date", window_days=30)
+        self.assertEqual(1, aging_30["total"])
+
+        # 8. validate_config validates empty top_n config and aligned keys
+        widgets.validate_config("top_n", {})
+        widgets.validate_config("priority_histogram", {"bins": 5})
+        widgets.validate_config("gauge", {"ok": 80, "warning": 50, "max": 100, "pass_filters": {"active": "true"}})
+        widgets.validate_config("velocity", {"bucket": "week", "window_days": 30})
+        widgets.validate_config("mttr_mttd", {"bucket": "month", "metric": "mttr", "window_days": 90})
+        widgets.validate_config("aging", {"window_days": 30})
+        widgets.validate_config("sla_burndown", {"window_days": 14})
 
     def test_recent_activity_and_my_work_are_scoped(self):
         recent = data(self.reader, "recent_activity", model="finding", limit=50)

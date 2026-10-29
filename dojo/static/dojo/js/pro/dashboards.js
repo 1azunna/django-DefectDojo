@@ -496,12 +496,21 @@
 
     R.mttr_mttd = function (body, data, widget, w) {
         var split = el('div', 'dd-dash-split');
-        var mttr = stat('MTTR', num(data.mttr.count) + ' closed', data.mttr.days, data.mttr.help);
-        split.appendChild(mttr);
-        split.appendChild(stat('MTTD', num(data.mttd.count) + ' touched', data.mttd.days, data.mttd.help));
+        var metric = data.metric || 'both';
+        var mttr = null;
+        var csv = [['metric', 'days', 'samples']];
+        if (data.mttr && (metric === 'both' || metric === 'mttr')) {
+            mttr = stat('MTTR', num(data.mttr.count) + ' closed', data.mttr.days, data.mttr.help);
+            split.appendChild(mttr);
+            csv.push(['MTTR', data.mttr.days, data.mttr.count]);
+        }
+        if (data.mttd && (metric === 'both' || metric === 'mttd')) {
+            split.appendChild(stat('MTTD', num(data.mttd.count) + ' touched', data.mttd.days, data.mttd.help));
+            csv.push(['MTTD', data.mttd.days, data.mttd.count]);
+        }
         body.appendChild(split);
         var series = data.series || {};
-        if ((series.mttr || []).some(function (v) { return v !== null; })) {
+        if (mttr && (series.mttr || []).some(function (v) { return v !== null; })) {
             var wrap = el('div', 'dd-dash-chart');
             wrap.style.height = '3.5rem';
             wrap.style.flex = '0 0 auto';
@@ -511,7 +520,7 @@
                 return [{ label: 'MTTR (days)', data: series.mttr, borderColor: tk.chart[2], backgroundColor: tk.chart[2], pointRadius: 0, spanGaps: true, tension: 0.3 }];
             }, function () { return { plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { display: false, beginAtZero: true } } }; });
         }
-        return [['metric', 'days', 'samples'], ['MTTR', data.mttr.days, data.mttr.count], ['MTTD', data.mttd.days, data.mttd.count]];
+        return csv;
     };
 
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
