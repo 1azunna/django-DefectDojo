@@ -295,3 +295,15 @@ class RemediationPagesTest(RemediationWorldMixin, DojoTestCase):
 
         res_empty = self.client.get(url, {"search": "nonexistent-action-search-term"}).json()
         self.assertEqual(0, len(res_empty["results"]))
+
+    def test_rm2_dialogs_render_url_templates(self):
+        url = reverse("pro_remediation_action", args=[self.upgrade.id])
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        content = response.content.decode("utf-8")
+        self.assertIn('data-rem-merge-url="', content)
+        self.assertIn('data-rem-candidates-url="', content)
+        self.assertIn('data-rem-handback-url="', content)
+        self.assertIn('data-rem-move-url="', content)
+        self.assertIn(reverse("pro_remediation_action_update", args=[0, "merge"]), content)
+        self.assertIn(reverse("pro_remediation_merge_candidates", args=[0]), content)

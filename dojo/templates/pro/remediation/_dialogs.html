@@ -63,7 +63,7 @@
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--text" data-rem-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Restore" %}</button></div>
     </form>
 </dialog>
-<dialog class="dd-dialog m-auto" id="rem-dialog-merge" aria-labelledby="rem-dialog-merge-title" style="max-width: 38rem; width: 100%;">
+<dialog class="dd-dialog m-auto" id="rem-dialog-merge" aria-labelledby="rem-dialog-merge-title" style="max-width: 38rem; width: 100%;" data-rem-merge-url="{% url 'pro_remediation_action_update' 0 'merge' %}" data-rem-candidates-url="{% url 'pro_remediation_merge_candidates' 0 %}">
     <form method="post" action="" class="m-0" data-rem-merge-form>
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -87,7 +87,7 @@
         </div>
     </form>
 </dialog>
-<dialog class="dd-dialog m-auto" id="rem-dialog-handback" aria-labelledby="rem-dialog-handback-title">
+<dialog class="dd-dialog m-auto" id="rem-dialog-handback" aria-labelledby="rem-dialog-handback-title" data-rem-handback-url="{% url 'pro_remediation_action_update' 0 'handback' %}">
     <form method="post" action="" class="m-0" data-rem-handback-form>
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -104,7 +104,7 @@
         </div>
     </form>
 </dialog>
-<dialog class="dd-dialog m-auto" id="rem-dialog-move-finding" aria-labelledby="rem-dialog-move-finding-title" style="max-width: 38rem; width: 100%;">
+<dialog class="dd-dialog m-auto" id="rem-dialog-move-finding" aria-labelledby="rem-dialog-move-finding-title" style="max-width: 38rem; width: 100%;" data-rem-move-url="{% url 'pro_remediation_membership' 0 0 'move' %}" data-rem-candidates-url="{% url 'pro_remediation_merge_candidates' 0 %}">
     <form method="post" action="" class="m-0" data-rem-move-form>
         {% csrf_token %}
         <input type="hidden" name="next" value="{{ request.get_full_path }}">

@@ -503,6 +503,20 @@
 
     /* ---------------- merge, handback, and move finding ---------------- */
 
+    function actionUrl(dialog, attr, fallback) {
+        if (dialog && dialog.getAttribute(attr)) {
+            return dialog.getAttribute(attr);
+        }
+        var sample = document.querySelector('a[href*="/remediation-center/"], form[action*="/remediation-center/"]');
+        var prefix = '';
+        if (sample) {
+            var href = sample.getAttribute('href') || sample.getAttribute('action') || '';
+            var idx = href.indexOf('/remediation-center/');
+            if (idx > 0) { prefix = href.slice(0, idx); }
+        }
+        return prefix + fallback;
+    }
+
     function loadCandidates(url, listEl, renderItem, search) {
         listEl.textContent = '';
         var loading = el('div', { 'class': 'text-sm text-text-muted p-2' }, 'Loading actions...');
@@ -537,7 +551,8 @@
             var dialog = document.getElementById('rem-dialog-merge');
             if (!dialog) { return; }
             var form = $('[data-rem-merge-form]', dialog);
-            if (form) { form.action = '/remediation-center/actions/' + encodeURIComponent(actionId) + '/merge/'; }
+            var mergeUrlTmpl = actionUrl(dialog, 'data-rem-merge-url', '/remediation-center/actions/0/merge/');
+            if (form) { form.action = mergeUrlTmpl.replace('/0/', '/' + encodeURIComponent(actionId) + '/'); }
             var idsInput = $('[data-rem-merge-ids]', dialog);
             if (idsInput) { idsInput.value = ''; }
             var selectedIds = {};
@@ -546,7 +561,8 @@
             var searchInput = $('[data-rem-merge-search]', dialog);
             if (searchInput) { searchInput.value = ''; }
             var listEl = $('[data-rem-merge-list]', dialog);
-            var candUrl = '/remediation-center/actions/' + encodeURIComponent(actionId) + '/merge-candidates/';
+            var candUrlTmpl = actionUrl(dialog, 'data-rem-candidates-url', '/remediation-center/actions/0/merge-candidates/');
+            var candUrl = candUrlTmpl.replace('/0/', '/' + encodeURIComponent(actionId) + '/');
             function renderMergeItem(c) {
                 var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
                 var chk = el('input', { 'type': 'checkbox', 'class': 'dd-checkbox', 'value': String(c.id), 'data-rem-merge-item': '' });
@@ -594,7 +610,8 @@
             var hbDialog = document.getElementById('rem-dialog-handback');
             if (!hbDialog) { return; }
             var hbForm = $('[data-rem-handback-form]', hbDialog);
-            if (hbForm) { hbForm.action = '/remediation-center/actions/' + encodeURIComponent(hbActionId) + '/handback/'; }
+            var hbUrlTmpl = actionUrl(hbDialog, 'data-rem-handback-url', '/remediation-center/actions/0/handback/');
+            if (hbForm) { hbForm.action = hbUrlTmpl.replace('/0/', '/' + encodeURIComponent(hbActionId) + '/'); }
             hbDialog.showModal();
             return;
         }
@@ -606,7 +623,11 @@
             var mvDialog = document.getElementById('rem-dialog-move-finding');
             if (!mvDialog) { return; }
             var mvForm = $('[data-rem-move-form]', mvDialog);
-            if (mvForm) { mvForm.action = '/remediation-center/actions/' + encodeURIComponent(mvActionId) + '/findings/' + encodeURIComponent(findingId) + '/move/'; }
+            var mvMoveUrlTmpl = actionUrl(mvDialog, 'data-rem-move-url', '/remediation-center/actions/0/findings/0/move/');
+            if (mvForm) {
+                mvForm.action = mvMoveUrlTmpl.replace('/actions/0/', '/actions/' + encodeURIComponent(mvActionId) + '/')
+                                             .replace('/findings/0/', '/findings/' + encodeURIComponent(findingId) + '/');
+            }
             var targetInput = $('[data-rem-move-target]', mvDialog);
             if (targetInput) { targetInput.value = ''; }
             var mvSubmitBtn = $('[data-rem-move-submit]', mvDialog);
@@ -614,7 +635,8 @@
             var mvSearchInput = $('[data-rem-move-search]', mvDialog);
             if (mvSearchInput) { mvSearchInput.value = ''; }
             var mvListEl = $('[data-rem-move-list]', mvDialog);
-            var mvCandUrl = '/remediation-center/actions/' + encodeURIComponent(mvActionId) + '/merge-candidates/';
+            var mvCandUrlTmpl = actionUrl(mvDialog, 'data-rem-candidates-url', '/remediation-center/actions/0/merge-candidates/');
+            var mvCandUrl = mvCandUrlTmpl.replace('/0/', '/' + encodeURIComponent(mvActionId) + '/');
             function renderMoveItem(c) {
                 var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
                 var radio = el('input', { 'type': 'radio', 'name': 'move_target_choice', 'class': 'dd-radio', 'value': String(c.id), 'data-rem-move-item': '' });
