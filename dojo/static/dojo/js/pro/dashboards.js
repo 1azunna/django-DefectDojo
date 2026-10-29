@@ -1588,7 +1588,10 @@
                         dash.widgets.forEach(function (w) { w.unsaved = false; });
                         DD.toast(res.message || 'Layout saved.', 'success');
                     })
-                    .catch(function (err) { DD.toast((err.data && err.data.message) || err.message, 'error'); });
+                    .catch(function (err) {
+                        DD.toast((err.data && err.data.message) || err.message, 'error');
+                        throw err;
+                    });
             }
         });
         dash.loadAll();
@@ -1622,12 +1625,15 @@
         document.getElementById('dd-dash-edit-save').addEventListener('click', function () {
             var btn = this;
             btn.disabled = true;
-            dash.save().finally(function () {
-                btn.disabled = false;
-                setEditing(false);
-                dash.render();
-                dash.loadAll();
-            });
+            dash.save()
+                .then(function () {
+                    setEditing(false);
+                    dash.render();
+                    dash.loadAll();
+                })
+                .finally(function () {
+                    btn.disabled = false;
+                });
         });
         window.addEventListener('beforeunload', function (e) { if (dash.editing && dirty) { e.preventDefault(); e.returnValue = ''; } });
         if (config.startEditing) { setEditing(true); }
