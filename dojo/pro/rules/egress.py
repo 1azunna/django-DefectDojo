@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.mail import EmailMessage
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -635,40 +636,44 @@ def _send_jira(delivery):
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
     finding_id = delivery.finding_id or (delivery.payload or {}).get("finding_id")
-    finding = Finding.objects.filter(id=finding_id).first()
-    if not finding:
+    if not finding_id:
         raise PermanentError(_("The finding was deleted."), skip=True)
 
-    can_push, reason, _code = jira_services.can_be_pushed(finding)
-    if not can_push:
-        err_msg = str(reason or _("The finding cannot be pushed to Jira."))
-        raise PermanentError(err_msg, skip=True)
+    with transaction.atomic():
+        finding = Finding.objects.select_for_update().filter(id=finding_id).first()
+        if not finding:
+            raise PermanentError(_("The finding was deleted."), skip=True)
 
-    operation = (delivery.payload or {}).get("operation", "create")
-    if operation == "create":
-        fg = getattr(finding, "finding_group", None)
-        has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
-        if has_issue:
-            raise PermanentError(_("The finding already has a Jira issue."), skip=True)
+        can_push, reason, _code = jira_services.can_be_pushed(finding)
+        if not can_push:
+            err_msg = str(reason or _("The finding cannot be pushed to Jira."))
+            raise PermanentError(err_msg, skip=True)
 
-    result = jira_services.push(finding, force_sync=True)
-    if not jira_services.push_succeeded(result):
-        err_detail = (
-            result[1]
-            if isinstance(result, tuple) and len(result) > 1 and result[1]
-            else _("Failed to push finding to Jira.")
-        )
-        msg = str(err_detail)
-        raise RuntimeError(msg)
+        operation = (delivery.payload or {}).get("operation", "create")
+        if operation == "create":
+            fg = getattr(finding, "finding_group", None)
+            has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
+            if has_issue:
+                raise PermanentError(_("The finding already has a Jira issue."), skip=True)
 
-    issue = jira_services.get_issue(finding)
-    if not issue and getattr(finding, "finding_group", None):
-        issue = jira_services.get_issue(finding.finding_group)
-    jira_key = issue.jira_key if issue else ""
-    url = jira_services.get_url(finding) or ""
-    delivery.external_ref = jira_key
-    delivery.external_url = url
-    return {"operation": operation, "jira_key": jira_key}
+        result = jira_services.push(finding, force_sync=True)
+        if not jira_services.push_succeeded(result):
+            err_detail = (
+                result[1]
+                if isinstance(result, tuple) and len(result) > 1 and result[1]
+                else _("Failed to push finding to Jira.")
+            )
+            msg = str(err_detail)
+            raise RuntimeError(msg)
+
+        issue = jira_services.get_issue(finding)
+        if not issue and getattr(finding, "finding_group", None):
+            issue = jira_services.get_issue(finding.finding_group)
+        jira_key = issue.jira_key if issue else ""
+        url = jira_services.get_url(finding) or ""
+        delivery.external_ref = jira_key
+        delivery.external_url = url
+        return {"operation": operation, "jira_key": jira_key}
 
 
 def store_secret(rule, node_id, value):

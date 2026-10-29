@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from django.core import mail
 from django.utils import timezone
 
-from dojo.models import Alerts, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
+from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
 from dojo.pro.rules import nodes, services, tasks
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
@@ -523,6 +523,42 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual("SEC-100", d.external_ref)
         self.assertEqual("https://jira.example.com/browse/SEC-100", d.external_url)
         self.assertEqual({"operation": "create", "jira_key": "SEC-100"}, d.response)
+
+    def test_jira_delivery_locks_finding_and_skips_when_issue_exists(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Concurrent")
+        d1 = RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
+            rule_name="R1", node_id="n1", finding_id=f.id,
+        )
+        d2 = RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
+            rule_name="R2", node_id="n2", finding_id=f.id,
+        )
+        mock_issue = MagicMock(jira_key="SEC-101")
+        push_called = 0
+
+        def fake_push(finding, **kwargs):
+            nonlocal push_called
+            push_called += 1
+            JIRA_Issue.objects.create(finding=finding, jira_key="SEC-101", jira_id="5101", jira_project=self.jira_project)
+            return (True, "Created SEC-101")
+
+        with patch("dojo.jira.services.push", side_effect=fake_push), \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=mock_issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-101"), \
+             patch.object(Finding.objects, "select_for_update", wraps=Finding.objects.select_for_update) as mock_sfu:
+            status1 = tasks.dispatch_delivery(d1.id)
+            status2 = tasks.dispatch_delivery(d2.id)
+
+        mock_sfu.assert_called()
+        self.assertEqual(1, push_called)
+        self.assertEqual(DeliveryStatus.SENT, status1)
+        self.assertEqual(DeliveryStatus.SKIPPED, status2)
+        d2.refresh_from_db()
+        self.assertIn("already has a Jira issue", d2.last_error)
 
     def test_no_project_is_skipped_row_with_reason(self):
         # asset_b has no Jira project
