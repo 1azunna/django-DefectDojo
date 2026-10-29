@@ -461,3 +461,23 @@ class ConnectorsAssetsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(Finding.objects.count(), initial_findings)
         self.assertEqual(Test.objects.count(), initial_tests)
         self.assertEqual(Test_Import.objects.count(), initial_imports)
+
+    def test_discovery_preserves_ignored_state_and_does_not_automap(self):
+        rec = UpstreamRecord.objects.create(
+            connector=self.connector,
+            vendor_id="asset-ignored-1",
+            vendor_name="Ignored Asset",
+            state=RecordState.IGNORED,
+        )
+        FakeAssetFetcher.discover_records = [
+            DiscoveredRecord(
+                vendor_id="asset-ignored-1",
+                vendor_name="Ignored Asset",
+            ),
+        ]
+        op = services.request_operation(self.connector, OperationType.DISCOVER, user=self.admin)
+        services.execute_operation(op)
+
+        rec.refresh_from_db()
+        self.assertEqual(rec.state, RecordState.IGNORED)
+        self.assertIsNone(rec.product)

@@ -1306,7 +1306,9 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
             if k.startswith("_") and k not in cleaned_attrs:
                 cleaned_attrs[k] = v
         record.attributes = cleaned_attrs
-        if (spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS) and not record.product_id:
+        if record.state == RecordState.IGNORED:
+            pass
+        elif (spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS) and not record.product_id:
             record.state = RecordState.NEW
             record.mapped_at = None
         elif record.state == RecordState.MISSING:
