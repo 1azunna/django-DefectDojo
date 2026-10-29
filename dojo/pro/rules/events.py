@@ -1,6 +1,4 @@
-"""
-Event buffering, listener detection, and classification for Finding-change events and cascades.
-"""
+"""Event buffering, listener detection, and classification for Finding-change events and cascades."""
 from __future__ import annotations
 
 import contextvars
@@ -16,7 +14,6 @@ from dojo.pro.rules.constants import (
     LISTENER_CACHE_SECONDS,
 )
 from dojo.pro.rules.models import Rule
-
 
 rule_run_active = contextvars.ContextVar("pro_rules_rule_run_active", default=False)
 _events_buffer = contextvars.ContextVar("pro_rules_events_buffer", default=None)
@@ -67,9 +64,14 @@ def listening(kind: str) -> bool:
 
 
 def clear_listener_cache():
-    """Clear cached listener flags."""
+    """Clear cached listener flags and debounce state."""
     for event in (*FINDING_EVENTS, "any"):
         cache.delete(f"pro_rules_listening_{event}")
+    active = cache.get("pro_rules_active_debounce_keys") or []
+    for k in active:
+        cache.delete(k)
+        cache.delete(k.replace("pro_rules_events_buf:", "pro_rules_events_task:"))
+    cache.delete("pro_rules_active_debounce_keys")
 
 
 def _is_flush_registered(conn):
@@ -88,9 +90,7 @@ def note(
     source_rule_id=None,
     actor=None,
 ):
-    """
-    Buffer a finding change event for the current transaction and register one on_commit flush.
-    """
+    """Buffer a finding change event for the current transaction and register one on_commit flush."""
     conn = transaction.get_connection()
     buf = _events_buffer.get()
     is_registered = _is_flush_registered(conn)
@@ -128,25 +128,51 @@ def note(
 
 
 def flush():
-    """Flush buffered events: dispatch run_rules_for_changes for each key."""
+    """Flush buffered events: debounce through short-countdown task keyed in cache."""
     buf = _events_buffer.get()
     _events_buffer.set(None)
+    conn = transaction.get_connection()
+    if hasattr(conn, "run_on_commit"):
+        conn.run_on_commit = [(s, func, r) for (s, func, r) in conn.run_on_commit if func != flush]
     if not buf:
         return
+    from dojo.pro.rules.constants import FINDING_CHANGE_DEBOUNCE_SECONDS  # noqa: PLC0415
     from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415
 
-
     for entry in buf.values():
-        payload = {
-            "kind": entry["kind"],
-            "source": entry["source"],
-            "finding_ids": entry["finding_ids"],
-            "changed_fields": sorted(entry["changed_fields"]),
-            "depth": entry["depth"],
-            "rule_path": entry["rule_path"],
-            "source_run_id": entry["source_run_id"],
-            "source_rule_id": entry["source_rule_id"],
-            "actor_user_id": entry["actor_user_id"],
-            "occurred_at": entry["occurred_at"],
-        }
-        dojo_dispatch_task(run_rules_for_changes, payload, force_async=True)
+        rule_path_str = ":".join(map(str, entry["rule_path"]))
+        cache_key = f"pro_rules_events_buf:{entry['kind']}:{entry['depth']}:{rule_path_str}:{entry['actor_user_id']}"
+        task_key = f"pro_rules_events_task:{entry['kind']}:{entry['depth']}:{rule_path_str}:{entry['actor_user_id']}"
+
+        active_keys = cache.get("pro_rules_active_debounce_keys") or []
+        if cache_key not in active_keys:
+            active_keys.append(cache_key)
+            cache.set("pro_rules_active_debounce_keys", active_keys, 300)
+
+        existing = cache.get(cache_key)
+        if existing:
+            existing_ids = set(existing["finding_ids"])
+            for fid in entry["finding_ids"]:
+                if fid not in existing_ids:
+                    existing["finding_ids"].append(fid)
+                    existing_ids.add(fid)
+            existing["changed_fields"] = sorted(set(existing["changed_fields"]) | set(entry["changed_fields"]))
+            cache.set(cache_key, existing, timeout=60)
+        else:
+            payload = {
+                "kind": entry["kind"],
+                "source": entry["source"],
+                "finding_ids": list(entry["finding_ids"]),
+                "changed_fields": sorted(entry["changed_fields"]),
+                "depth": entry["depth"],
+                "rule_path": entry["rule_path"],
+                "source_run_id": entry["source_run_id"],
+                "source_rule_id": entry["source_rule_id"],
+                "actor_user_id": entry["actor_user_id"],
+                "occurred_at": entry["occurred_at"],
+                "_debounce_cache_key": cache_key,
+            }
+            cache.set(cache_key, payload, timeout=60)
+
+        if cache.add(task_key, value=True, timeout=FINDING_CHANGE_DEBOUNCE_SECONDS):
+            dojo_dispatch_task(run_rules_for_changes, payload, countdown=FINDING_CHANGE_DEBOUNCE_SECONDS, force_async=True)

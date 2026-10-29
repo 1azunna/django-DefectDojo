@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -17,7 +18,7 @@ from django.utils.translation import gettext as _
 
 from dojo.celery import app
 from dojo.celery_dispatch import dojo_dispatch_task
-from dojo.models import Test
+from dojo.models import Finding, Test
 from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.rules import egress, services
@@ -110,6 +111,17 @@ def run_rules_for_import(payload, **kwargs):
 @app.task
 def run_rules_for_changes(payload, **kwargs):
     """Fan finding changes out to enabled rules matching the event."""
+    cache_key = payload.get("_debounce_cache_key")
+    if cache_key:
+        cached = cache.get(cache_key)
+        rule_path_str = ":".join(map(str, payload.get("rule_path") or []))
+        task_key = f"pro_rules_events_task:{payload.get('kind')}:{payload.get('depth', 0)}:{rule_path_str}:{payload.get('actor_user_id')}"
+        cache.delete(cache_key)
+        cache.delete(task_key)
+        if cached:
+            payload["finding_ids"] = cached.get("finding_ids") or payload.get("finding_ids")
+            payload["changed_fields"] = cached.get("changed_fields") or payload.get("changed_fields")
+
     depth = payload.get("depth", 0)
     if depth > MAX_CASCADE_DEPTH:
         return 0
@@ -120,12 +132,24 @@ def run_rules_for_changes(payload, **kwargs):
     ).exclude(id__in=rule_path).only("id", "graph", "trigger_type", "trigger_event"))
     if not rules:
         return 0
+    from dojo.pro.rules.graph import scoped_product_ids  # noqa: PLC0415
+
     started = 0
     for rule in rules:
+        scoped_products = scoped_product_ids(rule.graph)
+        rule_finding_ids = list(payload.get("finding_ids") or [])
+        if scoped_products:
+            rule_finding_ids = list(Finding.objects.filter(
+                id__in=rule_finding_ids,
+                test__engagement__product_id__in=scoped_products,
+            ).values_list("id", flat=True))
+            if not rule_finding_ids:
+                continue
+
         event = {
             "type": f"finding.{kind}",
             "source": payload.get("source", "hand"),
-            "finding_ids": list(payload.get("finding_ids") or []),
+            "finding_ids": rule_finding_ids,
             "changed_fields": list(payload.get("changed_fields") or []),
             "depth": depth,
             "rule_path": list(rule_path),
@@ -139,7 +163,6 @@ def run_rules_for_changes(payload, **kwargs):
                            triggered_by_id=payload.get("actor_user_id"), force_async=True)
         started += 1
     return started
-
 
 
 @app.task

@@ -8,8 +8,7 @@ from dojo.pro.hooks import ImportEvent
 from dojo.pro.rules import signals, tasks
 from dojo.pro.rules.models import Rule, RuleRun
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
-
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond, manual
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
 
@@ -242,7 +241,6 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(1, run2.depth)
         self.assertEqual(run1.id, run2.source_run_id)
 
-
     def test_cascade_stops_at_depth_3(self):
         from dojo.pro.rules import events, services  # noqa: PLC0415
         from dojo.pro.rules.constants import MAX_CASCADE_DEPTH  # noqa: PLC0415
@@ -293,9 +291,9 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(1, res["changed"])
         dispatch.assert_not_called()
 
-
     def test_bulk_save_one_dispatch_per_transaction(self):
         from django.db import transaction  # noqa: PLC0415
+
         from dojo.pro.rules import events  # noqa: PLC0415
         self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Bulk Listener")
         findings = [self.make_finding(self.test_a, "High", title=f"Bulk {i}") for i in range(5)]
@@ -312,6 +310,49 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual("closed", payload["kind"])
         self.assertEqual(sorted([f.id for f in findings]), sorted(payload["finding_ids"]))
 
+    def test_bulk_save_autocommit_debounces_to_one_dispatch(self):
+        from django.core.cache import cache  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Autocommit Listener")
+        findings = [self.make_finding(self.test_a, "High", title=f"Autocommit {i}") for i in range(5)]
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            for f in findings:
+                with self.captureOnCommitCallbacks(execute=True):
+                    f.active = False
+                    f.is_mitigated = True
+                    f.save()
+        dispatch.assert_called_once()
+        payload = dispatch.call_args.args[1]
+        self.assertEqual("closed", payload["kind"])
+        self.assertEqual(2, dispatch.call_args.kwargs.get("countdown"))
+        cached = cache.get(payload["_debounce_cache_key"])
+        self.assertIsNotNone(cached)
+        self.assertEqual(sorted([f.id for f in findings]), sorted(cached["finding_ids"]))
+
+    def test_run_rules_for_changes_skips_out_of_scope_rules(self):
+        rule_in_scope = self.save(
+            finding_trigger("closed", products=[self.asset_a.id]),
+            ("finding.add_tags", {"tags": ["in-scope"]}),
+            name="In Scope Rule",
+        )
+        self.save(
+            finding_trigger("closed", products=[self.asset_b.id]),
+            ("finding.add_tags", {"tags": ["out-of-scope"]}),
+            name="Out Of Scope Rule",
+        )
+        finding = self.make_finding(self.test_a, "High", title="Scope Check")
+        payload = {
+            "kind": "closed",
+            "finding_ids": [finding.id],
+            "changed_fields": ["is_mitigated"],
+        }
+        with patch(TASKS_DISPATCH) as dispatch:
+            started = tasks.run_rules_for_changes(payload)
+        self.assertEqual(1, started)
+        self.assertEqual(rule_in_scope.id, dispatch.call_args.args[1])
+
     def test_changed_fields_condition_and_template(self):
         from dojo.pro.rules import conditions  # noqa: PLC0415
         row = cond("ctx.changed_fields", "has", "severity")
@@ -326,6 +367,7 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
 
     def test_run_list_renders_source_run_link(self):
         from django.urls import reverse  # noqa: PLC0415
+
         from unittests.pro.test_rules_fixtures import manual  # noqa: PLC0415
         rule = self.save(manual(), name="Source Rule")
         run1 = RuleRun.objects.create(rule=rule, rule_name=rule.name, trigger="manual")
@@ -335,4 +377,3 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(200, response.status_code)
         self.assertContains(response, f"#{run1.id}")
         self.assertContains(response, "from run")
-
