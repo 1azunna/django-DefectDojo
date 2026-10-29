@@ -1,4 +1,5 @@
 """SonarQube connector tests: location normalisation, Security Issue Types, extras, attributes, and sync."""
+from datetime import time
 from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ValidationError
@@ -231,6 +232,52 @@ class SonarQubeConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.assertNotIn("HOTSPOT", connector.tool_configuration.extras or "")
         self.assertEqual({"hotspots": True}, connector.options)
         SonarQubeAPI(connector.tool_configuration)
+
+    def test_upgraded_connector_initial_issue_types_and_save_keeps_vulnerabilities(self):
+        spec = get_spec("sonarqube")
+        connector = self.make_connector(
+            "sonarqube",
+            label="Sonar Legacy",
+            location="https://sonar.example.com/api",
+        )
+        connector.tool_configuration.extras = None
+        connector.tool_configuration.save()
+        connector.options = {}
+        connector.save()
+
+        form = UpstreamConnectorForm(spec=spec, connector=connector)
+        self.assertIn("VULNERABILITY", form.initial["issue_types"])
+        self.assertIn("HOTSPOT", form.initial["issue_types"])
+
+        data = {
+            "label": "Sonar Legacy",
+            "location": "https://sonar.example.com/api",
+            "secret": SECRET,
+            "minimum_severity": "Info",
+            "enabled": True,
+            "sync_interval_hours": 24,
+            "sync_time": time(0, 15),
+            "discovery_interval_hours": 24,
+            "discovery_time": time(0, 0),
+            "issue_types": form.initial["issue_types"],
+        }
+        saved = services.save_connector(spec, data, connector=connector, user=self.admin)
+        self.assertIn("VULNERABILITY", saved.tool_configuration.extras or "")
+
+        scan_config = Product_API_Scan_Configuration.objects.create(
+            product=self.asset_a,
+            tool_configuration=saved.tool_configuration,
+            service_key_1="test_proj",
+        )
+        test = Test.objects.create(
+            engagement=self.test_a.engagement,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=scan_config,
+        )
+        parser = SonarQubeConnectorParser(options=saved.options)
+        self.assertTrue(parser._has_issue_types(test))
 
     def test_discovery_sets_component_attributes(self):
         spec = get_spec("sonarqube")

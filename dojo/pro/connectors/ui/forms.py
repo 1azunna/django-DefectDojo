@@ -258,6 +258,8 @@ class UpstreamConnectorForm(forms.Form):
                 opts = self.spec.initial_from_options(connector.options or {})
                 if "hotspots" in opts:
                     types = list(initial.get("issue_types") or [])
+                    if not types and not (connector.options or {}).get("hotspots_only"):
+                        types = ["VULNERABILITY"]
                     if opts["hotspots"] and "HOTSPOT" not in types:
                         types.append("HOTSPOT")
                     elif not opts["hotspots"] and "HOTSPOT" in types:
