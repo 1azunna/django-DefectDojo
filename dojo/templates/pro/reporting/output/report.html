@@ -126,15 +126,19 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9em; }
         {% elif block.kind == "table" %}
             <section id="{{ entry.anchor }}">
                 {% if block.header %}<h2>{{ block.header }}</h2>{% endif %}
-                <p class="meta">{{ block.model_label }}: {{ block.total }}{% if block.truncated %} &middot; {% blocktrans with shown=block.rows|length %}showing the first {{ shown }}{% endblocktrans %}{% endif %}</p>
-                {% if block.rows %}
-                <table>
-                    <thead><tr>{% for key, label, kind in block.columns %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
-                    <tbody>
-                    {% for row in entry.rows %}<tr>{% for cell in row %}{% include "pro/reporting/output/_cell.html" %}{% endfor %}</tr>{% endfor %}
-                    </tbody>
-                </table>
-                {% else %}<p class="empty">{% trans "No records match this block." %}</p>{% endif %}
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% else %}
+                    <p class="meta">{{ block.model_label }}: {{ block.total }}{% if block.truncated %} &middot; {% blocktrans with shown=block.rows|length %}showing the first {{ shown }}{% endblocktrans %}{% endif %}</p>
+                    {% if block.rows %}
+                    <table>
+                        <thead><tr>{% for key, label, kind in block.columns %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+                        <tbody>
+                        {% for row in entry.rows %}<tr>{% for cell in row %}{% include "pro/reporting/output/_cell.html" %}{% endfor %}</tr>{% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}<p class="empty">{% trans "No records match this block." %}</p>{% endif %}
+                {% endif %}
             </section>
         {% elif block.kind == "detail" %}
             <section id="{{ entry.anchor }}">

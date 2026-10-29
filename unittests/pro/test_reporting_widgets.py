@@ -1,15 +1,13 @@
 """Unit tests for widget report blocks in Universal Reports."""
-from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from dojo.pro.dashboards import widgets as dash_widgets
-from dojo.pro.dashboards.filtering import WidgetConfigError, WidgetUnavailable
 from dojo.pro.dashboards.queries import QueryContext
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority
-from dojo.pro.reporting import blocks, services
+from dojo.pro.reporting import blocks, services, writers
 from dojo.pro.reporting.constants import BlockType, OutputFormat, Variable
 from dojo.pro.reporting.models import ReportBlock
 from dojo.pro.reporting.ui.forms import ReportBlockForm
@@ -146,6 +144,20 @@ class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
         rendered = blocks.render_widget(block, ctx)
         self.assertTrue(rendered.unavailable)
         self.assertIn("grading", rendered.unavailable.lower())
+
+        # Verify HTML rendering displays the unavailable reason, not ": 0" and "No records match"
+        doc = services.Document(
+            name="Test Report",
+            template_name="Default",
+            generated_at=timezone.now(),
+            requested_by=self.admin.username,
+            scope=services.Scope(),
+            blocks=[rendered],
+        )
+        html = writers.write_html(doc)
+        self.assertIn(rendered.unavailable, html)
+        self.assertNotIn("No records match this block.", html)
+        self.assertNotIn('<p class="meta">', html)
 
     def test_widget_config_rejected_when_invalid(self):
         """Form validation rejects excluded types or malformed configuration."""
