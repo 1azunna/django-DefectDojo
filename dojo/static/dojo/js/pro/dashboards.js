@@ -1252,16 +1252,22 @@
             container.appendChild(row);
         });
 
+        function cleanup() {
+            form.removeEventListener('submit', onSubmit);
+            dlg.removeEventListener('close', cleanup);
+        }
+
         function onSubmit(e) {
             e.preventDefault();
-            form.removeEventListener('submit', onSubmit);
 
             var formData = new FormData(form);
             var updatedConfig = Object.assign({}, cfg);
             var title = opts.title || '';
             var refresh_interval = opts.refresh_interval || 0;
+            var hasError = false;
 
-            schema.forEach(function (field) {
+            for (var i = 0; i < schema.length; i++) {
+                var field = schema[i];
                 var key = field.key;
                 if (key === 'title') {
                     title = formData.get('title') || '';
@@ -1280,10 +1286,14 @@
                     var text = (formData.get(key) || '').trim();
                     if (text) {
                         try {
-                            updatedConfig[key] = JSON.parse(text);
+                            var parsed = JSON.parse(text);
+                            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+                                throw new Error('Filters must be a JSON object');
+                            }
+                            updatedConfig[key] = parsed;
                         } catch (err) {
-                            DD.toast('Invalid JSON in filters: ' + err.message, 'error');
-                            return;
+                            DD.toast('Invalid JSON in ' + field.label + ': ' + err.message, 'error');
+                            hasError = true;
                         }
                     } else {
                         updatedConfig[key] = {};
@@ -1296,15 +1306,22 @@
                         delete updatedConfig[key];
                     }
                 }
-            });
+            }
 
+            if (hasError) {
+                return;
+            }
+
+            cleanup();
             dlg.close();
             if (typeof opts.onSave === 'function') {
                 opts.onSave(updatedConfig, title, refresh_interval);
             }
         }
 
+        cleanup();
         form.addEventListener('submit', onSubmit);
+        dlg.addEventListener('close', cleanup);
         dlg.showModal();
     }
     DD.openWidgetSettings = openWidgetSettingsModal;
