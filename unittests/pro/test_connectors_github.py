@@ -168,6 +168,48 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(finding.severity, "High")
         self.assertIn("clear-text storage of sensitive information", finding.title.lower())
 
+    def test_code_scanning_null_security_severity_level_normalized(self):
+        import io  # noqa: PLC0415
+        from dojo.tools.github_sast.parser import GithubSASTParser  # noqa: PLC0415
+
+        connector = self._make_ghas_connector()
+        spec = get_spec("github-security")
+        ctx = services.fetch_context(connector, spec)
+        fetcher = GitHubSecurityFetcher(ctx)
+        view = RecordView(
+            vendor_id="101",
+            vendor_name="repo-1",
+            vendor_key_2="",
+            kind=RecordKind.PROJECT,
+            attributes={"FULL_NAME": "test-org/repo-1"},
+        )
+        subtype = [st for st in spec.effective_subtypes if st.key == "code_scanning"][0]
+        alert_payload = [
+            {
+                "number": 1,
+                "html_url": "https://github.com/test-org/repo-1/security/code-scanning/1",
+                "state": "open",
+                "rule": {
+                    "id": "js/sample-rule",
+                    "description": "Sample rule",
+                    "security_severity_level": None,
+                    "severity": "warning",
+                },
+                "most_recent_instance": {
+                    "commit_sha": "abc1234",
+                    "location": {"path": "src/app.js", "start_line": 10},
+                    "message": {"text": "A problem occurred"},
+                },
+            },
+        ]
+        with patch.object(fetcher.api, "request", return_value=(alert_payload, MockResponse(alert_payload))):
+            report = fetcher.fetch(view, subtype)
+
+        parser = GithubSASTParser()
+        findings = parser.get_findings(io.BytesIO(report.content), None)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].severity, "Medium")
+
     def test_dependabot_pages_graphql_into_github_vulnerability(self):
         connector = self._make_ghas_connector()
         spec = get_spec("github-security")

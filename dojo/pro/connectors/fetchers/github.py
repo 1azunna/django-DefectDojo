@@ -288,6 +288,22 @@ class GitHubSecurityFetcher(Fetcher):
                 page_data, resp = self.api.request("GET", next_url)
                 if isinstance(page_data, list):
                     alerts.extend(page_data)
+
+            for alert in alerts:
+                if isinstance(alert, dict):
+                    rule = alert.get("rule")
+                    if isinstance(rule, dict) and not rule.get("security_severity_level"):
+                        rule_sev = (rule.get("severity") or "").lower()
+                        mapped = {
+                            "error": "high",
+                            "warning": "medium",
+                            "note": "low",
+                            "none": "info",
+                        }.get(rule_sev, rule_sev or "info")
+                        rule["security_severity_level"] = mapped
+                    elif rule is None:
+                        alert["rule"] = {"security_severity_level": "info"}
+
             content = json.dumps(alerts).encode("utf-8")
             return Report(content=content, file_name="code_scanning.json", count=len(alerts))
 
