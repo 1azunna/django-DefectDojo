@@ -503,16 +503,21 @@
 
     /* ---------------- merge, handback, and move finding ---------------- */
 
-    function loadCandidates(url, listEl, renderItem) {
+    function loadCandidates(url, listEl, renderItem, search) {
         listEl.textContent = '';
         var loading = el('div', { 'class': 'text-sm text-text-muted p-2' }, 'Loading actions...');
         listEl.appendChild(loading);
+        var targetUrl = url;
+        if (search) {
+            targetUrl += (targetUrl.indexOf('?') === -1 ? '?' : '&') + 'search=' + encodeURIComponent(search);
+        }
         var fetcher = DDPro.fetchJSON || function (u) { return fetch(u, { headers: { 'Accept': 'application/json' } }).then(function (r) { return r.json(); }); };
-        fetcher(url).then(function (data) {
+        return fetcher(targetUrl).then(function (data) {
             listEl.textContent = '';
             var items = (data && data.results) || [];
             if (!items.length) {
-                listEl.appendChild(el('div', { 'class': 'text-sm text-text-muted p-2' }, 'No other open actions on this asset.'));
+                var emptyMsg = search ? 'No matching actions found.' : 'No other open actions on this asset.';
+                listEl.appendChild(el('div', { 'class': 'text-sm text-text-muted p-2' }, emptyMsg));
                 return;
             }
             items.forEach(function (c) {
@@ -535,37 +540,48 @@
             if (form) { form.action = '/remediation-center/actions/' + encodeURIComponent(actionId) + '/merge/'; }
             var idsInput = $('[data-rem-merge-ids]', dialog);
             if (idsInput) { idsInput.value = ''; }
+            var selectedIds = {};
             var submitBtn = $('[data-rem-merge-submit]', dialog);
             if (submitBtn) { submitBtn.disabled = true; }
             var searchInput = $('[data-rem-merge-search]', dialog);
             if (searchInput) { searchInput.value = ''; }
             var listEl = $('[data-rem-merge-list]', dialog);
-            if (listEl) {
-                loadCandidates('/remediation-center/actions/' + encodeURIComponent(actionId) + '/merge-candidates/', listEl, function (c) {
-                    var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
-                    var chk = el('input', { 'type': 'checkbox', 'class': 'dd-checkbox', 'value': String(c.id), 'data-rem-merge-item': '' });
-                    chk.addEventListener('change', function () {
-                        var checked = $all('[data-rem-merge-item]:checked', listEl);
-                        if (idsInput) { idsInput.value = checked.map(function (b) { return b.value; }).join(','); }
-                        if (submitBtn) { submitBtn.disabled = !checked.length; }
-                    });
-                    var textWrap = el('div', { 'class': 'min-w-0 flex-1' });
-                    var titleEl = el('div', { 'class': 'font-semibold text-text truncate' }, c.title);
-                    var subtitle = c.scope_label + ' · ' + c.open_findings + ' open findings' + (c.due_date ? ' · Due ' + c.due_date : '');
-                    var subEl = el('div', { 'class': 'text-xs text-text-muted truncate' }, subtitle);
-                    textWrap.appendChild(titleEl);
-                    textWrap.appendChild(subEl);
-                    label.appendChild(chk);
-                    label.appendChild(textWrap);
-                    return label;
+            var candUrl = '/remediation-center/actions/' + encodeURIComponent(actionId) + '/merge-candidates/';
+            function renderMergeItem(c) {
+                var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
+                var chk = el('input', { 'type': 'checkbox', 'class': 'dd-checkbox', 'value': String(c.id), 'data-rem-merge-item': '' });
+                if (selectedIds[String(c.id)]) { chk.checked = true; }
+                chk.addEventListener('change', function () {
+                    if (chk.checked) {
+                        selectedIds[String(c.id)] = true;
+                    } else {
+                        delete selectedIds[String(c.id)];
+                    }
+                    var ids = Object.keys(selectedIds);
+                    if (idsInput) { idsInput.value = ids.join(','); }
+                    if (submitBtn) { submitBtn.disabled = !ids.length; }
                 });
+                var textWrap = el('div', { 'class': 'min-w-0 flex-1' });
+                var titleEl = el('div', { 'class': 'font-semibold text-text truncate' }, c.title);
+                var subtitle = c.scope_label + ' · ' + c.open_findings + ' open findings' + (c.due_date ? ' · Due ' + c.due_date : '');
+                var subEl = el('div', { 'class': 'text-xs text-text-muted truncate' }, subtitle);
+                textWrap.appendChild(titleEl);
+                textWrap.appendChild(subEl);
+                label.appendChild(chk);
+                label.appendChild(textWrap);
+                return label;
+            }
+            if (listEl) {
+                loadCandidates(candUrl, listEl, renderMergeItem, '');
             }
             if (searchInput && listEl) {
+                var debounceTimer = null;
                 searchInput.oninput = function () {
-                    var q = searchInput.value.toLowerCase().trim();
-                    $all('label', listEl).forEach(function (l) {
-                        l.hidden = q && l.textContent.toLowerCase().indexOf(q) === -1;
-                    });
+                    clearTimeout(debounceTimer);
+                    debounceTimer = setTimeout(function () {
+                        var q = searchInput.value.trim();
+                        loadCandidates(candUrl, listEl, renderMergeItem, q);
+                    }, 250);
                 };
             }
             dialog.showModal();
@@ -598,33 +614,38 @@
             var mvSearchInput = $('[data-rem-move-search]', mvDialog);
             if (mvSearchInput) { mvSearchInput.value = ''; }
             var mvListEl = $('[data-rem-move-list]', mvDialog);
-            if (mvListEl) {
-                loadCandidates('/remediation-center/actions/' + encodeURIComponent(mvActionId) + '/merge-candidates/', mvListEl, function (c) {
-                    var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
-                    var radio = el('input', { 'type': 'radio', 'name': 'move_target_choice', 'class': 'dd-radio', 'value': String(c.id), 'data-rem-move-item': '' });
-                    radio.addEventListener('change', function () {
-                        if (radio.checked) {
-                            if (targetInput) { targetInput.value = radio.value; }
-                            if (mvSubmitBtn) { mvSubmitBtn.disabled = false; }
-                        }
-                    });
-                    var textWrap = el('div', { 'class': 'min-w-0 flex-1' });
-                    var titleEl = el('div', { 'class': 'font-semibold text-text truncate' }, c.title);
-                    var subtitle = c.scope_label + ' · ' + c.open_findings + ' open findings' + (c.due_date ? ' · Due ' + c.due_date : '');
-                    var subEl = el('div', { 'class': 'text-xs text-text-muted truncate' }, subtitle);
-                    textWrap.appendChild(titleEl);
-                    textWrap.appendChild(subEl);
-                    label.appendChild(radio);
-                    label.appendChild(textWrap);
-                    return label;
+            var mvCandUrl = '/remediation-center/actions/' + encodeURIComponent(mvActionId) + '/merge-candidates/';
+            function renderMoveItem(c) {
+                var label = el('label', { 'class': 'flex items-center gap-2 p-2 rounded hover:bg-bg cursor-pointer text-sm border-b border-border last:border-b-0' });
+                var radio = el('input', { 'type': 'radio', 'name': 'move_target_choice', 'class': 'dd-radio', 'value': String(c.id), 'data-rem-move-item': '' });
+                if (targetInput && targetInput.value === String(c.id)) { radio.checked = true; }
+                radio.addEventListener('change', function () {
+                    if (radio.checked) {
+                        if (targetInput) { targetInput.value = radio.value; }
+                        if (mvSubmitBtn) { mvSubmitBtn.disabled = false; }
+                    }
                 });
+                var textWrap = el('div', { 'class': 'min-w-0 flex-1' });
+                var titleEl = el('div', { 'class': 'font-semibold text-text truncate' }, c.title);
+                var subtitle = c.scope_label + ' · ' + c.open_findings + ' open findings' + (c.due_date ? ' · Due ' + c.due_date : '');
+                var subEl = el('div', { 'class': 'text-xs text-text-muted truncate' }, subtitle);
+                textWrap.appendChild(titleEl);
+                textWrap.appendChild(subEl);
+                label.appendChild(radio);
+                label.appendChild(textWrap);
+                return label;
+            }
+            if (mvListEl) {
+                loadCandidates(mvCandUrl, mvListEl, renderMoveItem, '');
             }
             if (mvSearchInput && mvListEl) {
+                var mvDebounceTimer = null;
                 mvSearchInput.oninput = function () {
-                    var q = mvSearchInput.value.toLowerCase().trim();
-                    $all('label', mvListEl).forEach(function (l) {
-                        l.hidden = q && l.textContent.toLowerCase().indexOf(q) === -1;
-                    });
+                    clearTimeout(mvDebounceTimer);
+                    mvDebounceTimer = setTimeout(function () {
+                        var q = mvSearchInput.value.trim();
+                        loadCandidates(mvCandUrl, mvListEl, renderMoveItem, q);
+                    }, 250);
                 };
             }
             mvDialog.showModal();

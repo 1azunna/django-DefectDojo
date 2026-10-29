@@ -283,3 +283,15 @@ class RemediationPagesTest(RemediationWorldMixin, DojoTestCase):
                      "pro_remediation_campaigns"):
             with self.subTest(name=name):
                 self.assertEqual(302, self.client.get(reverse(name)).status_code)
+
+    def test_rm1_merge_candidates_search_filters_results(self):
+        url = reverse("pro_remediation_merge_candidates", args=[self.upgrade.id])
+        res_all = self.client.get(url).json()
+        self.assertGreaterEqual(len(res_all["results"]), 2)
+
+        res_filtered = self.client.get(url, {"search": "Fix"}).json()
+        self.assertTrue(all("Fix" in c["title"] or "Fix" in c["scope_label"] for c in res_filtered["results"]))
+        self.assertGreaterEqual(len(res_filtered["results"]), 1)
+
+        res_empty = self.client.get(url, {"search": "nonexistent-action-search-term"}).json()
+        self.assertEqual(0, len(res_empty["results"]))
