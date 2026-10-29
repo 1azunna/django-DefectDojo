@@ -726,3 +726,25 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
             self.client.force_login(self.reader)
             response_forbidden = self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": "fake_fetch"}))
             self.assertIn(response_forbidden.status_code, (400, 403))
+
+    def test_record_edit_create_new_asset_post(self):
+        from dojo.pro.connectors.constants import RemapMode  # noqa: PLC0415
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            proj = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+
+            self.client.force_login(self.admin)
+            url = reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": proj.id})
+            post_data = {
+                "product": "__new__",
+                "asset_name": "Newly Created Asset",
+                "organization": self.prod_type.id,
+                "state": RecordState.GOOD,
+                "remap_findings": RemapMode.MOVE,
+            }
+            response = self.client.post(url, post_data, follow=True)
+            self.assertEqual(response.status_code, 200)
+            proj.refresh_from_db()
+            self.assertIsNotNone(proj.product)
+            self.assertEqual(proj.product.name, "Newly Created Asset")

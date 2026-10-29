@@ -406,13 +406,21 @@ class UpstreamConnectorForm(forms.Form):
         return [self[f.name] for f in self.spec.import_fields]
 
 
+class RecordProductChoiceField(forms.ModelChoiceField):
+
+    def to_python(self, value):
+        if value in self.empty_values or value == "__new__":
+            return None
+        return super().to_python(value)
+
+
 class RecordForm(forms.Form):
 
     """Map a record to an asset (and optionally one of its engagements), or change its state."""
 
     STATE_CHOICES = ((RecordState.GOOD, _("Good")), (RecordState.IGNORED, _("Ignored")))
 
-    product = forms.ModelChoiceField(
+    product = RecordProductChoiceField(
         queryset=None,
         label=_("Asset in DefectDojo"),
         required=False,
