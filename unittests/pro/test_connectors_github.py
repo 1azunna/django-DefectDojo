@@ -223,6 +223,57 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(nodes[0]["id"], "node_1")
         self.assertEqual(nodes[1]["id"], "node_2")
 
+    def test_dependabot_graphql_rate_limit_raises(self):
+        connector = self._make_ghas_connector()
+        spec = get_spec("github-security")
+        ctx = services.fetch_context(connector, spec)
+        fetcher = GitHubSecurityFetcher(ctx)
+        view = RecordView(
+            vendor_id="101",
+            vendor_name="repo-1",
+            vendor_key_2="",
+            kind=RecordKind.PROJECT,
+            attributes={"FULL_NAME": "test-org/repo-1"},
+        )
+        subtype = [st for st in spec.effective_subtypes if st.key == "dependabot"][0]
+
+        rate_limit_payload = {
+            "errors": [
+                {"type": "RATE_LIMITED", "message": "API rate limit exceeded for user"},
+            ],
+        }
+
+        with patch.object(fetcher.api, "request", return_value=(rate_limit_payload, MockResponse(rate_limit_payload, status_code=200))):
+            with self.assertRaises(RateLimited) as cm:
+                fetcher.fetch(view, subtype)
+            self.assertIn("Rate limit", str(cm.exception))
+
+    def test_dependabot_graphql_generic_errors_raise_fetch_error(self):
+        from dojo.pro.connectors.fetchers.base import FetchError  # noqa: PLC0415
+        connector = self._make_ghas_connector()
+        spec = get_spec("github-security")
+        ctx = services.fetch_context(connector, spec)
+        fetcher = GitHubSecurityFetcher(ctx)
+        view = RecordView(
+            vendor_id="101",
+            vendor_name="repo-1",
+            vendor_key_2="",
+            kind=RecordKind.PROJECT,
+            attributes={"FULL_NAME": "test-org/repo-1"},
+        )
+        subtype = [st for st in spec.effective_subtypes if st.key == "dependabot"][0]
+
+        err_payload = {
+            "errors": [
+                {"message": "Could not resolve to a Repository with the name 'test-org/repo-1'."},
+            ],
+        }
+
+        with patch.object(fetcher.api, "request", return_value=(err_payload, MockResponse(err_payload, status_code=200))):
+            with self.assertRaises(FetchError) as cm:
+                fetcher.fetch(view, subtype)
+            self.assertIn("GraphQL errors", str(cm.exception))
+
     def test_secret_scanning_requests_hide_secret(self):
         connector = self._make_ghas_connector()
         spec = get_spec("github-security")

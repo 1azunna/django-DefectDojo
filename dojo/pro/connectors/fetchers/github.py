@@ -222,7 +222,7 @@ class GitHubSecurityFetcher(Fetcher):
             msg = _("The organization was not found or the token cannot see it.")
             raise FetchError(msg)
 
-        org_data, resp = self.api.request("GET", f"/orgs/{self.org}", allow_statuses=(404,))
+        _org_data, resp = self.api.request("GET", f"/orgs/{self.org}", allow_statuses=(404,))
         if resp.status_code == 404:
             msg = _("The organization was not found or the token cannot see it.")
             raise FetchError(msg)
@@ -307,25 +307,53 @@ class GitHubSecurityFetcher(Fetcher):
                 if resp.status_code in {403, 404}:
                     msg = _("Dependabot is not enabled for %(repo)s.") % {"repo": full_name}
                     raise FeatureDisabled(msg)
-                if isinstance(data, dict):
-                    errors = data.get("errors") or []
+                remaining = resp.headers.get("X-RateLimit-Remaining") or resp.headers.get("RateLimit-Remaining")
+                is_exhausted = remaining is not None and str(remaining).strip() == "0"
+                if resp.status_code == 429 or is_exhausted:
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after:
+                        msg = _("Rate limit exceeded. Retry after %(retry)s.") % {"retry": retry_after}
+                    else:
+                        msg = _("Rate limit exceeded.")
+                    raise RateLimited(msg, status=resp.status_code, payload=data)
+                if not isinstance(data, dict):
+                    msg = _("Expected JSON object from GraphQL endpoint for %(repo)s.") % {"repo": full_name}
+                    raise FetchError(msg, status=resp.status_code)
+                errors = data.get("errors") or []
+                if errors:
                     for err in errors:
-                        err_type = err.get("type", "")
-                        err_msg = err.get("message", "")
-                        if err_type == "FORBIDDEN" or "forbidden" in err_msg.lower() or "not accessible" in err_msg.lower():
+                        err_type = str(err.get("type", "")).upper()
+                        err_msg = str(err.get("message", "")).lower()
+                        if err_type == "RATE_LIMITED" or "rate limit" in err_msg:
+                            msg = _("Rate limit exceeded.")
+                            raise RateLimited(msg, status=resp.status_code, payload=data)
+                        if err_type == "FORBIDDEN" or "forbidden" in err_msg or "not accessible" in err_msg:
                             msg = _("Dependabot is not enabled for %(repo)s.") % {"repo": full_name}
                             raise FeatureDisabled(msg)
-                    repo_data = (data.get("data") or {}).get("repository") or {}
-                    if repo_data.get("url"):
-                        repo_url = repo_data["url"]
-                    vuln_alerts = repo_data.get("vulnerabilityAlerts") or {}
-                    nodes = vuln_alerts.get("nodes") or []
-                    all_nodes.extend(nodes)
-                    page_info = vuln_alerts.get("pageInfo") or {}
-                    if page_info.get("hasNextPage") and page_info.get("endCursor"):
-                        after = page_info["endCursor"]
-                    else:
-                        break
+                    err_summary = redact_text(str(errors)[:200])[0]
+                    msg = _("GraphQL errors for %(repo)s: %(errors)s") % {
+                        "repo": full_name,
+                        "errors": err_summary,
+                    }
+                    raise FetchError(msg, status=resp.status_code, payload=data)
+                repo_data = (data.get("data") or {}).get("repository")
+                if repo_data is None or not isinstance(repo_data, dict):
+                    msg = _("Repository data missing from GraphQL response for %(repo)s.") % {"repo": full_name}
+                    raise FetchError(msg, status=resp.status_code, payload=data)
+                if repo_data.get("url"):
+                    repo_url = repo_data["url"]
+                vuln_alerts = repo_data.get("vulnerabilityAlerts")
+                if vuln_alerts is None or not isinstance(vuln_alerts, dict):
+                    msg = _("Vulnerability alerts missing from GraphQL response for %(repo)s.") % {"repo": full_name}
+                    raise FetchError(msg, status=resp.status_code, payload=data)
+                nodes = vuln_alerts.get("nodes")
+                if nodes is None or not isinstance(nodes, list):
+                    msg = _("Nodes missing from vulnerability alerts for %(repo)s.") % {"repo": full_name}
+                    raise FetchError(msg, status=resp.status_code, payload=data)
+                all_nodes.extend(nodes)
+                page_info = vuln_alerts.get("pageInfo") or {}
+                if page_info.get("hasNextPage") and page_info.get("endCursor"):
+                    after = page_info["endCursor"]
                 else:
                     break
             payload = {"data": {"repository": {"url": repo_url, "vulnerabilityAlerts": {"nodes": all_nodes}}}}
