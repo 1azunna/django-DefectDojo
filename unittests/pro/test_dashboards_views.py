@@ -332,3 +332,10 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         response = self.client.post(url, data=json.dumps(payload), content_type="application/json")
         self.assertEqual(200, response.status_code)
         self.assertEqual(before, table_counts())
+
+    def test_an9_treemap_widget_style_does_not_cover_header(self):
+        response = self.client.get(reverse("pro_dashboard", args=[self.mine.pk]))
+        self.assertEqual(200, response.status_code)
+        content = response.content.decode("utf-8")
+        self.assertNotIn(".dd-ins-treemap { position: absolute; inset: 0;", content)
+        self.assertIn(".dd-ins-treemap { position: relative;", content)
