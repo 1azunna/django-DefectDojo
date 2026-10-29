@@ -199,3 +199,11 @@ class RuleAuthorizationTest(RulesWorldMixin, DojoTestCase):
         names = [s["vulnerability"]["name"] for s in json.loads(response.content)["statements"]]
         self.assertEqual(["CVE-2024-1111"], names)
         self.assertEqual(404, self.client.get(reverse("pro_openvex_export"), {"product": self.asset_b.id}).status_code)
+
+    def test_builder_context_contains_users_option(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_rule_add"))
+        self.assertEqual(200, response.status_code)
+        builder = response.context["builder"]
+        self.assertIn("users", builder["options"])
+        self.assertTrue(len(builder["options"]["users"]) > 0)

@@ -424,6 +424,8 @@
         case 'assets':
             if (!data.options.assets.length) { return field(schema.label, el('p', { className: 'pro-rules-help', text: 'You cannot edit any asset.' })); }
             return field(schema.label, multiSelect(data.options.assets, value, function (ids) { config[key] = ids; changed(false); }), schema.help);
+        case 'users':
+            return field(schema.label, multiSelect(data.options.users, value, function (ids) { config[key] = ids; changed(false); }), schema.help);
         case 'connection':
             var conns = (data.options && data.options.connections && data.options.connections[step.type]) || [];
             if (!conns.length) {
