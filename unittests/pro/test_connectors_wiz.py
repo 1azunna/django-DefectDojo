@@ -137,6 +137,9 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
                 return MockResponse(self.issues_p1)
 
             if "vulnerabilityFindings" in query:
+                filter_by = variables.get("filterBy") or {}
+                if "severity" in filter_by or any(s == "INFORMATIONAL" for s in filter_by.get("vendorSeverity", [])):
+                    return MockResponse({"errors": [{"message": "Field 'severity' or value 'INFORMATIONAL' rejected by Wiz schema"}]})
                 if variables.get("after") == "cursor-vuln-1":
                     return MockResponse(self.vulns_p2)
                 return MockResponse(self.vulns_p1)
@@ -367,6 +370,61 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(vf2.severity, "High")
         self.assertEqual(vf2.component_name, "nginx")
         self.assertEqual(vf2.component_version, "1.24.0")
+
+    def test_vulnerabilities_requests_vendor_severity_without_informational(self):
+        connector = self._make_wiz_connector(minimum_severity="Info")
+        spec = get_spec("wiz")
+        rec = UpstreamRecord.objects.create(
+            connector=connector,
+            vendor_id="proj-1",
+            vendor_name="Production App",
+            attributes={"PROJECT_ID": "proj-1", "PROJECT_NAME": "Production App", "SCOPE": "project"},
+            state=RecordState.GOOD,
+            product=self.asset_a,
+        )
+        subtype_vulns = next(s for s in spec.subtypes if s.key == "vulnerabilities")
+        UpstreamRecordTest.objects.create(
+            record=rec,
+            subtype=subtype_vulns.key,
+            enabled=True,
+        )
+
+        captured_variables = []
+
+        def mock_capture(*args, **kwargs):
+            url = kwargs.get("url") or (args[1] if len(args) >= 2 else (args[0] if args else ""))
+            if url == WIZ_TOKEN_URL:
+                return MockResponse(self.token_data)
+            body = kwargs.get("json") or {}
+            query = body.get("query") or ""
+            variables = body.get("variables") or {}
+            if "vulnerabilityFindings" in query:
+                captured_variables.append(variables)
+                if variables.get("after") == "cursor-vuln-1":
+                    return MockResponse(self.vulns_p2)
+                return MockResponse(self.vulns_p1)
+            return MockResponse({"data": {}})
+
+        with patch("requests.Session.request", side_effect=mock_capture), \
+             patch("requests.Session.post", side_effect=mock_capture):
+            ctx = services.fetch_context(connector, spec)
+            fetcher = WizFetcher(ctx)
+            view = RecordView(
+                vendor_id=rec.vendor_id,
+                vendor_name=rec.vendor_name,
+                vendor_key_2=rec.vendor_key_2,
+                kind=rec.kind,
+                attributes=rec.attributes,
+            )
+            report = fetcher.fetch(view, subtype_vulns)
+
+        self.assertIsNotNone(report)
+        self.assertTrue(len(captured_variables) > 0)
+        filter_by = captured_variables[0].get("filterBy", {})
+        self.assertIn("vendorSeverity", filter_by)
+        self.assertNotIn("severity", filter_by)
+        self.assertNotIn("INFORMATIONAL", filter_by["vendorSeverity"])
+        self.assertEqual(filter_by["vendorSeverity"], ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"])
 
     def test_deselecting_vulnerabilities_closes_them(self):
         connector = self._make_wiz_connector()

@@ -49,6 +49,15 @@ WIZ_SEV_BY_MIN = {
     "Info": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"],
 }
 
+WIZ_VENDOR_SEVERITIES = ("NONE", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+WIZ_VENDOR_SEV_BY_MIN = {
+    "Critical": ["CRITICAL"],
+    "High": ["CRITICAL", "HIGH"],
+    "Medium": ["CRITICAL", "HIGH", "MEDIUM"],
+    "Low": ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+    "Info": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"],
+}
+
 WIZ_ISSUES_HEADERS = [
     "Title",
     "Issue ID",
@@ -208,6 +217,10 @@ class WizFetcher(Fetcher):
     def _get_allowed_severities(self) -> list[str]:
         min_sev = (self.ctx.minimum_severity or "Info").capitalize()
         return WIZ_SEV_BY_MIN.get(min_sev, WIZ_SEV_BY_MIN["Info"])
+
+    def _get_allowed_vendor_severities(self) -> list[str]:
+        min_sev = (self.ctx.minimum_severity or "Info").capitalize()
+        return WIZ_VENDOR_SEV_BY_MIN.get(min_sev, WIZ_VENDOR_SEV_BY_MIN["Info"])
 
     def check(self) -> CheckResult:
         token = self.get_token()
@@ -497,9 +510,9 @@ class WizFetcher(Fetcher):
         if not is_tenant:
             filter_by["projectId"] = [record.vendor_id]
 
-        allowed_severities = self._get_allowed_severities()
+        allowed_severities = self._get_allowed_vendor_severities()
         if allowed_severities:
-            filter_by["severity"] = allowed_severities
+            filter_by["vendorSeverity"] = allowed_severities
 
         buffer = ReportBuffer(record.vendor_name)
         csv_header = io.StringIO()
