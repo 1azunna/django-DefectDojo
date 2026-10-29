@@ -339,6 +339,31 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(DeliveryStatus.DEAD, delivery.status)
         self.assertIn("Blocked destination", delivery.last_error)
 
+    def test_teams_connection_error_does_not_leak_url_query_secret(self):
+        import requests  # noqa: PLC0415
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_msteams_notifications = True
+        settings.msteams_url = "https://webhook.office.com/webhookb2/uuid/IncomingWebhook/token?sig=VERY_SECRET_SIGNING_KEY"
+        settings.save()
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message", "attachments": []},
+            rule_name="R", node_id="n1",
+        )
+        fake_conn_error = requests.exceptions.ConnectionError(
+            "HTTPSConnectionPool(host='webhook.office.com', port=443): Max retries exceeded with url: "
+            "/webhookb2/uuid/IncomingWebhook/token?sig=VERY_SECRET_SIGNING_KEY (Caused by NewConnectionError)",
+        )
+        with patch(SESSION, return_value=fake_session(error=fake_conn_error)), patch(VALIDATE), \
+                patch(TASKS_DISPATCH):
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.FAILED, delivery.status)
+        self.assertNotIn("VERY_SECRET_SIGNING_KEY", delivery.last_error)
+        self.assertNotIn("sig=", delivery.last_error)
+        self.assertIn("ConnectionError", delivery.last_error)
+        self.assertIn("webhook.office.com", delivery.last_error)
+
     def test_disabled_channel_skipped_with_reason(self):
         settings = System_Settings.objects.get(no_cache=True)
         settings.enable_slack_notifications = False

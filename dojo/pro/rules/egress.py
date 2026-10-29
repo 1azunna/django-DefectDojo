@@ -564,6 +564,11 @@ def _send_msteams(delivery, system_settings):
                                 allow_redirects=False)
     except SSRFError as exc:
         raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    except Exception as exc:
+        from urllib.parse import urlsplit  # noqa: PLC0415
+        host = urlsplit(url).netloc
+        msg = f"{exc.__class__.__name__} connecting to {host}"
+        raise RuntimeError(msg) from None
     finally:
         session.close()
 
@@ -610,6 +615,11 @@ def _send_webhook(delivery, system_settings):
                                 allow_redirects=False)
     except SSRFError as exc:
         raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    except Exception as exc:
+        from urllib.parse import urlsplit  # noqa: PLC0415
+        host = urlsplit(url).netloc
+        msg = f"{exc.__class__.__name__} connecting to {host}"
+        raise RuntimeError(msg) from None
     finally:
         session.close()
     result = {"status_code": response.status_code}

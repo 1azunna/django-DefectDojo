@@ -215,8 +215,10 @@ def dispatch_delivery(delivery_id, **kwargs):
 
 
 def _finish(delivery, status, error, *, sent=False):
+    import re  # noqa: PLC0415
     delivery.status = status
-    delivery.last_error = (error or "")[:2000]
+    sanitized_error = re.sub(r"(\?[^\s'\"<>]+)", "?[REDACTED]", error or "")
+    delivery.last_error = sanitized_error[:2000]
     fields = ["status", "last_error", "response", "external_ref", "external_url"]
     if sent:
         delivery.sent_at = timezone.now()
