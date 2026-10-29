@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-WIZ_TOKEN_URL = "https://auth.app.wiz.io/oauth/token"
+WIZ_TOKEN_URL = "https://auth.app.wiz.io/oauth/token"  # noqa: S105
 WIZ_AUDIENCE = "wiz-api"
 WIZ_PAGE_SIZE = 500
 WIZ_MAX_PAGES = 2000
@@ -186,7 +186,7 @@ class WizFetcher(Fetcher):
             msg = _("Failed to connect to Wiz authentication service.")
             raise FetchError(msg) from None
 
-        if resp.status_code in (400, 401):
+        if resp.status_code in {400, 401}:
             msg = _("Wiz refused the client ID and secret.")
             raise AuthError(msg, status=resp.status_code)
 

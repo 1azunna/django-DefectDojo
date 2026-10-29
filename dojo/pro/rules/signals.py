@@ -32,6 +32,7 @@ def on_import(event):
 def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
     """Receive field change events on Finding and buffer them for rules evaluation."""
     from crum import get_current_user  # noqa: PLC0415
+
     from dojo.pro import hooks  # noqa: PLC0415
     from dojo.pro.rules import events  # noqa: PLC0415
 
@@ -50,4 +51,3 @@ def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
     if not (actor and getattr(actor, "is_authenticated", False)):
         actor = None
     events.note(instance.pk, kind, sorted(changed_fields.keys()), source="hand", actor=actor)
-

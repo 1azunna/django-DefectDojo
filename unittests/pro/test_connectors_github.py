@@ -10,7 +10,7 @@ from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Finding, Product, Product_Type, Test
+from dojo.models import Finding, Product, Test
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import (
     OperationStatus,
@@ -20,7 +20,6 @@ from dojo.pro.connectors.constants import (
 )
 from dojo.pro.connectors.fetchers.base import (
     CheckResult,
-    FeatureDisabled,
     FetchContext,
     RateLimited,
     RecordView,
@@ -31,7 +30,6 @@ from dojo.pro.connectors.fetchers.github import (
     GitHubSecurityFetcher,
 )
 from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest
-from dojo.pro.connectors.parsers.github_issues import GitHubIssuesParser
 from dojo.pro.connectors.registry import (
     catalog,
     get_spec,
@@ -98,7 +96,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         }
         return services.save_connector(spec, data, user=self.admin)
 
-    def _make_github_asset_connector(self, auto_map=True, **extra):
+    def _make_github_asset_connector(self, *, auto_map=True, **extra):
         spec = get_spec("github")
         data = {
             "label": "GitHub Assets",
@@ -151,7 +149,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             enabled=True,
         )
 
-        with open(FIXTURES_DIR / "code_scanning.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "code_scanning.json").open(encoding="utf-8") as f:
             alerts_data = json.load(f)
 
         def mock_request(method, url, **kwargs):
@@ -170,6 +168,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_code_scanning_null_security_severity_level_normalized(self):
         import io  # noqa: PLC0415
+
         from dojo.tools.github_sast.parser import GithubSASTParser  # noqa: PLC0415
 
         connector = self._make_ghas_connector()
@@ -447,7 +446,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             attributes={"FULL_NAME": "test-org/repo-1"},
         )
 
-        with open(FIXTURES_DIR / "issues.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "issues.json").open(encoding="utf-8") as f:
             issues_data = json.load(f)
 
         def mock_request(method, url, **kwargs):
@@ -720,10 +719,12 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             msg = "GitHub rate limit reached; the run resumes at the next schedule."
             raise RateLimited(msg)
 
-        with patch.object(GitHubRepositoriesFetcher, "check", return_value=CheckResult(visible=1)):
-            with patch.object(GitHubRepositoriesFetcher, "discover", side_effect=mock_rate_limited):
-                op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
-                op = services.execute_operation(op.id)
+        with (
+            patch.object(GitHubRepositoriesFetcher, "check", return_value=CheckResult(visible=1)),
+            patch.object(GitHubRepositoriesFetcher, "discover", side_effect=mock_rate_limited),
+        ):
+            op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
+            op = services.execute_operation(op.id)
 
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertTrue(any("GitHub rate limit reached" in err for err in op.errors))

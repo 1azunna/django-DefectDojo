@@ -70,7 +70,6 @@ class Result:
     changed_field_values: dict = field(default_factory=dict)
 
     @property
-
     def stats(self):
         return {"entity": "finding", "scanned": self.scanned, "changed": len(self.changed_ids),
                 "left_alone": max(0, self.scanned - len(self.changed_ids)), "cascaded_events": [],
@@ -191,7 +190,6 @@ class Executor:
         false_ids = [i for i in ids if i not in passed]
         trace.output_counts = {"true": len(true_ids), "false": len(false_ids)}
         return {"true": true_ids, "false": false_ids}
-
 
     def node_limit(self, node, ids, trace):
         kept = ids[:node["config"]["count"]]

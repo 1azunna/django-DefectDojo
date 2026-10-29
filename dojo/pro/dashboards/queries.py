@@ -73,7 +73,6 @@ class ScopedQueryContext(QueryContext):
         return qs
 
 
-
 def grade_letter(score, settings):
     """The OSS letter for a numeric grade (same thresholds as the product_grade template filter)."""
     if not score or settings is None:

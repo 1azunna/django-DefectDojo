@@ -263,8 +263,8 @@ def parse_issue_severity_labels(value: str | None) -> dict[str, tuple[str, int]]
         return dict(SEVERITY_RANKS)
 
     mapping = {}
-    for part in value.split(";"):
-        part = part.strip()
+    for raw_part in value.split(";"):
+        part = raw_part.strip()
         if not part or "=" not in part:
             continue
         sev_raw, labels_raw = part.split("=", 1)
@@ -289,8 +289,8 @@ def validate_issue_severity_labels(value: str | None) -> None:
     valid_severities = {"critical", "high", "medium", "low", "info"}
     seen_labels: dict[str, str] = {}
 
-    for part in value.split(";"):
-        part = part.strip()
+    for raw_part in value.split(";"):
+        part = raw_part.strip()
         if not part:
             continue
         if "=" not in part:
@@ -316,7 +316,6 @@ def validate_issue_severity_labels(value: str | None) -> None:
                 }
                 raise ValidationError(msg)
             seen_labels[lbl_lower] = sev_lower
-
 
 
 def normalize_sonarqube_location(url: str) -> str:
@@ -351,7 +350,6 @@ EMPTY_WIZ_VULNERABILITIES_CSV = (
     b"CloudProviderURL,CloudPlatform,SubscriptionExternalId,SubscriptionId,"
     b"SubscriptionName,Tags\r\n"
 )
-
 
 
 def validate_sonarqube_form(cleaned: dict) -> None:

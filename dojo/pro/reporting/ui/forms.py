@@ -290,7 +290,7 @@ class ReportBlockForm(forms.ModelForm):
             try:
                 w_config = json.loads(raw_w_config) if isinstance(raw_w_config, str) else (raw_w_config or {})
                 if not isinstance(w_config, dict):
-                    raise ValueError(_("Widget config must be a JSON object."))
+                    raise TypeError(_("Widget config must be a JSON object."))
                 if widget_type in REPORT_WIDGET_TYPES:
                     from dojo.pro.dashboards.widgets import validate_config  # noqa: PLC0415 -- lazy import avoids circular dependency
                     validate_config(widget_type, w_config)

@@ -28,7 +28,6 @@ from dojo.jira import services as jira_services
 from dojo.jira.api.serializers import JIRAIssueSerializer
 from dojo.location.feature import locations_enabled
 from dojo.location.models import LocationFindingReference
-from dojo.pro.prioritization.api.serializer import FindingRiskFieldsMixin  # Pro
 from dojo.location.queries import get_authorized_location_finding_reference
 from dojo.models import (
     SEVERITIES,
@@ -50,6 +49,7 @@ from dojo.models import (
     Vulnerability,
 )
 from dojo.notifications.helper import async_create_notification
+from dojo.pro.prioritization.api.serializer import FindingRiskFieldsMixin  # Pro
 from dojo.user.queries import get_authorized_users
 
 logger = logging.getLogger(__name__)

@@ -7,9 +7,6 @@ from datetime import time
 from pathlib import Path
 from unittest.mock import patch
 
-from django.core.exceptions import ValidationError
-from django.utils import timezone
-
 from dojo.models import Finding, Product
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import (
@@ -22,7 +19,6 @@ from dojo.pro.connectors.constants import (
 )
 from dojo.pro.connectors.fetchers.base import (
     AuthError,
-    FetchError,
     RecordView,
 )
 from dojo.pro.connectors.fetchers.wiz import (
@@ -31,14 +27,13 @@ from dojo.pro.connectors.fetchers.wiz import (
     WizFetcher,
 )
 from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest
-from dojo.pro.connectors.parsers.wiz import WizIssuesParser
 from dojo.pro.connectors.registry import (
     catalog,
     get_spec,
     normalize_wiz_location,
     subtype_on,
 )
-from dojo.pro.connectors.ui.forms import UpstreamConnectorForm, RecordForm
+from dojo.pro.connectors.ui.forms import RecordForm, UpstreamConnectorForm
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_connectors_upstream import (
     SECRET,
@@ -76,19 +71,19 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.ssrf_patcher.start()
         self.addCleanup(self.ssrf_patcher.stop)
 
-        with open(FIXTURES_DIR / "token.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "token.json").open(encoding="utf-8") as f:
             self.token_data = json.load(f)
-        with open(FIXTURES_DIR / "projects_page1.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "projects_page1.json").open(encoding="utf-8") as f:
             self.projects_p1 = json.load(f)
-        with open(FIXTURES_DIR / "projects_page2.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "projects_page2.json").open(encoding="utf-8") as f:
             self.projects_p2 = json.load(f)
-        with open(FIXTURES_DIR / "issues_page1.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "issues_page1.json").open(encoding="utf-8") as f:
             self.issues_p1 = json.load(f)
-        with open(FIXTURES_DIR / "issues_page2.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "issues_page2.json").open(encoding="utf-8") as f:
             self.issues_p2 = json.load(f)
-        with open(FIXTURES_DIR / "vulnerabilities_page1.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "vulnerabilities_page1.json").open(encoding="utf-8") as f:
             self.vulns_p1 = json.load(f)
-        with open(FIXTURES_DIR / "vulnerabilities_page2.json", encoding="utf-8") as f:
+        with Path(FIXTURES_DIR / "vulnerabilities_page2.json").open(encoding="utf-8") as f:
             self.vulns_p2 = json.load(f)
 
     def _make_wiz_connector(self, client_id="mock-client-id", **options):
@@ -202,9 +197,8 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
 
         # Refusal 401 raises AuthError
         fetcher._access_token = None
-        with patch.object(ctx.session, "post", return_value=MockResponse(None, status_code=401)):
-            with self.assertRaises(AuthError):
-                fetcher.get_token()
+        with patch.object(ctx.session, "post", return_value=MockResponse(None, status_code=401)), self.assertRaises(AuthError):
+            fetcher.get_token()
 
         # Secret is never logged
         with self.assertLogs("dojo.pro.connectors", level=logging.DEBUG) as cm:
@@ -439,8 +433,8 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         )
         subtype_issues = next(s for s in spec.subtypes if s.key == "issues")
         subtype_vulns = next(s for s in spec.subtypes if s.key == "vulnerabilities")
-        t_issues = UpstreamRecordTest.objects.create(record=rec, subtype=subtype_issues.key, enabled=True)
-        t_vulns = UpstreamRecordTest.objects.create(record=rec, subtype=subtype_vulns.key, enabled=True)
+        UpstreamRecordTest.objects.create(record=rec, subtype=subtype_issues.key, enabled=True)
+        UpstreamRecordTest.objects.create(record=rec, subtype=subtype_vulns.key, enabled=True)
 
         with patch("requests.Session.request", side_effect=self._mock_request_handler(None)), \
              patch("requests.Session.post", side_effect=self._mock_request_handler(None)):
@@ -572,7 +566,7 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_mapping_tenant_and_project_warns(self):
         connector = self._make_wiz_connector()
-        p_rec = UpstreamRecord.objects.create(
+        UpstreamRecord.objects.create(
             connector=connector,
             vendor_id="proj-1",
             vendor_name="Production App",

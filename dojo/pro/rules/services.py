@@ -183,7 +183,6 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
     return rule
 
 
-
 def _check_references(graph, secrets, rule):
     """Referenced users, webhook endpoints and URLs must exist / be acceptable."""
     from dojo.models import Dojo_User  # noqa: PLC0415 -- app registry
@@ -245,7 +244,6 @@ def set_enabled(rule, enabled):
     from dojo.pro.rules import events  # noqa: PLC0415
     events.clear_listener_cache()
     return rule
-
 
 
 def restore_version(rule, version, user):
@@ -327,6 +325,7 @@ def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0, source_
 def execute_run(rule, run):
     """Execute a claimed run atomically, store its trace, and dispatch live deliveries after commit."""
     from crum import impersonate  # noqa: PLC0415 -- attribute helper side effects to the owner
+
     from dojo.pro.rules import events  # noqa: PLC0415
     from dojo.pro.rules.constants import MAX_CASCADE_DEPTH  # noqa: PLC0415
 

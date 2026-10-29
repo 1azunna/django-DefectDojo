@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import operator
+import pathlib
 from datetime import datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -42,7 +44,7 @@ class GitHubIssuesParser:
                 content = content.decode("utf-8")
             data = json.loads(content) if content.strip() else []
         elif isinstance(scan_file, str):
-            with open(scan_file, encoding="utf-8") as f:
+            with pathlib.Path(scan_file).open(encoding="utf-8") as f:
                 data = json.load(f)
         elif isinstance(scan_file, list):
             data = scan_file
@@ -98,7 +100,7 @@ class GitHubIssuesParser:
 
             if matched_severities:
                 # Highest rank wins: tuple is (severity_title, rank)
-                matched_severities.sort(key=lambda s: s[1], reverse=True)
+                matched_severities.sort(key=operator.itemgetter(1), reverse=True)
                 severity = matched_severities[0][0]
             else:
                 severity = self.default_severity
@@ -116,8 +118,7 @@ class GitHubIssuesParser:
             # Description construction
             desc_lines = []
             if body:
-                desc_lines.append(body)
-                desc_lines.append("")
+                desc_lines.extend((body, ""))
             if repo_full_name:
                 desc_lines.append(f"**Repository**: {repo_full_name}")
             if number is not None:

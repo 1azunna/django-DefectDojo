@@ -6,13 +6,13 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('pro_reporting', '0002_seed_stock_content'),
+        ("pro_reporting", "0002_seed_stock_content"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='reportblock',
-            name='block_type',
-            field=models.CharField(choices=[('tabular', 'Tabular'), ('detail', 'Detail'), ('chart', 'Chart'), ('stock', 'Stock'), ('widget', 'Widget')], max_length=16, verbose_name='Block Type'),
+            model_name="reportblock",
+            name="block_type",
+            field=models.CharField(choices=[("tabular", "Tabular"), ("detail", "Detail"), ("chart", "Chart"), ("stock", "Stock"), ("widget", "Widget")], max_length=16, verbose_name="Block Type"),
         ),
     ]

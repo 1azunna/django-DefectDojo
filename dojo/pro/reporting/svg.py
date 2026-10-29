@@ -7,6 +7,7 @@ Every label is rendered through Django's auto-escaping; colours come from the ch
 from __future__ import annotations
 
 import math
+import operator
 
 WIDTH = 720
 HEIGHT = 300
@@ -154,7 +155,7 @@ def _squarify(items, rect):
     scale = (rect["w"] * rect["h"]) / total
     rest = [
         {"area": it["value"] * scale, "item": it}
-        for it in sorted((x for x in items if x.get("value", 0) > 0), key=lambda x: x["value"], reverse=True)
+        for it in sorted((x for x in items if x.get("value", 0) > 0), key=operator.itemgetter("value"), reverse=True)
     ]
     out = []
     row = []
@@ -163,7 +164,7 @@ def _squarify(items, rect):
         side = min(r["w"], r["h"])
         if side <= 0:
             break
-        if not row or _worst(row + [rest[0]], side) <= _worst(row, side):
+        if not row or _worst([*row, rest[0]], side) <= _worst(row, side):
             row.append(rest.pop(0))
         else:
             r = _layout_row(row, r, out)
@@ -173,7 +174,7 @@ def _squarify(items, rect):
     return out
 
 
-def treemap_layout(width, height, items, nested=True):
+def treemap_layout(width, height, items, *, nested=True):
     group_head = 22
     if not nested:
         return {"tiles": _squarify(items, {"x": 0, "y": 0, "w": width, "h": height}), "groups": []}
@@ -242,4 +243,3 @@ def treemap(rows, width=WIDTH, height=HEIGHT):
         "tiles": formatted_tiles,
         "legend": legend,
     }
-

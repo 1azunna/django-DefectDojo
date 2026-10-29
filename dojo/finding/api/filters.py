@@ -18,7 +18,6 @@ from dojo.filters import (
     DojoFilter,
     ExistsRiskAcceptanceFilter,
     FindingSLAFilter,
-    MultivaluedOrderingFilter,
     NumberInFilter,
     PercentageRangeFilter,
     custom_filter,

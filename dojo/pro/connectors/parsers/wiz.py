@@ -1,6 +1,7 @@
 """Wiz issues connector parser."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -38,28 +39,23 @@ class WizIssuesParser:
 
     def get_findings(self, scan_file, test: Test) -> list[Finding]:
         if isinstance(scan_file, (str, Path)):
-            with open(scan_file, "rb") as f:
+            with Path(scan_file).open("rb") as f:
                 return self.get_findings(f, test)
 
         framework_tags_by_id: dict[str, list[str]] = {}
 
         if hasattr(scan_file, "read"):
             content = scan_file.read()
-            if isinstance(content, bytes):
-                text_content = content.decode("utf-8")
-            else:
-                text_content = content
+            text_content = content.decode("utf-8") if isinstance(content, bytes) else content
             reader = csv.DictReader(io.StringIO(text_content))
             for row in reader:
                 issue_id = row.get("Issue ID")
                 raw_tags = row.get("Framework Tags")
                 if issue_id and raw_tags:
-                    try:
+                    with contextlib.suppress(Exception):
                         tags = json.loads(raw_tags)
                         if isinstance(tags, list):
                             framework_tags_by_id[issue_id] = [str(t) for t in tags]
-                    except Exception:
-                        pass
 
             if hasattr(scan_file, "seek"):
                 scan_file.seek(0)
