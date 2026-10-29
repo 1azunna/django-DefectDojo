@@ -118,9 +118,6 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
 
     resp = None
     for redirect_idx in range(6):
-        if redirect_idx > 5:
-            msg = _("Too many redirects.")
-            raise FetchError(msg)
         resp = ctx.session.request(
             method,
             current_url,
@@ -133,7 +130,8 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
         if resp.status_code in {301, 302, 303, 307, 308}:
             loc = resp.headers.get("Location")
             if not loc:
-                break
+                msg = _("Redirect response missing Location header.")
+                raise FetchError(msg)
             new_url = urllib.parse.urljoin(current_url, loc)
             new_origin = urllib.parse.urlsplit(new_url)
             if (new_origin.scheme.lower(), new_origin.netloc.lower()) != origin:
@@ -145,6 +143,9 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
                 json_body = None
             continue
         break
+    else:
+        msg = _("Too many redirects.")
+        raise FetchError(msg)
 
     if resp is None:
         msg = _("No response received.")
@@ -154,8 +155,17 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
     if resp.text.strip():
         try:
             payload = resp.json()
-        except Exception:
+        except Exception as exc:
+            if resp.status_code < 400:
+                msg = _("Expected JSON response from %(url)s but received non-JSON (content-type: %(ct)s).") % {
+                    "url": current_url,
+                    "ct": resp.headers.get("Content-Type", ""),
+                }
+                raise FetchError(msg, status=resp.status_code) from exc
             payload = None
+    elif resp.status_code < 400 and resp.status_code != 204:
+        msg = _("Expected JSON response from %(url)s but received empty body.") % {"url": current_url}
+        raise FetchError(msg, status=resp.status_code)
 
     if resp.status_code == 401:
         msg = _("Authentication failed (401).")
@@ -312,15 +322,35 @@ def graphql_pages(ctx: FetchContext, url: str, query: str, variables=None, *,
 
         curr = data
         if isinstance(curr, dict) and "data" in curr and (not parts or parts[0] != "data"):
-            curr = curr.get("data", {})
-        for p in parts:
-            curr = curr.get(p, {}) if isinstance(curr, dict) else {}
+            curr = curr.get("data")
+        if not isinstance(curr, dict):
+            msg = _("GraphQL response missing data field.")
+            raise FetchError(msg, payload=data)
 
-        page_info = curr.get("pageInfo", {}) if isinstance(curr, dict) else {}
+        for p in parts:
+            if not isinstance(curr, dict) or p not in curr or curr[p] is None:
+                msg = _("GraphQL connection path %(path)s not found in response.") % {"path": connection_path}
+                raise FetchError(msg, payload=data)
+            curr = curr[p]
+
+        if not isinstance(curr, dict):
+            msg = _("GraphQL connection path %(path)s is not an object.") % {"path": connection_path}
+            raise FetchError(msg, payload=data)
+
+        page_info = curr.get("pageInfo")
+        if not isinstance(page_info, dict):
+            msg = _("GraphQL connection path %(path)s missing pageInfo.") % {"path": connection_path}
+            raise FetchError(msg, payload=data)
+
         has_next = page_info.get("hasNextPage")
         cursor = page_info.get("endCursor")
 
-        yield from curr.get("edges") or curr.get("nodes") or [] if isinstance(curr, dict) else []
+        items = curr.get("edges") if "edges" in curr else curr.get("nodes")
+        if items is None or not isinstance(items, list):
+            msg = _("GraphQL connection path %(path)s missing edges or nodes list.") % {"path": connection_path}
+            raise FetchError(msg, payload=data)
+
+        yield from items
 
         if not has_next or not cursor:
             break

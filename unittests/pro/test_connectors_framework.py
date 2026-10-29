@@ -28,6 +28,7 @@ from dojo.pro.connectors.fetchers.base import (
     Report,
     ReportBuffer,
     get_json,
+    graphql_pages,
 )
 from dojo.pro.connectors.models import (
     UpstreamConnector,
@@ -617,6 +618,52 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
             with self.assertRaises(FetchError) as cm:
                 get_json(ctx, "https://api.fake.example.com/data")
             self.assertIn("Cross-host redirect to https://evil.attacker.com/steal is refused", str(cm.exception))
+
+    def test_get_json_raises_on_html_200(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "text/html"
+        resp._content = b"<html><body>Access Denied - WAF</body></html>"
+
+        with patch.object(ctx.session, "request", return_value=resp):
+            with self.assertRaises(FetchError) as cm:
+                get_json(ctx, "https://api.fake.example.com/data")
+            self.assertIn("received non-JSON", str(cm.exception))
+
+    def test_get_json_raises_on_redirect_missing_location(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        resp = requests.Response()
+        resp.status_code = 302
+
+        with patch.object(ctx.session, "request", return_value=resp):
+            with self.assertRaises(FetchError) as cm:
+                get_json(ctx, "https://api.fake.example.com/data")
+            self.assertIn("missing Location header", str(cm.exception))
+
+    def test_get_json_raises_on_redirect_exhaustion(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        resp = requests.Response()
+        resp.status_code = 302
+        resp.headers["Location"] = "https://api.fake.example.com/data"
+
+        with patch.object(ctx.session, "request", return_value=resp):
+            with self.assertRaises(FetchError) as cm:
+                get_json(ctx, "https://api.fake.example.com/data")
+            self.assertIn("Too many redirects", str(cm.exception))
+
+    def test_graphql_pages_raises_when_connection_path_missing(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "application/json"
+        resp._content = json.dumps({"data": {"wrongField": {}}}).encode("utf-8")
+
+        with patch.object(ctx.session, "request", return_value=resp):
+            with self.assertRaises(FetchError) as cm:
+                list(graphql_pages(ctx, "https://api.fake.example.com/graphql", "query {}", {},
+                                   connection_path="repository.vulnerabilityAlerts"))
+            self.assertIn("not found in response", str(cm.exception))
 
     def test_add_record_by_key_is_refused_for_fetch_specs(self):
         connector = self._make_fetch_connector()
