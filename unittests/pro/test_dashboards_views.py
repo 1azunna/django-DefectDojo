@@ -199,6 +199,8 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(self.mine.pk, slides[1]["layout"].pk)
         self.assertContains(response, 'data-slide="scene-command-center"')
         self.assertContains(response, f'data-slide="layout-{self.mine.pk}"')
+        self.assertContains(response, 'id="dd-kiosk-status"')
+        self.assertContains(response, 'id="dd-kiosk-updated"')
 
     def test_wall_payload_shape_matches_client_contract(self):
         url = reverse("pro_dashboard_kiosk") + f"?scene=command-center&layouts={self.mine.pk}"

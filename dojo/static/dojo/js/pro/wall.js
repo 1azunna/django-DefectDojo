@@ -168,23 +168,25 @@
         }, durationSec * 1000);
     }
 
-    function refreshActiveSlide() {
-        var slide = cfg.slides[currentIndex];
-        if (!slide) { return; }
-        var promise = null;
-        if (slide.kind === 'scene') {
-            if (window.DDCommandCenter && window.DDCommandCenter.refresh) {
-                promise = window.DDCommandCenter.refresh();
+    function refreshAllSlides() {
+        var promises = [];
+        cfg.slides.forEach(function (slide) {
+            if (slide.kind === 'scene') {
+                if (window.DDCommandCenter && window.DDCommandCenter.refresh) {
+                    var p = window.DDCommandCenter.refresh();
+                    if (p && p.then) { promises.push(p); }
+                }
+            } else if (slide.kind === 'layout' && slide.layoutId) {
+                var dash = mountLayout(slide);
+                if (dash && dash.loadAll) {
+                    var p2 = dash.loadAll();
+                    if (p2 && p2.then) { promises.push(p2); }
+                }
             }
-        } else if (slide.kind === 'layout' && slide.layoutId) {
-            var dash = mountedDashboards[String(slide.layoutId)];
-            if (dash && dash.loadAll) {
-                promise = dash.loadAll();
-            }
-        }
+        });
 
-        if (promise && promise.then) {
-            promise.then(function () {
+        if (promises.length > 0) {
+            Promise.all(promises).then(function () {
                 stamp();
             }).catch(function () {
                 setStatus('Connection lost, showing data from ' + formatShortTime(lastSuccessTime), true);
@@ -223,7 +225,7 @@
     showSlide(0);
     clockTick();
     setInterval(clockTick, 1000);
-    setInterval(refreshActiveSlide, refreshInterval * 1000);
+    setInterval(refreshAllSlides, refreshInterval * 1000);
 
     // Initial pulse check, then poll every 30 seconds
     checkPulse();

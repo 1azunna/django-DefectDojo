@@ -928,6 +928,7 @@
                 .catch(function (err) {
                     self.loadedAt = Date.now();
                     self.showError((err.data && err.data.error) || err.message);
+                    throw err;
                 })
                 .finally(function () {
                     if (self.refreshBtn) { self.refreshBtn.disabled = false; }
@@ -945,6 +946,7 @@
             .catch(function (err) {
                 self.loadedAt = Date.now();
                 self.showError((err.data && err.data.error) || err.message);
+                throw err;
             })
             .finally(function () {
                 if (self.refreshBtn) { self.refreshBtn.disabled = false; }

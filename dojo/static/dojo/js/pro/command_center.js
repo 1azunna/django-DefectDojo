@@ -930,7 +930,8 @@
             updateUrl();
         }).catch(function (err) {
             if (DD.toast) { DD.toast('The Command Center could not be refreshed. ' + (err && err.message ? err.message : ''), 'error'); }
-        }).then(function () { if (id === state.req) { root.removeAttribute('aria-busy'); } });
+            throw err;
+        }).finally(function () { if (id === state.req) { root.removeAttribute('aria-busy'); } });
     }
 
     /* ---------------- controls ---------------- */
