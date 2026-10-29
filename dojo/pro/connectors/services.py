@@ -602,6 +602,13 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     Remap a record to another asset: Move findings and tests to the new asset, or Start Fresh
     by closing active findings on the old asset and clearing tests for fresh import.
     """
+    if record.connector_id and UpstreamOperation.objects.filter(
+        connector_id=record.connector_id,
+        operation=OperationType.SYNC,
+        status=OperationStatus.RUNNING,
+    ).exists():
+        msg = _("Cannot remap record while a sync operation is running.")
+        raise ConnectorError(msg)
     from dojo.engagement.services import reassign_engagement_product_endpoints  # noqa: PLC0415
     from dojo.pro.connectors import tasks  # noqa: PLC0415
     from dojo.pro.prioritization.tasks import schedule_product_recalculation  # noqa: PLC0415

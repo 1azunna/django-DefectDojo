@@ -23,6 +23,8 @@ from dojo.models import (
 from dojo.pro.connectors import services, tasks
 from dojo.pro.connectors.constants import (
     Engine,
+    OperationStatus,
+    OperationType,
     RecordKind,
     RecordState,
     RemapMode,
@@ -407,3 +409,30 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(302, response2.status_code)
         record.refresh_from_db()
         self.assertEqual(self.asset_b, record.product)
+
+    def test_remap_record_refused_during_running_sync(self):
+        connector = self._make_cobalt_connector("Sync Running")
+        record = services.add_record(connector, vendor_id="rec-sync-1", product=self.asset_a)
+        # Create a RUNNING sync operation
+        UpstreamOperation.objects.create(
+            connector=connector,
+            operation=OperationType.SYNC,
+            status=OperationStatus.RUNNING,
+        )
+
+        with self.assertRaises(services.ConnectorError) as cm:
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+        self.assertIn("while a sync operation is running", str(cm.exception))
+
+        # View-level post also fails and shows error message
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            data={"product": self.asset_b.id, "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+            follow=True,
+        )
+        self.assertEqual(200, response.status_code)
+        messages = [str(m) for m in response.context["messages"]]
+        self.assertTrue(any("while a sync operation is running" in m for m in messages))
+        record.refresh_from_db()
+        self.assertEqual(self.asset_a, record.product)
