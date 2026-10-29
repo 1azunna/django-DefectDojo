@@ -274,6 +274,11 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
                 fetcher.fetch(view, subtype)
             self.assertIn("GraphQL errors", str(cm.exception))
 
+    def test_github_secrets_detection_report_scan_deduplication_settings(self):
+        from django.conf import settings  # noqa: PLC0415
+        self.assertEqual("hash_code", settings.DEDUPLICATION_ALGORITHM_PER_PARSER.get("Github Secrets Detection Report Scan"))
+        self.assertEqual(["title", "file_path", "line"], settings.HASHCODE_FIELDS_PER_SCANNER.get("Github Secrets Detection Report Scan"))
+
     def test_secret_scanning_requests_hide_secret(self):
         connector = self._make_ghas_connector()
         spec = get_spec("github-security")

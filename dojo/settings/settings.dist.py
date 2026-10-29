@@ -1574,6 +1574,11 @@ HASHCODE_FIELDS_PER_SCANNER = {
     "OPF Scan": ["title", "cwe", "severity", "description"],
 }
 
+# Pro feature apps (fork): hashcode fields for Pro / connector scan types.
+HASHCODE_FIELDS_PER_SCANNER.update({
+    "Github Secrets Detection Report Scan": ["title", "file_path", "line"],
+})
+
 # Override the hardcoded settings here via the env var
 if len(env("DD_HASHCODE_FIELDS_PER_SCANNER")) > 0:
     env_hashcode_fields_per_scanner = json.loads(env("DD_HASHCODE_FIELDS_PER_SCANNER"))
@@ -2035,6 +2040,11 @@ DEDUPLICATION_ALGORITHM_PER_PARSER = {
     "Xeol Parser": DEDUPE_ALGO_HASH_CODE,
     "OPF Scan": DEDUPE_ALGO_HASH_CODE,
 }
+
+# Pro feature apps (fork): deduplication algorithm for Pro / connector scan types.
+DEDUPLICATION_ALGORITHM_PER_PARSER.update({
+    "Github Secrets Detection Report Scan": DEDUPE_ALGO_HASH_CODE,
+})
 
 # Override the hardcoded settings here via the env var
 if len(env("DD_DEDUPLICATION_ALGORITHM_PER_PARSER")) > 0:
