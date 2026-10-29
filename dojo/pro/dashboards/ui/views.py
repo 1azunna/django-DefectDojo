@@ -275,6 +275,7 @@ def kiosk(request):
     slides.extend({
         "kind": "layout",
         "id": f"layout-{layout.pk}",
+        "layoutId": layout.pk,
         "title": layout.name,
         "layout": layout,
         "payload": services.layout_payload(layout, request.user, preference),
@@ -282,9 +283,17 @@ def kiosk(request):
     } for layout in layouts)
 
     kiosk_json = {
-        "slides": [{"kind": s["kind"], "id": s["id"], "title": s["title"]} for s in slides],
-        "layouts": [s["payload"] for s in slides if s["kind"] == "layout"],
-        "dataUrls": {s["layout"].pk: s["dataUrl"] for s in slides if s["kind"] == "layout"},
+        "slides": [
+            {
+                "kind": s["kind"],
+                "id": s["id"],
+                "title": s["title"],
+                **({"layoutId": s["layout"].pk} if s["kind"] == "layout" else {}),
+            }
+            for s in slides
+        ],
+        "layouts": {str(s["layout"].pk): s["payload"] for s in slides if s["kind"] == "layout"},
+        "dataUrls": {str(s["layout"].pk): s["dataUrl"] for s in slides if s["kind"] == "layout"},
         "rotate": rotate,
         "refresh": refresh,
         "theme": theme,

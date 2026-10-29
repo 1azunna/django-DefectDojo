@@ -183,7 +183,7 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         url = reverse("pro_dashboard_kiosk") + f"?layouts={self.mine.pk},{self.reader_private.pk},{self.catalog.pk}&theme=dark&rotate=45"
         response = self.client.get(url)
         self.assertEqual(200, response.status_code)
-        ids = [layout["id"] for layout in response.context["kiosk_json"]["layouts"]]
+        ids = [layout["id"] for layout in response.context["kiosk_json"]["layouts"].values()]
         self.assertEqual([self.reader_private.pk, self.catalog.pk], ids)  # admin's private layout is skipped
         self.assertEqual(45, response.context["kiosk_json"]["rotate"])
         self.assertContains(response, 'class="dojo-dark dd-js cc-kiosk"')
@@ -199,6 +199,17 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(self.mine.pk, slides[1]["layout"].pk)
         self.assertContains(response, 'data-slide="scene-command-center"')
         self.assertContains(response, f'data-slide="layout-{self.mine.pk}"')
+
+    def test_wall_payload_shape_matches_client_contract(self):
+        url = reverse("pro_dashboard_kiosk") + f"?scene=command-center&layouts={self.mine.pk}"
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        kiosk = response.context["kiosk_json"]
+        self.assertIsInstance(kiosk["layouts"], dict)
+        self.assertIn(str(self.mine.pk), kiosk["layouts"])
+        self.assertIn(str(self.mine.pk), kiosk["dataUrls"])
+        layout_slide = next(s for s in kiosk["slides"] if s["kind"] == "layout")
+        self.assertEqual(self.mine.pk, layout_slide.get("layoutId"))
 
     def test_wall_drops_invisible_layouts(self):
         self.client.force_login(self.reader)
