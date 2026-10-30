@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import logging
 
 from django.core.cache import cache
 from django.db import transaction
@@ -14,6 +15,8 @@ from dojo.pro.rules.constants import (
     LISTENER_CACHE_SECONDS,
 )
 from dojo.pro.rules.models import Rule
+
+logger = logging.getLogger(__name__)
 
 rule_run_active = contextvars.ContextVar("pro_rules_rule_run_active", default=False)
 _events_buffer = contextvars.ContextVar("pro_rules_events_buffer", default=None)
@@ -64,14 +67,9 @@ def listening(kind: str) -> bool:
 
 
 def clear_listener_cache():
-    """Clear cached listener flags and debounce state."""
+    """Clear cached listener flags."""
     for event in (*FINDING_EVENTS, "any"):
         cache.delete(f"pro_rules_listening_{event}")
-    active = cache.get("pro_rules_active_debounce_keys") or []
-    for k in active:
-        cache.delete(k)
-        cache.delete(k.replace("pro_rules_events_buf:", "pro_rules_events_task:"))
-    cache.delete("pro_rules_active_debounce_keys")
 
 
 def _is_flush_registered(conn):
@@ -94,41 +92,52 @@ def note(
     conn = transaction.get_connection()
     buf = _events_buffer.get()
     is_registered = _is_flush_registered(conn)
-    if buf is None or not is_registered:
-        buf = {}
+    if buf is None or not is_registered or "hand" not in buf:
+        buf = {"hand": {}, "cascades": {}}
         _events_buffer.set(buf)
 
-    key = (kind, depth, tuple(rule_path))
-    if key not in buf:
-        actor_id = getattr(actor, "id", actor) if actor else None
-        buf[key] = {
-            "kind": kind,
-            "source": source,
-            "depth": depth,
-            "rule_path": list(rule_path),
-            "source_run_id": source_run_id,
-            "source_rule_id": source_rule_id,
-            "actor_user_id": actor_id,
-            "finding_ids": [],
-            "changed_fields": set(),
-            "occurred_at": timezone.now().isoformat(),
-        }
-    entry = buf[key]
-    if finding_id not in entry["finding_ids"]:
-        entry["finding_ids"].append(finding_id)
+    actor_id = getattr(actor, "id", actor) if actor else None
+
+    fields = set()
     if isinstance(changed_fields, (list, tuple, set)):
-        entry["changed_fields"].update(changed_fields)
+        fields.update(map(str, changed_fields))
     elif isinstance(changed_fields, dict):
-        entry["changed_fields"].update(changed_fields.keys())
+        fields.update(map(str, changed_fields.keys()))
     elif changed_fields:
-        entry["changed_fields"].add(str(changed_fields))
+        fields.add(str(changed_fields))
+
+    if depth == 0 and source == "hand":
+        hand_key = (kind, actor_id, finding_id)
+        if hand_key not in buf["hand"]:
+            buf["hand"][hand_key] = set(fields)
+        else:
+            buf["hand"][hand_key].update(fields)
+    else:
+        key = (kind, depth, tuple(rule_path), source_run_id, source_rule_id, actor_id)
+        if key not in buf["cascades"]:
+            buf["cascades"][key] = {
+                "kind": kind,
+                "source": source,
+                "depth": depth,
+                "rule_path": list(rule_path),
+                "source_run_id": source_run_id,
+                "source_rule_id": source_rule_id,
+                "actor_user_id": actor_id,
+                "finding_ids": [],
+                "changed_fields": set(),
+                "occurred_at": timezone.now().isoformat(),
+            }
+        entry = buf["cascades"][key]
+        if finding_id not in entry["finding_ids"]:
+            entry["finding_ids"].append(finding_id)
+        entry["changed_fields"].update(fields)
 
     if not is_registered:
         transaction.on_commit(flush)
 
 
 def flush():
-    """Flush buffered events: debounce through short-countdown task keyed in cache."""
+    """Flush buffered events: hand edits via pending DB tables and gate, cascades via direct dispatch."""
     buf = _events_buffer.get()
     _events_buffer.set(None)
     conn = transaction.get_connection()
@@ -136,29 +145,62 @@ def flush():
         conn.run_on_commit = [(s, func, r) for (s, func, r) in conn.run_on_commit if func != flush]
     if not buf:
         return
-    from dojo.pro.rules.constants import FINDING_CHANGE_DEBOUNCE_SECONDS  # noqa: PLC0415
-    from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415
 
-    for entry in buf.values():
-        rule_path_str = ":".join(map(str, entry["rule_path"]))
-        cache_key = f"pro_rules_events_buf:{entry['kind']}:{entry['depth']}:{rule_path_str}:{entry['actor_user_id']}"
-        task_key = f"pro_rules_events_task:{entry['kind']}:{entry['depth']}:{rule_path_str}:{entry['actor_user_id']}"
+    try:
+        from django.db import IntegrityError  # noqa: PLC0415
 
-        active_keys = cache.get("pro_rules_active_debounce_keys") or []
-        if cache_key not in active_keys:
-            active_keys.append(cache_key)
-            cache.set("pro_rules_active_debounce_keys", active_keys, 300)
+        from dojo.pro.rules.constants import FINDING_CHANGE_DEBOUNCE_SECONDS  # noqa: PLC0415
+        from dojo.pro.rules.models import (  # noqa: PLC0415
+            PendingFindingEvent,
+            PendingFindingEventGate,
+        )
+        from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415
 
-        existing = cache.get(cache_key)
-        if existing:
-            existing_ids = set(existing["finding_ids"])
-            for fid in entry["finding_ids"]:
-                if fid not in existing_ids:
-                    existing["finding_ids"].append(fid)
-                    existing_ids.add(fid)
-            existing["changed_fields"] = sorted(set(existing["changed_fields"]) | set(entry["changed_fields"]))
-            cache.set(cache_key, existing, timeout=60)
-        else:
+        hand_events = buf.get("hand", {})
+        if hand_events:
+            by_key = {}
+            for (kind, actor_id, finding_id), fields in hand_events.items():
+                fields_str = ",".join(sorted(fields))
+                event = PendingFindingEvent(
+                    finding_id=finding_id,
+                    kind=kind,
+                    actor_id=actor_id,
+                    changed_fields=fields_str,
+                )
+                by_key.setdefault((kind, actor_id), []).append(event)
+
+            for (kind, actor_id), events_list in by_key.items():
+                with transaction.atomic():
+                    PendingFindingEvent.objects.bulk_create(events_list)
+
+                gate_created = False
+                try:
+                    with transaction.atomic():
+                        _, gate_created = PendingFindingEventGate.objects.get_or_create(
+                            kind=kind, actor_id=actor_id,
+                        )
+                except IntegrityError:
+                    gate_created = False
+
+                if gate_created:
+                    try:
+                        payload = {"kind": kind, "actor_user_id": actor_id}
+                        dojo_dispatch_task(
+                            run_rules_for_changes,
+                            payload,
+                            countdown=FINDING_CHANGE_DEBOUNCE_SECONDS,
+                            force_async=True,
+                        )
+                    except Exception:
+                        logger.exception("Failed to dispatch run_rules_for_changes for %s:%s", kind, actor_id)
+                        try:
+                            with transaction.atomic():
+                                PendingFindingEventGate.objects.filter(kind=kind, actor_id=actor_id).delete()
+                        except Exception:
+                            logger.exception("Failed to delete gate after dispatch failure")
+
+        cascades = buf.get("cascades", {})
+        for entry in cascades.values():
             payload = {
                 "kind": entry["kind"],
                 "source": entry["source"],
@@ -170,9 +212,9 @@ def flush():
                 "source_rule_id": entry["source_rule_id"],
                 "actor_user_id": entry["actor_user_id"],
                 "occurred_at": entry["occurred_at"],
-                "_debounce_cache_key": cache_key,
             }
-            cache.set(cache_key, payload, timeout=60)
+            dojo_dispatch_task(run_rules_for_changes, payload, force_async=True)
 
-        if cache.add(task_key, value=True, timeout=FINDING_CHANGE_DEBOUNCE_SECONDS):
-            dojo_dispatch_task(run_rules_for_changes, payload, countdown=FINDING_CHANGE_DEBOUNCE_SECONDS, force_async=True)
+    except Exception:
+        logger.exception("Error in rules flush")
+        return

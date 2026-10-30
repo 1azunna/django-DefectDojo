@@ -240,6 +240,36 @@ class RuleSecret(models.Model):
         return f"{self.rule_id}:{self.node_id}"
 
 
+class PendingFindingEvent(models.Model):
+    finding_id = models.IntegerField()
+    kind = models.CharField(max_length=32)
+    actor = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    changed_fields = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["kind", "actor"], name="pro_rules_pending_event_key"),
+        ]
+
+    def __str__(self):
+        return f"PendingEvent finding={self.finding_id} {self.kind}"
+
+
+class PendingFindingEventGate(models.Model):
+    kind = models.CharField(max_length=32)
+    actor = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["kind", "actor"], name="pro_rules_pending_gate_unique", nulls_distinct=False),
+        ]
+
+    def __str__(self):
+        return f"PendingGate {self.kind} actor={self.actor_id}"
+
+
 @receiver(post_delete, sender=Rule)
 def _clear_listener_cache_on_rule_delete(sender, **kwargs):
     from dojo.pro.rules.events import clear_listener_cache  # noqa: PLC0415

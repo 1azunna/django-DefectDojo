@@ -6,10 +6,14 @@ the import's transaction commits, that hands the scan's findings to the enabled 
 "When a Scan Has Landed" rules. Nothing is evaluated in the request. Changes made by rules do not emit
 events of their own, so rules never cascade into each other (every run is a root run).
 """
+import logging
+
 from django.db import transaction
 from django.utils import timezone
 
 from dojo.celery_dispatch import dojo_dispatch_task
+
+logger = logging.getLogger(__name__)
 
 
 def on_import(event):
@@ -31,23 +35,38 @@ def on_import(event):
 
 def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
     """Receive field change events on Finding and buffer them for rules evaluation."""
-    from crum import get_current_user  # noqa: PLC0415
+    try:
+        from crum import get_current_user  # noqa: PLC0415
+        from django.core.cache import cache  # noqa: PLC0415
+        from django.db import transaction  # noqa: PLC0415
 
-    from dojo.pro import hooks  # noqa: PLC0415
-    from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro import hooks  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
 
-    if hooks.import_in_progress():
-        return
-    if events.rule_run_active.get():
-        return
-    if instance.pk is None:
-        return
-    if not changed_fields:
-        return
-    kind = events.classify(changed_fields)
-    if not events.listening(kind):
-        return
-    actor = get_current_user()
-    if not (actor and getattr(actor, "is_authenticated", False)):
-        actor = None
-    events.note(instance.pk, kind, sorted(changed_fields.keys()), source="hand", actor=actor)
+        if hooks.import_in_progress():
+            return
+        if events.rule_run_active.get():
+            return
+        if instance.pk is None:
+            return
+        if not changed_fields:
+            return
+        kind = events.classify(changed_fields)
+
+        cache_key = f"pro_rules_listening_{kind}"
+        cached = cache.get(cache_key)
+        if cached is False:
+            return
+        if cached is None:
+            with transaction.atomic():
+                if not events.listening(kind):
+                    return
+        elif not cached:
+            return
+
+        actor = get_current_user()
+        if not (actor and getattr(actor, "is_authenticated", False)):
+            actor = None
+        events.note(instance.pk, kind, sorted(changed_fields.keys()), source="hand", actor=actor)
+    except Exception:
+        logger.exception("Error in finding change listener")

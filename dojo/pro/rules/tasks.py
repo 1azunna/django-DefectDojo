@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -111,28 +110,93 @@ def run_rules_for_import(payload, **kwargs):
 @app.task
 def run_rules_for_changes(payload, **kwargs):
     """Fan finding changes out to enabled rules matching the event."""
-    cache_key = payload.get("_debounce_cache_key")
-    if cache_key:
-        cached = cache.get(cache_key)
-        rule_path_str = ":".join(map(str, payload.get("rule_path") or []))
-        task_key = f"pro_rules_events_task:{payload.get('kind')}:{payload.get('depth', 0)}:{rule_path_str}:{payload.get('actor_user_id')}"
-        cache.delete(cache_key)
-        cache.delete(task_key)
-        if cached:
-            payload["finding_ids"] = cached.get("finding_ids") or payload.get("finding_ids")
-            payload["changed_fields"] = cached.get("changed_fields") or payload.get("changed_fields")
+    from dojo.pro.rules.graph import scoped_product_ids  # noqa: PLC0415
+    from dojo.pro.rules.models import (  # noqa: PLC0415
+        PendingFindingEvent,
+        PendingFindingEventGate,
+    )
+
+    kind = payload.get("kind")
+    actor_id = payload.get("actor_user_id")
+
+    if payload.get("finding_ids") is None:
+        with transaction.atomic():
+            PendingFindingEventGate.objects.filter(kind=kind, actor_id=actor_id).delete()
+
+        with transaction.atomic():
+            claimed = list(
+                PendingFindingEvent.objects.select_for_update(skip_locked=True)
+                .filter(kind=kind, actor_id=actor_id)
+                .values_list("id", "finding_id", "changed_fields", "created_at"),
+            )
+            if claimed:
+                claimed_ids = [row[0] for row in claimed]
+                PendingFindingEvent.objects.filter(id__in=claimed_ids).delete()
+
+        if not claimed:
+            return 0
+
+        rules = list(Rule.objects.filter(
+            enabled=True, trigger_type=FINDING_TRIGGER, trigger_event__in=(kind, "any"),
+        ).only("id", "graph", "trigger_type", "trigger_event"))
+        if not rules:
+            return 0
+
+        finding_fields = {}
+        earliest_created = min(row[3] for row in claimed)
+        for _, fid, cfields_str, _ in claimed:
+            f_set = {f.strip() for f in cfields_str.split(",") if f.strip()} if cfields_str else set()
+            if fid not in finding_fields:
+                finding_fields[fid] = set(f_set)
+            else:
+                finding_fields[fid].update(f_set)
+
+        by_field_set = {}
+        for fid, f_set in finding_fields.items():
+            field_tuple = tuple(sorted(f_set))
+            by_field_set.setdefault(field_tuple, []).append(fid)
+
+        occurred_at_str = earliest_created.isoformat() if hasattr(earliest_created, "isoformat") else str(earliest_created)
+        started = 0
+        for field_tuple, fids in by_field_set.items():
+            for rule in rules:
+                scoped_products = scoped_product_ids(rule.graph)
+                rule_finding_ids = list(fids)
+                if scoped_products:
+                    rule_finding_ids = list(Finding.objects.filter(
+                        id__in=rule_finding_ids,
+                        test__engagement__product_id__in=scoped_products,
+                    ).values_list("id", flat=True))
+                    if not rule_finding_ids:
+                        continue
+
+                event = {
+                    "type": f"finding.{kind}",
+                    "source": "hand",
+                    "finding_ids": rule_finding_ids,
+                    "changed_fields": list(field_tuple),
+                    "depth": 0,
+                    "rule_path": [],
+                    "source_run_id": None,
+                    "source_rule_id": None,
+                    "actor_user_id": actor_id,
+                    "hand_started": False,
+                    "occurred_at": occurred_at_str,
+                }
+                dojo_dispatch_task(run_rule_task, rule.id, trigger=event["type"], event=event,
+                                   triggered_by_id=actor_id, force_async=True)
+                started += 1
+        return started
 
     depth = payload.get("depth", 0)
     if depth > MAX_CASCADE_DEPTH:
         return 0
-    kind = payload.get("kind")
     rule_path = payload.get("rule_path") or []
     rules = list(Rule.objects.filter(
         enabled=True, trigger_type=FINDING_TRIGGER, trigger_event__in=(kind, "any"),
     ).exclude(id__in=rule_path).only("id", "graph", "trigger_type", "trigger_event"))
     if not rules:
         return 0
-    from dojo.pro.rules.graph import scoped_product_ids  # noqa: PLC0415
 
     started = 0
     for rule in rules:
@@ -148,26 +212,55 @@ def run_rules_for_changes(payload, **kwargs):
 
         event = {
             "type": f"finding.{kind}",
-            "source": payload.get("source", "hand"),
+            "source": payload.get("source", "rule"),
             "finding_ids": rule_finding_ids,
             "changed_fields": list(payload.get("changed_fields") or []),
             "depth": depth,
             "rule_path": list(rule_path),
             "source_run_id": payload.get("source_run_id"),
             "source_rule_id": payload.get("source_rule_id"),
-            "actor_user_id": payload.get("actor_user_id"),
+            "actor_user_id": actor_id,
             "hand_started": False,
             "occurred_at": payload.get("occurred_at") or timezone.now().isoformat(),
         }
         dojo_dispatch_task(run_rule_task, rule.id, trigger=event["type"], event=event,
-                           triggered_by_id=payload.get("actor_user_id"), force_async=True)
+                           triggered_by_id=actor_id, force_async=True)
         started += 1
     return started
 
 
 @app.task
+def sweep_pending_rule_events(**kwargs):
+    """Delete gates older than 5 minutes, and dispatch run_rules_for_changes for keys with pending rows > 5 min."""
+    from dojo.pro.rules.models import (  # noqa: PLC0415
+        PendingFindingEvent,
+        PendingFindingEventGate,
+    )
+
+    cutoff = timezone.now() - timedelta(minutes=5)
+    PendingFindingEventGate.objects.filter(created_at__lt=cutoff).delete()
+
+    stale_keys = list(
+        PendingFindingEvent.objects.filter(created_at__lt=cutoff)
+        .values_list("kind", "actor_id")
+        .distinct(),
+    )
+    dispatched = 0
+    for kind, actor_id in stale_keys:
+        payload = {"kind": kind, "actor_user_id": actor_id}
+        dojo_dispatch_task(run_rules_for_changes, payload, force_async=True)
+        dispatched += 1
+    return dispatched
+
+
+@app.task
 def schedule_tick(**kwargs):
     """Every 15 minutes: start each enabled scheduled rule whose slot has come, and book its next slot."""
+    try:
+        sweep_pending_rule_events()
+    except Exception:
+        logger.exception("Failed to sweep pending rule events")
+
     now = timezone.now()
     due = list(Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER, next_run_at__lte=now)
                .values_list("id", "schedule", "next_run_at"))

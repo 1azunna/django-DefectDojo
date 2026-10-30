@@ -154,8 +154,19 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         super().setUp()
         self.new = self.make_finding(self.test_a, "Critical", title="New crit")
 
+    def _drain_tasks(self, captured_calls):
+        queue = list(captured_calls)
+        while queue:
+            call = queue.pop(0)
+            func, args, kwargs = call[0], call[1], call[2]
+            call_kwargs = {k: v for k, v in kwargs.items() if k not in {"countdown", "force_async"}}
+            with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=lambda f, *a, **kw: queue.append((f, a, kw))), \
+                 patch("dojo.pro.rules.tasks.dojo_dispatch_task", side_effect=lambda f, *a, **kw: queue.append((f, a, kw))), \
+                 self.captureOnCommitCallbacks(execute=True):
+                func(*args, **call_kwargs)
+
     def test_hand_close_wakes_closed_rule(self):
-        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["closed-tag"]}), name="On Close")
+        rule = self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["closed-tag"]}), name="On Close")
         finding = self.make_finding(self.test_a, "High", title="To Close")
         from dojo.pro.rules import events  # noqa: PLC0415
         events.clear_listener_cache()
@@ -165,10 +176,9 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
             finding.is_mitigated = True
             finding.save()
         dispatch.assert_called_once()
-        payload = dispatch.call_args.args[1]
-        self.assertEqual("closed", payload["kind"])
-        self.assertEqual("hand", payload["source"])
-        self.assertEqual([finding.id], payload["finding_ids"])
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        run = RuleRun.objects.get(rule=rule)
+        self.assertEqual([finding.id], run.event["finding_ids"])
 
     def test_import_save_emits_nothing(self):
         from dojo.pro.hooks import mark_import_in_progress, unmark_import_in_progress  # noqa: PLC0415
@@ -295,7 +305,7 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         from django.db import transaction  # noqa: PLC0415
 
         from dojo.pro.rules import events  # noqa: PLC0415
-        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Bulk Listener")
+        rule = self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Bulk Listener")
         findings = [self.make_finding(self.test_a, "High", title=f"Bulk {i}") for i in range(5)]
         events.clear_listener_cache()
         with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
@@ -306,15 +316,13 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
                 f.is_mitigated = True
                 f.save()
         dispatch.assert_called_once()
-        payload = dispatch.call_args.args[1]
-        self.assertEqual("closed", payload["kind"])
-        self.assertEqual(sorted([f.id for f in findings]), sorted(payload["finding_ids"]))
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        run = RuleRun.objects.get(rule=rule)
+        self.assertEqual(sorted([f.id for f in findings]), sorted(run.event["finding_ids"]))
 
     def test_bulk_save_autocommit_debounces_to_one_dispatch(self):
-        from django.core.cache import cache  # noqa: PLC0415
-
         from dojo.pro.rules import events  # noqa: PLC0415
-        self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Autocommit Listener")
+        rule = self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Autocommit Listener")
         findings = [self.make_finding(self.test_a, "High", title=f"Autocommit {i}") for i in range(5)]
         events.clear_listener_cache()
         with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
@@ -324,12 +332,9 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
                     f.is_mitigated = True
                     f.save()
         dispatch.assert_called_once()
-        payload = dispatch.call_args.args[1]
-        self.assertEqual("closed", payload["kind"])
-        self.assertEqual(2, dispatch.call_args.kwargs.get("countdown"))
-        cached = cache.get(payload["_debounce_cache_key"])
-        self.assertIsNotNone(cached)
-        self.assertEqual(sorted([f.id for f in findings]), sorted(cached["finding_ids"]))
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        run = RuleRun.objects.get(rule=rule)
+        self.assertEqual(sorted([f.id for f in findings]), sorted(run.event["finding_ids"]))
 
     def test_run_rules_for_changes_skips_out_of_scope_rules(self):
         rule_in_scope = self.save(
@@ -377,3 +382,295 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(200, response.status_code)
         self.assertContains(response, f"#{run1.id}")
         self.assertContains(response, "from run")
+
+    def test_lapse(self):
+        import time  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["updated"]}), name="Updated Rule")
+        finding_a = self.make_finding(self.test_a, "High", title="Finding A")
+        finding_b = self.make_finding(self.test_a, "High", title="Finding B")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                finding_a.title = "Finding A Updated"
+                finding_a.save()
+            time.sleep(3)
+            with self.captureOnCommitCallbacks(execute=True):
+                finding_b.title = "Finding B Updated"
+                finding_b.save()
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        runs = RuleRun.objects.filter(rule=rule)
+        seen_ids = []
+        for r in runs:
+            seen_ids.extend(r.event["finding_ids"])
+        self.assertEqual(sorted(seen_ids), sorted([finding_a.id, finding_b.id]))
+
+    def test_separate_worker(self):
+        from django.core.cache import cache  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["updated"]}), name="Worker Rule")
+        finding_a = self.make_finding(self.test_a, "High", title="Worker Finding A")
+        finding_b = self.make_finding(self.test_a, "High", title="Worker Finding B")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                finding_a.title = "Worker A Updated"
+                finding_a.save()
+            with self.captureOnCommitCallbacks(execute=True):
+                finding_b.title = "Worker B Updated"
+                finding_b.save()
+            cache.clear()
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        runs = RuleRun.objects.filter(rule=rule)
+        seen_ids = []
+        for r in runs:
+            seen_ids.extend(r.event["finding_ids"])
+        self.assertEqual(sorted(seen_ids), sorted([finding_a.id, finding_b.id]))
+
+    def test_bulk(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Bulk 300 Rule")
+        findings = [self.make_finding(self.test_a, "High", title=f"Bulk 300 {i}") for i in range(300)]
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            for f in findings:
+                with self.captureOnCommitCallbacks(execute=True):
+                    f.title = f"{f.title} Updated"
+                    f.save()
+            self.assertEqual(1, len(dispatch.call_args_list))
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        runs = list(RuleRun.objects.filter(rule=rule))
+        self.assertEqual(1, len(runs))
+        self.assertEqual(sorted([f.id for f in findings]), sorted(runs[0].event["finding_ids"]))
+
+    def test_bulk_interleaved(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["interleaved"]}), name="Interleaved Rule")
+        findings_1 = [self.make_finding(self.test_a, "High", title=f"Interleaved 1 {i}") for i in range(150)]
+        findings_2 = [self.make_finding(self.test_a, "High", title=f"Interleaved 2 {i}") for i in range(150)]
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            for f in findings_1:
+                with self.captureOnCommitCallbacks(execute=True):
+                    f.title = f"{f.title} Updated"
+                    f.save()
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch2:
+            for f in findings_2:
+                with self.captureOnCommitCallbacks(execute=True):
+                    f.title = f"{f.title} Updated"
+                    f.save()
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch2.call_args_list])
+
+        runs = list(RuleRun.objects.filter(rule=rule))
+        self.assertEqual(2, len(runs))
+        all_ids = []
+        for r in runs:
+            all_ids.extend(r.event["finding_ids"])
+        expected_ids = [f.id for f in findings_1] + [f.id for f in findings_2]
+        self.assertEqual(sorted(all_ids), sorted(expected_ids))
+
+    def test_cross_kind(self):
+        import time  # noqa: PLC0415
+
+        from django.db import transaction  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        closed_rule = self.save(finding_trigger("closed"), name="Cross Closed Rule")
+        updated_rule = self.save(finding_trigger("updated"), name="Cross Updated Rule")
+        finding_a = self.make_finding(self.test_a, "High", title="Cross A")
+        finding_b = self.make_finding(self.test_a, "High", title="Cross B")
+        finding_c = self.make_finding(self.test_a, "High", title="Cross C")
+        events.clear_listener_cache()
+
+        dispatches = []
+        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=lambda f, *a, **kw: dispatches.append((f, a, kw))):
+            with self.captureOnCommitCallbacks(execute=True):
+                finding_c.title = "Cross C Updated"
+                finding_c.save()
+            time.sleep(3)
+
+            with self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+                finding_a.active = False
+                finding_a.is_mitigated = True
+                finding_a.save()
+                finding_b.title = "Cross B Updated"
+                finding_b.save()
+
+            self._drain_tasks(dispatches)
+
+        closed_runs = RuleRun.objects.filter(rule=closed_rule)
+        closed_ids = []
+        for r in closed_runs:
+            closed_ids.extend(r.event["finding_ids"])
+        self.assertEqual([finding_a.id], closed_ids)
+
+        updated_runs = RuleRun.objects.filter(rule=updated_rule)
+        updated_ids = []
+        for r in updated_runs:
+            updated_ids.extend(r.event["finding_ids"])
+        self.assertEqual(sorted([finding_b.id, finding_c.id]), sorted(updated_ids))
+
+    def test_g4(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        rule = self.save(
+            finding_trigger("updated", conditions=[cond("ctx.changed_fields", "has", "severity")]),
+            ("finding.add_tags", {"tags": ["severity-changed"]}),
+            name="G4 Rule",
+        )
+        f1 = self.make_finding(self.test_a, "High", title="G4 Finding 1")
+        f2 = self.make_finding(self.test_a, "High", title="G4 Finding 2")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                f1.severity = "Medium"
+                f1.save()
+            with self.captureOnCommitCallbacks(execute=True):
+                f2.title = "G4 Finding 2 Renamed"
+                f2.save()
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+
+        f1.refresh_from_db()
+        f2.refresh_from_db()
+        self.assertTrue(f1.tags.filter(name="severity-changed").exists())
+        self.assertFalse(f2.tags.filter(name="severity-changed").exists())
+
+        runs = list(RuleRun.objects.filter(rule=rule))
+        all_ids = []
+        for r in runs:
+            all_ids.extend(r.event.get("finding_ids", []))
+        self.assertEqual(1, all_ids.count(f1.id))
+        self.assertEqual(1, all_ids.count(f2.id))
+
+    def test_isolation_note_raises(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["t"]}), name="Iso 1")
+        finding = self.make_finding(self.test_a, "High", title="Iso Finding 1")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.note", side_effect=RuntimeError("note failure")), \
+                self.assertLogs("dojo.pro.rules.signals", level="ERROR"), self.captureOnCommitCallbacks(execute=True):
+            finding.title = "Iso Finding 1 Updated"
+            finding.save()
+        finding.refresh_from_db()
+        self.assertEqual("Iso Finding 1 Updated", finding.title)
+
+    def test_isolation_database_error_in_receiver(self):
+        from django.db import connection  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["t"]}), name="Iso 2")
+        finding = self.make_finding(self.test_a, "High", title="Iso Finding 2")
+        events.clear_listener_cache()
+
+        orig_filter = Rule.objects.filter
+
+        def broken_filter(*args, **kwargs):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1/0")
+            return orig_filter(*args, **kwargs)
+
+        with patch.object(Rule.objects, "filter", side_effect=broken_filter), \
+                self.assertLogs("dojo.pro.rules.signals", level="ERROR"), self.captureOnCommitCallbacks(execute=True):
+            finding.title = "Iso Finding 2 Updated"
+            finding.save()
+        finding.refresh_from_db()
+        self.assertEqual("Iso Finding 2 Updated", finding.title)
+
+    def test_isolation_flush_dispatch_raises_and_sweep(self):
+        from dojo.pro.rules import events, tasks  # noqa: PLC0415
+        from dojo.pro.rules.models import (  # noqa: PLC0415
+            PendingFindingEvent,
+            PendingFindingEventGate,
+        )
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["swept"]}), name="Sweep Rule")
+        finding = self.make_finding(self.test_a, "High", title="Sweep Finding")
+        events.clear_listener_cache()
+
+        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=RuntimeError("dispatch down")), \
+                self.assertLogs("dojo.pro.rules.events", level="ERROR"), self.captureOnCommitCallbacks(execute=True):
+            finding.title = "Sweep Finding Updated"
+            finding.save()
+
+        # The save succeeds, the error is logged, the pending row exists, and no gate remains.
+        self.assertTrue(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
+        self.assertFalse(PendingFindingEventGate.objects.exists())
+
+        # Backdate the row's created_at by 6 minutes, run schedule_tick with the dispatch captured, and run the tasks.
+        PendingFindingEvent.objects.filter(finding_id=finding.id).update(
+            created_at=timezone.now() - timedelta(minutes=6),
+        )
+
+        with patch(TASKS_DISPATCH) as tick_dispatch:
+            tasks.schedule_tick()
+            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in tick_dispatch.call_args_list])
+
+        runs = RuleRun.objects.filter(rule=rule)
+        all_ids = []
+        for r in runs:
+            all_ids.extend(r.event["finding_ids"])
+        self.assertEqual([finding.id], all_ids)
+
+        # Run schedule_tick again: nothing is dispatched and no pending rows remain.
+        with patch(TASKS_DISPATCH) as tick_dispatch2:
+            tasks.schedule_tick()
+            tick_dispatch2.assert_not_called()
+        self.assertFalse(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
+
+        # A row younger than 5 minutes is not swept.
+        young_event = PendingFindingEvent.objects.create(
+            finding_id=finding.id,
+            kind="updated",
+            changed_fields="title",
+        )
+        with patch(TASKS_DISPATCH) as tick_dispatch3:
+            tasks.schedule_tick()
+            tick_dispatch3.assert_not_called()
+        young_event.delete()
+
+    def test_isolation_cascade_dispatch_raises(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.constants import RunStatus  # noqa: PLC0415
+        rule1 = self.save(
+            manual(cond("finding.title", "eq", "Cascade Iso Finding")),
+            ("finding.set_severity", {"severity": "Low"}),
+            name="Cascade Rule 1",
+        )
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["cascaded"]}), name="Cascade Rule 2")
+        finding = self.make_finding(self.test_a, "High", title="Cascade Iso Finding")
+        events.clear_listener_cache()
+
+        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=RuntimeError("cascade dispatch down")), \
+                self.assertLogs("dojo.pro.rules.events", level="ERROR"), \
+                self.captureOnCommitCallbacks(execute=True):
+            run = self.run_rule(rule1)
+
+        self.assertEqual(RunStatus.SUCCESS, run.status)
+        self.assertNotIn("rolled_back", run.stats)
+        finding.refresh_from_db()
+        self.assertEqual("Low", finding.severity)
+
+    def test_disabled_rule(self):
+        from dojo.pro.rules import events, tasks  # noqa: PLC0415
+        from dojo.pro.rules.models import (  # noqa: PLC0415
+            PendingFindingEvent,
+            PendingFindingEventGate,
+        )
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["off"]}), name="To Disable")
+        finding = self.make_finding(self.test_a, "High", title="Disable Finding")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                finding.title = "Disable Finding Updated"
+                finding.save()
+            payload = dispatch.call_args.args[1]
+
+        rule.enabled = False
+        rule.save()
+
+        res = tasks.run_rules_for_changes(payload)
+        self.assertEqual(0, res)
+        self.assertFalse(PendingFindingEvent.objects.exists())
+        self.assertFalse(PendingFindingEventGate.objects.exists())
