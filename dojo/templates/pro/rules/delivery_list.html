@@ -90,7 +90,7 @@
                                 <p class="text-sm text-text-muted mb-1">{% if delivery.mode == "simulate" %}{% trans "The exact body that would be sent to the destination. This delivery is simulated: it was never sent and never will be." %}{% else %}{% trans "The exact body that was sent, or would be sent, to the destination." %}{% endif %}</p>
                                 <p class="text-sm text-text-muted mb-2">{% blocktrans with days=retention_days date=delivery.retention_expires|date:"M. j, Y" %}This delivery will be retained for {{ days }} days, deleted on {{ date }} to reduce storage usage.{% endblocktrans %}</p>
                                 {% if delivery.last_error %}
-                                    <div class="pro-rules-reason mb-2"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span><strong>{% if delivery.status == "skipped" %}{% trans "Skip Reason" %}{% else %}{% trans "Last Error" %}{% endif %}:</strong> {{ delivery.last_error }}</span></div>
+                                    <div class="pro-rules-reason mb-2"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span><strong>{% if delivery.status == "skipped" %}{% trans "Skip Reason" %}{% elif delivery.status == "sent" %}{% trans "Warning" %}{% else %}{% trans "Last Error" %}{% endif %}:</strong> {{ delivery.last_error }}</span></div>
                                 {% endif %}
                                 <p class="pro-rules-gallery__category mb-1">{% trans "Payload" %}</p>
                                 {% if delivery.redacted %}

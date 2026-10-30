@@ -633,7 +633,8 @@ def _send_webhook(delivery, system_settings):
 
 
 def _send_jira(delivery):
-    from dojo.models import Finding  # noqa: PLC0415 -- app registry
+    from dojo.jira.models import JIRA_Issue  # noqa: PLC0415
+    from dojo.models import Finding, Finding_Group  # noqa: PLC0415
 
     finding_id = delivery.finding_id or (delivery.payload or {}).get("finding_id")
     if not finding_id:
@@ -644,20 +645,48 @@ def _send_jira(delivery):
         if not finding:
             raise PermanentError(_("The finding was deleted."), skip=True)
 
+        group = None
+        fg = getattr(finding, "finding_group", None)
+        if fg:
+            group_id = getattr(finding, "finding_group_id", None) or fg.id
+            group = Finding_Group.objects.select_for_update().filter(id=group_id).first()
+
         can_push, reason, _code = jira_services.can_be_pushed(finding)
         if not can_push:
             err_msg = str(reason or _("The finding cannot be pushed to Jira."))
             raise PermanentError(err_msg, skip=True)
 
+        had_link = JIRA_Issue.objects.filter(finding_id=finding.id).exists()
+        if not had_link and group:
+            had_link = JIRA_Issue.objects.filter(finding_group_id=group.id).exists()
+
         operation = (delivery.payload or {}).get("operation", "create")
         if operation == "create":
-            fg = getattr(finding, "finding_group", None)
-            has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
-            if has_issue:
+            if had_link:
                 raise PermanentError(_("The finding already has a Jira issue."), skip=True)
 
         result = jira_services.push(finding, force_sync=True)
+
+        issue = JIRA_Issue.objects.filter(finding_id=finding.id).first()
+        if not issue and group:
+            issue = JIRA_Issue.objects.filter(finding_group_id=group.id).first()
+        if not issue:
+            issue = jira_services.get_issue(finding)
+            if not issue and group:
+                issue = jira_services.get_issue(group)
+
         if not jira_services.push_succeeded(result):
+            if not had_link and issue:
+                jira_key = issue.jira_key or ""
+                url = (jira_services.get_issue_url(issue) if issue else "") or jira_services.get_url(finding) or ""
+                delivery.external_ref = jira_key
+                delivery.external_url = url
+                warning = _("Jira issue %(key)s was created, but a follow-up step failed; see the Jira alert for details.") % {"key": jira_key}
+                return {
+                    "operation": operation,
+                    "jira_key": jira_key,
+                    "warning": warning,
+                }
             err_detail = (
                 result[1]
                 if isinstance(result, tuple) and len(result) > 1 and result[1]
@@ -666,11 +695,8 @@ def _send_jira(delivery):
             msg = str(err_detail)
             raise RuntimeError(msg)
 
-        issue = jira_services.get_issue(finding)
-        if not issue and getattr(finding, "finding_group", None):
-            issue = jira_services.get_issue(finding.finding_group)
         jira_key = issue.jira_key if issue else ""
-        url = jira_services.get_url(finding) or ""
+        url = (jira_services.get_issue_url(issue) if issue else "") or jira_services.get_url(finding) or ""
         delivery.external_ref = jira_key
         delivery.external_url = url
         return {"operation": operation, "jira_key": jira_key}

@@ -303,7 +303,8 @@ def dispatch_delivery(delivery_id, **kwargs):
             dojo_dispatch_task(dispatch_delivery, delivery.id, countdown=backoff, force_async=True)
         return delivery.status
     delivery.response = response
-    _finish(delivery, DeliveryStatus.SENT, "", sent=True)
+    warning = (response or {}).get("warning", "") if isinstance(response, dict) else ""
+    _finish(delivery, DeliveryStatus.SENT, warning, sent=True)
     return delivery.status
 
 
