@@ -1,0 +1,81 @@
+{
+  "data": {
+    "issuesV2": {
+      "nodes": [
+        {
+          "id": "issue-001",
+          "status": "OPEN",
+          "severity": "HIGH",
+          "createdAt": "2024-01-15T10:00:00Z",
+          "updatedAt": "2024-01-16T12:00:00Z",
+          "resolvedAt": null,
+          "dueAt": "2024-02-15T00:00:00Z",
+          "sourceRule": {
+            "id": "ctrl-101",
+            "name": "S3 bucket allows public read access",
+            "description": "S3 bucket allows public read access through bucket policy.",
+            "resolutionRecommendation": "Disable public access on the S3 bucket.",
+            "securitySubCategories": [
+              {
+                "externalId": "AC-6(3)",
+                "category": {
+                  "framework": {
+                    "name": "NIST SP 800-53 Revision 5"
+                  }
+                }
+              },
+              {
+                "externalId": "1.1",
+                "category": {
+                  "framework": {
+                    "name": "PCI DSS 4.0"
+                  }
+                }
+              },
+              {
+                "externalId": "2.1.1",
+                "category": {
+                  "framework": {
+                    "name": "CIS AWS Foundations 1.4.0"
+                  }
+                }
+              },
+              {
+                "externalId": "A.9.2.3",
+                "category": {
+                  "framework": {
+                    "name": "ISO/IEC 27001"
+                  }
+                }
+              }
+            ]
+          },
+          "entitySnapshot": {
+            "id": "entity-s3-1",
+            "type": "S3 Bucket",
+            "name": "my-public-bucket",
+            "externalId": "arn:aws:s3:::my-public-bucket",
+            "region": "us-east-1",
+            "cloudPlatform": "AWS",
+            "status": "Active",
+            "subscriptionExternalId": "123456789012",
+            "subscriptionName": "Production AWS Account",
+            "tags": {
+              "Environment": "Production"
+            }
+          },
+          "projects": [
+            {
+              "id": "proj-1",
+              "name": "Production App"
+            }
+          ]
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": true,
+        "endCursor": "cursor-issue-1"
+      }
+    }
+  }
+}

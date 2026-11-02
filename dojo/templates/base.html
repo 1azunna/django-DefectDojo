@@ -1,20 +1,42 @@
 {% load navigation_tags %}
 {% load display_tags %}
 {% load authorization_tags %}
+{% load pro_shell %}
 {% load i18n %}
 {% load static %}
 {% get_current_language as LANGUAGE_CODE %}
 {% get_current_language_bidi as LANGUAGE_BIDI %}
+{% shell_state as shell %}
 <!DOCTYPE html>
-<html lang="{{ LANGUAGE_CODE }}" dir="{% if LANGUAGE_BIDI %}rtl{% else %}ltr{% endif %}">
+<html lang="{{ LANGUAGE_CODE }}" dir="{% if LANGUAGE_BIDI %}rtl{% else %}ltr{% endif %}"{% if shell.html_class %} class="{{ shell.html_class }}"{% endif %}{% if shell.authenticated %} data-theme-pref="{{ shell.prefs.theme }}"{% endif %}>
     <head>
         <meta charset="utf-8">
         <meta http-equiv="X-UA-Compatible" content="IE=edge">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="description" content="">
         <meta name="author" content="">
+        <meta name="csrf-token" content="{{ csrf_token }}">
+        {# Theme before first paint: the account preference (data-theme-pref) wins and is cached in this browser; signed-out pages use the cache. "system" follows prefers-color-scheme. #}
+        <script>
+            (function () {
+                var d = document.documentElement, key = 'dd.theme', pref = d.getAttribute('data-theme-pref');
+                try { if (pref) { localStorage.setItem(key, pref); } else { pref = localStorage.getItem(key); } } catch (e) {}
+                if (pref !== 'light' && pref !== 'dark') { pref = 'system'; }
+                var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+                var dark = pref === 'dark' || (pref === 'system' && !!(mq && mq.matches));
+                d.classList.toggle('dojo-dark', dark);
+                d.classList.add('dd-js');
+                d.style.colorScheme = dark ? 'dark' : 'light';
+                d.setAttribute('data-theme', dark ? 'dark' : 'light');
+                window.__ddThemePref = pref;
+            })();
+        </script>
         <title>
-            {% if request.session.dojo_breadcrumbs and not product_tab.tab %}
+            {% if shell.breadcrumbs and not product_tab.tab %}
+                {% with shell.breadcrumbs|last as last %}
+                    {{ last.title }} |
+                {% endwith %}
+            {% elif request.session.dojo_breadcrumbs and not product_tab.tab %}
                 {% with request.session.dojo_breadcrumbs|last as last %}
                     {{ last.title }} |
                 {% endwith %}
@@ -80,76 +102,10 @@
         {% endblock %}
         <link rel="stylesheet" href="{% static "dojo/css/datatables-dd.css" %}?v={% static_v "dojo/css/datatables-dd.css" %}">
 
-        <!-- Tailwind CSS (compiled output — loaded last to override) -->
+        <!-- Tailwind CSS + DefectDojo design system (compiled output — loaded last to override) -->
         <link rel="stylesheet" href="{% static "dojo/css/tailwind-out.css" %}?v={% static_v "dojo/css/tailwind-out.css" %}">
 
         <style>
-            /* Layout shell — not in Tailwind because these are structural, not component styles */
-            :root {
-                --dd-sidebar-width: 14rem;
-                --dd-topbar-height: 3.5rem;
-            }
-            /* Sidebar: the brand app frame. Dust ground, Midnight ink, teal-grey
-               support tones; hover lifts to the raised Dust step. */
-            #dd-sidebar {
-                scrollbar-width: thin;
-                scrollbar-color: var(--color-border-strong) transparent;
-                background: var(--color-frame);
-                color: var(--color-text);
-                border-inline-end: 1px solid var(--color-border);
-            }
-            /* Override dojo.css 'a' color inside sidebar */
-            #dd-sidebar a,
-            #dd-sidebar button {
-                color: var(--color-text);
-                font-size: 0.95rem;
-                font-weight: 500;
-                text-decoration: none;
-                border-radius: 0.5rem;
-                margin-inline: 0.5rem;
-            }
-            #dd-sidebar a:hover,
-            #dd-sidebar button:hover {
-                color: var(--color-text);
-                background: var(--color-surface-3);
-            }
-            #dd-sidebar nav i.fa-solid {
-                font-size: 1.05rem;
-                color: var(--color-text-muted);
-            }
-            #dd-sidebar nav i.fa-chevron-right {
-                font-size: 0.7rem;
-            }
-            /* Sub-nav items (inside expandable sections) */
-            #dd-sidebar div[x-data] > div a {
-                color: var(--color-text-muted);
-                font-size: 0.875rem;
-                font-weight: 400;
-            }
-            #dd-sidebar div[x-data] > div a:hover {
-                color: var(--color-text);
-            }
-            #dd-sidebar div[x-data] > div {
-                background: transparent;
-            }
-            /* Logo area */
-            #dd-sidebar .dd-logo-bar {
-                background: var(--color-frame);
-                border-bottom: 1px solid var(--color-border);
-            }
-            #dd-sidebar .dd-logo-bar a {
-                margin-inline: 0;
-                border-radius: 0;
-            }
-            #dd-sidebar .dd-logo-bar a:hover {
-                background: transparent;
-            }
-            /* Override dojo.css #page-wrapper rules since we use a new layout */
-            #page-wrapper { margin: 0 !important; padding: 0 !important; }
-            #footer-wrapper { margin: 0 !important; }
-            /* Neutralize SB Admin 2 / Bootstrap navbar rules on our new layout */
-            .dd-topbar, .dd-sidebar-inner { all: unset; }
-
             /* ===== RTL (e.g. Arabic) ===== */
             /* Mirror horizontally-directional icons so they point the right way */
             [dir="rtl"] .fa-chevron-left,  [dir="rtl"] .fa-chevron-right,
@@ -168,380 +124,184 @@
         </style>
     </head>
 
-    <body x-data="{ mobileMenu: false }"
-          hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
-          class="bg-ground text-text antialiased">
+    <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+          class="bg-ground text-text antialiased"
+          {% if shell.authenticated %}data-user-id="{{ request.user.id }}"{% endif %}>
+
+        <a class="dd-skip-link" href="#base-content">{% trans "Skip to content" %}</a>
 
         {% block pre_wrapper %}
         {% endblock pre_wrapper %}
 
         {% block navigation %}
-        {% if request.user.is_authenticated %}
-            <!-- ===== Sidebar ===== -->
-            <aside id="dd-sidebar"
-                   class="fixed inset-y-0 start-0 z-50 w-[var(--dd-sidebar-width)] bg-frame text-text overflow-y-auto flex flex-col">
+        {% if request.user.is_authenticated and shell.nav %}
+            <!-- ===== Mobile top bar (< 992px; Pro has no desktop top bar) ===== -->
+            <header class="dd-topbar" id="dd-topbar">
+                <button type="button" class="dd-icon-btn" data-dd-drawer-toggle aria-controls="dd-sidebar" aria-expanded="false" aria-label="{% trans 'Open menu' %}">
+                    <i class="fa-solid fa-bars" aria-hidden="true"></i>
+                </button>
+                <a class="dd-topbar__brand" href="{% url 'home' %}">{% include "pro/shell/_logo.html" with variant="full" %}</a>
+                <button type="button" class="dd-icon-btn" data-dd-palette-open aria-label="{% trans 'Search' %}">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                </button>
+                <a class="dd-icon-btn" href="{% url 'view_profile' %}" aria-label="{% trans 'User Profile' %}">
+                    <i class="fa-solid fa-user" aria-hidden="true"></i>
+                </a>
+            </header>
+            <div class="dd-rail-mask" data-dd-drawer-close aria-hidden="true"></div>
 
-                <!-- Logo -->
-                <div class="dd-logo-bar flex items-center h-[var(--dd-topbar-height)] px-4 flex-shrink-0">
+            <!-- ===== Navigation rail ===== -->
+            <aside id="dd-sidebar" class="dd-rail" aria-label="{% trans 'Main navigation' %}">
+                <div class="dd-rail__header">
                     {% block header_logo %}
-                        <a href="{% url 'home' %}" class="flex items-center min-w-0">
-                            <img src="{% static "dojo/img/logo.svg" %}" alt="{% trans 'DefectDojo' %}" class="h-5 w-auto max-w-full">
+                        <a href="{% url 'home' %}" class="dd-rail__brand" aria-label="{% trans 'DefectDojo home' %}">
+                            {% include "pro/shell/_logo.html" with variant="full" %}
+                            {% include "pro/shell/_logo.html" with variant="symbol" %}
                         </a>
                     {% endblock %}
+                    <button type="button" class="dd-rail__collapse" data-dd-rail-toggle
+                            aria-controls="dd-sidebar" aria-expanded="{% if shell.prefs.rail_collapsed %}false{% else %}true{% endif %}"
+                            aria-keyshortcuts="Meta+B Control+B"
+                            aria-label="{% if shell.prefs.rail_collapsed %}{% trans 'Expand menu' %}{% else %}{% trans 'Collapse menu' %}{% endif %}"
+                            data-label-collapse="{% trans 'Collapse menu' %}" data-label-expand="{% trans 'Expand menu' %}">
+                        <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+                    </button>
                 </div>
 
-                <!-- Nav items -->
-                <nav class="flex-1 py-3 space-y-0.5" aria-label="{% trans 'Main navigation' %}">
+                <div class="dd-rail__search">
+                    <button type="button" class="dd-rail__search-field" data-dd-palette-open aria-keyshortcuts="Meta+K Control+K" aria-label="{% trans 'Search' %}">
+                        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                        <span class="dd-rail__search-text">{% trans "Search" %}</span>
+                        <kbd class="dd-kbd" data-dd-mod-key>⌘K</kbd>
+                    </button>
+                </div>
+
+                <nav class="dd-rail__nav" aria-label="{% trans 'Main navigation' %}">
                     {% block sidebar-items %}
-                    <!-- Dashboard -->
-                    <a href="{% url 'dashboard' %}" class="flex items-center gap-3 px-4 py-2 transition-colors">
-                        <i class="fa-solid fa-gauge w-5 text-center flex-shrink-0"></i>
-                        <span class="truncate">{% trans "Dashboard" %}</span>
-                    </a>
-
-                    <!-- Products -->
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'product' %}" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-list-ul w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{{ labels.ASSET_PLURAL_LABEL }}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'product' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ASSET_ALL_LABEL }}</a>
-                            {% if request.user|can_add_product %}
-                                <a href="{% url 'new_product' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ASSET_CREATE_LABEL }}</a>
-                            {% endif %}
-                            <a href="{% url 'product_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ORG_ALL_LABEL }}</a>
-                            {% if "add"|has_global_permission %}
-                                <a href="{% url 'add_product_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ORG_CREATE_LABEL }}</a>
-                            {% endif %}
-                        </div>
-                    </div>
-
-                    <!-- Engagements -->
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'engagement' %}" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-inbox w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Engagements" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'active_engagements' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Active Engagements" %}</a>
-                            <a href="{% url 'all_engagements' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Engagements" %}</a>
-                            <a href="{% url 'engagements_all' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ASSET_ENGAGEMENTS_BY_LABEL }}</a>
-                            <a href="{% url 'test_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Test Types" %}</a>
-                            <a href="{% url 'dev_env' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Environments" %}</a>
-                        </div>
-                    </div>
-
-                    <!-- Findings (Finding Groups folded in) -->
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'open_findings' %}" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-bug w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Findings" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'open_findings' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Open Findings" %}</a>
-                            <a href="{% url 'all_findings' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Findings" %}</a>
-                            <a href="{% url 'closed_findings' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Closed Findings" %}</a>
-                            <a href="{% url 'accepted_findings' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Risk Accepted Findings" %}</a>
-                            {% if "view"|has_global_permission %}
-                                <a href="{% url 'templates' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Finding Templates" %}</a>
-                            {% endif %}
-                            <div style="margin:.25rem 1rem; border-top:1px solid rgba(255,255,255,0.1);"></div>
-                            <a href="{% url 'open_finding_groups' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Open Findings Groups" %}</a>
-                            <a href="{% url 'all_finding_groups' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Findings Groups" %}</a>
-                            <a href="{% url 'closed_finding_groups' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Closed Findings Groups" %}</a>
-                        </div>
-                    </div>
-
-                    <!-- Components -->
-                    <a href="{% url 'components' %}" id="product_component_view" class="flex items-center gap-3 px-4 py-2 transition-colors">
-                        <i class="fa-solid fa-table-cells-large w-5 text-center flex-shrink-0"></i>
-                        <span class="truncate">{% trans "Components" %}</span>
-                    </a>
-
-                    <!-- Endpoints -->
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'endpoint' %}" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-sitemap w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Endpoints" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'endpoint' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Endpoints" %}</a>
-                            <a href="{% url 'endpoint_host' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Hosts" %}</a>
-                            <a href="{% url 'vulnerable_endpoints' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Vulnerable Endpoints" %}</a>
-                            <a href="{% url 'vulnerable_endpoint_hosts' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Vulnerable Hosts" %}</a>
-                            {% if request.user.is_superuser %}
-                                <a href="{% url 'endpoint_migrate' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Migrate Endpoints" %}</a>
-                            {% endif %}
-                        </div>
-                    </div>
-
-                    <!-- Reports -->
-                    {% block reports_tab %}
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'report_builder' %}" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-file-lines w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Reports" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'report_builder' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Report Builder" %}</a>
-                        </div>
-                    </div>
-                    {% endblock %}
-
-                    <!-- Metrics -->
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'metrics' %}?date=5&view=dashboard" @click.prevent="open = !open"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-chart-column w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Metrics" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            <a href="{% url 'metrics' %}?date=5&view=dashboard" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Metrics Dashboard" %}</a>
-                            <a href="{% url 'critical_product_metrics' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ASSET_METRICS_CRITICAL_LABEL }}</a>
-                            <a href="{% url 'metrics_product_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ORG_METRICS_LABEL }}</a>
-                            <a href="{% url 'product_type_counts' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ORG_METRICS_COUNTS_LABEL }}</a>
-                            <a href="{% url 'product_tag_counts' %}" class="block py-1.5 ps-12 pe-4 text-sm">{{ labels.ASSET_METRICS_TAG_COUNTS_LABEL }}</a>
-                            <a href="{% url 'simple_metrics' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Simple Metrics" %}</a>
-                            <a href="{% url 'engineer_metrics' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Engineer Metrics" %}</a>
-                        </div>
-                    </div>
-
-                    <!-- Users -->
-                    {% if "auth.view_user"|has_configuration_permission:request %}
-                    <div x-data="{ open: false }">
-                        <a href="{% url 'users' %}" @click.prevent="open = !open" id="id_user_menu"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-user w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Users" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            {% if "auth.view_user"|has_configuration_permission:request %}
-                                <a href="{% url 'users' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Users" %}</a>
-                            {% endif %}
-                            {# Pro restores the Groups link by overriding this block. #}
-                            {% block groups_submenu_link %}{% endblock %}
-                        </div>
-                    </div>
-                    {% endif %}
-
-                    <!-- Calendar -->
-                    {% if system_settings.enable_calendar %}
-                    <a href="{% url 'engagement_calendar' %}" class="flex items-center gap-3 px-4 py-2 transition-colors">
-                        <i class="fa-solid fa-calendar-days w-5 text-center flex-shrink-0"></i>
-                        <span class="truncate">{% trans "Calendar" %}</span>
-                    </a>
-                    {% endif %}
-
-                    <!-- Questionnaires -->
-                    {% if system_settings.enable_questionnaires %}
-                        {% if "dojo.view_engagement_survey"|has_configuration_permission:request or "dojo.view_question"|has_configuration_permission:request %}
-                        <div x-data="{ open: false }">
-                            <a href="#" @click.prevent="open = !open"
-                               class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                                <i class="fa-solid fa-house-medical-flag w-5 text-center flex-shrink-0"></i>
-                                <span class="flex-1 truncate">{% trans "Questionnaires" %}</span>
-                                <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                            </a>
-                            <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                                {% if "dojo.view_engagement_survey"|has_configuration_permission:request %}
-                                    <a href="{% url 'questionnaire' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Questionnaires" %}</a>
-                                {% endif %}
-                                {% if "dojo.view_question"|has_configuration_permission:request %}
-                                    <a href="{% url 'questions' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "All Questions" %}</a>
-                                {% endif %}
-                            </div>
-                        </div>
-                        {% endif %}
-                    {% endif %}
-
-                    <!-- Configuration -->
-                    <div x-data="{ open: false }">
-                        <a href="#" @click.prevent="open = !open" id="menu_configuration"
-                           class="flex items-center gap-3 px-4 py-2 transition-colors cursor-pointer">
-                            <i class="fa-solid fa-gear w-5 text-center flex-shrink-0"></i>
-                            <span class="flex-1 truncate">{% trans "Configuration" %}</span>
-                            <i :class="open && 'rotate-90'" class="fa-solid fa-chevron-right text-xs transition-transform duration-200"></i>
-                        </a>
-                        <div x-show="open" x-transition.duration.200ms x-cloak class="overflow-hidden">
-                            {% if "dojo.change_announcement"|has_configuration_permission:request %}
-                                <a href="{% url 'configure_announcement' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Announcement" %}</a>
-                            {% endif %}
-                            {% if system_settings.enable_github and "dojo.view_github_conf"|has_configuration_permission:request %}
-                                <a href="{% url 'github' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "GitHub" %}</a>
-                            {% endif %}
-                            {% if system_settings.enable_jira and "dojo.view_jira_instance"|has_configuration_permission:request %}
-                                <a href="{% url 'jira' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "JIRA" %}</a>
-                            {% endif %}
-                            {% if "dojo.change_bannerconf"|has_configuration_permission:request %}
-                                <a href="{% url 'configure_banner' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Login Banner" %}</a>
-                            {% endif %}
-                            {% if "dojo.view_note_type"|has_configuration_permission:request %}
-                                <a href="{% url 'note_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Note Types" %}</a>
-                            {% endif %}
-                            <a href="{% url 'notifications' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Notifications" %}</a>
-                            {% if system_settings.enable_webhooks_notifications and "dojo.view_notification_webhooks"|has_configuration_permission:request %}
-                                <a href="{% url 'notification_webhooks' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Notification Webhooks" %}</a>
-                            {% endif %}
-                            <a href="{% url 'regulations' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Regulations" %}</a>
-                            {% if system_settings.enable_finding_sla and "dojo.view_sla_configuration"|has_configuration_permission:request %}
-                                <a href="{% url 'sla_config' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "SLA Configuration" %}</a>
-                            {% endif %}
-                            {% if request.user.is_superuser %}
-                                <a href="{% url 'system_settings' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "System Settings" %}</a>
-                                <a href="{% url 'celery_status' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Celery Status" %}</a>
-                            {% endif %}
-                            {% if "dojo.view_tool_configuration"|has_configuration_permission:request %}
-                                <a href="{% url 'tool_config' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Tool Configuration" %}</a>
-                            {% endif %}
-                            {% if "dojo.view_tool_type"|has_configuration_permission:request %}
-                                <a href="{% url 'tool_type' %}" class="block py-1.5 ps-12 pe-4 text-sm">{% trans "Tool Type" %}</a>
-                            {% endif %}
-                            {% if "dojo.view_cicdinfrastructure"|has_configuration_permission:request %}
-                                <a href="{% url 'cicd_infrastructure' %}" class="block py-1.5 pl-12 pr-4 text-sm">{% trans "CI/CD Infrastructure" %}</a>
-                            {% endif %}
-                        </div>
-                    </div>
-
+                        {% include "pro/shell/_nav.html" %}
+                        {% block reports_tab %}{% endblock %}
+                        {% block groups_submenu_link %}{% endblock %}
                     {% endblock sidebar-items %}
-
-                    {% block support-tab %}
-                    <a href="{% url 'support' %}" class="flex items-center gap-3 px-4 py-2 transition-colors">
-                        <i class="fa-solid fa-level-up w-5 text-center flex-shrink-0"></i>
-                        <span class="truncate">{% trans "Upgrade" %}</span>
-                    </a>
-                    {% endblock %}
+                    {% block support-tab %}{% endblock %}
                 </nav>
+
+                <div class="dd-rail__actions">
+                    <!-- Account -->
+                    <div class="dd-popover-host dd-rail__account">
+                        <button type="button" class="dd-rail-btn dd-rail-btn--account" data-dd-popover="dd-account-menu"
+                                aria-haspopup="menu" aria-expanded="false" aria-controls="dd-account-menu"
+                                aria-label="{% trans 'Account' %}: {{ request.user.username }}">
+                            <i class="fa-solid fa-user fa-fw" aria-hidden="true"></i>
+                            <span class="dd-rail-btn__label">{{ request.user.username }}</span>
+                        </button>
+                        <div class="dd-popover dd-menu" id="dd-account-menu" role="menu" aria-label="{% trans 'Account' %}" hidden>
+                            {% block settings-dropdown-items %}
+                                <a role="menuitem" class="dd-menu__item" href="{% url 'view_profile' %}">
+                                    <i class="fa-solid fa-user fa-fw" aria-hidden="true"></i> {% trans "User Profile" %}
+                                </a>
+                                {% if API_TOKENS_ENABLED %}
+                                    <a role="menuitem" class="dd-menu__item" href="{% url 'api_v2_key' %}">
+                                        <i class="fa-solid fa-key fa-fw" aria-hidden="true"></i> {% trans "API v2 Key" %}
+                                    </a>
+                                {% endif %}
+                                <a role="menuitem" class="dd-menu__item" href="{% url 'swagger-ui_oa3' %}" target="_blank" rel="noopener noreferrer">
+                                    <i class="fa-solid fa-book fa-fw" aria-hidden="true"></i> {% trans "API v2 Docs" %}
+                                </a>
+                                {% if V3_FEATURE_LOCATIONS %}
+                                    {# v3 mounts conditionally on this flag (D5) — an unguarded url tag would break every page when it is off #}
+                                    <a role="menuitem" class="dd-menu__item" href="{% url 'api_v3:openapi-view' %}" target="_blank" rel="noopener noreferrer">
+                                        <i class="fa-solid fa-book fa-fw" aria-hidden="true"></i> {% trans "Open API v3 alpha Docs (Swagger)" %}
+                                    </a>
+                                    <a role="menuitem" class="dd-menu__item" href="{% url 'api_v3_reference' %}" target="_blank" rel="noopener noreferrer">
+                                        <i class="fa-solid fa-book fa-fw" aria-hidden="true"></i> {% trans "Open API v3 alpha Docs (Scalar)" %}
+                                    </a>
+                                {% endif %}
+                                <a role="menuitem" class="dd-menu__item" href="{{ DOCUMENTATION_URL }}" target="_blank" rel="noopener noreferrer">
+                                    <i class="fa-solid fa-clipboard-question fa-fw" aria-hidden="true"></i> {% trans "Documentation" %}
+                                </a>
+                            {% endblock %}
+                            <div class="dd-menu__sep" role="separator"></div>
+                            {% if SHOW_PLG_LINK %}
+                                <a role="menuitem" class="dd-menu__item" href="https://cloud.defectdojo.com/onboarding?payg=1" rel="noopener noreferrer">
+                                    <i class="fa-solid fa-level-up fa-fw" aria-hidden="true"></i> {% trans "Get Pro from $100/mo" %}
+                                </a>
+                            {% endif %}
+                            <form method="post" action="{% url 'logout' %}" class="dd-menu__form">
+                                {% csrf_token %}
+                                <button type="submit" role="menuitem" class="dd-menu__item">
+                                    <i class="fa-solid fa-right-from-bracket fa-fw" aria-hidden="true"></i> {% trans "Logout" %}
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <!-- Language -->
+                    {% if shell.languages|length > 1 %}
+                    <div class="dd-popover-host">
+                        <button type="button" class="dd-rail-btn" data-dd-popover="dd-language-menu"
+                                aria-haspopup="menu" aria-expanded="false" aria-controls="dd-language-menu"
+                                aria-label="{% trans 'Language' %}" data-dd-tip="{% trans 'Language' %}">
+                            <i class="fa-solid fa-language fa-fw" aria-hidden="true"></i>
+                            <span class="sr-only">{% for code, name in shell.languages %}{% if code == LANGUAGE_CODE %}{{ name }}{% endif %}{% endfor %}</span>
+                        </button>
+                        <form class="dd-popover dd-menu dd-menu--scroll" id="dd-language-menu" role="menu" aria-label="{% trans 'Language' %}"
+                              method="post" action="{% url 'pro_shell_language' %}" hidden>
+                            {% csrf_token %}
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            {% for code, name in shell.languages %}
+                                <button type="submit" name="language" value="{{ code }}" role="menuitemradio"
+                                        aria-checked="{% if code == LANGUAGE_CODE %}true{% else %}false{% endif %}"
+                                        class="dd-menu__item{% if code == LANGUAGE_CODE %} is-active{% endif %}" lang="{{ code }}">
+                                    <span class="dd-menu__check" aria-hidden="true"><i class="fa-solid fa-check"></i></span>{{ name }}
+                                </button>
+                            {% endfor %}
+                        </form>
+                    </div>
+                    {% endif %}
+
+                    <!-- Alerts -->
+                    {% if not 'DISABLE_ALERT_COUNTER'|setting_enabled %}
+                    <div class="dd-popover-host">
+                        <button type="button" class="dd-rail-btn dd-rail-btn--alerts" data-dd-popover="alerts-dropdown"
+                                aria-haspopup="dialog" aria-expanded="false" aria-controls="alerts-dropdown"
+                                aria-label="{% trans 'Alerts' %}" data-dd-tip="{% trans 'Alerts' %}">
+                            <i class="fa-solid fa-bell fa-fw" aria-hidden="true"></i>
+                            <span id="alert_count"
+                                  {% if 'ALERT_REFRESH'|setting_enabled %}
+                                  hx-get="{% url 'alertcount_text' %}" hx-trigger="every 10s" hx-swap="innerHTML"
+                                  {% endif %}
+                                  class="dd-count-badge{% if not alert_count %} is-zero{% endif %}">{{ alert_count|default:0 }}</span>
+                        </button>
+                        <div class="dd-popover dd-popover--alerts" id="alerts-dropdown" role="dialog" aria-label="{% trans 'Alerts' %}" hidden>
+                            <div class="dd-popover__title">{% trans "Alerts" %}</div>
+                            <div class="dd-alerts-list" id="dd-alerts-list"
+                                 hx-get="{% url 'alerts_partial' %}?limit=12" hx-trigger="loadAlerts" hx-swap="innerHTML">
+                                <div class="dd-popover__loading"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span class="sr-only">{% trans "Loading" %}</span></div>
+                            </div>
+                            <div class="dd-menu__sep" role="separator"></div>
+                            <a class="dd-menu__item" href="{% url 'alerts' %}"><i class="fa-solid fa-list fa-fw" aria-hidden="true"></i> {% trans "See All Alerts" %}</a>
+                            <a class="dd-menu__item" href="{% url 'delete_alerts' %}"><i class="fa-solid fa-circle-check fa-fw" aria-hidden="true"></i> {% trans "Clear All Alerts" %}</a>
+                        </div>
+                    </div>
+                    {% endif %}
+
+                    <!-- Theme -->
+                    <button type="button" class="dd-rail-btn" data-dd-theme-toggle
+                            data-label-dark="{% trans 'Switch to Dark Mode' %}" data-label-light="{% trans 'Switch to Light Mode' %}"
+                            aria-label="{% trans 'Switch theme' %}" data-dd-tip="{% trans 'Switch theme' %}">
+                        <i class="fa-solid fa-moon fa-fw dd-theme-icon dd-theme-icon--dark" aria-hidden="true"></i>
+                        <i class="fa-solid fa-sun fa-fw dd-theme-icon dd-theme-icon--light" aria-hidden="true"></i>
+                    </button>
+                </div>
             </aside>
         {% endif %}
         {% endblock navigation %}
 
         <!-- ===== Main wrapper ===== -->
-        <div id="wrapper"
-             {% if request.user.is_authenticated %}
-             class="min-h-screen flex flex-col ps-[var(--dd-sidebar-width)]"
-             {% else %}
-             class="min-h-screen flex flex-col"
-             {% endif %}>
-
-            {% if request.user.is_authenticated %}
-            <!-- ===== Topbar ===== -->
-            <header class="sticky top-0 z-30 bg-frame border-b border-border h-[var(--dd-topbar-height)] flex items-center px-4 gap-4 flex-shrink-0">
-                <!-- Search -->
-                <form id="custom_search_form" method="get" action="{% url 'simple_search' %}" class="ms-auto w-full max-w-md">
-                    <div class="flex">
-                        <input id="simple_search" type="text" name="query" value="{{ clean_query }}"
-                               class="flex-1 rounded-s-md border border-e-0 border-gray-300 px-3 py-1.5 text-sm bg-white focus:border-dd-interactive-700 focus:ring-dd-interactive-700"
-                               placeholder="{% trans "Search" %}..." aria-label="{% trans 'Search' %}">
-                        <button id="simple_search_submit" type="submit" class="btn btn-primary rounded-s-none" aria-label="{% trans 'Search' %}">
-                            <i class="fa-solid fa-magnifying-glass"></i>
-                        </button>
-                    </div>
-                </form>
-
-                <div class="flex items-center gap-2">
-                    <!-- Alerts dropdown -->
-                    {% if not 'DISABLE_ALERT_COUNTER'|setting_enabled %}
-                    <div x-data="{ alertsOpen: false }" class="relative">
-                        <button @click="alertsOpen = !alertsOpen; if(alertsOpen) htmx.trigger('#alerts-dropdown', 'loadAlerts')"
-                                :aria-expanded="alertsOpen" aria-controls="alerts-dropdown"
-                                class="relative p-2 text-gray-500 hover:text-gray-700 transition-colors"
-                                aria-label="{% trans 'Alerts' %}">
-                            <i class="fa-solid fa-bell"></i>
-                            <span id="alert_count"
-                                  {% if 'ALERT_REFRESH'|setting_enabled %}
-                                  hx-get="{% url 'alertcount_text' %}" hx-trigger="load, every 10s" hx-swap="innerHTML"
-                                  {% else %}
-                                  hx-get="{% url 'alertcount_text' %}" hx-trigger="load" hx-swap="innerHTML"
-                                  {% endif %}
-                                  class="absolute -top-0.5 -end-0.5 inline-flex items-center justify-center rounded-full text-xs font-bold w-5 h-5 {% if alert_count %}bg-red-700 text-white{% else %}bg-green-700 text-white{% endif %}">{{ alert_count }}</span>
-                        </button>
-                        <div id="alerts-dropdown"
-                             x-show="alertsOpen" x-transition
-                             @click.outside="alertsOpen = false"
-                             role="menu" aria-label="{% trans 'Alerts' %}"
-                             hx-get="{% url 'alerts_partial' %}?limit=12"
-                             hx-trigger="loadAlerts"
-                             hx-swap="innerHTML"
-                             class="absolute end-0 mt-2 w-80 bg-white rounded-lg shadow-lg border border-gray-200 z-50 max-h-96 overflow-y-auto"
-                             x-cloak>
-                            <div class="text-center py-4 text-gray-400"><i class="fa-solid fa-spinner fa-spin"></i></div>
-                        </div>
-                    </div>
-                    {% endif %}
-
-                    <!-- User dropdown -->
-                    <div x-data="{ userOpen: false }" class="relative">
-                        <button @click="userOpen = !userOpen"
-                                :aria-expanded="userOpen" aria-controls="user-dropdown"
-                                class="flex items-center gap-1 p-2 text-gray-500 hover:text-gray-700 transition-colors"
-                                aria-label="{% trans 'User Menu' %}">
-                            <i class="fa-solid fa-user"></i>
-                            <i class="fa-solid fa-caret-down text-xs"></i>
-                        </button>
-                        <div id="user-dropdown" x-show="userOpen" x-transition
-                             @click.outside="userOpen = false"
-                             role="menu"
-                             class="absolute end-0 mt-2 w-56 bg-white rounded-lg shadow-lg border border-gray-200 z-50 py-1"
-                             x-cloak>
-                            {% block settings-dropdown-items %}
-                                {% if request.user.is_authenticated %}
-                                    <a href="{% url 'view_profile' %}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                        <i class="fa-solid fa-user fa-fw"></i> {{ request.user.username }}
-                                    </a>
-                                    {% if API_TOKENS_ENABLED %}
-                                        <a href="{% url 'api_v2_key' %}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                            <i class="fa-solid fa-key fa-fw"></i> {% trans "API v2 Key" %}
-                                        </a>
-                                    {% endif %}
-                                {% endif %}
-                                <a href="{% url 'swagger-ui_oa3' %}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                    <i class="fa-solid fa-book fa-fw"></i> {% trans "API v2 Docs" %}
-                                </a>
-                                {% if V3_FEATURE_LOCATIONS %}
-                                    {# v3 mounts conditionally on this flag (D5) — an unguarded url tag would break every page when it is off #}
-                                    <a href="{% url 'api_v3:openapi-view' %}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                        <i class="fa-solid fa-book fa-fw"></i> {% trans "Open API v3 alpha Docs (Swagger)" %}
-                                    </a>
-                                    <a href="{% url 'api_v3_reference' %}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                        <i class="fa-solid fa-book fa-fw"></i> {% trans "Open API v3 alpha Docs (Scalar)" %}
-                                    </a>
-                                {% endif %}
-                                <a href="{{ DOCUMENTATION_URL }}" target="_blank" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                    <i class="fa-solid fa-circle-question fa-fw"></i> {% trans "Documentation" %}
-                                </a>
-                            {% endblock %}
-                            {% if request.user.is_authenticated %}
-                                <div class="border-t border-gray-200 my-1"></div>
-                                {% if SHOW_PLG_LINK %}
-                                    <a href="https://cloud.defectdojo.com/onboarding?payg=1" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                        <i class="fa-solid fa-level-up fa-fw"></i> {% trans "Get Pro from $100/mo" %}
-                                    </a>
-                                {% endif %}
-                                <a href="{% url 'logout' %}" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
-                                    <i class="fa-solid fa-right-from-bracket fa-fw"></i> {% trans "Logout" %}
-                                </a>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-            </header>
-            {% endif %}
+        <div id="wrapper" class="dd-main{% if request.user.is_authenticated and shell.nav %} dd-main--shell{% endif %}">
 
             <!-- ===== Page Content ===== -->
-            <div id="page-wrapper" class="flex-1">
+            <div id="page-wrapper" class="dd-main__content">
                 {% if request.user.is_authenticated and announcement %}
                     <div role="alert" class="announcement-banner alert alert-{{ announcement.style }} {% if announcement.dismissable %}alert-dismissible{% endif %} show">
                     {% if announcement.dismissable %}
@@ -915,6 +675,8 @@
                                     </ul>
                                 </div>
                             </div>
+                        {% elif shell.nav %}
+                            {% include "pro/shell/_breadcrumbs.html" with crumbs=shell.breadcrumbs %}
                         {% else %}
                             <div class="row hidden-xs">
                                 <div class="col-lg-12">
@@ -933,22 +695,20 @@
                     {% endblock %}
                     <!-- end of tabs -->
                     {% if messages %}
-                    <div class="row">
-                        <div class="col-lg-12">
-                                {% for message in messages %}
-                                    <div class="alert {{ message.tags }} alert-dismissible" role="alert"
-                                         x-data="{ show: true }" x-show="show" x-transition>
-                                        <button type="button" class="close" @click="show = false" aria-label="{% trans 'Close' %}">
-                                            <span aria-hidden="true">&times;</span>
-                                        </button>
-                                        {{ message }}
-                                    </div>
-                                {% endfor %}
+                        {% shell_toasts as toasts %}
+                        {# Server-rendered so safe HTML in a message keeps working; shell.js lifts these into the bottom-right toast stack. Without JS they stay inline here. #}
+                        <div class="dd-toast-stack" id="dd-toasts" role="region" aria-label="{% trans 'Notifications' %}" aria-live="polite">
+                            {% for toast in toasts %}
+                                <div class="dd-toast dd-toast--{{ toast.severity }} {{ toast.alert_class }}" role="{% if toast.severity == 'error' %}alert{% else %}status{% endif %}" data-severity="{{ toast.severity }}">
+                                    <i class="dd-toast__icon fa-solid {% if toast.severity == 'success' %}fa-circle-check{% elif toast.severity == 'warn' %}fa-triangle-exclamation{% elif toast.severity == 'error' %}fa-circle-xmark{% else %}fa-circle-info{% endif %}" aria-hidden="true"></i>
+                                    <div class="dd-toast__body">{{ toast.message }}</div>
+                                    <button type="button" class="dd-toast__close" data-dd-toast-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                                </div>
+                            {% endfor %}
                         </div>
-                    </div>
                     {% endif %}
                     <div class="row">
-                        <div id="base-content" class="col-lg-12">
+                        <div id="base-content" class="col-lg-12" tabindex="-1">
                             {% include "dojo/breadcrumbs/settings_breadcrumb.html" %}
                             {% include "dojo/breadcrumbs/engagement_breadcrumb.html" %}
                             {% include "dojo/breadcrumbs/finding_breadcrumb.html" %}
@@ -984,31 +744,38 @@
             <!-- Footer -->
             <div id="footer-wrapper">
             {% block footer %}
-                <footer class="border-t border-border bg-frame py-8 mt-8">
-                    <div class="text-center text-sm text-gray-500">
-                        <p>
-                            <a href="{% url 'home' %}">
-                                <img src="{% static "dojo/img/symbol.svg" %}" alt="{% trans "DefectDojo Chop" %}" style="height:40px;width:auto;display:inline-block"/>
-                            </a>
-                        </p>
-                        <p class="mt-2">{% dojo_version %} ({% dojo_current_hash %})</p>
-                        <p>
-                            Detailed DefectDojo documentation can be found in our <a href="{% dojo_docs_url %}" class="text-dd-interactive-700 hover:underline">GitHub Pages</a>.
-                        </p>
-                        <p>
-                            DefectDojo is licensed under the <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/LICENSE.md" class="text-dd-interactive-700 hover:underline">3-Clause BSD License</a>.
-                            | <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/NOTICE" class="text-dd-interactive-700 hover:underline">Dependencies Notice.</a>
-                        </p>
-                        <p>&copy; 2015-{% now "Y" %} DefectDojo, Inc. All rights reserved. DefectDojo is trademark of DefectDojo, Inc.</p>
-                    </div>
+                <footer class="dd-footer">
+                    <a href="{% url 'home' %}" class="dd-footer__mark">
+                        {% include "pro/shell/_logo.html" with variant="symbol" alt_text="DefectDojo Chop" %}
+                    </a>
+                    <p>{% dojo_version %} ({% dojo_current_hash %})</p>
+                    <p>
+                        Detailed DefectDojo documentation can be found in our <a href="{% dojo_docs_url %}">GitHub Pages</a>.
+                    </p>
+                    <p>
+                        DefectDojo is licensed under the <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/LICENSE.md">3-Clause BSD License</a>.
+                        | <a href="https://github.com/DefectDojo/django-DefectDojo/blob/master/NOTICE">Dependencies Notice.</a>
+                    </p>
+                    <p>&copy; 2015-{% now "Y" %} DefectDojo, Inc. All rights reserved. DefectDojo is trademark of DefectDojo, Inc.</p>
                 </footer>
             {% endblock %}
             </div>
         </div>
         <!-- end #wrapper -->
 
+        {% if request.user.is_authenticated and shell.nav %}
+            {% include "pro/shell/_palette.html" %}
+            {{ shell.palette|json_script:"dd-nav-index" }}
+            {{ shell.client|json_script:"dd-shell-config" }}
+        {% endif %}
+
         <!-- our JS -->
         <script src="{% static "dojo/js/index.js" %}?v={% static_v "dojo/js/index.js" %}"></script>
+        <script src="{% static "dojo/js/pro/core.js" %}?v={% static_v "dojo/js/pro/core.js" %}"></script>
+        <script src="{% static "dojo/js/pro/shell.js" %}?v={% static_v "dojo/js/pro/shell.js" %}"></script>
+        {% if request.user.is_authenticated and shell.nav %}
+            <script src="{% static "dojo/js/pro/shell-palette.js" %}?v={% static_v "dojo/js/pro/shell-palette.js" %}"></script>
+        {% endif %}
 
         <!-- CVSS -->
         <script src="{% static "dojo/js/cvsscalc31_helptext.js" %}"></script>

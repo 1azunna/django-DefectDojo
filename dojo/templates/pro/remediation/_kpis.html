@@ -1,0 +1,40 @@
+{% load i18n humanize pro_remediation %}
+{# Summary headline + Pro's four KPIs. Context: kpi (queries.kpis), headline_mode ("findings" | "actions") #}
+<section class="dd-card" aria-label="{% trans 'Summary' %}" data-rem-summary>
+    <div class="dd-card__body flex flex-wrap items-center gap-x-10 gap-y-4">
+        <div class="min-w-[18rem] flex-1">
+            <p class="m-0 text-xl font-bold text-text">
+                {% if headline_mode == "actions" %}
+                    {% blocktrans count n=kpi.open_actions with count=kpi.open_actions|intcomma %}{{ count }} Open Action{% plural %}{{ count }} Open Actions{% endblocktrans %}
+                {% else %}
+                    {% blocktrans count n=kpi.open_findings with count=kpi.open_findings|intcomma %}{{ count }} open finding{% plural %}{{ count }} open findings{% endblocktrans %}, {% blocktrans count n=kpi.open_actions with count=kpi.open_actions|intcomma %}{{ count }} action{% plural %}{{ count }} actions{% endblocktrans %}
+                {% endif %}
+            </p>
+            <p class="m-0 mt-1 text-sm text-text-muted">
+                {% if kpi.next_due %}{% blocktrans with date=kpi.next_due|date:"M j, Y" %}Next due {{ date }}{% endblocktrans %}{% else %}{% trans "No due dates" %}{% endif %},
+                {% blocktrans count n=kpi.sources %}{{ n }} source{% plural %}{{ n }} sources{% endblocktrans %},
+                {% blocktrans with n=kpi.in_campaigns|intcomma %}{{ n }} part of a campaign{% endblocktrans %},
+                {% if kpi.compression is not None %}{% blocktrans with n=kpi.compression %}{{ n }} findings per action{% endblocktrans %}{% else %}<span class="dd-unavailable" title="{% trans 'No open actions' %}">&mdash;</span> {% trans "findings per action" %}{% endif %}
+            </p>
+        </div>
+        <dl class="m-0 grid grid-cols-2 sm:grid-cols-4 gap-x-8 gap-y-3">
+            <div>
+                <dd class="m-0 text-[28px] font-bold leading-tight tabular-nums" style="color: var(--dd-danger);" title="{{ kpi.overdue|intcomma }}">{{ kpi.overdue|compact }}</dd>
+                <dt class="text-sm text-text-muted">{% trans "Overdue" %}</dt>
+            </div>
+            <div>
+                <dd class="m-0 text-[28px] font-bold leading-tight tabular-nums" style="color: var(--dd-sev-high, #f97316);" title="{{ kpi.due_soon|intcomma }}">{{ kpi.due_soon|compact }}</dd>
+                <dt class="text-sm text-text-muted">{% blocktrans with n=kpi.due_soon_days %}Due in {{ n }} Days or Less{% endblocktrans %}</dt>
+            </div>
+            <div>
+                <dd class="m-0 text-[28px] font-bold leading-tight tabular-nums text-text" title="{{ kpi.open_findings|intcomma }}">{{ kpi.open_findings|compact }}</dd>
+                <dt class="text-sm text-text-muted">{% trans "Findings Closed If Done" %}</dt>
+            </div>
+            <div>
+                <dd class="m-0 text-[28px] font-bold leading-tight tabular-nums text-text" title="{{ kpi.unassigned|intcomma }}">{{ kpi.unassigned|compact }}</dd>
+                <dt class="text-sm text-text-muted">{% trans "Unassigned" %}</dt>
+            </div>
+        </dl>
+    </div>
+    {% if footer %}<div class="dd-card__footer">{{ footer }}</div>{% endif %}
+</section>

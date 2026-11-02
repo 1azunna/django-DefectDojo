@@ -1,0 +1,124 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static pro_connectors %}
+{% block pro_page_key %}connectors-upstream-form{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud-arrow-down{% endblock %}
+{% block pro_title %}{% if connector %}{% trans "Edit Upstream Connector" %}{% else %}{% trans "New Upstream Connector" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Pull findings in from scanners and security tools." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-connector-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-connector-form-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {{ title }}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-6" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Authentication Configuration" %}</legend>
+                <div class="flex flex-col gap-1" data-field="secret">
+                    <label class="font-semibold" for="{{ form.secret.id_for_label }}">{{ form.secret.label }}{% if form.secret.field.required %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
+                        <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.secret.help_text }}" aria-hidden="true"></i></label>
+                    <div class="flex gap-2">
+                        {{ form.secret }}
+                        {% if form.secret.field.widget.input_type == "password" %}
+                        <button type="button" class="dd-btn dd-btn--outlined dd-btn--icon" data-pro-reveal="{{ form.secret.id_for_label }}" aria-pressed="false" aria-label="{% trans 'Show or hide the secret' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                        {% endif %}
+                    </div>
+                    <p class="text-sm text-text-muted m-0" id="{{ form.secret.auto_id }}_helptext">{{ form.secret.help_text }}</p>
+                    {% for error in form.secret.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                </div>
+            </fieldset>
+
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Access Configuration" %}</legend>
+                {% with field=form.location %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.label %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </fieldset>
+
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Import Configuration" %}</legend>
+                {% with field=form.minimum_severity %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% for field in form.import_bound_fields %}
+                    {% if field.field.widget.allow_multiple_selected %}
+                        <div class="flex flex-col gap-1" data-field="{{ field.name }}">
+                            <span class="font-semibold" id="{{ field.auto_id }}_label">{{ field.label }}{% if field.field.required %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
+                                {% if field.field.disabled_reason %}
+                                    <span class="dd-unavailable" title="{{ field.field.disabled_reason }}"></span>
+                                {% elif field.help_text %}
+                                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i>
+                                {% endif %}</span>
+                            <div class="flex flex-wrap gap-4" role="group" aria-labelledby="{{ field.auto_id }}_label">
+                                {% for choice in field %}
+                                    <label class="inline-flex items-center gap-2{% if choice.data.value in field.field.disabled_choices %} opacity-60{% endif %}" for="{{ choice.id_for_label }}">
+                                        {{ choice.tag }} {{ choice.choice_label }}
+                                        {% if choice.data.value in field.field.disabled_choices %}
+                                            <span class="dd-unavailable" title="{{ field.field.disabled_choices|get_item:choice.data.value }}"></span>
+                                        {% endif %}
+                                    </label>
+                                {% endfor %}
+                            </div>
+                            <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                            {% for error in field.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                        </div>
+                    {% else %}
+                        {% include "pro/connectors/_field.html" %}
+                    {% endif %}
+                {% endfor %}
+                <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <div>
+                        <p class="m-0">{% if spec.engine == "oss_api" %}{% blocktrans with tool=spec.display_name scan_type=spec.scan_type %}Findings are imported with the open-source "{{ scan_type }}" importer, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% else %}{% blocktrans with tool=spec.display_name %}Findings are retrieved and imported from {{ tool }}, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% endif %}</p>
+                        {% if spec.record_key %}<p class="m-0 mt-1">{% blocktrans with key=spec.record_key.label %}After saving, add the records to import from (by {{ key }}) and map each one to an asset.{% endblocktrans %}{% if spec.supports_discovery %} {% trans "Discovery lists them for you." %}{% endif %}</p>{% elif spec.supports_discovery %}<p class="m-0 mt-1">{% trans "After saving, discover records and map each one to an asset." %}</p>{% endif %}
+                        {% for note in spec.notes %}<p class="m-0 mt-1">{{ note }}</p>{% endfor %}
+                    </div>
+                </div>
+            </fieldset>
+
+            {% for row in form.schedule_rows %}
+            <fieldset class="flex flex-col gap-4" data-pro-schedule="{{ row.prefix }}" data-noun="{{ row.noun }}">
+                <legend class="text-lg font-bold mb-2">{% if row.prefix == "discovery" %}{% trans "Discovery Configuration" %}{% else %}{% trans "Synchronization Configuration" %}{% endif %}</legend>
+                {% with field=row.interval %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex flex-col gap-1">
+                    <span class="font-semibold" id="pro-{{ row.prefix }}-time-label">{% trans "Time" %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>
+                        <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'The local time of the first run of the day; later runs follow at the chosen frequency.' %}" aria-hidden="true"></i></span>
+                    <div class="flex flex-wrap items-center gap-2" role="group" aria-labelledby="pro-{{ row.prefix }}-time-label">
+                        <label class="sr-only" for="{{ row.hour.id_for_label }}">{% trans "Hour" %}</label>
+                        <select name="{{ row.hour.html_name }}" id="{{ row.hour.id_for_label }}" class="dd-select" style="width: 5.5rem;">
+                            {% for value, label in row.hour.field.choices %}<option value="{{ value }}"{% if row.hour.value|stringformat:"s" == value|stringformat:"s" %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                        <span aria-hidden="true">:</span>
+                        <label class="sr-only" for="{{ row.minute.id_for_label }}">{% trans "Minute" %}</label>
+                        <select name="{{ row.minute.html_name }}" id="{{ row.minute.id_for_label }}" class="dd-select" style="width: 5.5rem;">
+                            {% for value, label in row.minute.field.choices %}<option value="{{ value }}"{% if row.minute.value|stringformat:"s" == value|stringformat:"s" %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                        <div class="dd-segmented" role="radiogroup" aria-label="{% trans 'AM or PM' %}">
+                            {% for value, label in row.ampm.field.choices %}
+                                <label class="dd-segmented__item cursor-pointer" data-pro-ampm{% if row.ampm.value == value %} aria-checked="true"{% endif %}><input type="radio" class="sr-only" name="{{ row.ampm.html_name }}" value="{{ value }}"{% if row.ampm.value == value %} checked{% endif %}>{{ label }}</label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% for error in row.hour.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                    <p class="m-0 mt-1" aria-live="polite" data-pro-sentence data-daily="{% trans '__NOUN__ will occur daily at __TIME__.' %}" data-every="{% trans '__NOUN__ will occur every __HOURS__ hours, starting at __TIME__.' %}">{{ row.sentence }}</p>
+                </div>
+                {% if row.prefix == "discovery" and form.auto_map %}
+                    {% with field=form.auto_map %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    <div data-pro-auto-map-org-wrap{% if not form.auto_map.value %} hidden{% endif %}>
+                        {% with field=form.auto_map_organization %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    </div>
+                {% endif %}
+            </fieldset>
+            {% endfor %}
+
+            <fieldset class="flex flex-col gap-2">
+                <legend class="sr-only">{% trans "Schedule" %}</legend>
+                {% with field=form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </fieldset>
+
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

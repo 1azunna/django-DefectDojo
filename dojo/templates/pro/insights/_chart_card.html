@@ -1,0 +1,15 @@
+{% load i18n %}<section class="dd-card dd-ins-card {{ span }}" id="{{ card_id }}" data-ins-card data-renderer="{{ renderer }}" data-src="{{ source }}" data-title="{{ title }}"{% if bands %} data-bands="{{ bands }}"{% endif %}{% if totals_source %} data-totals-src="{{ totals_source }}"{% endif %} aria-labelledby="{{ card_id }}-title">
+    <header class="dd-card__header dd-ins-card__header">
+        <div class="dd-ins-card__heading">
+            <h2 class="dd-card__title" id="{{ card_id }}-title">{{ title }}</h2>
+            {% if estimated %}<span class="dd-tag dd-tag--sm dd-tag--warn" title="{% trans 'Calculated from the estimates an administrator set for time and cost per suppressed finding' %}">{% trans "Estimated" %}</span>{% endif %}
+            <span class="dd-ins-help" tabindex="0" role="img" aria-label="{{ help_text }}" title="{{ help_text }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+        {% include "pro/insights/_card_menu.html" %}
+    </header>
+    <div class="dd-card__body dd-ins-card__body {{ body_class }}">
+        <div class="dd-ins-plot" style="height: {{ height }}px;" data-ins-plot>
+            <span class="dd-skeleton dd-ins-skeleton" aria-hidden="true"></span>
+        </div>
+    </div>
+</section>

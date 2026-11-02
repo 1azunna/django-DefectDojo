@@ -1,0 +1,23 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}prioritization-engine-delete{% endblock %}
+{% block pro_icon %}fa-solid fa-trash{% endblock %}
+{% block pro_title %}{% blocktrans with name=engine.name %}Delete "{{ name }}" Prioritization Engine{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body flex flex-col gap-4">
+        <div class="dd-alert dd-alert--warn" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+                <p>{% blocktrans count counter=asset_count %}{{ counter }} asset uses this engine. It will use the Default engine instead, and its findings will be recalculated.{% plural %}{{ counter }} assets use this engine. They will use the Default engine instead, and their findings will be recalculated.{% endblocktrans %}</p>
+                <p class="mt-1">{% blocktrans with n=scored_count %}{{ n }} findings were last scored by this engine; they keep their current priority until the recalculation reaches them.{% endblocktrans %}</p>
+            </div>
+        </div>
+        <form method="post" class="flex items-center gap-2">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Prioritization Engine" %}</button>
+            <a class="dd-btn dd-btn--secondary" href="{% url 'pro_prioritization_engine' engine.id %}">{% trans "Cancel" %}</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

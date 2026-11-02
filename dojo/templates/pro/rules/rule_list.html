@@ -1,0 +1,172 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rules{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Rules" %}{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Triage Engine rules: a trigger decides when a rule runs and which findings it considers, logic routes them, and actions change findings or send notifications." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-rules-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rules-title">{% trans "Rules" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if can_add %}
+                <button type="button" class="dd-btn dd-btn--outlined" data-rules-open-dialog="pro-rule-templates"><i class="fa-solid fa-swatchbook" aria-hidden="true"></i> {% trans "From Template" %}</button>
+                <a class="dd-btn dd-btn--primary" href="{% url 'pro_rule_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Rule" %}</a>
+            {% endif %}
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-rules-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon w-full">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-rules-q" type="search" name="q" value="{{ query }}" class="dd-input" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_rules' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}
+                            <th scope="col" class="{% if key == 'nodes' or key == 'version' or key == 'changed' or key == 'left_alone' or key == 'id' %}num{% endif %}" aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}">
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for rule in page %}
+                        <tr data-rule-row="{{ rule.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=rule.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_rule' rule.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% if can_change %}{% trans "Edit" %}{% else %}{% trans "View" %}{% endif %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_rule_runs' %}?rule={{ rule.id }}"><i class="fa-solid fa-list-check fa-fw" aria-hidden="true"></i> {% trans "Runs" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_rule_deliveries' %}?rule={{ rule.id }}"><i class="fa-solid fa-paper-plane fa-fw" aria-hidden="true"></i> {% trans "Deliveries" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_rule_history' rule.id %}"><i class="fa-solid fa-clock-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Rule History" %}</a>
+                                        {% if can_change %}
+                                            <form method="post" action="{% url 'pro_rule_run_now' rule.id %}" class="dd-menu__form">
+                                                {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                <button type="submit" class="dd-menu__item"><i class="fa-solid fa-play fa-fw" aria-hidden="true"></i> {% trans "Run Now" %}</button>
+                                            </form>
+                                            <form method="post" action="{% url 'pro_rule_toggle' rule.id %}" class="dd-menu__form">
+                                                {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                <input type="hidden" name="enabled" value="{% if rule.enabled %}false{% else %}true{% endif %}">
+                                                <button type="submit" class="dd-menu__item"><i class="fa-solid {% if rule.enabled %}fa-toggle-off{% else %}fa-toggle-on{% endif %} fa-fw" aria-hidden="true"></i> {% if rule.enabled %}{% trans "Disable" %}{% else %}{% trans "Enable" %}{% endif %}</button>
+                                            </form>
+                                        {% endif %}
+                                        {% if can_delete %}
+                                            <div class="dd-menu__sep" role="separator"></div>
+                                            <form method="post" action="{% url 'pro_rule_delete' rule.id %}" class="dd-menu__form" data-rules-confirm="{% blocktrans with name=rule.name %}Delete the rule {{ name }}? Its runs and deliveries stay until they expire.{% endblocktrans %}">
+                                                {% csrf_token %}
+                                                <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete" %}</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td>
+                                {% if can_change %}
+                                    <form method="post" action="{% url 'pro_rule_toggle' rule.id %}" class="m-0">
+                                        {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                        <input type="hidden" name="enabled" value="{% if rule.enabled %}false{% else %}true{% endif %}">
+                                        <button type="submit" class="pro-rules-switch" role="switch" aria-checked="{% if rule.enabled %}true{% else %}false{% endif %}" aria-label="{% if rule.enabled %}{% blocktrans with name=rule.name %}Disable {{ name }}{% endblocktrans %}{% else %}{% blocktrans with name=rule.name %}Enable {{ name }}{% endblocktrans %}{% endif %}"><span></span></button>
+                                    </form>
+                                {% else %}
+                                    <span class="pro-rules-switch" role="switch" aria-checked="{% if rule.enabled %}true{% else %}false{% endif %}" aria-disabled="true" aria-label="{% trans 'Enabled' %}"><span></span></span>
+                                {% endif %}
+                            </td>
+                            <td class="num">{{ rule.id }}</td>
+                            <td class="min-w-[16rem]">
+                                <a href="{% url 'pro_rule' rule.id %}">{{ rule.name }}</a>
+                                {% if rule.mode == "simulate" %}<span class="dd-tag dd-tag--neutral dd-tag--sm ml-1" title="{% trans 'Finding changes are made; notifications are recorded but never sent.' %}">{% trans "simulate" %}</span>{% endif %}
+                            </td>
+                            <td>{% if rule.trigger_label %}<span class="dd-tag dd-tag--low dd-tag--sm font-mono">{{ rule.trigger_label }}</span>{% endif %}</td>
+                            <td class="num">{{ rule.node_count }}</td>
+                            <td class="num">{{ rule.version }}</td>
+                            <td>
+                                {% if rule.last_run %}
+                                    <span class="inline-flex items-center gap-2">
+                                        {% include "pro/rules/_run_status.html" with run=rule.last_run %}
+                                        <a href="{% url 'pro_rule_runs' %}?run={{ rule.last_run.id }}">#{{ rule.last_run.id }}</a>
+                                    </span>
+                                {% else %}<span class="text-text-muted">{% trans "Never run" %}</span>{% endif %}
+                            </td>
+                            <td class="whitespace-nowrap">
+                                {% if rule.is_scheduled and rule.enabled and rule.next_run_at %}
+                                    {{ rule.next_run_at|date:"M. j, Y h:i A" }}
+                                    {% if rule.overdue %}<span class="dd-tag dd-tag--danger dd-tag--sm ml-1">{% trans "Overdue" %}</span>{% endif %}
+                                {% elif rule.is_scheduled %}<span class="text-text-muted" title="{% trans 'Enable the rule to schedule it.' %}">{% trans "Not scheduled" %}</span>
+                                {% else %}<span class="text-text-muted">{% trans "On trigger" %}</span>{% endif %}
+                            </td>
+                            <td class="num">{% if rule.last_run %}{{ rule.last_run.changed }}{% else %}<span class="dd-unavailable" title="{% trans 'The rule has not run yet' %}"></span>{% endif %}</td>
+                            <td class="num">{% if rule.last_run %}{{ rule.last_run.left_alone }}{% else %}<span class="dd-unavailable" title="{% trans 'The rule has not run yet' %}"></span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ rule.updated|date:"M. j, Y h:i:s A" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="12">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-diagram-project dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No rules match" %}{% else %}{% trans "No rules yet" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% if query %}{% trans "Clear the keyword search to see every rule." %}{% else %}{% trans "Start from a template or create a rule. New rules are disabled and in simulate mode until you turn them on." %}{% endif %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% if can_add %}
+<dialog class="dd-dialog pro-rules-gallery" id="pro-rule-templates" aria-labelledby="pro-rule-templates-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="pro-rule-templates-title">{% trans "Start From a Template" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rules-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dd-dialog__body">
+        <p class="text-sm text-text-muted mb-4">{% trans "Templates are starting points. Each one arrives as a new rule, disabled and in simulate mode, so nothing runs or sends until it has been configured and turned on." %}</p>
+        {% for category, templates in gallery %}
+            <h3 class="pro-rules-gallery__category">{{ category }}</h3>
+            <div class="grid gap-3 md:grid-cols-2 mb-4">
+                {% for template in templates %}
+                    <article class="dd-card dd-card--small pro-rules-template" aria-labelledby="pro-template-{{ template.slug }}">
+                        <div class="dd-card__body flex flex-col gap-2 h-full">
+                            <h4 class="font-semibold text-text m-0" id="pro-template-{{ template.slug }}">{{ template.name }}</h4>
+                            <p class="text-sm text-text-muted m-0">{{ template.description }}</p>
+                            <ol class="pro-rules-chain" aria-label="{% trans 'Steps' %}">
+                                {% for step in template.steps %}<li>{{ step }}</li>{% endfor %}
+                            </ol>
+                            {% if template.setup %}
+                                <div class="text-sm">
+                                    <p class="font-semibold m-0 mb-1">{% trans "Required Setup" %}</p>
+                                    <ul class="list-disc ps-5 m-0 text-text-muted">{% for item in template.setup %}<li>{{ item }}</li>{% endfor %}</ul>
+                                </div>
+                            {% endif %}
+                            <form method="post" action="{% url 'pro_rule_from_template' template.slug %}" class="mt-auto pt-2">
+                                {% csrf_token %}
+                                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Use Template" %}</button>
+                            </form>
+                        </div>
+                    </article>
+                {% endfor %}
+            </div>
+        {% endfor %}
+    </div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

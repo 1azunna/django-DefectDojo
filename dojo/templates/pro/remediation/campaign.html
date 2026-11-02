@@ -1,0 +1,25 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_remediation %}
+{% block pro_page_key %}remediation-campaign{% endblock %}
+{% block pro_icon %}fa-solid fa-flag{% endblock %}
+{% block pro_title %}<span class="break-words">{{ campaign.title }}</span>{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "The same change wherever it is needed. Work it location by location below." %}{% endblock %}
+{% block pro_content %}
+{% include "pro/remediation/_kpis.html" with headline_mode="actions" %}
+<section class="dd-card" aria-label="{% trans 'Campaign details' %}">
+    <div class="dd-card__body flex flex-wrap items-center gap-x-10 gap-y-3 text-sm">
+        <div><span class="text-text-muted">{% trans "Type" %}</span> <strong class="text-text">{{ campaign.get_action_type_display }}</strong></div>
+        <div><span class="text-text-muted">{% trans "Assets" %}</span> <strong class="text-text">{{ campaign.asset_count|intcomma }}</strong></div>
+        <div class="flex-1 min-w-[14rem] max-w-md">
+            <div>{% blocktrans with done=campaign.completed_action_count total=campaign.action_count %}{{ done }} of {{ total }} locations done{% endblocktrans %}</div>
+            <div class="h-1.5 rounded-full overflow-hidden mt-1" style="background: var(--dd-tint-neutral-bg);" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ campaign.progress }}" aria-label="{% trans 'Locations done' %}"><div class="h-full" style="width: {{ campaign.progress }}%; background: var(--dd-ok);"></div></div>
+        </div>
+    </div>
+</section>
+{% include "pro/remediation/_action_table.html" %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+{% endblock %}

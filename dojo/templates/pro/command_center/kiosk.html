@@ -1,0 +1,55 @@
+{% load i18n static display_tags %}<!DOCTYPE html>
+{% get_current_language as LANGUAGE_CODE %}
+<html lang="{{ LANGUAGE_CODE }}" class="{% if theme == 'dark' %}dojo-dark{% endif %} dd-js cc-kiosk" data-theme="{{ theme }}" style="color-scheme: {{ theme }};">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <title>{% trans "Command Center" %} | DefectDojo</title>
+    <script>window.__ddThemePref = {% if theme == 'dark' %}'dark'{% else %}'light'{% endif %};</script>
+    <link rel="icon" type="image/svg+xml" href="{% static 'dojo/img/favicon.svg' %}">
+    <link href="{% static 'fontawesomefree/css/fontawesome.min.css' %}" rel="stylesheet" type="text/css">
+    <link href="{% static 'fontawesomefree/css/solid.min.css' %}" rel="stylesheet" type="text/css">
+    <link rel="stylesheet" href="{% static 'dojo/css/tailwind-out.css' %}?v={% static_v 'dojo/css/tailwind-out.css' %}">
+    <style>
+        {% include "pro/command_center/_scene_css.html" %}
+        html, body { margin: 0; min-height: 100%; background: var(--dd-ground); color: var(--dd-text); }
+        .cc-kiosk-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem 1.25rem;
+            border-bottom: 1px solid var(--dd-line); background: var(--dd-bg); font-size: .9rem; }
+        .cc-kiosk-bar__title { font-weight: 700; letter-spacing: -.01em; }
+        .cc-kiosk-bar__right { display: flex; align-items: center; gap: 1rem; color: var(--dd-muted); font-variant-numeric: tabular-nums; }
+        .cc-kiosk-bar__clock { color: var(--dd-text); font-weight: 600; font-size: 1.05rem; }
+        .cc-kiosk-main { padding: 1rem 1.25rem 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+        .cc-kiosk .cc-stage { min-width: 0; }
+        .cc-kiosk .cc-stage-card { overflow: hidden; }
+    </style>
+</head>
+<body>
+    <div class="cc-page" id="cc-root" data-cc-kiosk>
+        <header class="cc-kiosk-bar">
+            <span class="cc-kiosk-bar__title">{% trans "Command Center" %}</span>
+            <span class="cc-kiosk-bar__right">
+                <span data-cc-updated>{% trans "updated" %} {{ generated|time:"h:i:s A" }}</span>
+                <time class="cc-kiosk-bar__clock" data-cc-clock>{% now "h:i A" %}</time>
+            </span>
+        </header>
+        <main class="cc-kiosk-main">
+            <section class="cc-brief" aria-label="{% trans 'Brief' %}" data-cc-brief>
+                {% for item in scene.brief %}
+                    <div class="dd-card cc-brief__card cc-brief__card--static"><span class="cc-brief__text">{{ item.text }}</span></div>
+                {% endfor %}
+            </section>
+            <section class="dd-card cc-stage-card" aria-label="{% trans 'Scene' %}">
+                {% include "pro/command_center/_scene.html" %}
+            </section>
+            <div class="cc-strip" data-cc-strip></div>
+            {% include "pro/command_center/_numbers_table.html" %}
+        </main>
+    </div>
+    {{ scene|json_script:"cc-scene" }}
+    {{ config|json_script:"cc-config" }}
+    <script src="{% static 'dojo/js/pro/core.js' %}?v={% static_v 'dojo/js/pro/core.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/command_center.js' %}?v={% static_v 'dojo/js/pro/command_center.js' %}"></script>
+</body>
+</html>

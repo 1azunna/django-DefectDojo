@@ -1,0 +1,157 @@
+{% load i18n humanize pro_remediation %}
+{# The Action Queue toolbar + table, shared by the queue and the campaign detail. Context from views._queue_context. #}
+<section class="dd-card" aria-label="{% trans 'Remediation actions' %}">
+    <div class="dd-card__body">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <nav class="dd-segmented" aria-label="{% trans 'Which actions to show' %}">
+                {% for key, label in views %}
+                    <a class="dd-segmented__item{% if key == view %} is-active{% endif %}" href="{% querystring view=key page=None %}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}</a>
+                {% endfor %}
+            </nav>
+            <form method="get" class="m-0">
+                {% hidden_params "scope,assigned_to_me,my_teams" %}
+                <label class="sr-only" for="rem-scope">{% trans "Whose work to show" %}</label>
+                <select id="rem-scope" name="scope" class="dd-select dd-select--sm w-auto" data-pro-autosubmit aria-label="{% trans 'Whose work to show' %}" title="{% if scope == 'my_teams' %}{{ teams_hint }}{% endif %}">
+                    {% for key, label in scopes %}<option value="{{ key }}"{% if key == scope %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </form>
+            <details class="relative" data-pro-menu>
+                <summary class="dd-btn dd-btn--primary dd-btn--sm list-none cursor-pointer"><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Export" %} <i class="fa-solid fa-chevron-down text-[10px]" aria-hidden="true"></i></summary>
+                <div class="dd-menu absolute left-0 mt-1 w-max">
+                    {% for fmt in export_formats %}
+                        <a class="dd-menu__item" href="{% url 'pro_remediation_actions_export' %}?{% if campaign %}campaign={{ campaign.id }}&amp;{% endif %}{{ request.GET.urlencode }}&amp;format={{ fmt }}"><i class="fa-solid {% if fmt == 'csv' %}fa-file-csv{% elif fmt == 'xlsx' %}fa-file-excel{% else %}fa-file-code{% endif %} fa-fw" aria-hidden="true"></i> {{ fmt|upper }}</a>
+                    {% endfor %}
+                </div>
+            </details>
+            <form method="get" class="m-0 flex-1 min-w-[200px]" role="search">
+                {% hidden_params "search" %}
+                <label class="sr-only" for="rem-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="rem-search" type="search" name="search" value="{{ applied.search|default:'' }}" class="dd-input dd-input--sm" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <details class="relative" data-pro-menu data-keep-open>
+                <summary class="dd-btn dd-btn--secondary dd-btn--sm list-none cursor-pointer"><i class="fa-solid fa-table-columns" aria-hidden="true"></i> {% trans "Columns" %}</summary>
+                <div class="dd-menu dd-menu--scroll absolute right-0 mt-1 w-60 p-2">
+                    {% for col in columns %}
+                        <label class="flex items-center gap-2 px-2 py-1 m-0 font-normal text-sm cursor-pointer"><input type="checkbox" class="dd-checkbox" value="{{ col.key }}" data-rem-col-toggle{% if col.default %} data-default checked{% endif %}> {{ col.label }}</label>
+                    {% endfor %}
+                    <div class="dd-menu__sep"></div>
+                    <button type="button" class="dd-menu__item" data-rem-col-reset><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Reset Columns" %}</button>
+                </div>
+            </details>
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" data-rem-density aria-pressed="false" aria-label="{% trans 'Row density' %}" data-label-compact="{% trans 'Compact Rows' %}" data-label-comfortable="{% trans 'Comfortable Rows' %}" title="{% trans 'Comfortable Rows' %}"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
+            <a class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" href="{{ clear_urls.all }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        {% if chips %}
+            <div class="flex flex-wrap items-center gap-2 mb-2" aria-label="{% trans 'Active filters' %}">
+                {% for chip in chips %}
+                    <a class="dd-chip is-active no-underline" href="{{ chip.url }}" title="{% trans 'Remove filter' %}">{{ chip.label }}: {{ chip.value }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        <div class="dd-alert dd-alert--info mb-2 items-center" data-rem-bulk hidden>
+            <i class="fa-solid fa-square-check" aria-hidden="true"></i>
+            <span class="flex-1">{% blocktrans %}<strong data-rem-bulk-count>0</strong> selected{% endblocktrans %}</span>
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rem-open="assign"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> {% trans "Assign" %}</button>
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rem-open="status"><i class="fa-solid fa-arrow-right-arrow-left" aria-hidden="true"></i> {% trans "Change Status" %}</button>
+        </div>
+
+        {% include "pro/prioritization/_pager.html" with pager_id="rem-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-rem-table-key="{% if campaign %}campaign{% else %}queue{% endif %}">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><input type="checkbox" class="dd-checkbox" data-rem-select-all aria-label="{% trans 'Select all actions on this page' %}"></th>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Options" %}</span></th>
+                        {% for col in columns %}
+                            <th scope="col" data-col="{{ col.key }}"{% if col.key == "findings" or col.key == "risk_score" or col.key == "priority" %} class="num"{% endif %}{% if col.sort %} aria-sort="{% if order == col.sort %}ascending{% elif order == '-'|add:col.sort %}descending{% else %}none{% endif %}"{% endif %}>
+                                <span class="inline-flex items-center gap-1">
+                                    {% if col.sort %}
+                                        <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == col.sort %}{% querystring o='-'|add:col.sort page=None %}{% else %}{% querystring o=col.sort page=None %}{% endif %}">{{ col.label }} <i class="fa-solid {% if order == col.sort %}fa-sort-up{% elif order == '-'|add:col.sort %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i></a>
+                                    {% else %}{{ col.label }}{% endif %}
+                                    {% if col.key == "due" %}{% include "pro/remediation/_col_filter.html" with param="due_date_after" kind="date" title=col.label %}
+                                    {% elif col.key == "sla" %}{% include "pro/remediation/_col_filter.html" with param="sla_state" kind="select" choices=options.sla_states title=col.label %}
+                                    {% elif col.key == "risk" %}{% include "pro/remediation/_col_filter.html" with param="max_risk" kind="select" choices=options.risk_bands title=col.label %}
+                                    {% elif col.key == "source" %}{% include "pro/remediation/_col_filter.html" with param="source_category" kind="multi" choices=options.source_categories title=col.label %}
+                                    {% elif col.key == "action" %}{% include "pro/remediation/_col_filter.html" with param="search" kind="text" title=col.label %}
+                                    {% elif col.key == "location" %}{% include "pro/remediation/_col_filter.html" with param="scope_type" kind="select" choices=options.scope_types title=col.label %}
+                                    {% elif col.key == "asset" %}{% include "pro/remediation/_col_filter.html" with param="product" kind="product" title=col.label %}
+                                    {% elif col.key == "assignee" %}{% include "pro/remediation/_col_filter.html" with param="assignee" kind="assignee" title=col.label %}
+                                    {% elif col.key == "status" %}{% include "pro/remediation/_col_filter.html" with param="status" kind="select" choices=options.statuses title=col.label %}
+                                    {% elif col.key == "severity" %}{% include "pro/remediation/_col_filter.html" with param="max_severity" kind="select" choices=options.severities title=col.label %}
+                                    {% elif col.key == "type" %}{% include "pro/remediation/_col_filter.html" with param="action_type" kind="select" choices=options.action_types title=col.label %}
+                                    {% endif %}
+                                </span>
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for a in rows %}
+                        <tr data-action-id="{{ a.id }}">
+                            <td><input type="checkbox" class="dd-checkbox" value="{{ a.id }}" data-rem-select aria-label="{% blocktrans with title=a.title %}Select {{ title }}{% endblocktrans %}"></td>
+                            <td>
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with title=a.title %}Options for {{ title }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_remediation_action' a.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Action" %}</a>
+                                        {% if a.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-open="status" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-arrow-right-arrow-left fa-fw" aria-hidden="true"></i> {% trans "Change Status" %}</button>{% endif %}
+                                        <button type="button" class="dd-menu__item" data-rem-open="assign" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-user-plus fa-fw" aria-hidden="true"></i> {% trans "Assign" %}</button>
+                                        {% if a.status != "complete" %}<button type="button" class="dd-menu__item" data-rem-merge="{{ a.id }}"><i class="fa-solid fa-object-group fa-fw" aria-hidden="true"></i> {% trans "Merge Other Actions Into This One" %}</button>{% endif %}
+                                        {% if a.suppressed %}
+                                            <button type="button" class="dd-menu__item" data-rem-open="unsuppress" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Restore to Queue" %}</button>
+                                        {% else %}
+                                            <button type="button" class="dd-menu__item" data-rem-open="suppress" data-rem-ids="{{ a.id }}"><i class="fa-solid fa-eye-slash fa-fw" aria-hidden="true"></i> {% trans "Suppress" %}</button>
+                                        {% endif %}
+                                        {% if a.is_manual or a.overridden_fields %}
+                                            <button type="button" class="dd-menu__item" data-rem-handback="{{ a.id }}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
+                                        {% else %}
+                                            <button type="button" class="dd-menu__item opacity-50 cursor-not-allowed" disabled title="{% trans 'This action is already grouped automatically.' %}"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Hand Back to Automatic Grouping" %}</button>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="due" class="whitespace-nowrap font-bold text-text">{% if a.due_date %}{{ a.due_date|date:"M j, Y" }}{% else %}<span class="text-text-muted font-normal">&mdash;</span>{% endif %}</td>
+                            <td data-col="sla">{% if a.sla_state %}{% sla_tag a.sla_state %}{% elif a.status == "complete" %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "Complete" %}</span>{% elif a.suppressed %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Suppressed" %}</span>{% endif %}</td>
+                            <td data-col="risk">{% action_risk a %}</td>
+                            <td data-col="source"><span class="dd-tag dd-tag--sm" style="{{ a.source_category|source_tag }}">{{ a.get_source_category_display }}</span></td>
+                            <td data-col="action" class="min-w-[16rem] max-w-[28rem]"><a href="{% url 'pro_remediation_action' a.id %}" style="color: var(--dd-link);">{{ a.title }}</a></td>
+                            <td data-col="location" class="max-w-[18rem]">
+                                <div class="truncate" title="{{ a.scope_label }}">{{ a.scope_label }}</div>
+                                {% if a.scope_detail %}<div class="truncate font-mono text-xs text-text-muted" title="{{ a.scope_detail }}">{{ a.scope_detail }}</div>{% endif %}
+                            </td>
+                            <td data-col="asset"><a href="{% url 'view_product' a.product_id %}">{{ a.product.name }}</a></td>
+                            <td data-col="findings" class="num whitespace-nowrap">
+                                <div>{% blocktrans count n=a.open_findings %}{{ n }} finding{% plural %}{{ n }} findings{% endblocktrans %}</div>
+                                {% if a.cve_count %}<div class="text-xs text-text-muted">{% blocktrans count n=a.cve_count %}{{ n }} CVE{% plural %}{{ n }} CVEs{% endblocktrans %}</div>{% endif %}
+                            </td>
+                            <td data-col="campaign" class="max-w-[14rem]">{% if a.campaign and a.campaign_size > 1 %}<a class="block truncate" href="{% url 'pro_remediation_campaign' a.campaign_id %}" title="{{ a.campaign.title }}">{{ a.campaign.short_title }}</a>{% endif %}</td>
+                            <td data-col="assignee" class="whitespace-nowrap">{{ a.assignee_label }}</td>
+                            <td data-col="status"><span class="dd-tag dd-tag--sm {{ a.status|status_tag }}">{{ a.get_status_display }}</span>{% if a.suppressed %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Suppressed" %}</span>{% endif %}</td>
+                            <td data-col="team"><span class="text-text-muted">{% trans "No team" %}</span></td>
+                            <td data-col="severity">{% if a.max_severity %}<span class="dd-tag dd-tag--sm {{ a.max_severity|severity_tag }}">{{ a.max_severity }}</span>{% endif %}</td>
+                            <td data-col="risk_score" class="num">{% if a.max_risk_score is not None %}{{ a.max_risk_score }}{% else %}<span class="dd-unavailable" title="{% trans 'Not scored yet' %}">&mdash;</span>{% endif %}</td>
+                            <td data-col="priority" class="num">{% if a.max_priority is not None %}{{ a.max_priority|floatformat:2 }}{% else %}<span class="dd-unavailable" title="{% trans 'Not scored yet' %}">&mdash;</span>{% endif %}</td>
+                            <td data-col="type">{{ a.get_action_type_display }}</td>
+                            <td data-col="ticket">{% if a.ticket_url %}<a href="{{ a.ticket_url }}" target="_blank" rel="noopener noreferrer">{% trans "Ticket" %} <i class="fa-solid fa-arrow-up-right-from-square text-[10px]" aria-hidden="true"></i></a>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="19">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-list-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if chips %}{% trans "No actions match these filters" %}{% elif view == "open" %}{% trans "No open actions" %}{% else %}{% trans "No actions in this view" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% if scope == "my_teams" %}{{ teams_hint }}{% elif scope == "assigned_to_me" %}{% trans "No actions are assigned to you." %}{% else %}{% trans "Actions are built from open findings by the grouping engine after imports, nightly, and on Regroup Now." %}{% endif %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="rem-bottom" %}
+    </div>
+</section>
+{% include "pro/remediation/_dialogs.html" with bulk=True %}

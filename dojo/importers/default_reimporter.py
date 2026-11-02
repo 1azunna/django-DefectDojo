@@ -29,6 +29,7 @@ from dojo.models import (
     Test,
     Test_Import,
 )
+from dojo.pro.hooks import run_post_import
 from dojo.tags import inheritance as tag_inheritance
 from dojo.tags.inheritance import apply_inherited_tags_for_findings
 from dojo.tags.utils import bulk_apply_parser_tags
@@ -184,6 +185,10 @@ class DefaultReImporter(BaseImporter, DefaultReImporterOptions):
             findings_mitigated=closed_finding_ids,
             findings_untouched=untouched_findings,
         )
+        # Pro apps (prioritization, rules, diagnostics, ...) react to the landed scan
+        run_post_import(self, test_import=test_import_history, reimport=True,
+                        new_finding_ids=new_findings, closed_finding_ids=closed_finding_ids,
+                        reactivated_finding_ids=reactivated_findings, untouched_finding_ids=untouched_findings)
         # Update the test progress to reflect that the import has completed
         logger.debug("REIMPORT_SCAN: Updating Test progress")
         self.update_test_progress()

@@ -1,0 +1,97 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}finding-enrichment{% endblock %}
+{% block pro_icon %}fa-solid fa-lightbulb{% endblock %}
+{% block pro_title %}{% trans "Finding Enrichment Settings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "EPSS scores and CISA Known Exploited Vulnerabilities for every CVE your findings reference." %}{% endblock %}
+{% block pro_content %}
+{% if test_results %}
+    {% for result in test_results %}
+        <div class="dd-alert {% if result.ok %}dd-alert--success{% else %}dd-alert--danger{% endif %}" role="status">
+            <i class="fa-solid {% if result.ok %}fa-circle-check{% else %}fa-circle-xmark{% endif %}" aria-hidden="true"></i>
+            <div>
+                <strong>{{ result.label }}</strong>:
+                {% if result.ok %}
+                    {% blocktrans with status=result.status %}reachable (HTTP {{ status }}){% endblocktrans %}{% if result.bytes %}, {{ result.bytes|filesizeformat }}{% endif %}.
+                {% else %}
+                    {% trans "unreachable" %}: {{ result.detail }}
+                {% endif %}
+                <span class="text-text-muted break-all">{{ result.url }}</span>
+            </div>
+        </div>
+    {% endfor %}
+{% endif %}
+
+<section class="dd-card" aria-labelledby="pro-enrichment-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-enrichment-title">{% trans "Finding Enrichment Settings" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% for field in form %}
+                {% if field.field.widget.input_type == "checkbox" %}
+                    <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                        <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %}>
+                        <span class="font-semibold">{{ field.label }}</span>
+                        <i class="fa-regular fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-hidden="true"></i>
+                        <span class="sr-only">{{ field.help_text }}</span>
+                    </label>
+                {% else %}
+                    <div>
+                        <label class="block font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}
+                            <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ field.help_text }}" aria-hidden="true"></i></label>
+                        <input type="url" name="{{ field.name }}" id="{{ field.id_for_label }}" value="{{ field.value|default:'' }}" class="dd-input w-full" inputmode="url" spellcheck="false">
+                        {% for error in field.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+                    </div>
+                {% endif %}
+            {% endfor %}
+            <p class="text-sm text-text-muted">{% trans "Only https:// URLs on public hosts are fetched. Downloads run in the background worker, never in a web request; Test Configuration sends one HEAD request with a 10 second connection timeout." %}</p>
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary" name="action" value="save">{% trans "Submit" %}</button>
+                <button type="submit" class="dd-btn dd-btn--secondary" name="action" value="test">{% trans "Test Configuration" %}</button>
+            </div>
+        </form>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-enrichment-status">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-enrichment-status">{% trans "Sync Status" %}</h2>
+        <p class="dd-card__subtitle">
+            {% if nightly_scheduled %}{% trans "Runs nightly, after imports that bring CVEs never looked up (at most hourly), and on demand." %}
+            {% else %}{% trans "Runs after imports that bring CVEs never looked up (at most hourly) and on demand. The nightly run is not scheduled on this instance: CELERY_BEAT_SCHEDULE has no entry for dojo.pro.prioritization.tasks.sync_enrichment." %}{% endif %}
+        </p>
+        <div class="dd-card__actions">
+            <form method="post" action="{% url 'pro_finding_enrichment_sync' %}">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm"{% if not config.any_enabled %} disabled title="{% trans 'Enable EPSS or KEV lookups first' %}"{% endif %}><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> {% trans "Sync KEV/EPSS Data" %}</button>
+            </form>
+        </div>
+    </div>
+    <div class="dd-card__body">
+        {% if config.sync_queued_at %}
+            <div class="dd-alert dd-alert--info mb-3" role="status"><i class="fa-solid fa-hourglass-half" aria-hidden="true"></i><div>{% blocktrans with when=config.sync_queued_at|timesince %}A sync was queued {{ when }} ago and has not started yet.{% endblocktrans %}</div></div>
+        {% endif %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Source" %}</th><th scope="col">{% trans "Lookup" %}</th><th scope="col">{% trans "Last Run" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Last Success" %}</th><th scope="col" class="num">{% trans "Records" %}</th><th scope="col">{% trans "Detail" %}</th></tr></thead>
+                <tbody>
+                    {% for source in sources %}
+                        <tr>
+                            <th scope="row">{{ source.label }}</th>
+                            <td>{% if source.enabled %}<span class="dd-tag dd-tag--ok">{% trans "Enabled" %}</span>{% else %}<span class="dd-tag dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
+                            <td>{% if source.attempt %}{{ source.attempt|date:"DATETIME_FORMAT" }}{% else %}<span class="text-text-muted">{% trans "Never synced" %}</span>{% endif %}</td>
+                            <td>{% if source.status == "success" %}<span class="dd-tag dd-tag--ok">{% trans "Success" %}</span>{% elif source.status == "failed" %}<span class="dd-tag dd-tag--danger">{% trans "Failed" %}</span>{% else %}<span class="dd-unavailable text-text-muted" title="{% trans 'No sync has run for this source' %}">&mdash;</span>{% endif %}</td>
+                            <td>{% if source.success %}{{ source.success|date:"DATETIME_FORMAT" }}{% else %}<span class="dd-unavailable text-text-muted" title="{% trans 'No successful sync yet' %}">&mdash;</span>{% endif %}</td>
+                            <td class="num">{% if source.records is not None %}{{ source.records }}{% else %}<span class="dd-unavailable text-text-muted" title="{% trans 'No successful sync yet' %}">&mdash;</span>{% endif %}</td>
+                            <td class="text-sm break-words max-w-[360px]">{{ source.detail }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="text-sm text-text-muted mt-3">{% trans "A failed sync changes nothing: CVEs keep their last known EPSS and KEV values, and a CVE is only marked not exploited after a complete KEV catalog was read. Every run is recorded in Diagnostics." %} <a href="{% url 'pro_diagnostics' %}?view=all">{% trans "Open Diagnostics" %}</a></p>
+    </div>
+</section>
+{% endblock %}

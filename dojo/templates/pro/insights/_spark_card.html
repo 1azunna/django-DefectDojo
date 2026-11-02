@@ -1,0 +1,16 @@
+{% load i18n %}<section class="dd-card dd-ins-card dd-ins-spark {{ span }}" id="{{ card_id }}" data-ins-card data-renderer="spark" data-src="{{ source }}" data-title="{{ title }}" aria-labelledby="{{ card_id }}-title">
+    <header class="dd-card__header dd-ins-card__header">
+        <div class="dd-ins-card__heading">
+            <h2 class="dd-card__title" id="{{ card_id }}-title">{{ title }}</h2>
+            <span class="dd-ins-help" tabindex="0" role="img" aria-label="{{ help_text }}" title="{{ help_text }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+        {% include "pro/insights/_card_menu.html" with expand=True png=True table=True %}
+    </header>
+    <div class="dd-card__body dd-ins-card__body dd-ins-spark__body">
+        <div class="dd-ins-spark__figure">
+            <span class="dd-ins-spark__value" data-ins-spark-value><span class="dd-skeleton dd-ins-skeleton--value" aria-hidden="true"></span></span>
+            <span class="dd-ins-spark__sub">{% trans "In Most Recent Period" %}</span>
+        </div>
+        <div class="dd-ins-plot dd-ins-spark__plot" style="height: 72px;" data-ins-plot></div>
+    </div>
+</section>

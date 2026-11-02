@@ -1,0 +1,74 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_remediation pro_prioritization %}
+{% block pro_page_key %}remediation-campaigns{% endblock %}
+{% block pro_icon %}fa-solid fa-flag{% endblock %}
+{% block pro_title %}{% trans "Campaigns" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'The same change wherever it is needed. Plan a rollout here, then work it location by location from the action queue.' %}" aria-label="{% trans 'The same change wherever it is needed. Plan a rollout here, then work it location by location from the action queue.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "The same change wherever it is needed. Plan a rollout here, then work it location by location from the action queue." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Campaigns' %}">
+    <div class="dd-card__body">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+            <form method="get" class="m-0 flex items-center">
+                {% hidden_params "include_all" %}
+                <label class="inline-flex items-center gap-2 m-0 font-normal text-sm cursor-pointer">
+                    <input type="checkbox" class="dd-checkbox" name="include_all" value="true" data-pro-autosubmit{% if include_all %} checked{% endif %}>
+                    {% trans "Include Finished and Single-Location Campaigns" %}
+                </label>
+            </form>
+            <form method="get" class="m-0">
+                {% hidden_params "action_type" %}
+                <label class="sr-only" for="rem-camp-type">{% trans "Type" %}</label>
+                <select id="rem-camp-type" name="action_type" class="dd-select dd-select--sm w-auto" data-pro-autosubmit>
+                    <option value="">{% trans "All types" %}</option>
+                    {% for value, label in action_types %}<option value="{{ value }}"{% if value == action_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </form>
+            <form method="get" class="m-0 flex-1 min-w-[200px]" role="search">
+                {% hidden_params "search" %}
+                <label class="sr-only" for="rem-camp-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="rem-camp-search" type="search" name="search" value="{{ search }}" class="dd-input dd-input--sm" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}"></span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" href="{% url 'pro_remediation_campaigns' %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="camp-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    {% for key, label, sort in columns %}
+                        <th scope="col"{% if key == "actions" or key == "assets" or key == "findings" %} class="num"{% endif %}{% if sort %} aria-sort="{% if order == sort %}ascending{% elif order == '-'|add:sort %}descending{% else %}none{% endif %}"{% endif %}>
+                            {% if sort %}<a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == sort %}{% querystring o='-'|add:sort page=None %}{% else %}{% querystring o=sort page=None %}{% endif %}">{{ label }} <i class="fa-solid {% if order == sort %}fa-sort-up{% elif order == '-'|add:sort %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i></a>{% else %}{{ label }}{% endif %}
+                        </th>
+                    {% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for c in rows %}
+                        <tr>
+                            <td class="min-w-[14rem] max-w-[22rem] break-words"><a href="{% url 'pro_remediation_campaign' c.id %}">{{ c.title }}</a></td>
+                            <td>{% if c.max_risk %}<span class="dd-tag dd-tag--sm {{ c.max_risk|risk_tag_class }}" title="{% blocktrans with n=c.max_risk_score %}Risk Score of {{ n }}{% endblocktrans %}">{{ c.max_risk }}</span>{% else %}<span class="dd-unavailable" title="{% trans 'Not scored yet' %}">&mdash;</span>{% endif %}</td>
+                            <td>{{ c.get_action_type_display }}</td>
+                            <td class="num"><div class="font-bold text-text">{{ c.open_action_count|intcomma }}</div>{% if c.overdue_count %}<div class="text-xs" style="color: var(--dd-danger);">{% blocktrans count n=c.overdue_count %}{{ n }} overdue action{% plural %}{{ n }} overdue actions{% endblocktrans %}</div>{% endif %}</td>
+                            <td class="num">{{ c.asset_count|intcomma }}</td>
+                            <td class="num">{{ c.open_findings|intcomma }}</td>
+                            <td class="whitespace-nowrap">{% if c.due_date %}<div>{{ c.due_date|date:"M j, Y" }}</div>{% sla_tag c.sla_state %}{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</td>
+                            <td class="min-w-[11rem]">
+                                <div class="text-sm whitespace-nowrap">{% blocktrans with done=c.completed_action_count total=c.action_count %}{{ done }} of {{ total }} locations done{% endblocktrans %}</div>
+                                <div class="h-1.5 rounded-full overflow-hidden mt-1" style="background: var(--dd-tint-neutral-bg);" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ c.progress }}" aria-label="{% trans 'Locations done' %}"><div class="h-full" style="width: {{ c.progress }}%; background: var(--dd-ok);"></div></div>
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="8"><div class="dd-empty">
+                            <i class="fa-solid fa-flag dd-empty__icon" aria-hidden="true"></i>
+                            <p class="dd-empty__title">{% trans "No campaigns" %}</p>
+                            <p class="dd-empty__text">{% if include_all %}{% trans "Campaigns appear when the grouping engine finds the same change on your assets." %}{% else %}{% trans "No active campaign spans two or more locations. Include finished and single-location campaigns to see them all." %}{% endif %}</p>
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="camp-bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/remediation.js' %}"></script>{% endblock %}

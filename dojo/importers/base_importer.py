@@ -63,6 +63,7 @@ from dojo.models import (
     Test_Type,
 )
 from dojo.notifications.helper import async_create_notification
+from dojo.pro.hooks import mark_import_in_progress, unmark_import_in_progress
 from dojo.tags.utils import bulk_add_tags_to_instances
 from dojo.tools import tool_issue_updater
 from dojo.tools.factory import get_parser
@@ -899,9 +900,11 @@ class BaseImporter(ImporterOptions):
         """
         depth = getattr(self, "_import_lock_depth", 0)
         self._import_lock_depth = depth + 1
+        pro_token = mark_import_in_progress()  # Pro: finding-save signals defer to the post-import hook
         try:
             yield
         finally:
+            unmark_import_in_progress(pro_token)
             self._import_lock_depth = depth
             if depth == 0:
                 unlock_tests_under_import(getattr(self, "_import_locked_tests", []))

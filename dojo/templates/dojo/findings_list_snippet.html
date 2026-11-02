@@ -5,6 +5,7 @@
 
 {% load static %}
 {% load i18n %}
+{% load pro_prioritization %}{# Pro: risk gauge #}
 {% block findings_list %}
     <div class="row">
         <div class="col-md-12">
@@ -313,6 +314,10 @@
                                     <th class="nowrap centered severity-sort" scope="col">
                                         {% dojo_sort request 'Severity' 'numerical_severity' %}
                                     </th>
+                                    {# Pro: Risk column #}
+                                    <th class="nowrap" scope="col">
+                                        {% dojo_sort request 'Risk' 'priority' %}
+                                    </th>
                                     <th class="nowrap" scope="col">
                                         {% comment %} The display field is translated in the function. No need to translate here as well{% endcomment %}
                                         {% dojo_sort request 'Name' 'title' %}
@@ -406,6 +411,7 @@
                             </tr>
                         </thead>
                         <tbody>
+                            {% pro_prefetch_risk findings %}{# Pro: one query for the page's risk #}
                             {% for finding in findings %}
                                 <tr class="{% if finding.active %}active_finding{% else %}inactive_finding{% endif %}">
                                     {% block body %}
@@ -556,6 +562,8 @@
                                                 {{ finding.severity_display }}
                                             </span>
                                         </td>
+                                        {# Pro: Risk column #}
+                                        <td class="nowrap">{% risk_gauge finding %}</td>
                                         <td>
                                             {% if finding.title %}
                                                 <a title="{{ finding.title }}" href="{% url 'view_finding' finding.id %}">{{ finding.title|truncatechars:60 }}</a>
@@ -775,6 +783,7 @@
 {% endblock %}
 {% block postscript %}
     <script type="application/javascript" src="{% static "chosen-js/chosen.jquery.min.js" %}"></script>
+    <script src="{% static "dojo/js/pro/prioritization-risk.js" %}" defer></script>{# Pro: risk gauge tooltip #}
     <script type="application/javascript">
         {% block datatables_columns %}
             var percentSort = function(data, type, row, meta) {
@@ -789,6 +798,7 @@
                 {% endif %}
                     { "data": "action" },
                     { "data": "severity" },
+                    { "data": "risk" }, // Pro: Risk column
                     { "data": "finding" , render: function (data, type, row) {
                             return type === 'export' ? getDojoExportValueFromTag(data, 'a') :  data;
                     }},
@@ -884,6 +894,7 @@
             // Determine columns that should be server-sorted via dojo_sort (disable client sorting for these)
             var serverSortDataKeys = new Set([
                 'severity',
+                'risk', // Pro: Risk column
                 'finding',
                 'cwe',
                 'found_date',

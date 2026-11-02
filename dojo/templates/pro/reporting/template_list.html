@@ -1,0 +1,83 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-templates{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-predecessor{% endblock %}
+{% block pro_title %}{% trans "All Report Templates" %}{% endblock %}
+{% block pro_subtitle %}{% trans "A report template is an ordered list of report blocks with an optional theme. Generate a report from a template for one organization, asset, engagement or test, or for everything you can view." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-templates-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-templates-title">{% trans "All Report Templates" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_reporting_template_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Report Template" %}</a>{% endif %}
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-template-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-template-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_reporting_templates' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}{% include "pro/reporting/_sort_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for template in page %}
+                        <tr>
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=template.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if can_change %}<a class="dd-menu__item" href="{% url 'pro_reporting_template_edit' template.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Template" %}</a>{% endif %}
+                                        {% if can_add %}
+                                            <form method="post" action="{% url 'pro_reporting_template_duplicate' template.id %}" class="dd-menu__form">
+                                                {% csrf_token %}
+                                                <button type="submit" class="dd-menu__item"><i class="fa-solid fa-copy fa-fw" aria-hidden="true"></i> {% trans "Duplicate Template" %}</button>
+                                            </form>
+                                        {% endif %}
+                                        <a class="dd-menu__item" href="{% url 'pro_reporting_template_preview' template.id %}" target="_blank" rel="noopener"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Preview Template" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_reporting_template_generate' template.id %}" data-pro-drawer data-drawer-title="{% blocktrans with name=template.name %}Generate report from template: {{ name }}{% endblocktrans %}"><i class="fa-solid fa-file-export fa-fw" aria-hidden="true"></i> {% trans "Generate Report" %}</a>
+                                        {% if can_delete %}
+                                            <form method="post" action="{% url 'pro_reporting_template_delete' template.id %}" class="dd-menu__form" data-pro-confirm="{% blocktrans with name=template.name %}Delete the report template {{ name }}? Its blocks are kept; reports already generated from it are kept.{% endblocktrans %}">
+                                                {% csrf_token %}
+                                                <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Template" %}</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td class="num">{{ template.id }}</td>
+                            <td>{% if can_change %}<a href="{% url 'pro_reporting_template_edit' template.id %}">{{ template.name }}</a>{% else %}{{ template.name }}{% endif %}</td>
+                            <td class="max-w-[420px] truncate" title="{{ template.description }}">{{ template.description }}</td>
+                            <td class="num">{{ template.block_count }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="5">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-diagram-predecessor" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No report templates match" %}{% else %}{% trans "No report templates yet" %}{% endif %}</p>
+                                {% if can_add and not query %}<p class="dd-empty__text">{% trans "Create a template and add report blocks to it." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

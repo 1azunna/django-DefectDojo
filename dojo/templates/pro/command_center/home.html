@@ -1,0 +1,62 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_styles %}{{ block.super }}{% include "pro/command_center/_scene_css.html" %}{% endblock %}
+{% block content %}
+<div class="dd-page cc-page" data-pro-page="command-center" id="cc-root">
+    <header class="dd-card cc-header" aria-label="{% trans 'Command Center' %}">
+        <div class="cc-header__status">
+            <span data-cc-updated>{% trans "Updated" %} {{ generated|time:"h:i:s A" }}</span>
+            <span class="cc-pill{% if scene.availability == 'unavailable' %} cc-pill--missing{% endif %}" data-cc-asof{% if scene.live %} hidden{% endif %}>
+                <span data-cc-asof-text>{% if not scene.live %}{% blocktrans with day=scene.as_of %}as of {{ day }}{% endblocktrans %}{% endif %}</span>
+                <a href="{% url 'pro_home' %}?window={{ window }}" data-cc-back>{% trans "Back to Today" %}</a>
+            </span>
+        </div>
+        <div class="cc-header__controls">
+            <div class="cc-scrubber" data-cc-scrubber>
+                <span class="cc-scrubber__edge">{% blocktrans with n=history_days %}{{ n }}d ago{% endblocktrans %}</span>
+                <input class="cc-scrubber__range" type="range" min="0" max="{{ history_days }}" step="1" value="{{ scrub_value }}"
+                       aria-label="{% trans 'History: Today, Live' %}" data-cc-scrub>
+                <button type="button" class="cc-scrubber__today{% if scene.live %} is-live{% endif %}" data-cc-today aria-label="{% trans 'Scrubber at today, live' %}">{% trans "Today" %}</button>
+            </div>
+            <nav class="dd-segmented" role="group" aria-label="{% trans 'Window' %}" data-cc-windows>
+                {% for days in windows %}
+                    <a class="dd-segmented__item{% if days == window %} is-active{% endif %}" href="?window={{ days }}{% if not scene.live %}&amp;as_of={{ scene.as_of }}{% endif %}"
+                       data-cc-window="{{ days }}" aria-pressed="{% if days == window %}true{% else %}false{% endif %}">{{ days }}d</a>
+                {% endfor %}
+            </nav>
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-cc-tv-open-dialog>
+                <i class="fa-solid fa-tv" aria-hidden="true"></i> {% trans "Present on TV" %}
+            </button>
+        </div>
+    </header>
+
+    <section class="cc-brief{% if not scene.brief %} cc-brief--single{% endif %}" aria-label="{% trans 'Brief' %}" data-cc-brief>
+        {% for item in scene.brief %}
+            {% if item.drill %}
+                <a class="dd-card cc-brief__card" href="{{ item.drill.url }}">
+                    <span class="cc-brief__text">{{ item.text }}</span>
+                    <span class="cc-brief__more" aria-hidden="true">{% trans "Open the evidence" %}</span>
+                </a>
+            {% else %}
+                <div class="dd-card cc-brief__card cc-brief__card--static"><span class="cc-brief__text">{{ item.text }}</span></div>
+            {% endif %}
+        {% empty %}
+            <div class="dd-card cc-brief__card cc-brief__card--static"><span class="cc-brief__text">{% trans "Replaying a past day; the brief describes now." %}</span></div>
+        {% endfor %}
+    </section>
+
+    <section class="dd-card cc-stage-card" aria-label="{% trans 'Scene' %}">
+        {% include "pro/command_center/_scene.html" %}
+    </section>
+
+    <div class="cc-strip" data-cc-strip></div>
+
+    {% include "pro/command_center/_numbers_table.html" %}
+    {% include "pro/dashboards/_tv_dialog.html" %}
+</div>
+{{ scene|json_script:"cc-scene" }}
+{{ config|json_script:"cc-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/command_center.js' %}?v={% static_v 'dojo/js/pro/command_center.js' %}"></script>
+{% endblock %}

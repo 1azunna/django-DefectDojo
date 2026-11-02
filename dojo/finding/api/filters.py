@@ -18,7 +18,6 @@ from dojo.filters import (
     DojoFilter,
     ExistsRiskAcceptanceFilter,
     FindingSLAFilter,
-    MultivaluedOrderingFilter,
     NumberInFilter,
     PercentageRangeFilter,
     custom_filter,
@@ -26,6 +25,11 @@ from dojo.filters import (
     labels,
 )
 from dojo.models import Finding, Finding_Template
+from dojo.pro.prioritization.filters import (  # Pro: risk and priority
+    ProMultivaluedOrderingFilter,
+    priority_filter,
+    risk_band_filter,
+)
 
 
 class ApiFindingFilter(DojoFilter):
@@ -163,10 +167,12 @@ class ApiFindingFilter(DojoFilter):
         exclude="True")
     has_tags = BooleanFilter(field_name="tags", lookup_expr="isnull", exclude=True, label="Has tags")
     outside_of_sla = extend_schema_field(OpenApiTypes.NUMBER)(FindingSLAFilter())
+    risk = risk_band_filter()  # Pro
+    priority = priority_filter()  # Pro
 
     # found_by / reviewers are to-many; aggregate them on sort so ordering does not re-multiply rows
     # now that the blanket .distinct() is gone (see MultivaluedOrderingFilter / get_queryset).
-    o = MultivaluedOrderingFilter(
+    o = ProMultivaluedOrderingFilter(  # Pro
         # tuple-mapping retains order
         fields=(
             ("active", "active"),
@@ -186,6 +192,7 @@ class ApiFindingFilter(DojoFilter):
             ("numerical_severity", "numerical_severity"),
             ("out_of_scope", "out_of_scope"),
             ("planned_remediation_date", "planned_remediation_date"),
+            ("pro_priority__priority", "priority"),  # Pro
             ("severity", "severity"),
             ("sla_expiration_date", "sla_expiration_date"),
             ("reviewers", "reviewers"),

@@ -1,0 +1,7 @@
+{% load i18n %}<tr>
+    <td><strong>{% trans "Prioritization Engine" %}</strong></td>
+    <td>
+        {% if engine %}{% if can_view_engine %}<a href="{% url 'pro_prioritization_engine' engine.id %}">{{ engine.name }}</a>{% else %}{{ engine.name }}{% endif %}{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}
+        {% if can_change %}<a class="text-sm ml-2" href="{% url 'pro_prioritization_asset_engine' product.id %}">{% trans "Change" %}</a>{% endif %}
+    </td>
+</tr>

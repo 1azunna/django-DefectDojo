@@ -1,0 +1,11 @@
+{% load i18n %}<section class="dd-card dd-ins-card {{ span|default:'dd-col-12' }}">
+    {% if title %}<header class="dd-card__header dd-ins-card__header"><div class="dd-ins-card__heading"><h2 class="dd-card__title">{{ title }}</h2></div></header>{% endif %}
+    <div class="dd-card__body">
+        <div class="dd-empty">
+            <i class="fa-solid fa-gauge-high dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "Risk scoring is not configured" %}</p>
+            <p class="dd-empty__text">{% trans "Enable the prioritization engine to see risk categories. No finding has a priority or risk yet." %}</p>
+            <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_prioritization_engines' %}">{% trans "Prioritization Engines" %}</a>
+        </div>
+    </div>
+</section>

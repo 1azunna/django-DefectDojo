@@ -1,0 +1,6 @@
+{% load i18n %}<th scope="col" class="{% if key == 'id' or key == 'blocks' %}num{% endif %}" aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}">
+    <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+        {{ label }}
+        <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+    </a>
+</th>

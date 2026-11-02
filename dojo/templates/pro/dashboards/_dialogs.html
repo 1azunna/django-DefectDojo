@@ -1,0 +1,142 @@
+{% load i18n %}
+{# Manage Layouts (Pro: Saved Layouts / Create New Layout / Shared Templates) #}
+<dialog class="dd-dialog dd-dash-dialog dd-dash-dialog--wide" id="dd-dash-manage" aria-labelledby="dd-dash-manage-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="dd-dash-manage-title">{% trans "Manage Layouts" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dd-dialog__body">
+        <section class="dd-dash-manage__section" aria-labelledby="dd-dash-saved">
+            <h3 class="dd-dash-manage__label" id="dd-dash-saved">{% trans "Saved Layouts" %} <i class="fas fa-circle-question" tabindex="0" title="{% trans 'Pick which one loads by default, rename, duplicate, or publish to the team. Shared collaborative layouts appear here too.' %}" aria-label="{% trans 'Help' %}"></i></h3>
+            <div class="dd-dash-manage__box">
+                {% for item in own_layouts %}
+                    <div class="dd-dash-manage__row">
+                        <div class="dd-dash-manage__name">
+                            <a href="{% url 'pro_dashboard' item.pk %}">{{ item.name }}</a>
+                            {% if item.pk == default_id %}<span class="dd-tag dd-tag--accent">{% trans "Default" %}</span>{% endif %}
+                            {% if item.is_shared %}<span class="dd-tag dd-tag--neutral" title="{% trans 'Visible to every signed-in user' %}">{% trans "Shared" %}</span>{% endif %}
+                            {% if item.is_global_default %}<span class="dd-tag dd-tag--ok">{% trans "Global Default" %}</span>{% endif %}
+                        </div>
+                        <div class="dd-dash-manage__actions">
+                            {% if item.pk != default_id %}
+                                <form method="post" action="{% url 'pro_dashboard_action' item.pk 'default' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm">{% trans "Set Default" %}</button></form>
+                            {% endif %}
+                            <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-dash-rename="dd-dash-rename-{{ item.pk }}"><i class="fas fa-pen" aria-hidden="true"></i> {% trans "Rename" %}</button>
+                            <form method="post" action="{% if item.is_shared %}{% url 'pro_dashboard_action' item.pk 'unshare' %}{% else %}{% url 'pro_dashboard_action' item.pk 'share' %}{% endif %}">{% csrf_token %}
+                                <button type="submit" class="dd-btn dd-btn--text dd-btn--sm" title="{% if item.is_shared %}{% trans 'Stop sharing: only you will see this layout' %}{% else %}{% trans 'Share with every signed-in user (read-only; each viewer sees only their own data)' %}{% endif %}"><i class="fas fa-share-nodes" aria-hidden="true"></i> {% if item.is_shared %}{% trans "Unshare" %}{% else %}{% trans "Share" %}{% endif %}</button>
+                            </form>
+                            <form method="post" action="{% url 'pro_dashboard_action' item.pk 'duplicate' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fas fa-copy" aria-hidden="true"></i> {% trans "Duplicate" %}</button></form>
+                            <form method="post" action="{% url 'pro_dashboard_action' item.pk 'delete' %}" data-dash-confirm="{% blocktrans with name=item.name %}Delete the layout “{{ name }}”? This cannot be undone.{% endblocktrans %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-dash-danger"><i class="fas fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</button></form>
+                        </div>
+                        <form method="post" action="{% url 'pro_dashboard_action' item.pk 'rename' %}" class="dd-dash-manage__rename" id="dd-dash-rename-{{ item.pk }}" hidden>{% csrf_token %}
+                            <label class="sr-only" for="dd-dash-rename-input-{{ item.pk }}">{% trans "Layout Name" %}</label>
+                            <input class="dd-input dd-input--sm" id="dd-dash-rename-input-{{ item.pk }}" name="name" value="{{ item.name }}" maxlength="120" required style="flex: 1 1 auto;">
+                            <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Save" %}</button>
+                        </form>
+                    </div>
+                {% endfor %}
+                {% for item in shared_layouts %}
+                    <div class="dd-dash-manage__row">
+                        <div class="dd-dash-manage__name">
+                            <a href="{% url 'pro_dashboard' item.pk %}">{{ item.name }}</a>
+                            <small>{% blocktrans with owner=item.owner.get_full_name|default:item.owner.username %}shared by {{ owner }}{% endblocktrans %}</small>
+                            {% if item.pk == default_id %}<span class="dd-tag dd-tag--accent">{% trans "Default" %}</span>{% endif %}
+                            {% if item.is_global_default %}<span class="dd-tag dd-tag--ok">{% trans "Global Default" %}</span>{% endif %}
+                        </div>
+                        <div class="dd-dash-manage__actions">
+                            {% if item.pk != default_id %}
+                                <form method="post" action="{% url 'pro_dashboard_action' item.pk 'default' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm">{% trans "Set Default" %}</button></form>
+                            {% endif %}
+                            {% if is_superuser and not item.is_global_default %}
+                                <form method="post" action="{% url 'pro_dashboard_action' item.pk 'global-default' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fas fa-flag" aria-hidden="true"></i> {% trans "Set as Global Default" %}</button></form>
+                            {% endif %}
+                            <form method="post" action="{% url 'pro_dashboard_action' item.pk 'duplicate' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fas fa-copy" aria-hidden="true"></i> {% trans "Duplicate" %}</button></form>
+                        </div>
+                    </div>
+                {% endfor %}
+                {% if not own_layouts and not shared_layouts %}
+                    <p class="dd-dash-manage__row text-text-muted" style="margin: 0;">{% trans "You have no saved layouts yet. Use a template below or create one." %}</p>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="dd-dash-manage__section" aria-labelledby="dd-dash-create">
+            <h3 class="dd-dash-manage__label" id="dd-dash-create">{% trans "Create New Layout" %}</h3>
+            {% include "pro/dashboards/_create_form.html" with input_id="dd-dash-create-name" %}
+        </section>
+
+        <section class="dd-dash-manage__section" aria-labelledby="dd-dash-templates">
+            <h3 class="dd-dash-manage__label" id="dd-dash-templates">{% trans "Shared Templates" %} <i class="fas fa-circle-question" tabindex="0" title="{% trans 'Duplicated as a personal layout. Edits won’t change the original.' %}" aria-label="{% trans 'Help' %}"></i></h3>
+            {% for category, templates in catalog_groups %}
+                <h4 class="dd-dash-manage__cat">{{ category }}</h4>
+                <div class="dd-dash-manage__box">
+                    {% for item in templates %}
+                        <div class="dd-dash-manage__tpl">
+                            <span class="dd-dash-manage__tpl-icon" aria-hidden="true"><i class="{{ item.icon|default:'fas fa-table-columns' }}"></i></span>
+                            <div class="dd-dash-manage__tpl-text">
+                                <div class="dd-dash-manage__name">
+                                    <a href="{% url 'pro_dashboard' item.pk %}" title="{% trans 'Preview this template' %}">{{ item.name }}</a>
+                                    {% if item.is_starter %}<span class="dd-tag dd-tag--accent">{% trans "Starter" %}</span>{% endif %}
+                                    {% if item.is_global_default %}<span class="dd-tag dd-tag--ok">{% trans "Global Default" %}</span>{% endif %}
+                                </div>
+                                <p title="{{ item.description }}">{{ item.description }}</p>
+                            </div>
+                            <div class="dd-dash-manage__actions">
+                                {% if is_superuser and not item.is_global_default %}
+                                    <form method="post" action="{% url 'pro_dashboard_action' item.pk 'global-default' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm" title="{% trans 'Load this template for everyone who has not picked a default of their own' %}"><i class="fas fa-flag" aria-hidden="true"></i> {% trans "Set as Global Default" %}</button></form>
+                                {% endif %}
+                                <form method="post" action="{% url 'pro_dashboard_action' item.pk 'use' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm"><i class="fas fa-copy" aria-hidden="true"></i> {% trans "Use Layout" %}</button></form>
+                            </div>
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endfor %}
+        </section>
+    </div>
+</dialog>
+
+{# New Layout #}
+<dialog class="dd-dialog dd-dash-dialog" id="dd-dash-new" aria-labelledby="dd-dash-new-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="dd-dash-new-title">{% trans "New Layout" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dd-dialog__body">
+        {% include "pro/dashboards/_create_form.html" with input_id="dd-dash-new-name" %}
+    </div>
+</dialog>
+
+{% if layout %}
+{% include "pro/dashboards/_tv_dialog.html" %}
+
+{# Add Widget (edit mode) #}
+<dialog class="dd-dialog dd-dash-dialog dd-dash-dialog--wide" id="dd-dash-add" aria-labelledby="dd-dash-add-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="dd-dash-add-title">{% trans "Add Widget" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dd-dialog__body">
+        <div class="dd-tabs" style="margin-bottom: 1rem; border-bottom: 1px solid var(--dd-color-border, #e5e7eb); display: flex; gap: 1rem;">
+            <button type="button" class="dd-tab is-active" data-dash-add-tab="by-type">{% trans "By Type" %}</button>
+            <button type="button" class="dd-tab" data-dash-add-tab="from-catalog">{% trans "From Catalog" %}</button>
+            <button type="button" class="dd-tab" data-dash-add-tab="from-reports">{% trans "From Reports" %}</button>
+        </div>
+        <div id="dd-dash-add-by-type" class="dd-dash-add-panel">
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Add a blank widget by type with default configuration." %}</p>
+            <div id="dd-dash-types-grid" class="dd-dash-palette"></div>
+        </div>
+        <div id="dd-dash-add-from-catalog" class="dd-dash-add-panel" hidden>
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Widgets from the shared templates. The widget is added at the bottom of the layout; drag it into place." %}</p>
+            <div id="dd-dash-palette"></div>
+        </div>
+        <div id="dd-dash-add-from-reports" class="dd-dash-add-panel" hidden>
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "Add widgets from existing report blocks." %}</p>
+            <div id="dd-dash-reports-grid" class="dd-dash-palette">
+                <p class="text-text-muted">{% trans "No report blocks available yet." %}</p>
+            </div>
+        </div>
+    </div>
+</dialog>
+
+{% include "pro/dashboards/_widget_settings_dialog.html" %}
+{% endif %}

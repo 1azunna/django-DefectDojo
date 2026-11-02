@@ -1,0 +1,57 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rule-history{% endblock %}
+{% block pro_icon %}fa-solid fa-clock-rotate-left{% endblock %}
+{% block pro_title %}{% trans "Rule History" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=rule.name %}Every saved version of {{ name }}. Restoring a version saves it again as the newest version.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_rule' rule.id %}"><i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Open Rule" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-history-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-history-title">{{ rule.name }}</h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="num">{% trans "Version" %}</th>
+                        <th scope="col">{% trans "Name" %}</th>
+                        <th scope="col">{% trans "Mode" %}</th>
+                        <th scope="col" class="num">{% trans "Nodes" %}</th>
+                        <th scope="col">{% trans "Changes" %}</th>
+                        <th scope="col">{% trans "Saved By" %}</th>
+                        <th scope="col">{% trans "Saved" %}</th>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for version in versions %}
+                        <tr>
+                            <td class="num">{{ version.version }}{% if version.version == rule.version %} <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Current" %}</span>{% endif %}</td>
+                            <td>{{ version.name }}</td>
+                            <td>{{ version.get_mode_display }}</td>
+                            <td class="num">{{ version.node_count }}</td>
+                            <td class="text-sm">{{ version.diff|join:", " }}{% if version.note %} <span class="text-text-muted">({{ version.note }})</span>{% endif %}</td>
+                            <td>{{ version.saved_by.username|default:"" }}</td>
+                            <td class="whitespace-nowrap">{{ version.saved_at|date:"M. j, Y h:i:s A" }}</td>
+                            <td>
+                                {% if can_change and version.version != rule.version %}
+                                    <form method="post" action="{% url 'pro_rule_restore' rule.id version.version %}" class="m-0" data-rules-confirm="{% blocktrans with v=version.version %}Restore version {{ v }}? It is saved as a new version and you become the rule owner.{% endblocktrans %}">
+                                        {% csrf_token %}
+                                        <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Restore" %}</button>
+                                    </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="8"><div class="dd-empty"><p class="dd-empty__title">{% trans "No saved versions" %}</p></div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

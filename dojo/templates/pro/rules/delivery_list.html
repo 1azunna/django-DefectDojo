@@ -1,0 +1,121 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rule-deliveries{% endblock %}
+{% block pro_icon %}fa-solid fa-paper-plane{% endblock %}
+{% block pro_title %}{% trans "Deliveries" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every outbound side effect a rule produced, recorded before it was sent. Simulated rows were never sent and never will be." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-deliveries-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-deliveries-title">{% trans "Deliveries" %}</h2>
+        {% if filtered_rule %}<p class="dd-card__subtitle">{% blocktrans with name=filtered_rule.name %}Deliveries of {{ name }}{% endblocktrans %}</p>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if filtered_rule %}<input type="hidden" name="rule" value="{{ filtered_rule.id }}">{% endif %}
+            {% if run_id %}<input type="hidden" name="run" value="{{ run_id }}">{% endif %}
+            <label class="sr-only" for="pro-deliveries-channel">{% trans "Channel" %}</label>
+            <select id="pro-deliveries-channel" name="channel" class="dd-select dd-select--sm" style="width: auto;" data-pro-autosubmit>
+                <option value="">{% trans "Every channel" %}</option>
+                {% for value, label in channels %}<option value="{{ value }}"{% if value == channel %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label class="sr-only" for="pro-deliveries-status">{% trans "Status" %}</label>
+            <select id="pro-deliveries-status" name="status" class="dd-select dd-select--sm" style="width: auto;" data-pro-autosubmit>
+                <option value="">{% trans "Every status" %}</option>
+                {% for value, label in statuses %}<option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            {% if filtered_rule %}<a class="dd-chip is-active" href="{% url 'pro_rule' filtered_rule.id %}"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> {{ filtered_rule.name }}</a>{% endif %}
+            {% if run_id %}<a class="dd-chip is-active" href="{% url 'pro_rule_runs' %}?run={{ run_id }}">{% trans "Run" %} #{{ run_id }}</a>{% endif %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon ms-auto" href="{% url 'pro_rule_deliveries' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+        {% include "pro/rules/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="pro-rules-expander"><span class="sr-only">{% trans "Expand" %}</span></th>
+                        <th scope="col" class="num">{% trans "ID" %}</th>
+                        <th scope="col">{% trans "Channel" %}</th>
+                        <th scope="col">{% trans "Target" %}</th>
+                        <th scope="col">{% trans "Title" %}</th>
+                        <th scope="col">{% trans "Status" %}</th>
+                        <th scope="col">{% trans "Reason" %}</th>
+                        <th scope="col">{% trans "Mode" %}</th>
+                        <th scope="col">{% trans "Fidelity" %}</th>
+                        <th scope="col">{% trans "Reference" %}</th>
+                        <th scope="col">{% trans "Rule" %}</th>
+                        <th scope="col">{% trans "Created" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for delivery in rows %}
+                        <tr>
+                            <td><button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rules-expand="delivery-detail-{{ delivery.id }}" aria-expanded="false" aria-controls="delivery-detail-{{ delivery.id }}" aria-label="{% blocktrans with id=delivery.id %}Show delivery {{ id }}{% endblocktrans %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button></td>
+                            <td class="num">{{ delivery.id }}</td>
+                            <td><span class="dd-tag dd-tag--neutral dd-tag--sm">{{ delivery.get_channel_display }}</span></td>
+                            <td class="max-w-[200px] truncate" title="{{ delivery.target }}">{{ delivery.target|default:"" }}</td>
+                            <td class="max-w-[280px]">
+                                {% if delivery.redacted %}<div class="text-text-muted">{% trans "Hidden" %}</div>{% else %}<div class="truncate" title="{{ delivery.title }}">{{ delivery.title }}</div>{% endif %}
+                                {% if delivery.finding_title and not delivery.redacted %}<div class="truncate text-xs text-text-muted" title="{{ delivery.finding_title }}">{{ delivery.finding_title }}</div>{% endif %}
+                            </td>
+                            <td>{% include "pro/rules/_delivery_status.html" %}</td>
+                            <td class="max-w-[220px]">{% if delivery.last_error %}<span class="inline-flex items-center gap-1 text-sm" title="{{ delivery.last_error }}"><i class="fa-solid fa-circle-info text-text-muted" aria-hidden="true"></i> <span class="truncate">{{ delivery.last_error }}</span></span>{% endif %}</td>
+                            <td>{{ delivery.mode }}</td>
+                            <td>{{ delivery.payload_fidelity }}</td>
+                            <td>{% if delivery.external_url|slice:":4" == "http" %}<a href="{{ delivery.external_url }}" rel="noopener noreferrer" target="_blank">{{ delivery.external_ref|default:delivery.external_url }}</a>{% else %}{{ delivery.external_ref }}{% endif %}</td>
+                            <td class="whitespace-nowrap">
+                                {% if delivery.rule_id %}<a href="{% url 'pro_rule' delivery.rule_id %}">{{ delivery.rule_name }}</a>{% else %}{{ delivery.rule_name }}{% endif %}
+                                {% if delivery.run_id %}<div class="text-xs"><a href="{% url 'pro_rule_runs' %}?run={{ delivery.run_id }}">{% trans "run" %} #{{ delivery.run_id }}</a></div>{% endif %}
+                            </td>
+                            <td class="whitespace-nowrap">{{ delivery.created_at|date:"M. j, Y h:i:s A" }}</td>
+                        </tr>
+                        <tr class="pro-rules-expand-row" id="delivery-detail-{{ delivery.id }}" hidden>
+                            <td colspan="12">
+                                <div class="flex flex-wrap items-center gap-2 mb-2">
+                                    {% include "pro/rules/_delivery_status.html" %}
+                                    <span class="dd-tag dd-tag--neutral dd-tag--sm">{{ delivery.mode }}</span>
+                                    <span class="dd-tag dd-tag--neutral dd-tag--sm">{{ delivery.payload_fidelity }}</span>
+                                    <span class="text-sm">{% blocktrans with n=delivery.attempts max=delivery.max_attempts %}Attempt {{ n }} of {{ max }}{% endblocktrans %}</span>
+                                    <span class="text-sm pro-rules-mono">{% trans "node" %} {{ delivery.node_id }}</span>
+                                    {% if delivery.sent_at %}<span class="text-sm text-text-muted">{% trans "Sent" %} {{ delivery.sent_at|date:"M. j, Y h:i:s A" }}</span>{% endif %}
+                                    {% if delivery.replayed_at %}<span class="text-sm text-text-muted">{% blocktrans with who=delivery.replayed_by|default:"" when=delivery.replayed_at|date:"M. j, Y h:i A" %}Replayed by {{ who }} on {{ when }}{% endblocktrans %}</span>{% endif %}
+                                    {% if can_change and delivery.can_replay %}
+                                        <form method="post" action="{% url 'pro_rule_delivery_replay' delivery.id %}" class="m-0 ms-auto">
+                                            {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> {% trans "Replay" %}</button>
+                                        </form>
+                                    {% endif %}
+                                </div>
+                                <p class="text-sm text-text-muted mb-1">{% if delivery.mode == "simulate" %}{% trans "The exact body that would be sent to the destination. This delivery is simulated: it was never sent and never will be." %}{% else %}{% trans "The exact body that was sent, or would be sent, to the destination." %}{% endif %}</p>
+                                <p class="text-sm text-text-muted mb-2">{% blocktrans with days=retention_days date=delivery.retention_expires|date:"M. j, Y" %}This delivery will be retained for {{ days }} days, deleted on {{ date }} to reduce storage usage.{% endblocktrans %}</p>
+                                {% if delivery.last_error %}
+                                    <div class="pro-rules-reason mb-2"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span><strong>{% if delivery.status == "skipped" %}{% trans "Skip Reason" %}{% elif delivery.status == "sent" %}{% trans "Warning" %}{% else %}{% trans "Last Error" %}{% endif %}:</strong> {{ delivery.last_error }}</span></div>
+                                {% endif %}
+                                <p class="pro-rules-gallery__category mb-1">{% trans "Payload" %}</p>
+                                {% if delivery.redacted %}
+                                    <p class="text-sm text-text-muted m-0">{% trans "Hidden: this delivery lists findings of assets you cannot view." %}</p>
+                                {% else %}
+                                    <pre class="pro-rules-payload pro-rules-mono">{{ delivery.payload_text }}</pre>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="12">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-paper-plane dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No deliveries yet" %}</p>
+                                <p class="dd-empty__text">{% trans "Alerts, emails and webhook calls produced by rules are recorded here before they are sent." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

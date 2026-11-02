@@ -1,0 +1,36 @@
+from django.urls import re_path
+
+from dojo.pro.reporting.ui import views
+
+urlpatterns = [
+    re_path(r"^reporting/generated$", views.generated_list, name="pro_reporting_generated"),
+    re_path(r"^reporting/generated/status$", views.generated_status, name="pro_reporting_generated_status"),
+    re_path(r"^reporting/generated/(?P<report_id>\d+)/download$", views.generated_download,
+            name="pro_reporting_generated_download"),
+    re_path(r"^reporting/generated/(?P<report_id>\d+)/delete$", views.generated_delete,
+            name="pro_reporting_generated_delete"),
+    re_path(r"^reporting/templates/all$", views.template_list, name="pro_reporting_templates"),
+    re_path(r"^reporting/templates/add$", views.template_add, name="pro_reporting_template_add"),
+    re_path(r"^reporting/templates/(?P<template_id>\d+)/edit$", views.template_edit,
+            name="pro_reporting_template_edit"),
+    re_path(r"^reporting/templates/(?P<template_id>\d+)/duplicate$", views.template_duplicate,
+            name="pro_reporting_template_duplicate"),
+    re_path(r"^reporting/templates/(?P<template_id>\d+)/delete$", views.template_delete,
+            name="pro_reporting_template_delete"),
+    re_path(r"^reporting/templates/(?P<template_id>\d+)/preview$", views.template_preview,
+            name="pro_reporting_template_preview"),
+    re_path(r"^reporting/templates/(?P<template_id>\d+)/generate$", views.template_generate,
+            name="pro_reporting_template_generate"),
+    re_path(r"^reporting/blocks/all$", views.block_list, name="pro_reporting_blocks"),
+    re_path(r"^reporting/blocks/add$", views.block_add, name="pro_reporting_block_add"),
+    re_path(r"^reporting/blocks/(?P<block_id>\d+)/edit$", views.block_edit, name="pro_reporting_block_edit"),
+    re_path(r"^reporting/blocks/(?P<block_id>\d+)/duplicate$", views.block_duplicate,
+            name="pro_reporting_block_duplicate"),
+    re_path(r"^reporting/blocks/(?P<block_id>\d+)/delete$", views.block_delete, name="pro_reporting_block_delete"),
+    re_path(r"^reporting/blocks/(?P<block_id>\d+)/preview$", views.block_preview,
+            name="pro_reporting_block_preview"),
+    re_path(r"^reporting/themes/all$", views.theme_list, name="pro_reporting_themes"),
+    re_path(r"^reporting/themes/add$", views.theme_add, name="pro_reporting_theme_add"),
+    re_path(r"^reporting/themes/(?P<theme_id>\d+)/edit$", views.theme_edit, name="pro_reporting_theme_edit"),
+    re_path(r"^reporting/themes/(?P<theme_id>\d+)/delete$", views.theme_delete, name="pro_reporting_theme_delete"),
+]

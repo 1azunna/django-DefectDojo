@@ -1,0 +1,135 @@
+import json
+import logging
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
+from django.http import HttpResponseBadRequest, HttpResponseRedirect, JsonResponse
+from django.shortcuts import render
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.translation import gettext as _
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
+
+from dojo.pro.shell import services
+from dojo.pro.shell.constants import (
+    SEARCH_DEFAULT_LIMIT,
+    SEARCH_DEFAULT_PER_TYPE,
+    SEARCH_MAX_LIMIT,
+    SEARCH_MAX_PER_TYPE,
+    SEARCH_MAX_QUERY,
+    SEARCH_MIN_QUERY,
+    SEARCH_RATE_PER_MINUTE,
+    SEARCH_TYPES,
+    THEMES,
+)
+from dojo.pro.shell.queries import quick_search
+
+logger = logging.getLogger(__name__)
+
+MAX_PREFS_BODY = 16 * 1024
+
+
+@login_required
+@require_GET
+def settings_all(request):
+    nav = services.build_nav(request)
+    hub = services.settings_hub(nav)
+    return render(request, "pro/shell/settings_all.html", {"hub": hub, "shell_nav": nav})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def settings_appearance(request):
+    if request.method == "POST":
+        # No-JS fallback for the theme control; the page normally saves through shell_prefs.
+        theme = request.POST.get("theme", "")
+        if theme not in THEMES:
+            return HttpResponseBadRequest(_("Unknown theme."))
+        services.update_shell_prefs(request.user, {"theme": theme})
+        messages.add_message(request, messages.SUCCESS, _("Theme preference saved."), extra_tags="alert-success")
+        return HttpResponseRedirect(reverse("pro_settings_appearance"))
+    prefs = services.get_shell_prefs(request.user)
+    return render(request, "pro/shell/settings_appearance.html", {"theme_pref": prefs["theme"], "themes": THEMES})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def shell_prefs(request):
+    """GET returns the caller's shell preferences; POST merges a validated partial patch."""
+    if request.method == "GET":
+        return JsonResponse({"prefs": services.get_shell_prefs(request.user)})
+    if len(request.body) > MAX_PREFS_BODY:
+        return JsonResponse({"error": _("Request too large.")}, status=413)
+    try:
+        patch = json.loads(request.body or b"{}")
+    except ValueError:
+        return JsonResponse({"error": _("Body must be JSON.")}, status=400)
+    try:
+        prefs = services.update_shell_prefs(request.user, patch)
+    except services.ShellPrefsError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    return JsonResponse({"prefs": prefs})
+
+
+def _bounded_int(raw, default, maximum):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(value, maximum))
+
+
+def _rate_limited(user) -> bool:
+    key = f"pro_shell_search:{user.pk}:{timezone.now():%Y%m%d%H%M}"
+    try:
+        if cache.add(key, 1, timeout=70):
+            return False
+        return cache.incr(key) > SEARCH_RATE_PER_MINUTE
+    except Exception:
+        logger.debug("shell search rate limiter unavailable", exc_info=True)
+        return False
+
+
+@login_required
+@require_GET
+def shell_search(request):
+    """Quick search over the caller's authorized findings, assets, organizations, engagements and tests."""
+    q = (request.GET.get("q") or "").strip()
+    if len(q) < SEARCH_MIN_QUERY:
+        return JsonResponse({"error": _("Type at least %(n)d characters.") % {"n": SEARCH_MIN_QUERY}}, status=400)
+    if len(q) > SEARCH_MAX_QUERY:
+        return JsonResponse({"error": _("Query too long.")}, status=400)
+    kind = request.GET.get("type") or "all"
+    if kind != "all" and kind not in SEARCH_TYPES:
+        return JsonResponse({"error": _("Unknown type.")}, status=400)
+    if _rate_limited(request.user):
+        return JsonResponse({"error": _("Too many searches; wait a moment.")}, status=429)
+    limit = _bounded_int(request.GET.get("limit"), SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT)
+    per_type = _bounded_int(request.GET.get("per_type"), SEARCH_DEFAULT_PER_TYPE, SEARCH_MAX_PER_TYPE)
+    types = SEARCH_TYPES if kind == "all" else (kind,)
+    payload = quick_search(request.user, q, types=types, limit=limit, per_type=per_type)
+    return JsonResponse(payload)
+
+
+@login_required
+@require_POST
+def shell_language(request):
+    """Set the UI language from the rail's language menu (same store as the profile page)."""
+    from dojo.middleware import set_language_cookie  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.models import UserContactInfo  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    language = request.POST.get("language", "")
+    offered = {code for code, _name in settings.LANGUAGES}
+    if language and language not in offered:
+        return HttpResponseBadRequest(_("Unknown language."))
+    contact, _created = UserContactInfo.objects.get_or_create(user_id=request.user.pk)
+    if contact.language != language:
+        contact.language = language
+        contact.save(update_fields=["language"])
+    target = request.POST.get("next") or request.headers.get("referer") or ""
+    if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        target = reverse("home")
+    return set_language_cookie(HttpResponseRedirect(target), language)

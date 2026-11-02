@@ -1,0 +1,438 @@
+"""Tests for upstream record remap (Move / Start Fresh), asset creation, and permissions."""
+from __future__ import annotations
+
+from datetime import time
+from unittest.mock import patch
+
+from django.contrib.auth.models import Permission
+from django.urls import reverse
+from django.utils import timezone
+
+from dojo.finding.models import Finding_Group
+from dojo.location.feature import locations_enabled
+from dojo.models import (
+    Endpoint,
+    Engagement,
+    Finding,
+    Notes,
+    Product_API_Scan_Configuration,
+    Risk_Acceptance,
+    Test,
+    Tool_Configuration,
+)
+from dojo.pro.connectors import services, tasks
+from dojo.pro.connectors.constants import (
+    Engine,
+    OperationStatus,
+    OperationType,
+    RecordKind,
+    RecordState,
+    RemapMode,
+)
+from dojo.pro.connectors.models import (
+    UpstreamConnector,
+    UpstreamOperation,
+    UpstreamRecord,
+)
+from dojo.pro.connectors.registry import SUPPORTED, ConnectorSpec, get_spec
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_connectors_framework import FAKE_SPEC
+from unittests.pro.test_connectors_upstream import (
+    SSRF_CHECK,
+    ConnectorWorldMixin,
+    assert_denied,
+)
+
+
+def counts():
+    return (
+        UpstreamConnector.objects.count(),
+        UpstreamRecord.objects.count(),
+        UpstreamOperation.objects.count(),
+        Tool_Configuration.objects.count(),
+        Product_API_Scan_Configuration.objects.count(),
+        Engagement.objects.count(),
+        Test.objects.count(),
+        Finding.objects.count(),
+    )
+
+
+class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def setUp(self):
+        super().setUp()
+        self.ssrf_patcher = patch(SSRF_CHECK)
+        self.ssrf_patcher.start()
+        self.addCleanup(self.ssrf_patcher.stop)
+
+    def _make_cobalt_connector(self, label="Cobalt Remap"):
+        return self.make_connector("cobalt", label=label)
+
+    def _make_fetch_connector(self, label="Fetch Remap"):
+        data = {
+            "label": label,
+            "location": "https://api.fake.example.com",
+            "secret": "valid-secret-123",
+            "minimum_severity": "Info",
+            "enabled": True,
+            "sync_interval_hours": 24,
+            "sync_time": time(0, 15),
+            "discovery_interval_hours": 24,
+            "discovery_time": time(0, 0),
+        }
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            return services.save_connector(FAKE_SPEC, data, user=self.admin)
+
+    def test_move_carries_test_findings_notes_and_endpoints(self):
+        connector = self._make_cobalt_connector("Move Test 1")
+        record = services.add_record(connector, vendor_id="rec-1", product=self.asset_a)
+        spec = get_spec("cobalt")
+        eng = services._connector_engagement(connector, spec, record, self.admin)
+        test = Test.objects.create(
+            engagement=eng,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=record.api_scan_configuration,
+        )
+        record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
+
+        finding = self.make_finding(test=test, title="Test Finding")
+        note = Notes.objects.create(entry="Finding Note Entry", author=self.admin)
+        finding.notes.add(note)
+
+        if locations_enabled():
+            from dojo.location.models import LocationFindingReference, LocationProductReference  # noqa: PLC0415
+            from dojo.url.models import URL  # noqa: PLC0415
+            loc = URL.create_location_from_value("https://move.example.com/").location
+            loc.associate_with_product(self.asset_a)
+            LocationFindingReference.objects.create(location=loc, finding=finding)
+        else:
+            ep = Endpoint.objects.create(protocol="https", host="move.example.com", product=self.asset_a)
+            finding.endpoints.add(ep)
+
+        fg = Finding_Group.objects.create(name="Move Group", test=test, creator=self.admin)
+        fg.findings.add(finding)
+
+        services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+
+        record.refresh_from_db()
+        self.assertEqual(self.asset_b, record.product)
+        test.refresh_from_db()
+        self.assertEqual(self.asset_b, test.engagement.product)
+        finding.refresh_from_db()
+        self.assertEqual(self.asset_b, finding.test.engagement.product)
+        if locations_enabled():
+            self.assertTrue(LocationProductReference.objects.filter(location=loc, product=self.asset_b).exists())
+            self.assertFalse(LocationProductReference.objects.filter(location=loc, product=self.asset_a).exists())
+        else:
+            ep.refresh_from_db()
+            self.assertEqual(self.asset_b, ep.product)
+        fg.refresh_from_db()
+        self.assertEqual(test, fg.test)
+        self.assertEqual(1, test.finding_set.count())
+        self.assertEqual(1, finding.notes.count())
+        self.assertEqual(self.asset_b, record.api_scan_configuration.product)
+        self.assertEqual(record.api_scan_configuration, test.api_scan_configuration)
+
+    def test_move_carries_every_subtype_test(self):
+        connector = self._make_fetch_connector("Fetch Move Multi")
+        spec = FAKE_SPEC
+        with patch.dict(SUPPORTED, {"fake_fetch": spec}):
+            record = UpstreamRecord.objects.create(
+                connector=connector,
+                vendor_id="fetch-proj-1",
+                vendor_name="Fetch Project",
+                kind=RecordKind.PROJECT,
+                product=self.asset_a,
+                state=RecordState.GOOD,
+            )
+            eng = services._connector_engagement(connector, spec, record, self.admin)
+            test_cf = Test.objects.create(
+                engagement=eng,
+                test_type=self.test_type,
+                target_start=timezone.now(),
+                target_end=timezone.now(),
+            )
+            test_fork = Test.objects.create(
+                engagement=eng,
+                test_type=self.test_type,
+                target_start=timezone.now(),
+                target_end=timezone.now(),
+            )
+            record.tests.create(subtype="cf", test=test_cf, enabled=True)
+            record.tests.create(subtype="fork", test=test_fork, enabled=True)
+
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+
+            record.refresh_from_db()
+            self.assertEqual(self.asset_b, record.product)
+            test_cf.refresh_from_db()
+            self.assertEqual(self.asset_b, test_cf.engagement.product)
+            test_fork.refresh_from_db()
+            self.assertEqual(self.asset_b, test_fork.engagement.product)
+
+    def test_remap_of_asset_record_only_changes_the_asset(self):
+        spec = ConnectorSpec(
+            key="fake_asset_tool",
+            display_name="Fake Asset Tool",
+            engine=Engine.ASSETS,
+            fetcher="unittests.pro.test_connectors_framework.FakeFetcher",
+        )
+        data = {
+            "label": "Asset Conn",
+            "location": "https://asset.example.com",
+            "secret": "valid-secret-123",
+            "enabled": True,
+        }
+        with patch.dict(SUPPORTED, {"fake_asset_tool": spec}):
+            connector = services.save_connector(spec, data, user=self.admin)
+            record = UpstreamRecord.objects.create(
+                connector=connector,
+                vendor_id="asset-1",
+                vendor_name="Host 1",
+                kind=RecordKind.ASSET,
+                product=self.asset_a,
+                state=RecordState.GOOD,
+            )
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+            record.refresh_from_db()
+            self.assertEqual(self.asset_b, record.product)
+            self.assertEqual(RecordState.GOOD, record.state)
+
+    def test_move_into_existing_connector_engagement(self):
+        connector = self._make_cobalt_connector("Move Into Existing")
+        record = services.add_record(connector, vendor_id="rec-exist-1", product=self.asset_a)
+        spec = get_spec("cobalt")
+        eng_a = services._connector_engagement(connector, spec, record, self.admin)
+        test = Test.objects.create(
+            engagement=eng_a,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=record.api_scan_configuration,
+        )
+        record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
+
+        # Target asset already has a connector engagement
+        eng_b = services.connector_engagement(connector, spec, self.asset_b, self.admin, create=True)
+        self.assertNotEqual(eng_a, eng_b)
+
+        services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+
+        test.refresh_from_db()
+        self.assertEqual(eng_b, test.engagement)
+        self.assertEqual(self.asset_b, test.engagement.product)
+
+    def test_move_refuses_mixed_risk_acceptance(self):
+        connector = self._make_cobalt_connector("Mixed RA")
+        record = services.add_record(connector, vendor_id="rec-ra-1", product=self.asset_a)
+        spec = get_spec("cobalt")
+        eng = services._connector_engagement(connector, spec, record, self.admin)
+
+        test_1 = Test.objects.create(
+            engagement=eng,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=record.api_scan_configuration,
+        )
+        record.tests.update_or_create(subtype="default", defaults={"test": test_1, "enabled": True})
+        test_2 = Test.objects.create(
+            engagement=eng,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+        )
+
+        f1 = self.make_finding(test=test_1, title="Finding 1")
+        f2 = self.make_finding(test=test_2, title="Finding 2")
+
+        ra = Risk_Acceptance.objects.create(name="Mixed Acceptance", owner=self.admin)
+        ra.accepted_findings.add(f1, f2)
+        eng.risk_acceptance.add(ra)
+
+        with self.assertRaises(services.ConnectorError) as cm:
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+
+        self.assertIn("A risk acceptance covers findings of other records", str(cm.exception))
+
+    def test_move_removes_empty_old_engagement_but_keeps_one_with_notes(self):
+        connector = self._make_cobalt_connector("Clean Eng")
+        spec = get_spec("cobalt")
+
+        # 1. Empty engagement is removed after move
+        rec1 = services.add_record(connector, vendor_id="rec-clean-1", product=self.asset_a)
+        eng1 = services._connector_engagement(connector, spec, rec1, self.admin)
+        eng1_id = eng1.id
+        test1 = Test.objects.create(
+            engagement=eng1,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=rec1.api_scan_configuration,
+        )
+        rec1.tests.update_or_create(subtype="default", defaults={"test": test1, "enabled": True})
+        # Pre-create target engagement on asset_b so tests move out of eng1, leaving it empty to be cleaned up
+        services.connector_engagement(connector, spec, self.asset_b, self.admin, create=True)
+        services.remap_record(rec1, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+        self.assertFalse(Engagement.objects.filter(id=eng1_id).exists())
+
+        # 2. Engagement with notes is preserved
+        rec2 = services.add_record(connector, vendor_id="rec-clean-2", product=self.asset_a)
+        eng2 = services._connector_engagement(connector, spec, rec2, self.admin)
+        eng2_id = eng2.id
+        test2 = Test.objects.create(
+            engagement=eng2,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=rec2.api_scan_configuration,
+        )
+        rec2.tests.update_or_create(subtype="default", defaults={"test": test2, "enabled": True})
+        note = Notes.objects.create(entry="Important engagement note", author=self.admin)
+        eng2.notes.add(note)
+
+        # Pre-create connector engagement on asset_b to test the staging move path
+        services.remap_record(rec2, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+        self.assertTrue(Engagement.objects.filter(id=eng2_id).exists())
+
+    def test_start_fresh_closes_old_findings_with_a_note(self):
+        connector = self._make_cobalt_connector("Start Fresh")
+        spec = get_spec("cobalt")
+        record = services.add_record(connector, vendor_id="rec-fresh-1", product=self.asset_a)
+        eng = services._connector_engagement(connector, spec, record, self.admin)
+        test = Test.objects.create(
+            engagement=eng,
+            test_type=self.test_type,
+            target_start=timezone.now(),
+            target_end=timezone.now(),
+            api_scan_configuration=record.api_scan_configuration,
+        )
+        record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
+
+        f1 = self.make_finding(test=test, title="F1 Active", active=True)
+        f2 = self.make_finding(test=test, title="F2 Active", active=True)
+
+        services.remap_record(record, product=self.asset_b, mode=RemapMode.START_FRESH, user=self.admin)
+
+        # Run task directly
+        tasks.close_remapped_findings([f1.id, f2.id], self.admin.id, record.id)
+
+        record.refresh_from_db()
+        self.assertEqual(self.asset_b, record.product)
+        test.refresh_from_db()
+        self.assertEqual(self.asset_a, test.engagement.product)
+
+        f1.refresh_from_db()
+        f2.refresh_from_db()
+        self.assertFalse(f1.active)
+        self.assertTrue(f1.is_mitigated)
+        self.assertFalse(f2.active)
+        self.assertTrue(f2.is_mitigated)
+
+        f1_notes = [n.entry for n in f1.notes.all()]
+        self.assertTrue(any("Closed by Start Fresh" in n for n in f1_notes))
+        self.assertTrue(any(self.asset_b.name in n for n in f1_notes))
+
+        # Subtype tests are cleared for next sync
+        self.assertFalse(record.tests.filter(test__isnull=False).exists())
+
+    def test_remap_requires_edit_on_both_assets(self):
+        connector = self._make_cobalt_connector("Permissions Test")
+        perm = Permission.objects.get(codename="change_upstreamconnector")
+        self.reader.user_permissions.add(perm)
+        record_b = services.add_record(connector, vendor_id="rec-perm-b", product=self.asset_b)
+
+        # 1. User without edit permission on current asset is denied (400 or 403)
+        self.client.force_login(self.reader)
+        response = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record_b.id}),
+            data={"product": self.asset_a.id, "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+        )
+        assert_denied(self, response)
+
+        # 2. User trying to map to an asset they cannot edit gets form error
+        record_a = services.add_record(connector, vendor_id="rec-perm-a", product=self.asset_a)
+        response2 = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record_a.id}),
+            data={"product": self.asset_b.id, "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+        )
+        self.assertEqual(302, response2.status_code)
+        record_a.refresh_from_db()
+        # Still on asset_a
+        self.assertEqual(self.asset_a, record_a.product)
+
+    def test_create_asset_requires_add_product_on_organization(self):
+        connector = self._make_cobalt_connector("Create Asset Perms")
+        # Reader does not have Product_Type_Add_Product on prod_type
+        with self.assertRaises(services.ConnectorError) as cm:
+            services.create_asset(name="Forbidden Asset", organization=self.prod_type, user=self.reader, connector=connector)
+        self.assertIn("You are not allowed to add an asset", str(cm.exception))
+
+        # Admin creates successfully
+        p = services.create_asset(name="Allowed Asset", organization=self.prod_type, user=self.admin, connector=connector)
+        self.assertEqual("Allowed Asset", p.name)
+        self.assertEqual(self.prod_type, p.prod_type)
+        self.assertIn("Created by the", p.description)
+
+    def test_get_records_page_has_no_writes(self):
+        connector = self._make_cobalt_connector("Read Only Check")
+        services.add_record(connector, vendor_id="rec-ro-1", product=self.asset_a)
+        self.client.force_login(self.admin)
+        before = counts()
+        response = self.client.get(reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(before, counts())
+
+    def test_upstream_record_edit_permissions(self):
+        connector = self._make_cobalt_connector("Edit Perms")
+        record = services.add_record(connector, vendor_id="rec-perm-1", product=self.asset_a)
+
+        # User without change permission gets denied
+        self.client.force_login(self.outsider)
+        response = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            data={"product": self.asset_a.id, "state": RecordState.GOOD},
+        )
+        assert_denied(self, response)
+
+        # Admin gets 302 redirect and success
+        self.client.force_login(self.admin)
+        response2 = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            data={"product": self.asset_b.id, "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+        )
+        self.assertEqual(302, response2.status_code)
+        record.refresh_from_db()
+        self.assertEqual(self.asset_b, record.product)
+
+    def test_remap_record_refused_during_running_sync(self):
+        connector = self._make_cobalt_connector("Sync Running")
+        record = services.add_record(connector, vendor_id="rec-sync-1", product=self.asset_a)
+        # Create a RUNNING sync operation
+        UpstreamOperation.objects.create(
+            connector=connector,
+            operation=OperationType.SYNC,
+            status=OperationStatus.RUNNING,
+        )
+
+        with self.assertRaises(services.ConnectorError) as cm:
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
+        self.assertIn("while a sync operation is running", str(cm.exception))
+
+        # View-level post also fails and shows error message
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            data={"product": self.asset_b.id, "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+            follow=True,
+        )
+        self.assertEqual(200, response.status_code)
+        messages = [str(m) for m in response.context["messages"]]
+        self.assertTrue(any("while a sync operation is running" in m for m in messages))
+        record.refresh_from_db()
+        self.assertEqual(self.asset_a, record.product)

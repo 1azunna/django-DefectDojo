@@ -1,0 +1,111 @@
+"""
+Template tags for the global shell (base.html).
+
+``{% shell_state as shell %}`` resolves the permission-filtered navigation, the
+user's shell preferences and the breadcrumb trail once per request. It never
+raises: error pages (500.html) and RequestFactory-rendered views get ``None`` or
+a minimal state, and base.html degrades to no rail.
+"""
+import logging
+
+from django import template
+from django.conf import settings
+from django.contrib.messages import constants as message_constants
+from django.urls import reverse
+
+from dojo.pro.shell import services
+from dojo.pro.shell.constants import THEME_DARK
+
+logger = logging.getLogger(__name__)
+register = template.Library()
+
+_CACHE_ATTR = "_pro_shell_state"
+
+
+@register.simple_tag(takes_context=True)
+def shell_state(context):
+    request = context.get("request")
+    if request is None:
+        return None
+    cached = getattr(request, _CACHE_ATTR, None)
+    if cached is not None:
+        return cached
+    user = getattr(request, "user", None)
+    authenticated = bool(user is not None and getattr(user, "is_authenticated", False))
+    state = {"authenticated": authenticated, "prefs": services.default_prefs(), "nav": None}
+    if authenticated:
+        try:
+            nav = services.build_nav(request)
+            state.update({
+                "nav": nav,
+                "prefs": nav["prefs"],
+                "palette": services.palette_entries(nav),
+                "breadcrumbs": services.build_breadcrumbs(request, nav),
+                "languages": list(settings.LANGUAGES),
+                "client": {
+                    "userId": user.pk,
+                    "prefs": nav["prefs"],
+                    "prefsUrl": reverse("pro_shell_prefs"),
+                    "searchUrl": reverse("pro_shell_search"),
+                    "simpleSearchUrl": reverse("simple_search"),
+                },
+            })
+        except Exception:
+            logger.exception("shell: navigation could not be built")
+            state["nav"] = None
+    classes = []
+    if state["nav"] is not None:
+        classes.append("dd-has-rail")
+        if state["prefs"]["rail_collapsed"]:
+            classes.append("dd-rail-collapsed")
+    if authenticated and state["prefs"]["theme"] == THEME_DARK:
+        classes.append("dojo-dark")
+    state["html_class"] = " ".join(classes)
+    try:
+        setattr(request, _CACHE_ATTR, state)
+    except Exception:
+        logger.debug("shell: request is not writable", exc_info=True)
+    return state
+
+
+_LEVELS = {
+    message_constants.DEBUG: "info",
+    message_constants.INFO: "info",
+    message_constants.SUCCESS: "success",
+    message_constants.WARNING: "warn",
+    message_constants.ERROR: "error",
+}
+
+
+def toast_severity(message) -> str:
+    tags = str(getattr(message, "extra_tags", "") or "")
+    if "alert-danger" in tags or "alert-error" in tags:
+        return "error"
+    if "alert-warning" in tags:
+        return "warn"
+    if "alert-success" in tags:
+        return "success"
+    if "alert-info" in tags:
+        return "info"
+    return _LEVELS.get(getattr(message, "level", message_constants.INFO), "info")
+
+
+# OSS rendered messages as ``alert alert-<level>``; the toast keeps that class so the selenium
+# helpers (and anything else selecting on it) still find the message. The dd-toast styles win.
+_ALERT_CLASSES = {"success": "alert-success", "info": "alert-info", "warn": "alert-warning", "error": "alert-danger"}
+
+
+def toast_alert_class(severity: str) -> str:
+    return _ALERT_CLASSES.get(severity, "alert-info")
+
+
+@register.simple_tag(takes_context=True)
+def shell_toasts(context):
+    """Django messages with a toast severity (success, info, warn, error) for the toast stack."""
+    # Keep the Message object: {{ toast.message }} renders exactly like the old inline
+    # alerts (escaped, unless a view deliberately marked the message safe).
+    toasts = []
+    for message in context.get("messages") or []:
+        severity = toast_severity(message)
+        toasts.append({"severity": severity, "alert_class": toast_alert_class(severity), "message": message})
+    return toasts

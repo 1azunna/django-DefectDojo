@@ -1,0 +1,93 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_styles %}{{ block.super }}{% include "pro/dashboards/_styles.css.html" %}{% endblock %}
+{% block content %}
+<div class="dd-page dd-dash" data-pro-page="dashboards" id="dd-dash-root">
+    <h1 class="sr-only">{% trans "Dashboards" %}{% if layout %}: {{ layout.name }}{% endif %}</h1>
+    <div class="dd-dash-toolbar" role="toolbar" aria-label="{% trans 'Dashboard layout' %}">
+        <div class="dd-dash-picker">
+            <button type="button" class="dd-dash-picker__button" id="dd-dash-picker" aria-haspopup="menu" aria-expanded="false" aria-controls="dd-dash-picker-menu" aria-label="{% trans 'Select a Layout' %}">
+                {% if layout and layout.pk == default_id %}<i class="fas fa-star dd-dash-picker__star" aria-hidden="true"></i>{% elif layout and layout.icon %}<i class="{{ layout.icon }}" aria-hidden="true"></i>{% endif %}
+                <span class="dd-dash-picker__name">{% if layout %}{{ layout.name }}{% if layout.is_catalog %} <small class="text-text-muted">({% trans "template" %})</small>{% endif %}{% else %}{% trans "No layout" %}{% endif %}</span>
+                <i class="fa-solid fa-chevron-down text-text-muted" aria-hidden="true"></i>
+            </button>
+            <div class="dd-menu dd-menu--scroll" id="dd-dash-picker-menu" role="menu" hidden>
+                {% if own_layouts %}<div class="dd-dash-menu__label">{% trans "My Layouts" %}</div>{% endif %}
+                {% for item in own_layouts %}
+                    <a class="dd-menu__item{% if layout and item.pk == layout.pk %} is-active{% endif %}" role="menuitem" href="{% url 'pro_dashboard' item.pk %}"{% if layout and item.pk == layout.pk %} aria-current="page"{% endif %}>
+                        <i class="fas {% if item.pk == default_id %}fa-star dd-dash-picker__star{% else %}fa-table-columns{% endif %}" aria-hidden="true"></i><span>{{ item.name }}</span>
+                    </a>
+                {% endfor %}
+                {% if shared_layouts %}<div class="dd-dash-menu__label">{% trans "Shared With Me" %}</div>{% endif %}
+                {% for item in shared_layouts %}
+                    <a class="dd-menu__item{% if layout and item.pk == layout.pk %} is-active{% endif %}" role="menuitem" href="{% url 'pro_dashboard' item.pk %}">
+                        <i class="fas {% if item.pk == default_id %}fa-star dd-dash-picker__star{% else %}fa-share-nodes{% endif %}" aria-hidden="true"></i><span>{{ item.name }}</span>
+                    </a>
+                {% endfor %}
+                {% if layout and layout.is_catalog %}
+                    <div class="dd-dash-menu__label">{% trans "Template" %}</div>
+                    <a class="dd-menu__item is-active" role="menuitem" href="{% url 'pro_dashboard' layout.pk %}" aria-current="page"><i class="{{ layout.icon|default:'fas fa-table-columns' }}" aria-hidden="true"></i><span>{{ layout.name }}</span></a>
+                {% endif %}
+                <div class="dd-menu__sep"></div>
+                <button type="button" class="dd-menu__item" role="menuitem" data-dash-open="dd-dash-manage"><i class="fas fa-gears" aria-hidden="true"></i><span>{% trans "Manage Layouts" %}</span></button>
+            </div>
+        </div>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-new" title="{% trans 'New Layout' %}" aria-label="{% trans 'New Layout' %}"><i class="fas fa-plus" aria-hidden="true"></i></button>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-manage" title="{% trans 'Manage Layouts' %}" aria-label="{% trans 'Manage Layouts' %}"><i class="fas fa-gears" aria-hidden="true"></i></button>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-refresh-all" title="{% trans 'Refresh All Widgets' %}" aria-label="{% trans 'Refresh All Widgets' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-rotate" aria-hidden="true"></i></button>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-print" title="{% trans 'Export as PDF (opens the print dialog; choose Save as PDF)' %}" aria-label="{% trans 'Export as PDF' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-file-pdf" aria-hidden="true"></i></button>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-tv" title="{% trans 'Present on TV' %}" aria-label="{% trans 'Present on TV' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-tv" aria-hidden="true"></i></button>
+        <span title="{% trans 'Scheduled Exec Pack emails are not available in this installation: they need a scheduled report-delivery service.' %}"><button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" disabled aria-label="{% trans 'Schedule Exec Pack (not available)' %}"><i class="fas fa-calendar-check" aria-hidden="true"></i></button></span>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-edit" aria-pressed="false"
+                title="{% if layout and layout.is_catalog %}{% trans 'Templates are read-only: Use Layout to make a copy you can edit' %}{% elif layout and not layout_json.can_manage %}{% trans 'Only the owner can edit this layout: Duplicate it to make your own copy' %}{% else %}{% trans 'Toggle Edit Mode' %}{% endif %}"
+                aria-label="{% trans 'Toggle Edit Mode' %}"{% if not layout_json.can_manage %} disabled{% endif %}><i class="fas fa-table-cells-large" aria-hidden="true"></i></button>
+    </div>
+
+    {% if layout and layout.is_catalog %}
+        <div class="dd-alert dd-dash-notice" role="note">
+            <i class="fas fa-circle-info" aria-hidden="true"></i>
+            <span>{% blocktrans with name=layout.name %}You are viewing the “{{ name }}” template. Use Layout to add a personal copy you can rename, share and edit.{% endblocktrans %}</span>
+            <form method="post" action="{% url 'pro_dashboard_action' layout.pk 'use' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary dd-btn--sm"><i class="fas fa-copy" aria-hidden="true"></i> {% trans "Use Layout" %}</button></form>
+        </div>
+    {% elif layout and not layout_json.is_owned %}
+        <div class="dd-alert dd-dash-notice" role="note">
+            <i class="fas fa-share-nodes" aria-hidden="true"></i>
+            <span>{% blocktrans with name=layout.name owner=layout_json.owner %}“{{ name }}” is shared by {{ owner }}. Numbers are computed from what you can see.{% endblocktrans %}</span>
+            <form method="post" action="{% url 'pro_dashboard_action' layout.pk 'duplicate' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm"><i class="fas fa-copy" aria-hidden="true"></i> {% trans "Duplicate" %}</button></form>
+        </div>
+    {% endif %}
+
+    <div class="dd-alert dd-dash-editbar" id="dd-dash-editbar" hidden>
+        <i class="fas fa-table-cells-large" aria-hidden="true"></i>
+        <span>{% trans "Edit mode: drag a widget by its header, resize it from the bottom-right corner, or remove it. Changes are saved when you click Save." %}</span>
+        <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-dash-open="dd-dash-add"><i class="fas fa-plus" aria-hidden="true"></i> {% trans "Add Widget" %}</button>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" id="dd-dash-edit-cancel">{% trans "Cancel" %}</button>
+        <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" id="dd-dash-edit-save"><i class="fas fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button>
+    </div>
+
+    {% if not layout %}
+        <section class="dd-card"><div class="dd-empty">
+            <i class="fas fa-table-columns dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "No layouts yet" %}</p>
+            <p class="dd-empty__text">{% trans "Create a layout to start building a dashboard." %}</p>
+            <button type="button" class="dd-btn dd-btn--primary" data-dash-open="dd-dash-new">{% trans "New Layout" %}</button>
+        </div></section>
+    {% else %}
+        <section class="dd-card" id="dd-dash-empty"{% if layout.widgets %} hidden{% endif %}><div class="dd-empty">
+            <i class="fas fa-table-cells-large dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "This layout has no widgets yet" %}</p>
+            <p class="dd-empty__text">{% if layout_json.can_manage %}{% trans "Turn on edit mode and add widgets from the templates." %}{% else %}{% trans "The owner has not added any widgets." %}{% endif %}</p>
+            {% if layout_json.can_manage %}<button type="button" class="dd-btn dd-btn--primary" data-dash-edit-start>{% trans "Edit Layout" %}</button>{% endif %}
+        </div></section>
+        <div class="dd-dash-grid" id="dd-dash-grid" aria-label="{% trans 'Widgets' %}"></div>
+        <noscript><div class="dd-alert dd-alert--warn">{% trans "Dashboards need JavaScript to load widget data." %}</div></noscript>
+    {% endif %}
+
+    {% include "pro/dashboards/_dialogs.html" %}
+</div>
+{{ layout_json|json_script:"dd-dash-layout" }}
+{{ page_config|json_script:"dd-dash-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/dashboards.js' %}?v={% static_v 'dojo/js/pro/dashboards.js' %}"></script>
+{% endblock %}

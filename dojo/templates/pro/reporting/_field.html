@@ -1,0 +1,6 @@
+{% load i18n %}<div class="flex flex-col gap-1">
+    <label class="text-sm font-semibold" for="{{ field.id_for_label }}">{{ field.label }}{% if required or field.field.required %}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span>{% endif %}</label>
+    {{ field }}
+    {% if field.help_text %}<p class="text-xs text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+    {% for e in field.errors %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ e }}</p>{% endfor %}
+</div>

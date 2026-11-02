@@ -1,0 +1,33 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}asset-prioritization-engine{% endblock %}
+{% block pro_icon %}fa-solid fa-calculator{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}Prioritization Engine for {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "The engine that turns this asset's findings and business attributes into a Priority and a Risk band." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4 max-w-xl">
+            {% csrf_token %}
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.engine.id_for_label }}">{{ form.engine.label }}</label>
+                <select name="engine" id="{{ form.engine.id_for_label }}" class="dd-select w-full">
+                    {% for choice in form.engine.field.queryset %}
+                        <option value="{{ choice.id }}"{% if current and current.id == choice.id %} selected{% endif %}>{{ choice.name }}{% if choice.is_default %} ({% trans "Default" %}){% endif %}</option>
+                    {% endfor %}
+                </select>
+                <p class="text-sm text-text-muted mt-1">{{ form.engine.help_text }}</p>
+                {% for error in form.engine.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div class="dd-alert dd-alert--info" role="note">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <div>{% trans "The engine also uses this asset's Business Criticality, User Records, Revenue, External Audience and Internet Accessible settings. Attributes that are not set add nothing to the priority." %} <a href="{% url 'edit_product' product.id %}">{% trans "Edit asset attributes" %}</a></div>
+            </div>
+            <div class="flex gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

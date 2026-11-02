@@ -1,0 +1,29 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}insights-estimates{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% trans "Program Insights Estimates" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Program Insights counts real noise (duplicates, false positives, findings closed by reimport). These two estimates turn those counts into the hours and cost it labels Estimated." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Estimates' %}">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4 max-w-xl">
+            {% csrf_token %}
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>{{ form.non_field_errors|join:" " }}</span></div>{% endif %}
+            {% for field in form %}
+                <div class="flex flex-col gap-1">
+                    <label for="{{ field.id_for_label }}" class="font-semibold">{{ field.label }}</label>
+                    {{ field }}
+                    {% if field.help_text %}<small class="text-text-muted">{{ field.help_text }}</small>{% endif %}
+                    {% for error in field.errors %}<small class="text-[color:var(--dd-danger)]">{{ error }}</small>{% endfor %}
+                </div>
+            {% endfor %}
+            {% if estimates.updated %}<p class="text-sm text-text-muted m-0">{% blocktrans with when=estimates.updated|date:"DATETIME_FORMAT" %}Last changed {{ when }}{% endblocktrans %}{% if estimates.updated_by %} {% blocktrans with who=estimates.updated_by.username %}by {{ who }}{% endblocktrans %}{% endif %}</p>{% endif %}
+            <div class="flex gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_insights_program' %}?date_range=90">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

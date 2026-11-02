@@ -1,0 +1,895 @@
+# Platform, settings and remaining Pro pages; housekeeping
+
+In Pro this area is the SETTINGS section of the rail (Feature Flags; System › Email and Appearance; UI Defaults ›
+Form Configuration and Layout Defaults; Notifications; Operations › Scan Cadence) plus the record lists Pro has and
+OSS lacks (Explore › Tests; Act › Risk Acceptances and the compliance records Targeted Risk Analyses, PCI Scan
+Evidence, CRA Article 14 Reports, PSIRT). This fork already has the shell app `dojo/pro/shell/`: the navigation
+registry (`navigation.py`: `NavItem`, `NavSection`, `registry()`), permission-filtered nav and the settings hub
+(`services.py`: `NavContext`, `build_nav`, `iter_leaves`, `settings_hub`), quick search (`queries.py`: `quick_search`,
+`_SEARCHERS`), the Settings hub (`pro_settings_all`) and Appearance P1 (`pro_settings_appearance`) in `ui/views.py`,
+templates in `dojo/templates/pro/shell/`, JS `shell.js`, `shell-palette.js`, `shell-settings.js`, and the design tokens
+in `components/tailwind.css` (`:root` from line 1431, `html.dojo-dark` from line 1600). List pages reuse the explorer
+list machinery: `dojo/pro/explorer/filtering.py` (`Column`, `parse_columns`, `apply_conditions`,
+`filter_widget_context`, `query_without`) and the partials `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`,
+`_column_filter.html`, `_pager.html`. Every feature below adds a page by adding its route and a `NavItem` (the item
+appears once its URL name reverses). Only the shell, the Appearance page and the Settings hub were captured from Pro;
+the other Pro pages were specified from Pro's public documentation (docs.defectdojo.com) and Pro's standard chrome
+below. Where Pro's exact copy is unknown, the entry says "not captured" and gives the copy to use.
+
+**Pro chrome used by the entries below (captured).**
+- *Settings page header*: a card with a 44px icon tile (radius .625rem, primary bg, icon in primary-contrast, 1.25rem),
+  an `h4` title (16px/700) over a secondary subtitle, actions on the right. In the fork: `base_pro.html` blocks
+  `pro_icon`, `pro_title`, `pro_subtitle`, `pro_actions`. Info banners: `dd-alert dd-alert--info` with
+  `fa-circle-info`.
+- *Breadcrumb*: house › current page (automatic from `base_pro.html` when the view does not call `add_breadcrumb`).
+- *Standard list chrome*: Keyword Search input (magnifier, placeholder "Keyword Search"); "Columns" chooser; density
+  toggle (aria "Comfortable Rows"); Clear Filters icon button; pagination above and below the table: "Showing 1 to 10
+  of 10 on this page · 1,718 total", previous / five numbered pages / next, rows-per-page select (10, 25, 50, 100;
+  default 10); uppercase column headers with sort arrows; a funnel per column opens a filter popover with Clear and
+  Apply; multi-select popovers have an Include/Exclude select, select-all, a search box and checkboxes. Row actions
+  sit in a leading kebab (`⋮`) column. Empty state "No <records> found." Pro's "Default" saved-view picker is backed by
+  table preferences, which this fork does not have yet: leave it out until "Saved table views"
+  (`dojo/pro/guide/remediation-explorer.md`, the shared `TableView` store in `dojo/pro/shell`) exists, then register
+  the list's table key in `shell/constants.py` `TABLES` and include `pro/shell/_table_views.html` like the explorer
+  lists do.
+
+Names in the Build steps that do not exist yet (files, models, functions, URL names, tests) are new: they are
+introduced by the step that names them ("add", "new", "create"). Everything cited under **Current state** exists now.
+
+## Feature index
+
+| Feature | Priority | Size | Depends on | Owner decision needed |
+|---|---|---|---|---|
+| Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data | P1 | S | none | yes: approve deleting the leftover dev records |
+| Nav gating conformance (hidden means denied) | P1 | S | none | no |
+| Tests list (`/test/all`) | P1 | M | Nav gating conformance | no |
+| Risk Acceptances list (`/risk-acceptance/all`) | P1 | M | Nav gating conformance | no |
+| Feature Flags (`/settings/feature-flags`) | P2 | M | Nav gating conformance | yes: whether Pro apps get their own on/off flags (the first slice ships without them) |
+| Email settings (`/settings/email`) | P2 | S | none | yes: whether SMTP may be edited in the UI (the first slice is read-only plus a test email) |
+| Scan Cadence (`/scan-cadence`) | P2 | L | none | no |
+| Command palette: Locations tab | P3 | S | none | no |
+| Layout Defaults (`/settings/layout-defaults`) | P3 | M | none | yes: confirm that restricting layout customization is wanted |
+| Appearance: instance colours, Legacy preset, Legibility | P3 | M | none | yes: the Legacy preset's palette, and whether to support Pro's Neutral Tint |
+| Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
+| Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
+
+## Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data
+
+**Pro reference.** None: this is verification work on the shell that already shipped.
+
+**Current state.**
+- The Selenium tests in `tests/` were edited for the rail and palette but never run:
+  `tests/product_test.py:79-80` opens `[data-key="attack_surface"] > .dd-nav-group`, then clicks
+  `#product_component_view`; `tests/search_test.py:10-12` (`open_search_palette`) clicks
+  `#dd-sidebar [data-dd-palette-open]` before typing into `#simple_search` and clicking `#simple_search_submit`;
+  `tests/notifications_test.py:135-137` opens `[data-key="notifications"] > .dd-nav-group` and clicks "Personal
+  Notifications". `tests/user_test.py:237,261` expects `#id_user_menu` (the Users & Permissions group, `dom_id` in
+  `navigation.py`) to be absent for a standard user and present once that user holds view_user.
+  `tests/base_test_class.py:239-245` explains why link-text lookups can hit the rail instead of the product tab bar.
+- The console error `Tagulous.select2 is not a function` on `/finding/open` and `/test/<id>` is thrown by
+  `dojo/templates/dojo/filter_js_snippet.html:16-17`. That file is identical to `master`; `base.html` removed no
+  `<script>` tag relative to `master`; no file in `dojo/static/dojo/js/pro/` touches jQuery, select2 or Tagulous. The
+  evidence points upstream, but it is unproven.
+- Records left in the shared dev database by verification: upstream connector "SonarCloud Demo" (fake token), two
+  disabled Triage Engine rules with runs and deliveries, one in-app alert, and reporting and dashboard objects.
+
+**Build.**
+1. With the dev stack up, run the sidebar-dependent files:
+   `./run-integration-test-dev.sh "tests/product_test.py tests/search_test.py tests/notifications_test.py tests/user_test.py tests/notification_webhook_test.py"`
+   (the entrypoint splits the value on whitespace: `docker/entrypoint-integration-tests.sh:85-88`). Then run the full
+   suite with `./run-integration-tests.sh`.
+2. For each failure caused by the rail or palette, change the selector in the test file using the established pattern:
+   open a group with `[data-key="<registry key>"] > .dd-nav-group`, or go straight to the page with
+   `driver.get(self.base_url + "<path>")`. Change application code only when the shell itself is wrong (for example an
+   id that existing tests rely on was dropped; the ids are asserted by
+   `unittests/pro/test_shell_nav.py::ShellNavRenderTests.test_rail_keeps_ids_existing_tests_rely_on`).
+3. Tagulous: open `/finding/open` and `/test/<id>` in the browser and list the loaded scripts in order
+   (`[...document.scripts].map(s => s.src).filter(s => /jquery|select2|tagulous/.test(s))`). If jQuery is loaded twice
+   or the select2 adaptor is missing, find which template emits it. When the source is an OSS template or OSS form
+   media that this fork did not change (`git diff master -- <file>` is empty), record the finding as upstream with that
+   evidence and change nothing. Fix it only when the cause is a Pro file, and then in that Pro file.
+4. Dev data: list the records to the owner and wait for approval, then delete each through its own page:
+   Upstream connectors (`pro_connectors_upstream`), Triage Engine rules (`pro_rules`), alerts (`alerts`),
+   reports (`pro_reporting_generated`, `pro_reporting_templates`) and dashboards (`pro_dashboards`).
+
+**Done when.**
+- The five Selenium files of step 1 (`tests/product_test.py`, `tests/search_test.py`, `tests/notifications_test.py`,
+  `tests/user_test.py`, `tests/notification_webhook_test.py`) pass under `./run-integration-test-dev.sh`; the full
+  `./run-integration-tests.sh` run has no failure caused by the rail or palette (list any other failure with the
+  reason it is unrelated).
+- `unittests.pro.test_shell_nav` still passes, including
+  `ShellNavRenderTests.test_rail_keeps_ids_existing_tests_rely_on`.
+- The Tagulous outcome is written in the commit message or PR note with the script list as evidence (upstream, not
+  changed; or the Pro file fixed and the error gone on both pages).
+- The listed dev records are deleted, or the owner declined.
+
+**Watch for.**
+- The rail renders every group collapsed except the one holding the current page, so a test that clicks a rail link
+  must open its group first. The palette is a closed `<dialog>`: its input is not interactable until opened.
+- Do not "fix" `user_test.py` by making `#id_user_menu` always present: its absence for a standard user is the
+  gating the test checks.
+
+## Nav gating conformance (hidden means denied)
+
+**Pro reference.** Pro renders an item only when the account has permission to open the page, the licence includes
+it and its feature flag is on (Pro docs, "The Sidebar Menu").
+
+**Current state.** `unittests/pro/test_shell_review.py::ShellNavLinksOpenForEveryRoleTests` proves one direction for
+a reader, a staff user and a superuser: every link the rail shows opens (no 4xx, no bounce to login). Nothing proves
+the other direction. The `visible=` predicates in `dojo/pro/shell/navigation.py` (`_superuser`, `_admin` = staff or
+superuser, `ctx.config("<perm>")`, `_setting("<field>")`) were set as best guesses for pages that did not exist yet,
+so an item can be hidden from a user who could open its page.
+
+**Build.**
+1. `dojo/pro/shell/services.py`: add (new) `registry_leaves()`, a generator over `navigation.registry()` that yields
+   `(section_key, item)` for every non-locked leaf, depth-first, in rail order.
+2. New test module `unittests/pro/test_shell_nav_conformance.py`, class `ShellNavHiddenMeansDeniedTests`
+   (fixture `dojo_testdata.json`, users as in `ShellNavLinksOpenForEveryRoleTests`). In `setUp`, switch on every
+   `System_Settings` field that a `_setting(...)` predicate reads (`enable_calendar`, `enable_questionnaires`,
+   `enable_finding_sla`, `enable_jira`, `enable_github`, `enable_webhooks_notifications`), so feature-flag hiding is
+   out of the way. For each role: build the nav, collect the shown keys, then for each registry leaf whose first
+   `url_names` entry reverses and whose key is not shown, `GET` the URL and require a 403, a 404, or a redirect to the
+   login page. One test per role: `test_plain_user_hidden_items_are_denied`, `test_staff_hidden_items_are_denied`,
+   `test_superuser_sees_every_reversible_item`.
+3. Keep a module-level `HIDDEN_BY_DESIGN = {"<key>": "<reason>"}` for intentional exceptions (for example
+   `metrics.dashboard_classic`, hidden while `pro_home` is live). Every entry needs a reason.
+4. Fix every mismatch the test reports in `navigation.py` by making `visible=` the exact check the view performs (read
+   its decorator, or its `URL_PERMISSIONS` entry in `dojo/authorization/url_permissions.py`). Never widen a view.
+5. Extend the module docstring of `navigation.py`: both directions are enforced by `test_shell_review` and
+   `test_shell_nav_conformance`.
+
+**Done when.**
+- `./run-pro-unittest.sh nav unittests.pro.test_shell_nav_conformance unittests.pro.test_shell_review unittests.pro.test_shell_nav` passes.
+- Every Pro page added by the other entries of this section passes both tests without new `HIDDEN_BY_DESIGN` entries.
+- ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.**
+- Some OSS views answer a denied user with a redirect and a message rather than a 403. Accept that only when the
+  redirect leaves the page (Location differs from the requested path); a 200 is always a mismatch.
+- Leaves that need an object id are never nav targets (`NavContext.url_permitted` returns False for `object`
+  checks); do not add any.
+
+## Tests list (`/test/all`)
+
+**Pro reference.** Route `/ui/test/all`. Rail: EXPLORE › **Tests** (`fa-vial-virus`), a top-level leaf between
+Engagements and Findings, no tag; the palette lists it under "Explore". Pro's docs: the list has a **New Test** button
+at the top, and creating a test requires choosing an existing Engagement. The page body was not captured, so use:
+- Breadcrumb house › **All Tests**. Header card: icon `fa-vial-virus`, title "All Tests", subtitle
+  "Every test you can see, across all assets." (not captured), action "+ New Test" (primary, `fa-plus`).
+- Standard list chrome (see the top of this section).
+- Columns, in order (Pro's naming style from its asset and finding lists): `⋮` | **ID** | **TEST** (title, or the
+  test type name when the title is blank; links to `view_test`) | **TEST TYPE** | **ENGAGEMENT** (links to
+  `view_engagement`) | **ASSET** (links to `view_product`) | **ENVIRONMENT** | **LEAD** | **TARGET START** |
+  **TARGET END** | **ACTIVE FINDINGS** (count) | **TAGS**. Hidden by default: **CREATED**, **UPDATED**. Dates render
+  as Pro does elsewhere ("Oct. 22, 2026").
+- Filters: Test Type (multi, Include/Exclude), Asset (multi over the user's assets), Environment (multi), Lead
+  (multi), Engagement (text contains), Target Start and Target End (date: "Date is", "Date is before", "Date is
+  after"), Active Findings (number), Tags (text contains). Sort on every column except TAGS. Default order: TARGET
+  START descending, then ID descending.
+- Row menu: View Test; Edit Test (when the user may edit the test); Delete Test (when the user may delete it; links to
+  the OSS confirmation page).
+- "+ New Test" opens a dialog titled "New Test" with one field, "Engagement*" (a searchable select of the engagements
+  where the user may add tests), and buttons Cancel and Continue. Continue goes to the OSS add-tests form for that
+  engagement. The button is hidden when the user may add tests to no engagement.
+- Empty state: "No tests found." With filters applied: "No tests match these filters." plus a Clear Filters button.
+
+**Current state.** OSS has no global test list: `dojo/test/ui/urls.py` only has per-test routes (`view_test`,
+`edit_test`, `delete_test`, ...), and tests are otherwise listed inside an engagement. Creation is
+`add_tests` (`engagement/<eid>/add_tests`, guarded in `dojo/authorization/url_permissions.py:70` by
+`("object", Engagement, "add", "eid")`). The scoped queryset is `dojo.test.queries.get_authorized_tests(permission)`
+with `Permissions.Test_View`; quick search already uses it (`dojo/pro/shell/queries.py::_search_tests`).
+
+**Build.**
+1. `dojo/pro/explorer/queries.py`: add `TEST_FIELDS` (public column key → ORM lookup, the whitelist the filters use)
+   and `test_rows(user, *, search="", conditions=(), order=None)`. Base it on
+   `get_authorized_tests(Permissions.Test_View)` inside `crum.impersonate(user)` (as `quick_search` does), with
+   `select_related("engagement__product", "test_type", "lead", "environment")`, `prefetch_related("tags")` and
+   `annotate(active_findings=Count("finding", filter=Q(finding__active=True), distinct=True))`. Keyword search matches
+   title, test type name, engagement name and asset name. Return `(queryset, order)` like `vulnerability_rows`.
+2. `dojo/pro/explorer/queries.py`: add `test_add_engagements(user, search="", limit=50)` over
+   `get_authorized_engagements(Permissions.Test_Add)` (active engagements first, then by name).
+3. `dojo/pro/explorer/ui/views.py`: `tests_list` (`@login_required`, `@require_GET`): columns via `filtering.Column`,
+   `parse_columns`, `_sort_links`, `_search`, `_int` and `PAGE_SIZES` from `dojo/pro/explorer/constants.py`, a
+   `Paginator`, and the row menu flags from two queries per page: the editable ids
+   `get_authorized_tests(Permissions.Test_Edit).filter(id__in=page_ids)` and the same with `Permissions.Test_Delete`.
+   `tests_engagement_options` (`@login_required`, `@require_GET`, `?q=`) returns JSON
+   `{results: [{id, name, asset, url}]}` from `test_add_engagements`, where `url` is `reverse("add_tests", args=[id])`.
+4. `dojo/pro/explorer/ui/urls.py`: `path("test/all", views.tests_list, name="pro_tests")` and
+   `path("test/all/engagements", views.tests_engagement_options, name="pro_tests_engagement_options")`.
+5. New template `dojo/templates/pro/explorer/tests_list.html` extending `pro/base_pro.html`, built from
+   `_table_tools.html`, `_th.html`, `_column_filter.html` and `_pager.html`; the New Test dialog is a
+   `<dialog class="dd-dialog">` that loads options with `DDPro.fetchJSON`; Continue navigates to the chosen option's `url` (never build the URL from an id
+   client-side).
+6. Nav: in `navigation.py::_explore()`, add `NavItem("tests", _("Tests"), "fa-vial-virus", ("pro_tests",))` between
+   `engagements` and `findings`.
+7. Tests: new `unittests/pro/test_explorer_tests_list.py`.
+
+**Done when.**
+- `pro_tests` returns 200 for a superuser and for a reader with one asset; the reader sees only that asset's tests;
+  `pro_tests_engagement_options` lists only engagements the user may add tests to; an anonymous request redirects to
+  login.
+- Tests in `test_explorer_tests_list.py` pass: `test_reader_sees_only_authorized_tests`,
+  `test_filters_and_sorting`, `test_active_findings_count_is_exact`, `test_new_test_hidden_without_add_permission`,
+  `test_engagement_options_are_scoped`, `test_get_only` (POST is 405 and the request writes nothing),
+  `test_query_count_is_bounded` (same `assertNumQueries` for 1 and 25 tests).
+- ACTIVE FINDINGS equals `Finding.objects.filter(test=t, active=True).count()` for every row.
+- The rail shows EXPLORE › Tests for every signed-in user; the conformance tests pass.
+- The page matches the layout above in light and dark themes; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- `get_authorized_tests` reads the current user from crum; outside a request (tests, the JSON helper) wrap it in
+  `impersonate(user)` or it silently returns another user's scope.
+- Pro URLs are included before OSS URLs (`dojo/urls.py:174`): `test/all` must stay a literal path, never a pattern
+  that could swallow `test/<id>`.
+
+## Risk Acceptances list (`/risk-acceptance/all`)
+
+**Pro reference.** Route `/ui/risk-acceptance/all`. Rail: ACT › **Risk Acceptances** (`fa-circle-check`), a top-level
+leaf after Remediation Center. Pro's docs: an "All Risk Acceptances" table of the Full Risk Acceptance records in
+chronological order; it is separate from Findings › Risk Accepted (the findings in that state). Captured on Pro's My
+Work page (Risk Acceptances tab), the table's columns and row contract are:
+- Columns: `⋮` | **ID** | **Risk Acceptance** (name, link) | **Security Recommendation** (the choice label, e.g.
+  "Accept: Risk Acknowledged b…", ellipsised) | **Decision** | **Host** | **Owner** | **Assignees** | **Accepted By** |
+  **Expiration** | **Accepted Findings** (count) | **Notes** (count).
+- Row: `{id, name, recommendation: "A", decision: "A", accepted_findings_count, accepted_by, expiration_date: epoch
+  ms, is_expired, owner, assignees: [], workflow_state: "active", finding_hosts}`.
+- Expired rows show an **Expired** tag next to the expiration date. The Host column lists each host of the accepted
+  findings once; its filter matches a substring, so `example.com` also returns subdomains.
+- Toolbar: standard list chrome plus **New Risk Acceptance** (two steps in Pro: the record's data, then choosing
+  findings).
+- Row menu: **Expire Risk Acceptance** on a live record (findings are reactivated per its settings) and **Reinstate
+  Risk Acceptance** on an expired one (findings accepted again; it expires after the "Risk Acceptance Form Default
+  Days" setting). Both ask for confirmation and need the same permission as editing. Edit and Delete are on the
+  record's own page.
+- Use: breadcrumb house › **All Risk Acceptances**; header icon `fa-circle-check`, title "All Risk Acceptances",
+  subtitle "Accepted risk with an owner, an expiry and the findings it covers." (not captured). Empty state "No risk
+  acceptances found."
+
+**Current state.** OSS has no global list; risk acceptances hang off engagements. Routes (all in
+`dojo/engagement/ui/urls.py`): `view_risk_acceptance(eid, raid)`, `add_risk_acceptance(eid)`,
+`expire_risk_acceptance(eid, raid)` and `reinstate_risk_acceptance(eid, raid)` (both `@require_POST`, guarded by
+`("object", Engagement, "edit", "eid")` in `dojo/authorization/url_permissions.py:78-79`; reinstate also requires
+`product.enable_full_risk_acceptance`; both honour `return_url` through `dojo.utils.redirect_to_return_url_or_else`).
+Model `dojo/risk_acceptance/models.py::Risk_Acceptance` (`recommendation`, `decision`, `accepted_by`, `owner`,
+`expiration_date`, `expiration_date_handled`, `accepted_findings`, `notes`, `created`); scoped query
+`dojo.risk_acceptance.queries.get_authorized_risk_acceptances(Permissions.Risk_Acceptance)`. My Work already renders an
+owner-only variant: `dojo/pro/insights/ui/views.py::_my_risk_acceptances` and the `risk` tab of
+`dojo/templates/pro/insights/my_work.html`.
+
+**Build.**
+1. `dojo/pro/explorer/queries.py`: `RISK_ACCEPTANCE_FIELDS` and `risk_acceptance_rows(user, *, search="",
+   conditions=(), order=None)` on `get_authorized_risk_acceptances(Permissions.Risk_Acceptance)` (inside
+   `impersonate(user)`), `select_related("owner")`, annotations `accepted_count=Count("accepted_findings",
+   distinct=True)`, `notes_count=Count("notes", distinct=True)`, `eid=Min("engagement__id")`, and
+   `is_expired` as `Q(expiration_date__lte=now)`. Default order: `-created`, then `-id` (chronological, newest first).
+   The field map whitelists at least `decision` (multi), `recommendation` (multi), `expiration` (date, →
+   `expiration_date`), `expired` (bool, → the `is_expired` annotation), `expiration_handled` (bool, → an `is_handled`
+   annotation that is true when `expiration_date_handled` is set), `owner` and `host`; the Command Center outcome drills in
+   `analytics.md` ("Drill breadcrumbs and risk-acceptance drills") link here with `decision`, `expiration`,
+   `expired` and `expiration_handled` parameters.
+2. `risk_acceptance_hosts(ra_ids)`: one query for the page,
+   `LocationFindingReference.objects.filter(finding__risk_acceptance__in=ra_ids, location__url__isnull=False)
+   .values_list("finding__risk_acceptance", "location__url__host").distinct()`, grouped into `{ra_id: [hosts]}`.
+   The Host filter is a subquery on the same path with `icontains`.
+3. `dojo/pro/explorer/ui/views.py::risk_acceptances_list` (`@login_required`, `@require_GET`) with the columns above
+   except **Assignees** (no OSS data; it belongs to Pro's Risk Acceptances 2.0 review workflow, see "Deliberately not
+   planned"). Per row compute `can_edit` from one query: the engagement ids on the page intersected with
+   `get_authorized_engagements(Permissions.Engagement_Edit)`.
+4. Row menu items are forms that POST to the OSS routes (`expire_risk_acceptance` / `reinstate_risk_acceptance` with
+   `eid`, `raid`) with `{% csrf_token %}` and `return_url` set to the current list URL; confirm in a
+   `<dialog class="dd-dialog">` (pattern: `dojo/templates/pro/connectors/upstream_records.html:139-168`) ("Expire this risk acceptance? Its findings will be reactivated according to its settings." / "Reinstate this risk
+   acceptance? Its findings will be accepted again."). Show Reinstate only when the product has
+   `enable_full_risk_acceptance`.
+5. **New Risk Acceptance**: the same engagement-picker dialog as New Test, listing
+   `get_authorized_engagements(Permissions.Engagement_Edit)` for products with `enable_full_risk_acceptance`, then
+   linking to `add_risk_acceptance` for the chosen engagement (OSS's form covers both of Pro's steps). Serve the options
+   from `risk_acceptances_engagement_options`.
+6. Routes in `dojo/pro/explorer/ui/urls.py`: `path("risk-acceptance/all", ..., name="pro_risk_acceptances")`,
+   `path("risk-acceptance/all/engagements", ..., name="pro_risk_acceptances_engagement_options")`.
+7. New template `dojo/templates/pro/explorer/risk_acceptances_list.html` (same partials as the Tests list).
+   Recommendation and Decision render their choice labels; Expiration renders the date plus the Expired tag
+   (`dd-tag--neutral`), or "Never" when null.
+8. Nav: in `navigation.py::_act()`, add `NavItem("risk_acceptances", _("Risk Acceptances"), "fa-circle-check",
+   ("pro_risk_acceptances",), active_for=("view_risk_acceptance",))` after `remediation`.
+9. Point My Work's "My Risk Acceptances" query at the same scoped helper (filtered by `owner=user`) so the two pages
+   cannot disagree.
+
+**Done when.**
+- `pro_risk_acceptances` returns 200 for a superuser and for a reader with one asset, and the reader sees only that
+  asset's risk acceptances; a reader without the Risk_Acceptance permission on an asset does not see its records.
+- Tests in new `unittests/pro/test_explorer_risk_acceptances.py` pass: `test_reader_sees_only_authorized_records`,
+  `test_hosts_listed_once_and_filter_matches_subdomains`, `test_expired_flag_and_never`, `test_expire_and_reinstate_go_through_oss_routes`
+  (POST to the OSS route with `return_url` lands back on the list; a user without edit gets 403 and nothing changes),
+  `test_actions_hidden_without_edit`, `test_get_only`, `test_query_count_is_bounded` (1 vs 25 records, with hosts).
+- Accepted Findings and Notes counts equal the related counts for every row.
+- The rail shows ACT › Risk Acceptances; the conformance tests pass; the page matches the layout above in both themes;
+  ruff, check and makemigrations are clean.
+
+**Watch for.**
+- A finding is only status-changed through `dojo.risk_acceptance.helper.expire_now` / `reinstate`, which the OSS
+  routes call; the list never changes findings itself.
+- `Risk_Acceptance` reaches its product through `engagement` (a reverse M2M): annotate `Min("engagement__id")`
+  rather than joining per row, as My Work does.
+
+## Feature Flags (`/settings/feature-flags`)
+
+**Pro reference** (Pro docs; the page was not captured). Route `/ui/settings/feature-flags`. Rail: SETTINGS ›
+**Feature Flags** (`fa-toggle-on`, tag NEW), a top-level leaf directly under All Settings. Settings hub: the first
+tile of the System group, "Turn optional features on or off for this instance." Superusers only; nobody else sees the
+item or the page.
+- Layout: header (title "Feature Flags"); a search box that filters entries by name or description; one entry per
+  feature with its name (plus a BETA tag where it applies), a description, a documentation link and a toggle.
+- A toggle applies immediately; there is no save button. Other users see the change on their next page load. A
+  one-way change asks for confirmation first.
+- Badges on an entry: "Restart Recommended" / "Restart Required" (only while a restart is pending), "Managed by
+  DefectDojo", "Unavailable on This Deployment", "Cannot Be Disabled" (on and one-way), "Managed by deployment" (set
+  through the environment; read-only in the UI).
+- Turning a flag off removes the related menu entries and changes no data.
+- Read-only API for any signed-in user: `GET /api/v2/defectdojo_information/feature_flags/` returns each flag's state.
+- Pro flags with a counterpart in this fork: Calendar (on by default), Celery Status (off by default), Locations
+  (one-way: "Cannot Be Disabled" once on), Organization / Asset Relabeling (restart needed for some surfaces),
+  Remediation Center (BETA), Root Cause Correlation, Triage Engine (BETA), Dashboards 2.0, Scan Cadence Assurance
+  (BETA), PCI DSS (BETA), Regulatory Profile (BETA).
+
+**Current state.** No page. Instance switches live on the OSS System Settings page (`system_settings`, superuser) as
+`System_Settings` booleans (`dojo/system_settings/models.py`), and deployment switches are environment settings
+(`V3_FEATURE_LOCATIONS`, `ENABLE_V3_ORGANIZATION_ASSET_RELABEL`, `ENABLE_AUDITLOG`, `FEATURE_FINDING_GROUPS` in
+`dojo/settings/settings.dist.py`). The rail already hides items by setting through `_setting("<field>")` in
+`navigation.py`. Pro apps have no on/off switch.
+
+**Build.**
+1. `dojo/pro/shell/flags.py` (new): a declarative list of `Flag(key, label, description, doc_url, kind, field_or_setting,
+   tag)`. `kind` is `settings` (a `System_Settings` boolean, toggled here) or `deployment` (a Django setting, read-only,
+   badge "Managed by deployment"). First slice:
+   - `settings`: Calendar (`enable_calendar`, "Show the engagement and test calendar."), Surveys
+     (`enable_questionnaires`, "Questionnaires attached to engagements."), Finding Groups (`enable_finding_groups`,
+     "Group related findings and push them to issue trackers together."; shows "Unavailable on This Deployment" when
+     `FEATURE_FINDING_GROUPS` is off), Benchmarks (`enable_benchmark`, "Application security verification benchmarks
+     per asset."), Checklists (`enable_checklists`, "Checklists on engagements."), Asset Grades
+     (`enable_product_grade`, "A letter grade per asset, computed from its findings."), Similar Findings
+     (`enable_similar_findings`, "Similar findings on the finding page."), Service Level Agreements
+     (`enable_finding_sla`, "Remediation deadlines on findings.").
+   - `deployment`: Locations (`V3_FEATURE_LOCATIONS`, env `DD_V3_FEATURE_LOCATIONS`), Organization / Asset Relabeling
+     (`ENABLE_V3_ORGANIZATION_ASSET_RELABEL`), Audit Log (`ENABLE_AUDITLOG`). The entry names the environment variable.
+   - Integrations with their own validation (Jira needs a webhook secret: `SystemSettingsForm.clean`) stay on the
+     System Settings page and are not listed.
+2. `dojo/pro/shell/services.py`: `feature_flags()` returns the entries with their current state (one
+   `System_Settings` read); `set_feature_flag(key, enabled, user)` refuses `deployment` flags, loads
+   `System_Settings.objects.get(no_cache=True)`, sets the field and saves with `update_fields=[field]`.
+3. `dojo/pro/shell/ui/views.py`: `feature_flags_page` (`@login_required`, superuser or 403, `@require_GET`) and
+   `feature_flag_toggle` (`@login_required`, superuser or 403, `@require_POST`, CSRF; body `enabled=true|false`; JSON
+   `{key, enabled}` or a redirect back for the no-JS form). Routes: `re_path(r"^settings/feature-flags$", ...,
+   name="pro_feature_flags")`, `re_path(r"^settings/feature-flags/(?P<key>[a-z_]+)$", ..., name="pro_feature_flag_toggle")`.
+4. New template `dojo/templates/pro/shell/feature_flags.html`: header (icon `fa-toggle-on`, title "Feature Flags",
+   subtitle "Turn optional features on or off for this instance."), a "Search feature flags" input (client-side filter,
+   like the settings hub's `shell-settings.js`), one card per group ("Features", "Managed by deployment"), rows with
+   name, tag, description, "Documentation" link (only when `doc_url` is set), badge, and a switch (a real
+   `<button role="switch" aria-checked>` inside a POST form; move the `.pro-rules-switch` styles from
+   `dojo/templates/pro/rules/_styles.html` into a shared `dd-switch` component in `components/tailwind.css` (new) and
+   use it in both places; JS upgrades it to a fetch and a toast "Calendar turned
+   off."). On success the page reloads the rail (`location.reload()`), because the menu changes.
+5. Read-only API in `dojo/pro/shell/api/`: a `ViewSet` with `list` only, `IsAuthenticated`, returning
+   `[{key, label, enabled, managed_by: "settings"|"deployment"}]`; register it in `dojo/pro/shell/api/urls.py::add_urls`
+   at prefix `defectdojo_information/feature_flags`.
+6. Nav: `NavItem("feature_flags", _("Feature Flags"), "fa-toggle-on", ("pro_feature_flags",), tag=TAG_NEW,
+   visible=_superuser, description=_("Turn optional features on or off for this instance."), hub_group="system")` as
+   the second item of `_settings()`. `settings_hub` skips top-level leaves today; add a `hub_group` field to `NavItem`
+   (new) and make `settings_hub` list such a leaf first in that group (Pro's hub shows it as the System group's first
+   tile).
+7. Owner decision (Pro app flags): if approved, add `kind="pro"` backed by a new side table
+   `pro_shell.FeatureFlag(key unique, enabled, updated_by FK Dojo_User null, updated_at)`, a cached
+   `NavContext.flag(key)` used by `visible=` predicates, and a `pro_feature_required(key)` view decorator that returns
+   404 when the flag is off. Candidates: Remediation Center, Root Cause Correlation, Triage Engine, Dashboards 2.0,
+   Scan Cadence Assurance, Celery Status.
+
+**Done when.**
+- `pro_feature_flags` returns 200 for a superuser, 403 for staff and readers; `pro_feature_flag_toggle` returns 403 for
+  non-superusers, 405 for GET, 403 without a CSRF token, 400 for an unknown key and for a `deployment` flag.
+- Tests in new `unittests/pro/test_shell_feature_flags.py` pass: `test_superuser_only`, `test_toggle_writes_the_setting`
+  (Calendar off: `System_Settings.enable_calendar` is False and the rail no longer shows Calendar),
+  `test_deployment_flags_are_read_only`, `test_get_has_no_writes`, `test_api_lists_flags_for_any_user`,
+  `test_toggle_uses_a_fresh_settings_instance` (no "read-through cache" error).
+- The API schema snapshot is updated for the new endpoint (`unittests.test_schema_snapshot` passes).
+- The rail shows SETTINGS › Feature Flags with the NEW tag for superusers only; the hub lists it first under System.
+- The page matches the layout above in both themes; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- `System_Settings.objects.get()` returns a cached snapshot that refuses to save
+  (`dojo/system_settings/models.py:354-365`): always load with `no_cache=True` before writing.
+- The shell's per-request query budget (`test_shell_review.test_shell_state_query_budget`, at most 6) must not grow:
+  Pro flags, if added, are read once per request and cached.
+
+## Email settings (`/settings/email`)
+
+**Pro reference** (Pro docs and hub; the page was not captured). Route `/ui/settings/email`. Rail: SETTINGS › System
+› **Email** (`fa-envelope`), after Login Banner. Hub tile (System group): "The SMTP server DefectDojo sends
+notifications and reports through." Pro shows the page only on on-premise instances.
+
+**Current state.** No page. SMTP is configured by the deployment: `EMAIL_CONFIG = env.email_url("DD_EMAIL_URL", ...)`
+in `dojo/settings/settings.dist.py` sets `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`,
+`EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, `EMAIL_USE_SSL`. The from address and the notification switches are
+`System_Settings.email_from`, `enable_mail_notifications` and `mail_notifications_to`, edited on the OSS System
+Settings page; notification mail is sent by `dojo/notifications/helper.py` (`send_mail_notification`).
+
+**Build** (first slice: honest read-only view plus a test send).
+1. `dojo/pro/governance/services.py`: `email_configuration()` returns `{backend, host, port, security ("STARTTLS",
+   "SSL/TLS" or "None"), username or None, password_set: bool, from_address, timeout or None, delivers: bool}`, where
+   `delivers` is False for the console, locmem, dummy and filebased backends. The password value never leaves the
+   function.
+2. `dojo/pro/governance/tasks.py`: `send_test_email(user_id)` (Celery) sends one message with
+   `django.core.mail.send_mail` to that user's address from `System_Settings.email_from`, and records the outcome with
+   `record_event(source=Source.NOTIFICATION, operation="email.test", status=..., summary=..., actor=user,
+   detail={"error": str(exc)})` (the summary never carries server credentials; `record_event` redacts `detail`).
+3. `dojo/pro/governance/ui/views.py`: `email_settings` (`@login_required`, superuser or 403, `@require_GET`) and
+   `email_test` (`@login_required`, superuser or 403, `@require_POST`, CSRF; dispatches the task, then a success
+   message "Test email queued. Its result appears in Diagnostics." and a redirect back). Routes:
+   `path("settings/email", ..., name="pro_settings_email")`, `path("settings/email/test", ...,
+   name="pro_settings_email_test")`.
+4. New template `dojo/templates/pro/governance/email_settings.html`: header (icon `fa-envelope`, title "Email", subtitle
+   "The SMTP server DefectDojo sends notifications and reports through."). When `delivers` is False, a warning banner
+   "Email is not configured to send: messages are written to the log instead." Card **SMTP Server** (read-only rows:
+   Backend, Host, Port, Security, Username, Password "Set" / "Not set", Timeout; foot note "Set by the deployment
+   through DD_EMAIL_URL."). Card **Sending** (From Address, Email Notifications On/Off, Notification Recipients, and a
+   link "Edit in System Settings" to `system_settings`). Card **Test** (recipient = the signed-in user's address,
+   button "Send Test Email"; disabled with "Add an email address to your profile to send a test." when the user has
+   none; link "View results in Diagnostics" to `pro_diagnostics`).
+5. Nav: `NavItem("system.email", _("Email"), "fa-envelope", ("pro_settings_email",), visible=_superuser,
+   description=_("The SMTP server DefectDojo sends notifications and reports through."))` after
+   `system.login_banner`.
+6. Owner decision (UI-managed SMTP): if approved, add `pro_governance.EmailServer` (singleton; host, port, security,
+   username, password encrypted with `dojo_crypto_encrypt` and write-only, from address, enabled) and a custom email
+   backend `dojo.pro.governance.mail.ProEmailBackend` that uses those values when enabled and falls back to the
+   deployment's; switching `EMAIL_BACKEND` to it is one `Pro:` line in `settings.dist.py`.
+
+**Done when.**
+- `pro_settings_email` returns 200 for a superuser and 403 for staff and readers; `pro_settings_email_test` returns
+  403 for non-superusers, 405 for GET and 403 without CSRF.
+- Tests in new `unittests/pro/test_governance_email.py` pass: `test_page_never_renders_the_password`,
+  `test_not_sending_backend_shows_the_warning`, `test_test_email_is_dispatched_not_sent_inline`,
+  `test_test_email_task_sends_and_records_an_event` (locmem backend: `mail.outbox` has one message; a
+  `DiagnosticEvent` exists), `test_get_has_no_writes`, `test_superuser_only`.
+- The rail shows SETTINGS › System › Email for superusers; the hub lists it last in System with Pro's copy.
+- Layout as above in both themes; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- `send_mail` blocks on the SMTP server: only the Celery task sends; the view never does.
+- The default `DD_EMAIL_URL` is `smtp://user@:password@localhost:25`: show exactly what is configured, and let the test
+  send reveal whether it works.
+
+## Scan Cadence (`/scan-cadence`)
+
+**Pro reference** (Pro docs "Scan Cadence Policies" and the changelog; the page was not captured). Route
+`/ui/scan-cadence`. Rail: SETTINGS › Operations › **Scan Cadence** (`fa-calendar-check`), after Usage Logs. Hub tile
+(Operations group): "Scan cadence policies, asset status and dated attestations." Pro gates it behind the "Scan Cadence
+Assurance" (BETA) flag and also offers a dashboard widget.
+- **Access**: a global Maintainer or Owner (and superusers) can create and change policies. Everyone else sees the
+  statuses and attestation rows for the assets they can view.
+- **Policy**: Name; a scope with exactly one selector populated — all assets, one organization, one regulation, one
+  business criticality, or one asset; "Only Critical or Important Functions" (narrows the scope to assets marked as
+  supporting a critical or important function; when that profile flag is unavailable, High and Very High business
+  criticality is the fallback); Test Types (optional; any selected type qualifies; empty means any test qualifies);
+  Interval (days); Grace Period (days).
+- **Status** per policy and asset: **Compliant** (the last qualifying test is within the interval), **Due** (after the
+  interval, within the grace period), **Overdue** (beyond the grace period), **Never Scanned** (no qualifying test;
+  separate from overdue and never alerts). A test's time is its target start (creation time if absent); future
+  timestamps do not count.
+- **Evaluation** runs hourly. When an asset first becomes overdue, one asset-scoped alert is sent; a new qualifying
+  test clears the overdue timestamp. Operators can force it with `python manage.py evaluate_scan_cadence`.
+- **Attestation**: pick a policy, a start date and an end date, download XLSX or CSV. Dates are inclusive UTC calendar
+  days; an end date of today runs to the generation time; future dates are rejected. The header holds the requesting
+  user, generation time, exact window boundaries, the full policy definition and the method. One row per in-scope
+  asset the user can view, including assets with no scans: policy, interval, asset name, criticality,
+  critical-function flag, qualifying test count, first and last qualifying test timestamps, longest gap, whether the
+  gap exceeds the interval, current status. It uses the current policy and test records (it cannot reconstruct deleted
+  tests or past policy revisions) and is a dated export, not digitally signed.
+- Page layout (not captured; use): header (icon `fa-calendar-check`, title "Scan Cadence", subtitle "Scan cadence
+  policies, asset status and dated attestations."); a KPI row of four tiles (Compliant, Due, Overdue, Never Scanned;
+  counts over the viewer's assets); three tabs: **Status** (standard list: ASSET, ORGANIZATION, POLICY, LAST
+  QUALIFYING SCAN, DAYS SINCE, STATUS tag; filters Policy, Organization, Status), **Policies** (list with "+ New
+  Policy" for maintainers; columns NAME, SCOPE, TEST TYPES, INTERVAL, GRACE PERIOD, ASSETS IN SCOPE, ENABLED; row menu
+  Edit, Disable/Enable, Delete), **Attestations** (form: Policy*, Start Date*, End Date*, Format XLSX | CSV, button
+  "Generate Attestation"). Status tags: Compliant green, Due amber, Overdue red, Never Scanned neutral.
+
+**Current state.** Nothing exists. Inputs are all in OSS: `Test.target_start` (non-null in OSS), `Test.test_type`,
+`Product.business_criticality` (`"very high"`, `"high"`, ...), `Product.regulations` (M2M `dojo.Regulation`),
+`Product.prod_type`. There is no regulatory profile in this fork, so "Only Critical or Important Functions" always
+uses Pro's fallback (High and Very High). Building blocks: `create_notification(event="other", ...)` as used by
+`dojo/pro/remediation/services.py:667`; `register_post_import` in `dojo/pro/hooks.py`; `record_event` in
+`dojo/pro/diagnostics/services.py`; spreadsheet safety helpers in `dojo/utils_spreadsheet.py` (`as_text_cell`,
+`store_cells_as_text`); `openpyxl` is a dependency.
+
+**Build.**
+1. New app `dojo/pro/compliance/` (label `pro_compliance`, verbose name "Pro: Compliance"), built like
+   `dojo/pro/governance/`: `apps.py` (registers the post-import handler in `ready()`), `models.py`, `admin.py`,
+   `constants.py`, `queries.py`, `services.py`, `tasks.py`, `migrations/`, `ui/urls.py`, `ui/views.py`,
+   `api/urls.py` (`add_urls(router)` returning the router). Add `"dojo.pro.compliance"` to `INSTALLED_APPS` after
+   `dojo.pro.reporting` and `"compliance"` to `PRO_APPS` in `dojo/pro/urls.py`.
+2. Models:
+   - `ScanCadencePolicy`: `name`, `scope` (choices `all`, `organization`, `regulation`, `criticality`, `asset`),
+     `product_type` FK `dojo.Product_Type` null, `regulation` FK `dojo.Regulation` null, `business_criticality`
+     (Product's choices) blank, `product` FK `dojo.Product` null, `critical_functions_only` bool,
+     `test_types` M2M `dojo.Test_Type` blank, `interval_days` (1–3650), `grace_days` (0–3650), `enabled`,
+     `created_by` FK `dojo.Dojo_User` null, `created`, `updated`. A `CheckConstraint` per scope value requires its
+     selector and forbids the others.
+   - `ScanCadenceStatus`: `policy` FK, `product` FK `dojo.Product`, `status` (`compliant`, `due`, `overdue`,
+     `never_scanned`), `last_scan_at` null, `overdue_since` null, `alerted_at` null, `evaluated_at`;
+     `unique_together (policy, product)`; index on `(product, status)`.
+3. `queries.py`: `products_in_scope(policy)` (one queryset per scope; `critical_functions_only` adds
+   `business_criticality__in=("very high", "high")`); `last_qualifying_scans(policy, products, now)` — one aggregate
+   `Test.objects.filter(engagement__product__in=..., target_start__lte=now[, test_type__in=...])
+   .values("engagement__product").annotate(last=Max("target_start"))`; `visible_statuses(user)` joined to
+   `get_authorized_products(Permissions.Product_View)`; `status_counts(user)` in one aggregate.
+4. `services.py`: `classify(last_scan_at, interval_days, grace_days, now)` (pure function);
+   `evaluate_policy(policy, now)` with bulk create/update of `ScanCadenceStatus`, setting `overdue_since` on the first
+   transition into overdue and clearing it when a qualifying test appears; first-overdue alert through
+   `create_notification(event="other", title=..., description=..., url=<status tab filtered to the asset>,
+   product=product)`; `build_attestation(user, policy, start, end, fmt)` returning bytes (CSV via `csv` with
+   `as_text_cell`; XLSX via `openpyxl` with `store_cells_as_text`); longest gap computed in Python over the window's
+   ordered qualifying timestamps (window start and end count as boundaries).
+5. `tasks.py`: `evaluate_scan_cadence()` (all enabled policies; one `record_event(source=Source.SCHEDULING,
+   operation="scan_cadence.evaluate", ...)` per run with counts) and `evaluate_scan_cadence_for_product(product_id)`.
+   Beat entry in the `CELERY_BEAT_SCHEDULE.update({...})` block: `"pro-scan-cadence-evaluate-hourly": {"task":
+   "dojo.pro.compliance.tasks.evaluate_scan_cadence", "schedule": crontab(minute=7)}`. Post-import handler: dispatch
+   `evaluate_scan_cadence_for_product` for the imported test's product.
+6. New management command `dojo/pro/compliance/management/commands/evaluate_scan_cadence.py` runs the evaluation
+   synchronously and prints the counts.
+7. Views (`ui/views.py`), all `@login_required`: `scan_cadence` (GET; tabs via `?tab=status|policies|attestations`),
+   `scan_cadence_policy_add` / `scan_cadence_policy_edit` / `scan_cadence_policy_toggle` /
+   `scan_cadence_policy_delete` (POST for writes; maintainers only: superuser or
+   `user_has_global_permission(user, Permissions.Product_Edit)`), `scan_cadence_attestation` (POST; any user, rows
+   limited to their assets; the response is a file download, `Content-Disposition` with the policy slug and dates).
+   Routes: `scan-cadence` (`pro_scan_cadence`), `scan-cadence/policies/add` (`pro_scan_cadence_policy_add`),
+   `scan-cadence/policies/<int:pk>` (`pro_scan_cadence_policy_edit`), `scan-cadence/policies/<int:pk>/toggle`,
+   `scan-cadence/policies/<int:pk>/delete`, `scan-cadence/attestation` (`pro_scan_cadence_attestation`).
+8. New templates `dojo/templates/pro/compliance/scan_cadence.html` and `_policy_form.html` (policy form in a drawer:
+   `DDPro.drawer.open(url)` with an HTML fragment); list partials from `dojo/templates/pro/explorer/`.
+9. Nav: `NavItem("operations.scan_cadence", _("Scan Cadence"), "fa-calendar-check", ("pro_scan_cadence",),
+   description=_("Scan cadence policies, asset status and dated attestations."))` after `operations.usage_logs`,
+   visible to every signed-in user (the page scopes its rows).
+
+**Done when.**
+- `pro_scan_cadence` returns 200 for a superuser and for a reader with one asset; the reader's KPIs, status rows and
+  attestation rows cover only that asset; policy writes return 403 for a reader, 405 for GET, 403 without CSRF.
+- Tests in new `unittests/pro/test_compliance_scan_cadence.py` pass: `test_classify_boundaries` (interval end is
+  compliant, grace end is due, after is overdue, none is never scanned), `test_future_tests_do_not_count`,
+  `test_scope_selectors_and_constraint`, `test_critical_functions_fallback_uses_high_and_very_high`,
+  `test_first_overdue_alerts_once_and_new_scan_clears`, `test_post_import_reevaluates_the_product`,
+  `test_attestation_rows_scoped_and_include_never_scanned`, `test_attestation_rejects_future_dates`,
+  `test_attestation_cells_are_text` (a formula-like asset name is not a formula), `test_evaluate_query_count_is_bounded`
+  (same count for 1 and 30 products), `test_get_has_no_writes`, `test_reader_cannot_write_policies`.
+- `python manage.py evaluate_scan_cadence` runs; the beat entry is present; each run leaves one Diagnostics event.
+- The rail shows SETTINGS › Operations › Scan Cadence; the hub tile uses Pro's copy; layout as above in both themes;
+  ruff, check and `makemigrations --check` (new `pro_compliance` migrations only) are clean.
+
+**Watch for.**
+- Evaluate with aggregates per policy, never per asset; the hourly task must stay fast on thousands of assets.
+- Never Scanned is not Overdue: no alert, and its own KPI.
+- The evaluator writes statuses for every in-scope asset; the views must still filter by the viewer's assets, because
+  the status table itself is not scoped.
+
+## Command palette: Locations tab
+
+**Pro reference** (captured). Search mode tabs: All · Findings · Assets · Organizations · Engagements · Tests ·
+**Locations**. A location row has the `fa-location-dot` icon, the location value with the match in bold, and the
+location kind as the right-aligned subtitle (e.g. "code"); contract type `"location"` in `GET /api/vue/search/`
+(`{type, id, title, subtitle, severity: null, tags, meta, updated, rank}`; `meta.by_type.location` counts them).
+
+**Current state.** `dojo/pro/shell/constants.py::SEARCH_TYPES` is `("finding", "asset", "organization", "engagement",
+"test")`; `dojo/pro/shell/queries.py::_SEARCHERS` has one searcher per type; `shell-palette.js` hard-codes
+`SEARCH_TABS` and the `TYPE_ICONS` map (lines 38-42), and `_palette.html:48-50` carries the tab and type labels. Locations
+exist (`dojo/location/models.py::Location`: `location_type`, `location_value`, `tags`) with the scoped query
+`dojo.location.queries.get_authorized_locations(permission, queryset=None, user=None)`; URL locations open at
+`view_endpoint` (`endpoint/<location_id>`).
+
+**Build.**
+1. `constants.py`: add `"location"` to `SEARCH_TYPES`.
+2. `queries.py`: `_search_locations(q, per_type)` over `get_authorized_locations(Permissions.Location_View)` filtered
+   to locations that have a page (`url__isnull=False`), `location_value__icontains=q`, ranked with `_rank_annotation`
+   on `location_value`, `prefetch_related("tags")`; rows `{type: "location", id, title: location_value, subtitle:
+   location_type, severity: None, tags, meta: {}, updated, rank, url: reverse("view_endpoint", args=[id])}`. Register
+   it in `_SEARCHERS`. Skip the type entirely (count 0, no query) when `dojo.location.feature.locations_enabled()`
+   is false (the runtime flag the rail and the Attack Surface pages use) or `view_endpoint` does not reverse (its
+   routes are mounted only when `settings.V3_FEATURE_LOCATIONS` was set at start-up). When "Attack Surface:
+   Locations and URLs" (`remediation-explorer.md`) has shipped, link every location to
+   `reverse("pro_location", args=[id])` instead and drop the `url__isnull=False` restriction, so code and other
+   location types are searchable too.
+3. `shell-palette.js`: add `location` to `SEARCH_TABS` and `TYPE_ICONS` (`fa-solid fa-location-dot`); `_palette.html`:
+   `data-tab-location="{% trans 'Locations' %}"` and `data-type-location="{% trans 'Location' %}"`.
+
+**Done when.**
+- New tests in `unittests/pro/test_shell_search.py`: `test_locations_are_scoped` (a reader without access to the
+  location's product gets no row), `test_locations_link_to_their_page`, `test_locations_skipped_when_feature_off`, and
+  `test_query_budget` still passes with the extra type.
+- The palette shows the Locations tab and rows in both themes; ruff and check are clean.
+
+**Watch for.** Until `pro_location` exists, only URL locations have a detail page in this fork; returning other kinds
+would give rows that cannot open. `test_locations_skipped_when_feature_off` turns the feature off with
+`override_settings(V3_FEATURE_LOCATIONS=False)`, which `locations_enabled()` reads live when no resolver is
+registered (`dojo/location/feature.py:62`); if a database-backed resolver is registered, patch it too.
+
+## Layout Defaults (`/settings/layout-defaults`)
+
+**Pro reference** (Pro docs and hub; the page was not captured). Route `/ui/settings/layout-defaults`. Rail: SETTINGS
+› **UI Defaults** (group, `fa-table-cells`) › **Layout Defaults** (`fa-object-group`). Hub group "UI Defaults" (2
+tiles), tile copy "Instance-wide defaults for dashboards, page layouts, and table views, and the switch that restricts
+customization to them."
+- **Restrict Layout Customization** switch: when on, only superusers can create or change dashboards, page layouts,
+  table views and pinned sidebar pages; everyone else sees the designated defaults, or the built-in defaults when none
+  is set. Personal layouts are kept and come back when the switch is turned off. In Pro the rail also hides pin
+  toggles for non-superusers while it is on (`system_settings.restrict_layout_customization`).
+- Defaults are chosen from a dropdown of the layouts administrators have shared.
+
+**Current state.** Dashboards exist (`dojo/pro/dashboards/`): `DashboardLayout.is_shared`, `is_global_default`
+(one allowed), `services.shared_layouts`, `set_global_default(layout)`, `create_layout`, `save_layout`, `delete_layout`;
+views `pro_dashboard_create`, `pro_dashboard_save`, `pro_dashboard_action`. Shell pins are validated in
+`dojo/pro/shell/services.py::validate_prefs_patch`. This fork has no saved page layouts or table views.
+
+**Build.**
+1. `dojo/pro/shell/models.py`: `UiDefaults` singleton (`restrict_layout_customization` bool, `updated_by` FK
+   `dojo.Dojo_User` null, `updated_at`), first migration of `pro_shell`. `services.ui_defaults()` reads it once per
+   request (cache on the request like `shell_state`).
+2. Page `layout_defaults` (`@login_required`, superuser or 403; GET renders, POST saves with CSRF), route
+   `re_path(r"^settings/layout-defaults$", ..., name="pro_layout_defaults")`, template
+   `dojo/templates/pro/shell/layout_defaults.html` (new): header (icon `fa-object-group`, title "Layout Defaults", subtitle
+   = the hub copy); card **Customization** with the switch "Restrict Layout Customization" and the help text above;
+   card **Defaults** with rows "Dashboard" (select of `shared_layouts` plus "Built-in default"; saving calls
+   `set_global_default`), "Page Layouts" and "Table Views" (rendered unavailable: "—" with the reason "This edition
+   has no saved page layouts." / "... table views.").
+3. Enforcement while the switch is on, for non-superusers: `validate_prefs_patch` rejects a `pins` patch
+   (`ShellPrefsError("Layout customization is restricted to administrators.")`) and the rail omits pin toggles; the
+   dashboards views that create, save, rename, share or delete layouts return 403; the dashboards page loads the
+   global default (or the built-in starter) instead of the user's own. Stored personal pins and layouts are left
+   untouched.
+4. Nav: a new group `NavItem("ui_defaults", _("UI Defaults"), "fa-table-cells", children=(...))` after `system`, with
+   `NavItem("ui_defaults.layout", _("Layout Defaults"), "fa-object-group", ("pro_layout_defaults",),
+   visible=_superuser, description=<hub copy>)`.
+
+**Done when.**
+- `pro_layout_defaults` returns 200 for a superuser and 403 otherwise; POST without CSRF is 403.
+- Tests in new `unittests/pro/test_shell_layout_defaults.py`: `test_restricted_user_cannot_pin`,
+  `test_restricted_user_cannot_change_dashboards`, `test_superuser_unaffected`, `test_personal_layouts_return_when_off`,
+  `test_default_dashboard_select_sets_global_default`, `test_get_has_no_writes`; `test_shell_state_query_budget`
+  still passes.
+- The hub shows a "UI Defaults" group; layout as above in both themes; ruff, check, makemigrations clean.
+
+**Watch for.** The flag must be enforced on the server (prefs endpoint and dashboard views); hiding buttons alone is
+not a restriction.
+
+## Appearance: instance colours, Legacy preset, Legibility
+
+**Pro reference** (captured, `/ui/settings/appearance`). Single column, top to bottom:
+1. Breadcrumb house › **Appearance**; the rail opens SETTINGS › System with Appearance active.
+2. Info message (`fa-circle-info`): "Choose a theme preset, then adjust any color the Pro UI uses: the primary accent,
+   the interface colors for light and dark mode, and the colors for severities, risk categories, grades, and CVSS
+   scores." plus a help icon.
+3. Card **Theme**: segmented **System** | Light | Dark; caption "This preference is per browser, unlike the
+   instance-wide colors below."
+4. Card **Theme Preset**: header button "Reset All Colors" (`fa-rotate-left`); segmented **DefectDojo** | Legacy;
+   caption "The current DefectDojo brand: warm Dust surfaces in light mode, Deep Midnight in dark, with the brand
+   orange accent."
+5. Card **Primary Color**: "Reset Primary Color"; one swatch "Primary" (colour picker, "#" addon, hex input such as
+   `ff6b35`, monospace).
+6. Heading **Interface Colors** (h4): "Editing **dark mode** colors. Switch the Theme above to Light to edit the other
+   mode; each mode keeps its own colors."
+7. Card **Neutral Palette** ("Reset Neutral Palette"): Neutral Tint (`5b7473`), caption "Preset".
+8. Card **Surfaces** ("Reset Surfaces"): App Frame, Page Background, Cards and Panels, Hover and Raised, Borders (each
+   with a help icon and caption "Preset" while unchanged).
+9. Card **Text**: Body Text, Secondary Text.
+10. Card **Components**: Field Background, Field Border, Menus and Dialogs, Menu Hover, Selection, Selection Text.
+11. Card **Operational Status**: Healthy, Degraded, Down.
+12. Card **Legibility** (read-only, two columns "Light Mode" and "Dark Mode"): each row is a pass icon
+    (`fa-circle-check`, green), the label and a monospace ratio. Checks: Body Text on Cards, Secondary Text on Cards,
+    Body Text on the Page Background, Navigation Text on the App Frame, Section Labels on the App Frame, Button Text on
+    the Primary Color, Primary Color Against the Page (WCAG contrast ratios, e.g. light 8.38, 6.01, 7.82, 13.47, 4.77,
+    4.78, 4.70:1).
+13. Card **Severity Colors** ("Reset Severity"): Critical, High, Medium, Low, Info; each swatch has a hex input and a
+    live preview tag in that colour.
+14. Card **Risk Colors**: Urgent, Needs Action, Medium, Low. 15. Card **Grade Colors**: Grade A–D, Grade F.
+16. Card **CVSS Score Colors**: None (0.0), Low (0.1 to 3.9), Medium (4.0 to 6.9), High (7.0 to 8.9), Critical (9.0
+    to 10.0).
+- Data: `GET /api/vue/system_settings/` carries `ui_color_theme: {}` (empty means preset defaults); colours apply by
+  overriding tokens on `:root`; the preset maps to `html[data-colorway]`. Hub copy: "Theme colors for severity, risk,
+  grade, CVSS, and the primary accent."
+
+**Current state.** P1 is built: `dojo/pro/shell/ui/views.py::settings_appearance` and
+`dojo/templates/pro/shell/settings_appearance.html` (Theme card with System/Light/Dark saved to the account through
+`pro_shell_prefs`, plus a Preview card); the first-paint theme script is in `dojo/templates/base.html:19-33`. Missing:
+the preset, every colour card, Legibility, and the instance-wide storage. The tokens to override exist in
+`components/tailwind.css`: `--dd-accent` (and derived `--dd-accent-2`, `--dd-accent-soft`, `--dd-on-accent`),
+`--dd-bg`, `--dd-ground`, `--dd-panel`, `--dd-elev`, `--dd-line`, `--dd-text`, `--dd-muted`, `--dd-field-bg`,
+`--dd-field-border`, `--dd-overlay`, `--dd-hover`, `--dd-ok`, `--dd-warn`, `--dd-danger`, `--dojo-severity-*`,
+`--dojo-risk-*`, `--dojo-grade-*`, `--dojo-cvss-*`.
+
+**Build.**
+1. `dojo/pro/shell/appearance.py` (new): `TOKENS`, the allow-list mapping each Pro swatch to its token(s): Primary →
+   `--dd-accent` (hover, soft and on-accent derived in CSS with `color-mix`); App Frame → `--dd-bg`; Page Background →
+   `--dd-ground`; Cards and Panels → `--dd-panel`; Hover and Raised → `--dd-elev`; Borders → `--dd-line`; Body Text →
+   `--dd-text`; Secondary Text → `--dd-muted`; Field Background → `--dd-field-bg`; Field Border → `--dd-field-border`;
+   Menus and Dialogs → `--dd-overlay`; Menu Hover → `--dd-hover`; Selection / Selection Text → new
+   `--dd-selection-bg` / `--dd-selection-text` (add to `tailwind.css` with a `::selection` rule); Healthy / Degraded /
+   Down → `--dd-ok` / `--dd-warn` / `--dd-danger`; severity, risk, grade and CVSS swatches → the matching `--dojo-*`
+   token. Pure functions: `validate(theme)` (keys in `TOKENS`, values `^#[0-9a-fA-F]{6}$`), `contrast(a, b)` (WCAG 2.x
+   relative luminance), `legibility(resolved_light, resolved_dark)` (the seven checks above; pass at 4.5:1),
+   `css(theme)` (a `:root{...}` block for light and `html.dojo-dark{...}` for dark).
+2. `dojo/pro/shell/models.py`: `InstanceTheme` singleton (`preset` `defectdojo`|`legacy`, `light` JSON, `dark` JSON,
+   `updated_by`, `updated_at`) in a `pro_shell` migration.
+3. Rendering: `shell_state` adds `theme_css` (cached per request, from one cached read) and `colorway`; `base.html`
+   gets one `Pro:` line in `<head>` after the stylesheet, `{% if shell.theme_css %}<style id="dd-instance-theme">{{
+   shell.theme_css }}</style>{% endif %}`, and `data-colorway="{{ shell.colorway }}"` on `<html>`. Because values
+   pass `validate` and the block is built from the allow-list only, nothing user-typed reaches CSS unchecked.
+4. Legacy preset: a `html[data-colorway="legacy"]` token block in `tailwind.css` (both modes) using the owner-approved
+   palette; rebuild CSS.
+5. Page: extend `settings_appearance.html` with the cards above; colour editing is superuser-only (others see the
+   Theme card only, plus a read-only Legibility card). Save is `POST settings/appearance/colors`
+   (`pro_settings_appearance_colors`, superuser, CSRF, partial `{mode, tokens}` or `{reset: "<card>"}`); the page
+   previews changes live by setting the tokens on `document.documentElement` before saving. The mode being edited
+   follows the Theme control, as in Pro.
+6. Update the hub description of `system.appearance` in `navigation.py` to Pro's copy.
+
+**Done when.**
+- `pro_settings_appearance` stays 200 for every signed-in user; `pro_settings_appearance_colors` is 403 for
+  non-superusers, 405 for GET, 403 without CSRF, 400 for an unknown token or a non-hex value.
+- Tests in new `unittests/pro/test_shell_appearance.py`: `test_validate_rejects_css_injection`
+  (`"#fff;}body{display:none"`), `test_contrast_matches_wcag` (black on white is 21.0), `test_legibility_flags_failures`,
+  `test_saved_colors_render_in_every_page_head`, `test_reset_card_restores_preset`, `test_non_superuser_cannot_save`,
+  `test_get_has_no_writes`; `test_shell_state_query_budget` still passes.
+- Side by side with the Pro layout above in both themes; ruff, check, makemigrations clean; CSS rebuilt.
+
+**Watch for.**
+- Only the allow-listed tokens are ever emitted; never interpolate a stored key or value into CSS without
+  `validate`.
+- Pro's Neutral Tint derives the surface ramp from one hue; this fork's surfaces are fixed hexes. Leave the Neutral
+  Palette card out unless the owner asks for a derived ramp.
+
+## Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence
+
+**Pro reference** (Pro docs: "The Sidebar Menu", "Regulatory Profile", changelog 3.3.200; the pages were not
+captured). Rail: ACT, after Risk Acceptances: **Targeted Risk Analyses** (`fa-scale-balanced`,
+`/ui/regulatory/targeted-risk-analyses`), **PCI Scan Evidence** (`fa-shield-halved`, `/ui/pci/scan-evidence`), **CRA
+Article 14 Reports** (`fa-file-shield`, `/ui/regulatory/reports`). Pro groups them with Risk Acceptances as justified
+decisions or statutory records with an owner.
+- Flags: CRA Article 14 Reports appears when the Regulatory Profile flag (BETA, off by default) is on; Targeted Risk
+  Analyses and PCI Scan Evidence appear when the PCI DSS flag (BETA) is on.
+- **Regulatory profile** (per asset; editing needs asset edit permission, view-only users see it read-only; the API
+  returns 403 "Regulatory profiles are not enabled." when neither flag is on): Supports a Critical or Important
+  Function (`supports_critical_or_important_function`, bool, default false; DORA Art. 8(1); read by scan cadence
+  policies); CRA Product Class (`cra_product_class`: Not Applicable `not_applicable` (default), Default `default`,
+  Important, Class I `important_class_1`, Important, Class II `important_class_2`, Critical `critical`; any value but
+  Not Applicable puts the asset in CRA scope); Support Period End; Security Contact; Disclosure Policy URL; SLA Locked;
+  Notes; plus PCI DSS scope facts (fields not documented).
+- **CRA Article 14 Reports**: tracks the statutory deadlines of each report; a person submits each report to the
+  reporting platform. DefectDojo suggests an early warning when an open finding is known exploited (KEV) on an asset
+  whose CRA Product Class is not Not Applicable; a suggestion never starts a report. The deadlines are those of
+  Regulation (EU) 2024/2847 Art. 14: for an actively exploited vulnerability, early warning within 24 hours of
+  awareness, vulnerability notification within 72 hours, final report within 14 days after a corrective or mitigating
+  measure is available; for a severe incident, early warning within 24 hours, incident notification within 72 hours,
+  final report within one month of the notification.
+- **Targeted Risk Analyses** (PCI DSS v4.0.1 Req. 12.3.1) and **PCI Scan Evidence** (quarterly internal scans, Req.
+  11.3.1, and quarterly ASV external scans, Req. 11.3.2, plus an evidence workbook): Pro's fields and layout are not
+  documented.
+
+**Current state.** None of this exists. OSS has `Regulation` (`dojo/regulations/models.py`) linked to assets through
+`Product.regulations`, which is reference data only; KEV status is on findings (`Finding.known_exploited`) and EPSS/KEV
+enrichment is in `dojo/pro/prioritization/`.
+
+**Build** (first slice, after the owner picks it; CRA is the one Pro documents best).
+1. In `dojo/pro/compliance/` (created by Scan Cadence): `RegulatoryProfile` (one-to-one `dojo.Product`; the fields
+   above) and `CraReport` (`product` FK, `kind` `vulnerability`|`incident`, `title`, `finding` FK `dojo.Finding` null,
+   `aware_at`, `corrective_measure_at` null, `early_warning_submitted_at`, `notification_submitted_at`,
+   `final_report_submitted_at` (all null), `owner` FK `dojo.Dojo_User`, `notes`, `created`, `updated`).
+2. `services.deadlines(report)` (pure): due datetimes per stage from the rules above; `stage_status` per stage:
+   Submitted, Due (with time left), Overdue, Not yet due (final report waits for the corrective measure).
+3. Page `regulatory/reports` (`pro_cra_reports`): header (icon `fa-file-shield`, title "CRA Article 14 Reports");
+   standard list with columns ID, REPORT, ASSET, KIND, OWNER, AWARE, EARLY WARNING (24H), NOTIFICATION (72H), FINAL
+   REPORT, NEXT DEADLINE; "+ New Report" (asset edit permission); a "Suggested" card listing open KEV findings on
+   in-scope assets with "Start Report" (POST, creates a report prefilled from the finding; never automatic). Record
+   page with buttons "Mark Early Warning Submitted" etc. (POST, CSRF, asset edit permission). Scope every query with
+   `get_authorized_products(Permissions.Product_View)`.
+4. Regulatory profile card on a Pro page of its own, `regulatory/profile/<int:product_id>`
+   (`pro_regulatory_profile`), linked from the reports page; edit needs `Permissions.Product_Edit` on that asset.
+5. Daily beat task `send_cra_deadline_alerts` (alerts 12 hours before each stage deadline, once per stage, through
+   `create_notification(event="other", ...)`).
+6. Nav: `NavItem("cra_reports", _("CRA Article 14 Reports"), "fa-file-shield", ("pro_cra_reports",))` in `_act()` after
+   `risk_acceptances`. Targeted Risk Analyses and PCI Scan Evidence follow the same pattern once the owner supplies
+   their record fields.
+
+**Done when.**
+- Routes return 200 for authorized users and 404 for a report or profile on an asset the user cannot see; writes are
+  POST-only with CSRF and asset edit permission.
+- Tests in new `unittests/pro/test_compliance_cra.py`: `test_deadlines_per_kind`, `test_final_report_waits_for_measure`,
+  `test_suggestions_only_for_kev_on_in_scope_assets`, `test_suggestion_never_creates_a_report_by_itself`,
+  `test_reports_scoped_to_authorized_assets`, `test_get_has_no_writes`, `test_query_count_is_bounded`.
+- Deadlines shown equal `services.deadlines`; nav, layout, ruff, check and makemigrations as for the other pages.
+
+**Watch for.** These pages record what people did and when; they never claim a submission happened, and nothing is
+sent to any authority from DefectDojo.
+
+## Form Configuration (`/settings/form-configuration`)
+
+**Pro reference** (Pro docs; the page was not captured). Route `/ui/settings/form-configuration`. Rail: SETTINGS › UI
+Defaults › **Form Configuration** (`fa-list-check`). Hub tile: "Choose which fields the create and edit forms show,
+require extra fields, and expand Optional Fields by default." Administrators only; instance-wide.
+- Layout: a form selector (the create/edit form to configure, e.g. Finding, Asset); a field list with one row per
+  field, a drag handle on the left and a **State** column; the setting "Expand Optional Fields by Default"; buttons
+  **Save** and **Reset to Defaults** (each form saves separately).
+- States: **Not Configurable** (cannot be moved, hidden or made optional), **Always Required** (stays mandatory; can
+  be reordered), **Configurable** (offers Placement "Main" or "Optional" — the collapsible Optional Fields section —,
+  **Required**, **Disabled**: removed from the form, which then submits the field's default).
+- Drag to reorder (ordering does not change placement). Disabled fields have no in-place editor on the Finding,
+  Engagement and Asset pages; required fields cannot be saved empty there. Custom fields appear only for Organizations,
+  Assets, Engagements, Tests, Findings and Risk Acceptances; a required custom field is Always Required.
+
+**Current state.** Nothing exists. The forms are OSS classes (e.g. `dojo/finding/ui/forms.py`,
+`dojo/product/ui/forms.py`, `dojo/engagement/ui/forms.py`, `dojo/test/ui/forms.py`); most render through
+`dojo/templates/dojo/form_fields.html`.
+
+**Build** (only after the owner accepts the two touch points).
+1. `dojo/pro/shell/models.py`: `FormConfiguration` (`form_key` unique: `finding`, `asset`, `engagement`, `test`,
+   `organization`, `risk_acceptance`; `fields` JSON `[{name, placement: "main"|"optional", required, disabled,
+   order}]`; `expand_optional`; `updated_by`, `updated_at`).
+2. `dojo/pro/shell/form_config.py` (new): `FORMS = {form_key: (dotted OSS form class, label)}`; `field_states(form_class)`
+   (model-required fields are Always Required; primary keys and hidden fields are Not Configurable; the rest are
+   Configurable); `apply(form, form_key)` sets `required`, removes disabled fields, orders `form.fields`, and marks
+   optional fields with a widget attribute `data-pro-placement="optional"`.
+3. In `ShellConfig.ready()`, wrap each listed form class's `__init__` so `apply()` runs after the original (no OSS file
+   changes). In `dojo/templates/dojo/form_fields.html`, one `Pro:` block renders fields marked optional inside
+   `<details class="dd-optional-fields"{% if expand %} open{% endif %}>` titled "Optional Fields".
+4. Page `settings/form-configuration` (`pro_form_configuration`, superuser; GET renders, POST saves the selected form
+   with CSRF; "Reset to Defaults" deletes that form's row), template with a sortable list (keyboard-operable up/down
+   buttons as well as drag).
+5. Nav: `NavItem("ui_defaults.forms", _("Form Configuration"), "fa-list-check", ("pro_form_configuration",),
+   visible=_superuser, description=<hub copy>)` in the UI Defaults group, before Layout Defaults.
+
+**Done when.**
+- The page is superuser-only; POST needs CSRF; tests in new `unittests/pro/test_shell_form_configuration.py`:
+  `test_required_is_enforced_on_submit`, `test_disabled_field_is_absent_and_default_saved`,
+  `test_always_required_cannot_be_disabled`, `test_reset_restores_oss_form`, `test_no_configuration_means_no_change`
+  (the OSS form behaves exactly as upstream when nothing is saved), plus the upstream form suites closest to the
+  wrapped forms (`unittests.test_finding_model`, `unittests.test_rest_framework`) passing.
+- Layout as specified in both themes; ruff, check, makemigrations clean.
+
+**Watch for.** A configuration must never make an OSS form accept less than its model requires; Always Required is
+computed from the model, not stored.
+
+## Deliberately not planned
+
+- **System Notifications and Notification Template as Pro pages.** Both are served by OSS
+  (`dojo/notifications/ui/urls.py:7-9`: `system_notifications`, `template_notifications`, superuser-only in
+  `SystemNotificationsView.check_user_permissions`) and are already in the rail with Pro's labels, icons and copy
+  (`navigation.py`, Notifications group). Pro's layout for them was not captured and Pro's docs do not describe it, so
+  there is nothing faithful to rebuild; and Pro's paths (`/notifications/system`, `/notifications/template`) equal the
+  OSS paths, so a Pro route would shadow the OSS view because Pro URLs are included first (`dojo/urls.py:174`).
+- **PSIRT** (Sources & Inventory: Import SBOM, Advisory Feeds, Components, Feed Rules, Matching Rules; Triage: Feed
+  Findings, Cases, Advisories; Configuration: SLA Policies, PSIRT Settings). It is locked in the demo, licensed
+  separately in Pro (the PSIRT Advisory Engine), needs Locations plus outbound advisory feeds, and is a programme of
+  its own (Pro's API alone has its own `/api/v2/psirt/` tree). The rail already shows it as a locked group with all ten
+  children (`navigation.py::_act`, `psirt_locked`). Revisit as a separate plan.
+- **Walkthrough bulb and tours.** Pro's "In-App Walkthroughs" script Pro's own UI and copy step by step; there is no
+  OSS counterpart and keeping tours in step with these pages costs more than it returns.
+- **Risk Acceptances 2.0 lifecycle** (Proposed, Under Review, Approved, Rejected, Active, Expired, a pending-review
+  queue, assignees). It changes OSS risk-acceptance semantics and would need state on top of `Risk_Acceptance`; the
+  Risk Acceptances list ships without the Assignees column until the owner asks for this.
+- **Selenium selector changes for `tests/product_test.py` and `tests/search_test.py`.** Already applied:
+  `tests/product_test.py:79-80`, `tests/search_test.py:10-12` (and `tests/notifications_test.py:135-137`). Running them
+  is in the Housekeeping feature.
+- **CONVENTIONS.md section 5 (test database instruction).** There is no `CONVENTIONS.md`; the approach it asked for
+  (unset `DD_DATABASE_URL`, export `DD_DATABASE_*`, private `DD_TEST_DATABASE_NAME`) is implemented in
+  `run-pro-unittest.sh:1-27` and documented in `AGENTS.md` ("Tests" bullet of the Pro section).
+- **Automatic breadcrumb and drawer-fragment conventions for Pro app owners.** Already documented where they are
+  used: `dojo/templates/pro/base_pro.html:15-17` (breadcrumb from the rail when the view calls no `add_breadcrumb`)
+  and `dojo/static/dojo/js/pro/core.js:27-29` (`DDPro.drawer.open(url)` loads a server-rendered HTML fragment).
+- **Nav gating for not-yet-built pages.** Superseded by "Nav gating conformance", which turns the best guesses into a
+  test that fails on any mismatch.
+- **Pro items omitted from the rail.** MCP has since shipped (`dojo/pro/connectors/ui/urls.py:23`, `navigation.py`
+  item `mcp`); Feature Flags, Tests and Risk Acceptances are features above; MFA Settings, Groups and Roles belong to
+  the identity section; the locked Sensei + AI items belong to the AI section.
+- **OSS pages with no Pro slot.** Already kept reachable in the rail: the Metrics group in OVERVIEW, Report Builder
+  under Reporting, Jira, GitHub, Celery Status and Notification Webhooks under SETTINGS (`navigation.py`: items
+  `metrics`, `reporting.builder`, `configuration.jira`, `configuration.github`, `operations.celery`,
+  `notifications.webhooks`).
+- **Appearance P1.** Done: `settings_appearance` and its template (see the Appearance feature's current state).
+- **Shared dev account checks** (pins, collapse, theme). Already restored to defaults; nothing to do.
+- **Alert count no longer re-fetched on page load.** Intended and done: the count is rendered from the context and
+  polled every 10s only when `ALERT_REFRESH` is on (`dojo/templates/base.html:269-273`).
+- **Logout as GET.** The rail's account menu logs out with a POST form (`dojo/templates/base.html:229`); the OSS
+  `logout_view` (`dojo/user/ui/views.py:164`) still accepts GET, which is upstream behaviour outside the fork.

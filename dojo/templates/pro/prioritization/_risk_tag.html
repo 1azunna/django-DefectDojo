@@ -1,0 +1,1 @@
+{% load i18n %}{% if risk %}<span class="dd-tag {{ css }}" title="{% blocktrans %}Risk Score of {{ score }}{% endblocktrans %}">{{ risk }}</span>{% else %}<span class="dd-unavailable text-text-muted" title="{% trans 'Not scored yet' %}">&mdash;</span>{% endif %}

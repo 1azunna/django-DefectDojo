@@ -1,0 +1,202 @@
+{% load i18n pro_reporting %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="DefectDojo Reporting">
+<title>{{ document.name }}</title>
+<style>
+:root {
+    --primary: {{ theme.primary_color }};
+    --secondary: {{ theme.secondary_color }};
+    --accent: {{ theme.accent_color }};
+    --text: {{ theme.text_color }};
+    --bg: {{ theme.background_color }};
+    --line: #d9dee0;
+    --muted: #6b7a7e;
+}
+@page {
+    size: A4;
+    margin: 18mm 15mm 20mm;
+    {% if theme.footer_text %}@bottom-left { content: "{{ theme.footer_text|css_string }}"; font-size: 8pt; color: #6b7a7e; }{% endif %}
+    {% if theme.show_page_numbers %}@bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #6b7a7e; }{% endif %}
+}
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; background: var(--bg); color: var(--text); font: {{ theme.base_font_size }}px/1.5 Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+.doc { max-width: 1040px; margin: 0 auto; padding: 32px 36px 48px; }
+h1, h2, h3 { color: var(--primary); line-height: 1.25; margin: 0 0 .5em; }
+h1 { font-size: 2.4em; }
+h2 { font-size: 1.55em; padding-bottom: .3em; border-bottom: 2px solid var(--accent); margin-top: 1.6em; }
+h3 { font-size: 1.15em; color: var(--secondary); margin-top: 1.2em; }
+a { color: var(--accent); }
+.note { border: 1px solid var(--line); border-left: 4px solid var(--accent); padding: .6em .9em; margin: 0 0 1.2em; background: #f7f9fa; color: #3d5155; }
+.note--error { border-left-color: #e5484d; background: #fff4f4; }
+.header-image { max-height: 72px; max-width: 100%; display: block; margin: 0 0 1.5em; }
+.cover { min-height: 70vh; display: flex; flex-direction: column; justify-content: center; padding: 4em 0; border-bottom: 1px solid var(--line); margin-bottom: 2em; }
+.cover h1 { font-size: 3em; margin-bottom: .3em; }
+.cover .subtitle { font-size: 1.35em; color: var(--secondary); margin: 0 0 2em; white-space: pre-wrap; }
+.cover .image { max-width: 320px; max-height: 200px; margin-bottom: 2em; }
+.cover dl { display: grid; grid-template-columns: max-content 1fr; gap: .3em 1.5em; margin: 0; color: var(--secondary); }
+.cover dt { font-weight: 600; }
+.cover dd { margin: 0; }
+.toc ol { padding-left: 1.4em; }
+.toc li { margin: .25em 0; }
+.page-break { border: 0; border-top: 1px dashed var(--line); margin: 2em 0; }
+.meta { color: var(--muted); font-size: .9em; margin: -.2em 0 .8em; }
+.text { white-space: normal; }
+table { width: 100%; border-collapse: collapse; font-size: .92em; margin: .4em 0 1em; }
+th, td { text-align: left; padding: .45em .6em; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--primary); color: #fff; font-weight: 600; font-size: .85em; text-transform: uppercase; letter-spacing: .03em; }
+tbody tr:nth-child(even) td { background: #f7f9fa; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.nowrap { white-space: nowrap; }
+.pill { display: inline-block; padding: .05em .55em; border-radius: 999px; font-size: .85em; font-weight: 600; color: #fff; white-space: nowrap; }
+.sev-critical, .risk-urgent { background: #e5484d; }
+.sev-high, .risk-needs-action { background: #f97316; }
+.sev-medium, .risk-medium { background: #eab308; color: #1f2937; }
+.sev-low { background: #5a83c9; }
+.risk-low { background: #62a744; }
+.sev-info { background: #6b7280; }
+.item { border: 1px solid var(--line); border-radius: 6px; padding: .8em 1em; margin: 0 0 1em; break-inside: avoid-page; }
+.item h3 { margin-top: 0; }
+.item dl { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: .35em 1.2em; margin: 0; }
+.item dt { font-weight: 600; color: var(--secondary); }
+.item dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.item dd.long { white-space: pre-wrap; font-family: inherit; }
+figure { margin: .5em 0 1em; }
+figure svg { width: 100%; height: auto; max-width: 760px; display: block; }
+figcaption { color: var(--muted); font-size: .9em; }
+.legend { display: flex; flex-wrap: wrap; gap: .4em 1.2em; margin: .4em 0; font-size: .9em; }
+.legend span::before { content: ""; display: inline-block; width: .8em; height: .8em; border-radius: 2px; margin-right: .4em; vertical-align: -.05em; background: var(--swatch); }
+details summary { cursor: pointer; color: var(--muted); font-size: .9em; }
+.empty { color: var(--muted); font-style: italic; }
+.doc-footer { margin-top: 3em; padding-top: 1em; border-top: 1px solid var(--line); color: var(--muted); font-size: .85em; display: flex; justify-content: space-between; gap: 1em; align-items: center; }
+.doc-footer img { max-height: 40px; }
+@media print {
+    .screen-only { display: none !important; }
+    .doc { max-width: none; padding: 0; }
+    .page-break { border: 0; margin: 0; break-after: page; }
+    .cover { break-after: page; border: 0; min-height: 230mm; }
+    .toc { break-after: page; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
+    details { display: none; }
+    {% if theme.footer_text or theme.show_page_numbers %}.doc-footer__text { display: none; }{% endif %}
+}
+</style>
+</head>
+<body>
+<main class="doc">
+    {% if print_ready %}<p class="note screen-only">{{ pdf_help }}</p>{% endif %}
+    {% if document.preview %}<p class="note screen-only">{% trans "Preview: tables show at most 25 rows and detail blocks at most 5 items. Generated reports include every row up to the block limits." %}</p>{% endif %}
+    {% for error in document.errors %}<p class="note note--error">{{ error }}</p>{% endfor %}
+    {% if theme.header_image %}<img class="header-image" src="{{ theme.header_image }}" alt="">{% endif %}
+    {% for entry in blocks %}{% with block=entry.block %}
+        {% if block.kind == "cover_page" %}
+            <section class="cover" id="{{ entry.anchor }}">
+                {% if block.image %}<img class="image" src="{{ block.image }}" alt="">{% endif %}
+                <h1>{{ block.title|default:document.name }}</h1>
+                {% if block.subtitle %}<p class="subtitle">{{ block.subtitle }}</p>{% endif %}
+                <dl>
+                    {% if document.scope.variable %}<dt>{{ document.scope.variable|capfirst }}</dt><dd>{{ document.scope.label }}</dd>{% endif %}
+                    <dt>{% trans "Report" %}</dt><dd>{{ document.name }}</dd>
+                    <dt>{% trans "Generated" %}</dt><dd>{{ document.generated_at|date:"DATETIME_FORMAT" }}</dd>
+                    {% if document.requested_by %}<dt>{% trans "Requested by" %}</dt><dd>{{ document.requested_by }}</dd>{% endif %}
+                </dl>
+            </section>
+        {% elif block.kind == "table_of_contents" %}
+            <nav class="toc" id="{{ entry.anchor }}" aria-label="{% trans 'Table of Contents' %}">
+                <h2>{{ block.header|default:_("Table of Contents") }}</h2>
+                <ol>{% for item in toc %}<li><a href="#{{ item.anchor }}">{{ item.label }}</a></li>{% endfor %}</ol>
+            </nav>
+        {% elif block.kind == "page_break" %}
+            <hr class="page-break">
+        {% elif block.kind == "text" %}
+            <section id="{{ entry.anchor }}">
+                {% if block.header %}<h2>{{ block.header }}</h2>{% endif %}
+                <div class="text">{{ block.text|linebreaks }}</div>
+            </section>
+        {% elif block.kind == "image" %}
+            <figure id="{{ entry.anchor }}">
+                {% if block.header %}<h2>{{ block.header }}</h2>{% endif %}
+                <img src="{{ block.image }}" alt="{{ block.title }}" style="max-width:100%">
+                {% if block.title %}<figcaption>{{ block.title }}</figcaption>{% endif %}
+            </figure>
+        {% elif block.kind == "table" %}
+            <section id="{{ entry.anchor }}">
+                {% if block.header %}<h2>{{ block.header }}</h2>{% endif %}
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% else %}
+                    <p class="meta">{{ block.model_label }}: {{ block.total }}{% if block.truncated %} &middot; {% blocktrans with shown=block.rows|length %}showing the first {{ shown }}{% endblocktrans %}{% endif %}</p>
+                    {% if block.rows %}
+                    <table>
+                        <thead><tr>{% for key, label, kind in block.columns %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+                        <tbody>
+                        {% for row in entry.rows %}<tr>{% for cell in row %}{% include "pro/reporting/output/_cell.html" %}{% endfor %}</tr>{% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}<p class="empty">{% trans "No records match this block." %}</p>{% endif %}
+                {% endif %}
+            </section>
+        {% elif block.kind == "detail" %}
+            <section id="{{ entry.anchor }}">
+                {% if block.header %}<h2>{{ block.header }}</h2>{% endif %}
+                {% if block.truncated %}<p class="meta">{% blocktrans with shown=block.items|length n=block.total %}Showing the first {{ shown }} of {{ n }}.{% endblocktrans %}</p>{% endif %}
+                {% for item in entry.items %}
+                    <article class="item">
+                        <h3>{{ item.title }}</h3>
+                        <dl>{% for f in item.fields %}<dt>{{ f.label }}</dt><dd{% if f.kind == "longtext" %} class="long"{% endif %}>{% if f.kind == "severity" and f.text %}<span class="pill sev-{{ f.text|lower }}">{{ f.text }}</span>{% elif f.kind == "risk" and f.text %}<span class="pill risk-{{ f.text|slugify }}">{{ f.text }}</span>{% else %}{{ f.text|default:"—" }}{% endif %}</dd>{% endfor %}</dl>
+                    </article>
+                {% empty %}<p class="empty">{% trans "No records match this block." %}</p>{% endfor %}
+            </section>
+        {% elif block.kind == "number" %}
+            <section id="{{ entry.anchor }}">
+                <h2>{{ block.header|default:block.title }}</h2>
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% else %}
+                    {% include "pro/reporting/output/_widget.html" with block=block %}
+                {% endif %}
+            </section>
+        {% elif block.kind == "chart" %}
+            <section id="{{ entry.anchor }}">
+                <h2>{{ block.header|default:block.title }}</h2>
+                {% if block.unavailable %}
+                    <p class="empty">{{ block.unavailable }}</p>
+                {% elif block.chart and block.chart.unavailable %}
+                    <p class="empty">{{ block.chart.unavailable }}</p>
+                {% elif not block.chart_svg %}
+                    <p class="empty">{% trans "No data to display." %}</p>
+                {% else %}
+                    <figure>
+                        {% include "pro/reporting/output/_chart.html" with g=block.chart_svg title=block.title %}
+                        {% if block.chart_svg.legend %}
+                            <div class="legend">{% for l in block.chart_svg.legend %}<span style="--swatch: {{ l.color }}">{{ l.label }}</span>{% endfor %}</div>
+                        {% endif %}
+                        {% if block.chart and block.chart.note %}<figcaption>{{ block.chart.note }}</figcaption>{% endif %}
+                    </figure>
+                    {% if block.chart and entry.chart_columns %}
+                    <details>
+                        <summary>{% trans "View as table" %}</summary>
+                        <table>
+                            <thead><tr>{% for c in entry.chart_columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+                            <tbody>{% for row in entry.chart_rows %}<tr>{% for v in row %}<td{% if not forloop.first %} class="num"{% endif %}>{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+                        </table>
+                    </details>
+                    {% endif %}
+                {% endif %}
+            </section>
+        {% endif %}
+    {% endwith %}{% empty %}
+        <p class="empty">{% trans "This template has no blocks." %}</p>
+    {% endfor %}
+    <footer class="doc-footer">
+        <span class="doc-footer__text">{{ theme.footer_text }}</span>
+        {% if theme.footer_image %}<img src="{{ theme.footer_image }}" alt="">{% endif %}
+        <span>{{ document.generated_at|date:"DATETIME_FORMAT" }}</span>
+    </footer>
+</main>
+</body>
+</html>

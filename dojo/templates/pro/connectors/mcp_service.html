@@ -1,0 +1,94 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-mcp-service{% endblock %}
+{% block pro_icon %}fa-solid fa-plug{% endblock %}
+{% block pro_title %}{% trans "MCP Service" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Let AI assistants read DefectDojo through the Model Context Protocol." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<section class="dd-card" aria-labelledby="pro-mcp-status-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-mcp-status-title">{% trans "MCP Status" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if not tokens_enabled %}<div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "REST API tokens are disabled on this instance (DD_API_TOKENS_ENABLED), so the MCP service cannot authenticate anyone and stays unavailable." %}</p></div>{% endif %}
+        {% if can_toggle %}
+        <form method="post" class="m-0">
+            {% csrf_token %}
+            <div class="dd-segmented" role="group" aria-label="{% trans 'MCP Status' %}">
+                <button type="submit" name="enabled" value="false" class="dd-segmented__item{% if not enabled %} is-active{% endif %}" aria-pressed="{% if enabled %}false{% else %}true{% endif %}">{% trans "Disabled" %}</button>
+                <button type="submit" name="enabled" value="true" class="dd-segmented__item{% if enabled %} is-active{% endif %}" aria-pressed="{% if enabled %}true{% else %}false{% endif %}">{% if enabled %}<i class="fa-solid fa-check" style="color: var(--dd-ok);" aria-hidden="true"></i>{% endif %} {% trans "Enabled" %}</button>
+            </div>
+        </form>
+        {% else %}
+            <p class="m-0">{% if enabled %}<span class="dd-tag dd-tag--ok"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Enabled" %}</span>{% else %}<span class="dd-tag dd-tag--neutral">{% trans "Disabled" %}</span> <span class="text-sm text-text-muted">{% trans "A superuser can enable it." %}</span>{% endif %}</p>
+        {% endif %}
+        <p class="m-0 text-sm text-text-muted">{% if enabled %}{% blocktrans with url=mcp_url %}The MCP endpoint answers at {{ url }}.{% endblocktrans %}{% else %}{% trans "While the service is disabled the MCP endpoint answers 404." %}{% endif %}</p>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-mcp-connect-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-connect-title">{% trans "Connecting to the DefectDojo MCP Service" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0">{% trans "The exact method varies by AI provider: each lets you add a remote MCP server (a custom connector) by its URL. Claude is recommended when there is no preferred provider." %}</p>
+        <ul class="m-0 pl-5 list-disc flex flex-col gap-1">
+            <li><a href="https://support.anthropic.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp" target="_blank" rel="noopener noreferrer">Claude <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a></li>
+            <li><a href="https://platform.openai.com/docs/guides/tools-remote-mcp" target="_blank" rel="noopener noreferrer">OpenAI <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a></li>
+            <li><a href="https://google-gemini.github.io/gemini-cli/docs/tools/mcp-server.html" target="_blank" rel="noopener noreferrer">Gemini <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a></li>
+        </ul>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-mcp-use-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-use-title">{% trans "Using the DefectDojo MCP Service" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0">{% trans "MCP connections use the Streamable HTTP transport (over HTTPS in production) and require authentication. Each request is answered with exactly the access the token's user has in DefectDojo." %}</p>
+        <div class="flex flex-col gap-1">
+            <span class="font-semibold">{% trans "Server URL" %}</span>
+            <div class="flex flex-wrap items-center gap-2"><code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-mcp-url">{{ mcp_url }}</code>
+                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-mcp-url" data-copied="{% trans 'Copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy" %}</button></div>
+        </div>
+        <h3 class="font-semibold text-base m-0 mt-2">{% trans "Recommended Option" %}</h3>
+        <p class="m-0">{% trans "Give the AI provider your REST API token in an Authorization header. Providers structure the header differently; these forms all work:" %}</p>
+        <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border overflow-x-auto">Authorization: Bearer 0123456789abcdef0123456789abcdef01234567
+Authorization: Bearer Token 0123456789abcdef0123456789abcdef01234567
+Authorization: Token 0123456789abcdef0123456789abcdef01234567
+Authorization: 0123456789abcdef0123456789abcdef01234567</pre>
+        <p class="m-0">{% trans "What matters is that the REST API token is the last part of the header value." %}</p>
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% blocktrans with url=api_key_url %}All API tokens shown above are invalid. Use the token from your <a href="{{ url }}">API v2 Key</a> page.{% endblocktrans %}{% if not has_token %} {% trans "You do not have a token yet: that page creates one." %}{% endif %}</p></div>
+        <h3 class="font-semibold text-base m-0 mt-2">{% trans "Alternate Workaround" %}</h3>
+        <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Not available in this edition: the token is only accepted in the Authorization header, never in a prompt or a tool argument, so it never has to be pasted into a conversation. Use a provider that supports custom headers." %}</p></div>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-mcp-tools-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-tools-title">{% trans "Available Tools" %}</h2>
+        <p class="dd-card__subtitle">{% trans "Every tool is read-only and answers with what the token's user is authorized to see." %}</p></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Tool" %}</th><th scope="col">{% trans "Description" %}</th></tr></thead>
+                <tbody>{% for tool in tools %}<tr><td class="font-mono whitespace-nowrap">{{ tool.name }}</td><td>{{ tool.description }}</td></tr>{% endfor %}</tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-mcp-prompts-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-prompts-title">{% trans "Example Prompts" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2"><h3 class="font-semibold m-0 text-base">{% trans "1. Quarterly Security Dashboard Report" %}</h3>
+                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-mcp-prompt-1" data-copied="{% trans 'Prompt copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy prompt" %}</button></div>
+            <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border whitespace-pre-wrap" id="pro-mcp-prompt-1">{% trans "Using the DefectDojo MCP server, build a security report for leadership. Count the active findings by severity across all assets, list the five assets with the most Critical and High findings, and call out any finding in the CISA KEV catalog. Link every item to DefectDojo." %}</pre>
+        </div>
+        <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2"><h3 class="font-semibold m-0 text-base">{% trans "2. Triage of Known Exploited Vulnerabilities" %}</h3>
+                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-mcp-prompt-2" data-copied="{% trans 'Prompt copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy prompt" %}</button></div>
+            <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border whitespace-pre-wrap" id="pro-mcp-prompt-2">{% trans "Using the DefectDojo MCP server, find the active findings that are known to be exploited. For each one, read the finding, summarise the affected component and the mitigation, and propose an order in which to fix them." %}</pre>
+        </div>
+    </div>
+</section>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

@@ -1,0 +1,92 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}prioritization-engines{% endblock %}
+{% block pro_icon %}fa-solid fa-calculator{% endblock %}
+{% block pro_title %}{% trans "All Prioritization Engines" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Named scoring configurations that turn finding and asset attributes into a Priority and a Risk band. Every asset uses one; assets without an assignment use the Default engine." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-engines-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-engines-title">{% trans "All Prioritization Engines" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <a class="dd-btn dd-btn--primary" href="{% url 'pro_prioritization_engine_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Prioritization Engine" %}</a>
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-engine-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-engine-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_prioritization_engines' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}
+                            <th scope="col" class="{% if key != 'id' and key != 'name' and key != 'description' %}num{% endif %}" aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}">
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for engine in page %}
+                        <tr>
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=engine.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_prioritization_engine_edit' engine.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Prioritization Engine" %}</a>
+                                        <form method="post" action="{% url 'pro_prioritization_engine_recalculate' engine.id %}" class="dd-menu__form">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                            <button type="submit" class="dd-menu__item"><i class="fa-solid fa-arrows-rotate fa-fw" aria-hidden="true"></i> {% trans "Force Prioritization Engine Recalculation" %}</button>
+                                        </form>
+                                        {% if not engine.is_default %}
+                                            <a class="dd-menu__item dd-menu__item--danger" href="{% url 'pro_prioritization_engine_delete' engine.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Prioritization Engine" %}</a>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td class="num">{{ engine.id }}</td>
+                            <td>
+                                <a href="{% url 'pro_prioritization_engine' engine.id %}">{{ engine.name }}</a>
+                                {% if engine.is_default %}<span class="dd-tag dd-tag--neutral ml-1">{% trans "Default" %}</span>{% endif %}
+                                {% if engine.async_updating %}<span class="dd-tag dd-tag--accent ml-1" title="{% trans 'A recalculation is queued or running' %}"><i class="fa-solid fa-arrows-rotate fa-spin" aria-hidden="true"></i> {% trans "Recalculating" %}</span>{% endif %}
+                            </td>
+                            <td class="max-w-[220px] truncate" title="{{ engine.description }}">{{ engine.description|default:"" }}</td>
+                            <td class="num">{{ engine.low_risk_threshold|floatformat:2 }}</td>
+                            <td class="num">{{ engine.medium_risk_threshold|floatformat:2 }}</td>
+                            <td class="num">{{ engine.needs_action_risk_threshold|floatformat:2 }}</td>
+                            <td class="num">{{ engine.urgent_risk_threshold|floatformat:2 }}</td>
+                            <td class="num">{{ engine.asset_count }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="9">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-calculator" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No prioritization engines match" %}</p>
+                                {% if query %}<p class="dd-empty__text">{% trans "Clear the keyword search to see every engine." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/prioritization-engine.js" %}?v={% static_v "dojo/js/pro/prioritization-engine.js" %}"></script>
+{% endblock %}

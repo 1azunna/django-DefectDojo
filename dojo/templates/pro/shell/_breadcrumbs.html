@@ -1,0 +1,13 @@
+{% load i18n %}{% if crumbs %}<nav aria-label="{% trans 'Breadcrumb' %}" class="dd-breadcrumbs-wrap">
+  <ol class="dd-breadcrumbs">
+    <li class="dd-breadcrumbs__item"><a href="{% url 'home' %}" class="dd-breadcrumbs__home" aria-label="{% trans 'Home' %}"><i class="fa-solid fa-house" aria-hidden="true"></i></a></li>
+    {% for crumb in crumbs %}
+      <li class="dd-breadcrumbs__item">
+        <i class="fa-solid fa-chevron-right dd-breadcrumbs__sep" aria-hidden="true"></i>
+        {% if crumb.current %}<span class="dd-breadcrumbs__current" aria-current="page" title="{{ crumb.title }}">{{ crumb.title }}</span>
+        {% elif crumb.url %}<a href="{{ crumb.url }}" class="dd-breadcrumbs__link" title="{{ crumb.title }}">{{ crumb.title }}</a>
+        {% else %}<span class="dd-breadcrumbs__link" title="{{ crumb.title }}">{{ crumb.title }}</span>{% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+</nav>{% endif %}

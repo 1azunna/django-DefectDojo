@@ -1,0 +1,197 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_governance %}
+{% block pro_page_key %}audit-log{% endblock %}
+{% block pro_icon %}fa-solid fa-clipboard-check{% endblock %}
+{% block pro_title %}{% trans "All Audit Logs" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every create, update and delete of tracked records on this instance: who made it, from where, and what changed." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--primary" href="{% url 'pro_audit_log_export' %}{% if export_query %}?{{ export_query }}{% endif %}" title="{% blocktrans with cap=export_cap|intcomma %}CSV of the matching events, newest first, up to {{ cap }} rows{% endblocktrans %}"><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Export" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% if not auditlog_enabled %}
+    <div class="dd-alert dd-alert--warn mb-3" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Audit logging is turned off on this instance (DD_ENABLE_AUDITLOG is False), so no new events are being recorded. Earlier events are still listed." %}</div></div>
+{% endif %}
+<section class="dd-card" aria-label="{% trans 'Audit events' %}">
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-1">
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                {% hidden_params "q" %}
+                <label class="sr-only" for="pro-audit-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-audit-q" type="search" name="q" value="{{ filters.query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" title="{% trans 'Matches object names, models, user names, URLs, IP addresses and object IDs' %}">
+                </span>
+            </form>
+            <details class="relative" data-pro-gov-popover>
+                <summary class="dd-btn dd-btn--outlined dd-btn--sm list-none cursor-pointer"><i class="fa-solid fa-table-columns" aria-hidden="true"></i> {% trans "Columns" %} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></summary>
+                <div class="dd-menu dd-menu--scroll w-64 flex flex-col gap-1" data-pro-gov-panel data-pro-gov-columns="dd.governance.audit.columns">
+                    <label class="sr-only" for="pro-audit-colsearch">{% trans "Search by Column Header" %}</label>
+                    <input id="pro-audit-colsearch" type="search" class="dd-input dd-input--sm mb-1" placeholder="{% trans 'Search by Column Header' %}" data-pro-gov-list-filter>
+                    {% for key, label in columns %}
+                        <label class="dd-menu__item" data-pro-gov-list-item="{{ label|lower }}"><input type="checkbox" class="dd-checkbox" value="{{ key }}" checked data-pro-gov-col> {{ label }}</label>
+                    {% endfor %}
+                </div>
+            </details>
+            <a class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" href="{{ request.get_full_path }}" title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></a>
+            <a class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" href="{% url 'pro_audit_log' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-sm text-text-muted" aria-label="{% trans 'Active filters' %}">
+            <span><i class="fa-regular fa-calendar" aria-hidden="true"></i> {{ filters.date_from|date:"N j, Y" }} &ndash; {{ filters.date_to|date:"N j, Y" }}</span>
+            {% for action in filters.actions %}<a class="dd-chip no-underline is-active" href="{% querystring action=None page=None %}" title="{% trans 'Remove filter' %}">{% trans "Action" %}: {{ action }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>{% endfor %}
+            {% for label in model_labels %}<a class="dd-chip no-underline is-active" href="{% querystring model=None page=None %}" title="{% trans 'Remove filter' %}">{% trans "Model" %}: {{ label }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>{% endfor %}
+            {% if filters.user %}<a class="dd-chip no-underline is-active" href="{% querystring user=None page=None %}">{% trans "User" %}: {{ filters.user }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>{% endif %}
+            {% if filters.object_id is not None %}<a class="dd-chip no-underline is-active" href="{% querystring object_id=None page=None %}">{% trans "Object ID" %}: {{ filters.object_id }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>{% endif %}
+            {% if filters.changed_field %}<a class="dd-chip no-underline is-active" href="{% querystring field=None page=None %}">{% trans "Changed field" %}: {{ filters.changed_field }} <i class="fa-solid fa-xmark" aria-hidden="true"></i></a>{% endif %}
+        </div>
+
+        {% include "pro/governance/_pager.html" with pager_id="audit-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-pro-gov-table="dd.governance.audit.columns">
+                <thead>
+                    <tr>
+                        <th scope="col" data-col="timestamp" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                <a class="no-underline text-inherit" href="{% querystring sort=sort.timestamp.next page=None %}"{% if sort.timestamp.active %} aria-sort="{% if sort.timestamp.descending %}descending{% else %}ascending{% endif %}"{% endif %}>{% trans "Timestamp" %} <i class="fa-solid {% if not sort.timestamp.active %}fa-sort opacity-50{% elif sort.timestamp.descending %}fa-sort-down{% else %}fa-sort-up{% endif %}" aria-hidden="true"></i></a>
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if 'date_from' in request.GET or 'date_to' in request.GET %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by date' %}" aria-label="{% trans 'Filter by date' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-72 flex flex-col gap-2 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "date_from,date_to" %}
+                                        <label class="text-sm">{% trans "From" %} <input type="date" name="date_from" value="{{ filters.date_from|date:'Y-m-d' }}" class="dd-input dd-input--sm w-full"></label>
+                                        <label class="text-sm">{% trans "To" %} <input type="date" name="date_to" value="{{ filters.date_to|date:'Y-m-d' }}" class="dd-input dd-input--sm w-full"></label>
+                                        <p class="text-xs text-text-muted m-0">{% trans "The last 31 days are shown by default." %}</p>
+                                        <div class="flex justify-end gap-2"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring date_from=None date_to=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="user" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                {% trans "User" %}
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if filters.user %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by user' %}" aria-label="{% trans 'Filter by user' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-72 flex flex-col gap-2 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "user" %}
+                                        <label class="text-sm">{% trans "Username or name" %} <input type="search" name="user" value="{{ filters.user }}" class="dd-input dd-input--sm w-full" maxlength="150"></label>
+                                        <div class="flex justify-end gap-2"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring user=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="action" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                <a class="no-underline text-inherit" href="{% querystring sort=sort.action.next page=None %}">{% trans "Action" %} <i class="fa-solid {% if not sort.action.active %}fa-sort opacity-50{% elif sort.action.descending %}fa-sort-down{% else %}fa-sort-up{% endif %}" aria-hidden="true"></i></a>
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if filters.actions %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by action' %}" aria-label="{% trans 'Filter by action' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-60 flex flex-col gap-1 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "action" %}
+                                        {% for action in actions %}
+                                            <label class="dd-menu__item"><input type="checkbox" class="dd-checkbox" name="action" value="{{ action }}"{% if action in filters.actions %} checked{% endif %}> {{ action }}</label>
+                                        {% endfor %}
+                                        <div class="flex justify-end gap-2 mt-1"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring action=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="model" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                <a class="no-underline text-inherit" href="{% querystring sort=sort.model.next page=None %}">{% trans "Model" %} <i class="fa-solid {% if not sort.model.active %}fa-sort opacity-50{% elif sort.model.descending %}fa-sort-down{% else %}fa-sort-up{% endif %}" aria-hidden="true"></i></a>
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if filters.models %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by model' %}" aria-label="{% trans 'Filter by model' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-72 flex flex-col gap-1 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "model" %}
+                                        <label class="sr-only" for="pro-audit-modelsearch">{% trans "Search models" %}</label>
+                                        <input id="pro-audit-modelsearch" type="search" class="dd-input dd-input--sm mb-1" placeholder="{% trans 'Search' %}" data-pro-gov-list-filter>
+                                        <div class="max-h-64 overflow-y-auto flex flex-col">
+                                            {% for key, label in models %}
+                                                <label class="dd-menu__item" data-pro-gov-list-item="{{ label|lower }} {{ key }}"><input type="checkbox" class="dd-checkbox" name="model" value="{{ key }}"{% if key in filters.models %} checked{% endif %}> {{ label }}</label>
+                                            {% endfor %}
+                                        </div>
+                                        <div class="flex justify-end gap-2 mt-1"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring model=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="object_id" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                <a class="no-underline text-inherit" href="{% querystring sort=sort.object_id.next page=None %}">{% trans "Object ID" %} <i class="fa-solid {% if not sort.object_id.active %}fa-sort opacity-50{% elif sort.object_id.descending %}fa-sort-down{% else %}fa-sort-up{% endif %}" aria-hidden="true"></i></a>
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if filters.object_id is not None %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by object ID' %}" aria-label="{% trans 'Filter by object ID' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-60 flex flex-col gap-2 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "object_id" %}
+                                        <label class="text-sm">{% trans "Object ID" %} <input type="number" min="0" name="object_id" value="{{ filters.object_id|default_if_none:'' }}" class="dd-input dd-input--sm w-full"></label>
+                                        <div class="flex justify-end gap-2"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring object_id=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="object_name">{% trans "Object Name" %}</th>
+                        <th scope="col" data-col="changes" class="whitespace-nowrap">
+                            <span class="inline-flex items-center gap-1">
+                                {% trans "Changes" %}
+                                <details class="relative" data-pro-gov-popover>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer{% if filters.changed_field %} text-(--dd-accent){% endif %}" title="{% trans 'Filter by changed field' %}" aria-label="{% trans 'Filter by changed field' %}"><i class="fa-solid fa-filter" aria-hidden="true"></i></summary>
+                                    <form method="get" class="dd-menu w-72 flex flex-col gap-2 p-3 normal-case font-normal tracking-normal font-sans text-sm text-text" data-pro-gov-panel>
+                                        {% hidden_params "field" %}
+                                        <label class="text-sm">{% trans "Changed field" %} <input type="search" name="field" value="{{ filters.changed_field }}" placeholder="status" class="dd-input dd-input--sm w-full" pattern="[A-Za-z_][A-Za-z0-9_]*" maxlength="63"></label>
+                                        <p class="text-xs text-text-muted m-0">{% trans "Matches events that set this field, by its column name (e.g. active, severity_id, last_login)." %}</p>
+                                        <div class="flex justify-end gap-2"><a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% querystring field=None page=None %}">{% trans "Clear" %}</a><button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></div>
+                                    </form>
+                                </details>
+                            </span>
+                        </th>
+                        <th scope="col" data-col="data">{% trans "Data" %}</th>
+                        <th scope="col" data-col="context">{% trans "Context" %}</th>
+                        <th scope="col" data-col="url">{% trans "URL" %}</th>
+                        <th scope="col" data-col="ip" class="whitespace-nowrap">{% trans "IP Address" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td data-col="timestamp" class="whitespace-nowrap">
+                                <a href="{% url 'pro_audit_log_event' row.model_key row.pgh_id %}" data-pro-gov-drawer data-drawer-title="{{ row.action }} &middot; {{ row.model_label }} #{{ row.object_id }}" title="{% trans 'Open event details' %}">{{ row.timestamp|date:"N j, Y h:i:s A" }}</a>
+                            </td>
+                            <td data-col="user" class="whitespace-nowrap">
+                                {% if row.user_url %}<a href="{{ row.user_url }}">{{ row.user_display }}</a>{% elif row.user_display %}{{ row.user_display }}{% else %}<span class="text-text-muted" title="{% trans 'No signed-in user: a background task, a command or a database change' %}">{% trans "System" %}</span>{% endif %}
+                            </td>
+                            <td data-col="action">{{ row.action }}</td>
+                            <td data-col="model" class="whitespace-nowrap">{{ row.model_label }}</td>
+                            <td data-col="object_id" class="num">{% if row.object_url %}<a href="{{ row.object_url }}">{{ row.object_id }}</a>{% else %}{{ row.object_id|default_if_none:"" }}{% endif %}</td>
+                            <td data-col="object_name" class="min-w-[10rem] max-w-[18rem]">{% if row.object_url %}<a href="{{ row.object_url }}">{{ row.object_name }}</a>{% else %}{{ row.object_name }}{% endif %}</td>
+                            <td data-col="changes" class="min-w-[18rem] max-w-[26rem] break-words">
+                                {% for name, old, new in row.changes_shown %}
+                                    <div class="mb-1"><strong>{{ name }}:</strong> <span class="text-(--dd-accent)" title="{{ old }}">{{ old|truncate_value:80 }}</span> {% trans "to" %} <span class="text-(--dd-link)" title="{{ new }}">{{ new|truncate_value:80 }}</span></div>
+                                {% empty %}
+                                    {% if not row.has_previous %}<span class="text-text-muted" title="{% trans 'Tracking started after this record was created, so the previous values are not known' %}">{% trans "No earlier snapshot" %}</span>{% endif %}
+                                {% endfor %}
+                                {% if row.changes_more %}<a href="{% url 'pro_audit_log_event' row.model_key row.pgh_id %}" data-pro-gov-drawer data-drawer-title="{{ row.action }} &middot; {{ row.model_label }} #{{ row.object_id }}" class="text-sm">{% blocktrans count n=row.changes_more %}+{{ n }} more field{% plural %}+{{ n }} more fields{% endblocktrans %}</a>{% endif %}
+                            </td>
+                            <td data-col="data" class="min-w-[8rem]">
+                                <details><summary class="cursor-pointer text-(--dd-link)">{% trans "View" %}</summary><pre class="text-xs whitespace-pre-wrap break-words rounded-md border border-border bg-surface-2 p-2 mt-1 max-h-72 overflow-auto max-w-[28rem]">{{ row.data_json }}</pre></details>
+                            </td>
+                            <td data-col="context" class="min-w-[8rem]">
+                                {% if row.context %}<details><summary class="cursor-pointer text-(--dd-link)">{% trans "View" %}</summary><pre class="text-xs whitespace-pre-wrap break-words rounded-md border border-border bg-surface-2 p-2 mt-1 max-h-72 overflow-auto max-w-[24rem]">{{ row.context_json }}</pre></details>{% endif %}
+                            </td>
+                            <td data-col="url" class="max-w-[16rem] truncate" title="{{ row.url }}">{{ row.url }}</td>
+                            <td data-col="ip" class="whitespace-nowrap">{{ row.remote_addr }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="11">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-clipboard-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if has_filters %}{% trans "No audit events match these filters" %}{% else %}{% trans "No audit events in the last 31 days" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% trans "Events appear here as tracked records are created, changed and deleted." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/governance/_pager.html" with pager_id="audit-bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/governance.js" %}?v={% static_v "dojo/js/pro/governance.js" %}"></script>
+{% endblock %}

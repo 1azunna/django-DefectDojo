@@ -1,0 +1,66 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rule-builder{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% if rule %}{{ rule.name }}{% else %}{% trans "New Rule" %}{% endif %}{% endblock %}
+{% block pro_tag %}{% if rule %} <span class="dd-tag {% if rule.enabled %}dd-tag--ok{% else %}dd-tag--neutral{% endif %} dd-tag--sm">{% if rule.enabled %}{% trans "Enabled" %}{% else %}{% trans "Disabled" %}{% endif %}</span> <span class="dd-tag {% if rule.mode == 'live' %}dd-tag--accent{% else %}dd-tag--neutral{% endif %} dd-tag--sm">{{ rule.get_mode_display }}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if rule %}{% blocktrans with version=rule.version owner=rule.owner|default:_("nobody") %}Version <span data-rule-version>{{ version }}</span> · runs as {{ owner }}, and only sees the findings that user can edit.{% endblocktrans %}{% else %}{% trans "Pick a trigger, add logic and actions, preview what would change, then save. New rules start disabled and in simulate mode." %}{% endif %}{% endblock %}
+{% block pro_actions %}
+    {% if rule %}
+        <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_rule_runs' %}?rule={{ rule.id }}"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "Runs" %}</a>
+        <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_rule_deliveries' %}?rule={{ rule.id }}"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> {% trans "Deliveries" %}</a>
+        <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_rule_history' rule.id %}"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {% trans "Rule History" %}</a>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card overflow-hidden" data-rules-builder aria-label="{% trans 'Rule builder' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div>
+            <label class="sr-only" for="rule-name">{% trans "Rule name" %}</label>
+            <input id="rule-name" class="pro-rules-title-input" data-rule-field="name" maxlength="255" placeholder="{% trans 'Name this rule' %}" autocomplete="off">
+            <label class="sr-only" for="rule-description">{% trans "Description" %}</label>
+            <input id="rule-description" class="pro-rules-desc-input" data-rule-field="description" maxlength="4000" placeholder="{% trans 'Enter a rule description' %}" autocomplete="off">
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-2 text-sm font-medium me-auto">
+                <input type="checkbox" class="dd-checkbox" data-rule-field="enabled"> {% trans "Enabled" %}
+            </label>
+            <div class="dd-segmented" role="radiogroup" aria-label="{% trans 'Mode' %}" data-rule-mode>
+                <button type="button" class="dd-segmented__item" role="radio" data-mode="simulate" title="{% trans 'Finding changes are made; every notification is recorded as simulated and never sent.' %}">{% trans "Simulate" %}</button>
+                <button type="button" class="dd-segmented__item" role="radio" data-mode="live" title="{% trans 'Finding changes are made and notifications are sent.' %}">{% trans "Live" %}</button>
+            </div>
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rule-action="preview" title="{% trans 'Dry run: shows what would change, writes nothing and records nothing.' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
+            <label class="sr-only" for="rule-preview-limit">{% trans "Preview item cap" %}</label>
+            <input id="rule-preview-limit" type="number" class="dd-input dd-input--sm" style="width: 5rem;" min="1" max="{{ builder.preview.max }}" value="{{ builder.preview.default }}" data-rule-preview-limit title="{% trans 'At most this many findings are previewed' %}">
+            <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rule-action="validate"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "Validate" %}</button>
+            {% if builder.can_run %}
+                <button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-rule-action="run"><i class="fa-solid fa-play" aria-hidden="true"></i> {% trans "Run Now" %}</button>
+            {% endif %}
+            {% if builder.can_save %}
+                <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" data-rule-action="save"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> <span data-rule-save-label>{% trans "Save" %}</span></button>
+            {% endif %}
+        </div>
+        <div class="dd-alert dd-alert--danger" role="alert" data-rule-errors hidden>
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div><p class="m-0 font-semibold">{% trans "This rule cannot be saved yet" %}</p><ul class="m-0 ps-5 list-disc" data-rule-error-list></ul></div>
+        </div>
+        <div class="dd-alert dd-alert--warn" role="status" data-rule-readonly hidden>
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            <p class="m-0" data-rule-readonly-text></p>
+        </div>
+    </div>
+    <div class="pro-rules-builder">
+        <aside class="pro-rules-palette" aria-label="{% trans 'Node palette' %}">
+            <p class="pro-rules-help">{% trans "Click a node to add it after the selected step. A rule is one chain: the trigger first, then logic, actions and egress." %}</p>
+            <div data-rule-palette></div>
+        </aside>
+        <div class="pro-rules-canvas" data-rule-canvas aria-label="{% trans 'Rule steps' %}"></div>
+        <aside class="pro-rules-inspector" data-rule-inspector aria-label="{% trans 'Inspector' %}"></aside>
+    </div>
+</section>
+{{ builder|json_script:"rule-builder-data" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules-builder.js" %}?v={% static_v "dojo/js/pro/rules-builder.js" %}"></script>
+{% endblock %}

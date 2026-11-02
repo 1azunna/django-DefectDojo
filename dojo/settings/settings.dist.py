@@ -914,6 +914,20 @@ INSTALLED_APPS = (
     "django.contrib.admin",
     "django.contrib.humanize",
     "dojo",
+    # Pro feature apps (fork): each keeps its own migration history so upstream
+    # dojo migrations never collide with ours. See dojo/pro/__init__.py.
+    "dojo.pro.shell",
+    "dojo.pro.prioritization",
+    "dojo.pro.diagnostics",
+    "dojo.pro.command_center",
+    "dojo.pro.dashboards",
+    "dojo.pro.insights",
+    "dojo.pro.remediation",
+    "dojo.pro.explorer",
+    "dojo.pro.rules",
+    "dojo.pro.connectors",
+    "dojo.pro.governance",
+    "dojo.pro.reporting",
     "watson",
     "imagekit",
     "multiselectfield",
@@ -1133,6 +1147,50 @@ CELERY_BEAT_SCHEDULE = {
     # },
 
 }
+
+# Pro feature apps (fork): periodic jobs, kept in one block so upstream merges stay trivial.
+CELERY_BEAT_SCHEDULE.update({
+    "pro-enrichment-sync-nightly": {
+        "task": "dojo.pro.prioritization.tasks.sync_enrichment",
+        "schedule": crontab(hour=2, minute=0),
+    },
+    "pro-priority-recalculate-nightly": {
+        "task": "dojo.pro.prioritization.tasks.recalculate_all",
+        "schedule": crontab(hour=3, minute=30),
+    },
+    "pro-diagnostics-purge-daily": {
+        "task": "dojo.pro.diagnostics.tasks.purge_diagnostic_events",
+        "schedule": crontab(hour=4, minute=15),
+    },
+    "pro-posture-ledger-daily": {
+        "task": "dojo.pro.command_center.tasks.snapshot_posture_ledger",
+        "schedule": crontab(hour=23, minute=50),
+    },
+    "pro-remediation-regroup-nightly": {
+        "task": "dojo.pro.remediation.tasks.regroup_all",
+        "schedule": crontab(hour=4, minute=0),  # after the 03:30 priority recalculation
+    },
+    "pro-remediation-due-date-alerts": {
+        "task": "dojo.pro.remediation.tasks.send_due_date_alerts",
+        "schedule": crontab(hour=7, minute=0),
+    },
+    "pro-rules-schedule-tick": {
+        "task": "dojo.pro.rules.tasks.schedule_tick",
+        "schedule": timedelta(minutes=15),
+    },
+    "pro-rules-prune-history": {
+        "task": "dojo.pro.rules.tasks.prune_rule_history",
+        "schedule": crontab(hour=4, minute=30),
+    },
+    "pro-rules-sweep-deliveries": {
+        "task": "dojo.pro.rules.tasks.sweep_stalled_deliveries",
+        "schedule": timedelta(minutes=30),
+    },
+    "pro-connectors-dispatch-due": {
+        "task": "dojo.pro.connectors.tasks.dispatch_due_connectors",
+        "schedule": timedelta(minutes=5),
+    },
+})
 
 # ------------------------------------
 # Monitoring Metrics
@@ -1427,6 +1485,7 @@ HASHCODE_FIELDS_PER_SCANNER = {
         "component_name",
         "component_version",
     ],
+    "GitHub:Issues - Connectors Import": ["unique_id_from_tool"],
     # The network scanners below describe what they found in the description: a response size, a
     # detected version, a scan timestamp, or - for sqlmap - a payload built from random numbers.
     # All of those change between two scans of an unchanged target, so the legacy algorithm (which
@@ -1514,6 +1573,11 @@ HASHCODE_FIELDS_PER_SCANNER = {
     "Checkmarx One Scan": ["unique_id_from_tool"],
     "OPF Scan": ["title", "cwe", "severity", "description"],
 }
+
+# Pro feature apps (fork): hashcode fields for Pro / connector scan types.
+HASHCODE_FIELDS_PER_SCANNER.update({
+    "Github Secrets Detection Report Scan": ["title", "file_path", "line"],
+})
 
 # Override the hardcoded settings here via the env var
 if len(env("DD_HASHCODE_FIELDS_PER_SCANNER")) > 0:
@@ -1701,6 +1765,7 @@ DEDUPLICATION_ALGORITHM_PER_PARSER = {
     "Zimperium zScan": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL_OR_HASH_CODE,
     "Group-IB ASM - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL_OR_HASH_CODE,
     "Quay - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL_OR_HASH_CODE,
+    "GitHub:Issues - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
     "Aqua Supply Chain - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
     "Anchore Engine Scan": DEDUPE_ALGO_HASH_CODE,
     "AnchoreCTL Vuln Report": DEDUPE_ALGO_HASH_CODE,
@@ -1975,6 +2040,11 @@ DEDUPLICATION_ALGORITHM_PER_PARSER = {
     "Xeol Parser": DEDUPE_ALGO_HASH_CODE,
     "OPF Scan": DEDUPE_ALGO_HASH_CODE,
 }
+
+# Pro feature apps (fork): deduplication algorithm for Pro / connector scan types.
+DEDUPLICATION_ALGORITHM_PER_PARSER.update({
+    "Github Secrets Detection Report Scan": DEDUPE_ALGO_HASH_CODE,
+})
 
 # Override the hardcoded settings here via the env var
 if len(env("DD_DEDUPLICATION_ALGORITHM_PER_PARSER")) > 0:

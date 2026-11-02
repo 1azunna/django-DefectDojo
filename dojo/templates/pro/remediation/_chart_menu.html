@@ -1,0 +1,9 @@
+{% load i18n %}
+<details class="relative" data-pro-menu>
+    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Chart options' %}" title="{% trans 'Chart options' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+    <div class="dd-menu absolute right-0 mt-1 w-max">
+        <button type="button" class="dd-menu__item" data-rem-chart-action="expand" data-chart="{{ chart }}"><i class="fa-solid fa-expand fa-fw" aria-hidden="true"></i> {% trans "Expand Plot" %}</button>
+        <button type="button" class="dd-menu__item" data-rem-chart-action="download" data-chart="{{ chart }}"><i class="fa-solid fa-download fa-fw" aria-hidden="true"></i> {% if svg %}{% trans "Download Plot as SVG" %}{% else %}{% trans "Download Plot as PNG" %}{% endif %}</button>
+        <button type="button" class="dd-menu__item" data-rem-chart-action="table" data-chart="{{ chart }}"><i class="fa-solid fa-table fa-fw" aria-hidden="true"></i> <span data-rem-table-label>{% trans "View as Table" %}</span></button>
+    </div>
+</details>

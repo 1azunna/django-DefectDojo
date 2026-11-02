@@ -1,0 +1,155 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_diagnostics %}
+{% block pro_page_key %}diagnostics{% endblock %}
+{% block pro_icon %}fa-solid fa-stethoscope{% endblock %}
+{% block pro_title %}{% trans "Diagnostics" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every integration attempt in one place: imports, threat-intel syncs, prioritization recalculations and the integrations that report here. Values that looked like credentials were dropped before these records were written." %}{% endblock %}
+{% block pro_actions %}
+    <nav class="dd-segmented" aria-label="{% trans 'Time window' %}">
+        {% for days, label in windows %}
+            <a class="dd-segmented__item{% if days == window %} is-active{% endif %}" href="{% querystring window=days page=None %}"{% if days == window %} aria-current="true"{% endif %}>{{ label }}</a>
+        {% endfor %}
+    </nav>
+    <a class="dd-btn dd-btn--outlined dd-btn--icon" href="{{ request.get_full_path }}" title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-grid dd-grid--kpis">
+    <a class="dd-kpi no-underline{% if summary.failures %} dd-kpi--danger{% endif %}" href="{% querystring view='errors' page=None %}"{% if tab == 'errors' %} style="border-color: var(--dd-accent);" aria-current="true"{% endif %}>
+        <span class="flex items-center justify-between"><span class="dd-kpi__label">{% trans "Failures" %}</span><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i></span>
+        <span class="dd-kpi__value"{% if summary.failures %} style="color: var(--dd-danger, #b3261e);"{% endif %}>{{ summary.failures }}</span>
+    </a>
+    <a class="dd-kpi no-underline{% if summary.never_completed %} dd-kpi--warn{% endif %}" href="{% querystring view='never' page=None %}"{% if tab == 'never' %} style="border-color: var(--dd-accent);" aria-current="true"{% endif %} title="{% trans 'Started or queued more than an hour ago and never finished' %}">
+        <span class="flex items-center justify-between"><span class="dd-kpi__label">{% trans "Never Completed" %}</span><i class="fa-solid fa-hourglass-half" aria-hidden="true"></i></span>
+        <span class="dd-kpi__value"{% if summary.never_completed %} style="color: var(--dd-warn, #b37a00);"{% endif %}>{{ summary.never_completed }}</span>
+    </a>
+    <a class="dd-kpi no-underline" href="{% querystring view='all' page=None %}"{% if tab == 'all' %} style="border-color: var(--dd-accent);" aria-current="true"{% endif %}>
+        <span class="flex items-center justify-between"><span class="dd-kpi__label">{% trans "Events Recorded" %}</span><i class="fa-solid fa-list-check" aria-hidden="true"></i></span>
+        <span class="dd-kpi__value">{{ summary.total }}</span>
+    </a>
+    <div class="dd-kpi">
+        <span class="flex items-center justify-between"><span class="dd-kpi__label">{% trans "Sources Reporting" %}</span><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></span>
+        <span class="dd-kpi__value">{{ summary.sources }}</span>
+    </div>
+</div>
+{% if summary.by_source %}
+    <div class="flex flex-wrap gap-2 my-3" aria-label="{% trans 'Events by source' %}">
+        {% for row in summary.by_source %}
+            <a class="dd-chip no-underline{% if source == row.source %} is-active{% endif %}" href="{% if source == row.source %}{% querystring source=None page=None %}{% else %}{% querystring source=row.source page=None %}{% endif %}">{{ row.label }}: {{ row.count }}</a>
+        {% endfor %}
+    </div>
+{% endif %}
+
+<div class="dd-tabs my-3" role="tablist">
+    {% for key, label in tabs %}
+        <a class="dd-tab{% if key == tab %} is-active{% endif %}" role="tab" aria-selected="{% if key == tab %}true{% else %}false{% endif %}" href="{% querystring view=key page=None %}">{{ label }}</a>
+    {% endfor %}
+</div>
+
+<section class="dd-card" aria-label="{% trans 'Diagnostic events' %}">
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                {% for key, values in request.GET.lists %}{% if key != "q" and key != "page" %}{% for value in values %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}{% endif %}{% endfor %}
+                <label class="sr-only" for="pro-diag-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-diag-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{{ request.get_full_path }}" title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></a>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_diagnostics' %}?window={{ window }}&amp;view={{ tab }}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="diag-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        <th scope="col">{% trans "Date" %}</th>
+                        <th scope="col">{% trans "Source" %}</th>
+                        <th scope="col">{% trans "Provider" %}</th>
+                        <th scope="col">{% trans "Operation" %}</th>
+                        <th scope="col">{% trans "Status" %}</th>
+                        <th scope="col">{% trans "Severity" %}</th>
+                        <th scope="col">{% trans "Summary" %}</th>
+                        <th scope="col">{% trans "Triggered By" %}</th>
+                        <th scope="col">{% trans "Trigger" %}</th>
+                        <th scope="col">{{ labels.ASSET_LABEL|default:_("Asset") }}</th>
+                        <th scope="col">{% trans "Configuration" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for event in page %}
+                        <tr>
+                            <td class="w-8"><button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-diag-open="pro-diag-{{ event.id }}" aria-label="{% trans 'View event' %}" title="{% trans 'View' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button></td>
+                            <td style="white-space: nowrap;">{{ event.created_at|date:"DATETIME_FORMAT" }}</td>
+                            <td><span class="dd-tag dd-tag--neutral whitespace-nowrap">{{ event.get_source_display }}</span></td>
+                            <td class="max-w-[200px] truncate" title="{{ event.provider }}">{{ event.provider }}</td>
+                            <td>{{ event.operation }}</td>
+                            <td><span class="dd-tag {{ event.status|status_tag }}">{{ event.get_status_display }}</span></td>
+                            <td><span class="dd-tag {{ event.severity|severity_tag }}">{{ event.get_severity_display }}</span></td>
+                            <td style="min-width: 18rem; max-width: 28rem;">{{ event.summary }}{% if event.redaction_applied %} <i class="fa-solid fa-user-secret text-text-muted" title="{% trans 'Values that looked like credentials were removed' %}" aria-hidden="true"></i>{% endif %}</td>
+                            <td>{% if event.actor %}{{ event.actor.get_full_name|default:event.actor.username }}{% else %}{% trans "System" %}{% endif %}</td>
+                            <td>{{ event.get_trigger_display }}</td>
+                            <td>{% if event.product %}<a href="{% url 'view_product' event.product_id %}">{{ event.product.name }}</a>{% else %}<span class="text-text-muted">{% trans "Instance-wide" %}</span>{% endif %}</td>
+                            <td>{{ event.config_label }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="12">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-stethoscope" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if tab == "errors" %}{% trans "No failures in this window" %}{% elif tab == "never" %}{% trans "Nothing is stuck" %}{% else %}{% trans "No events in this window" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% if is_instance_viewer %}{% trans "Imports, enrichment syncs and recalculations are recorded here as they run." %}{% else %}{% trans "Events for the assets you can view appear here. Instance-wide events are visible to administrators." %}{% endif %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="diag-bottom" %}
+    </div>
+</section>
+
+{% for event in page %}
+    <template id="pro-diag-{{ event.id }}">
+        <div class="flex items-start justify-between gap-4 mb-3">
+            <h2 class="text-lg font-semibold" data-pro-diag-title>{{ event.summary }}</h2>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-diag-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button>
+        </div>
+        <dl class="divide-y divide-border text-sm">
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Recorded" %}</dt><dd>{{ event.created_at|date:"DATETIME_FORMAT" }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Started" %}</dt><dd>{{ event.started_at|date:"DATETIME_FORMAT"|default:"" }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Finished" %}</dt><dd>{{ event.finished_at|date:"DATETIME_FORMAT"|default:"" }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Duration" %}</dt><dd>{% if event.duration_ms is not None %}{{ event.duration_ms|duration }}{% else %}<span class="text-text-muted" title="{% trans 'The start time was not reported' %}">&mdash;</span>{% endif %}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Source" %}</dt><dd>{{ event.get_source_display }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Provider" %}</dt><dd>{{ event.provider }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Operation" %}</dt><dd>{{ event.operation }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Status" %}</dt><dd>{{ event.get_status_display }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Severity" %}</dt><dd>{{ event.get_severity_display }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Trigger" %}</dt><dd>{{ event.get_trigger_display }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Triggered By" %}</dt><dd>{% if event.actor %}{{ event.actor.get_full_name|default:event.actor.username }}{% else %}{% trans "System" %}{% endif %}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{{ labels.ASSET_LABEL|default:_("Asset") }}</dt><dd>{% if event.product %}{{ event.product.name }}{% else %}{% trans "Instance-wide" %}{% endif %}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Related Object" %}</dt><dd>{% if event.object_label %}{{ event.object_label }} <span class="text-text-muted">({{ event.object_model }} #{{ event.object_id }})</span>{% endif %}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Configuration" %}</dt><dd>{{ event.config_label }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "External Reference" %}</dt><dd class="break-all">{{ event.external_reference }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Correlation ID" %}</dt><dd class="break-all">{{ event.correlation_id }}</dd></div>
+            <div class="grid grid-cols-[170px_minmax(0,1fr)] gap-3 py-1.5"><dt class="text-text-muted">{% trans "Remote IP" %}</dt><dd>{{ event.remote_ip|default:"" }}</dd></div>
+        </dl>
+        {% if event.detail_message and can_view_technical_detail %}
+            <h3 class="font-semibold mt-4 mb-1">{% trans "Message" %}</h3>
+            <pre class="text-xs whitespace-pre-wrap break-words rounded-md border border-border bg-surface-2 p-3 max-h-48 overflow-auto">{{ event.detail_message }}</pre>
+        {% endif %}
+        <h3 class="font-semibold mt-4 mb-1">{% trans "Context" %}</h3>
+        {% if can_view_technical_detail %}
+            <pre class="text-xs whitespace-pre-wrap break-words rounded-md border border-border bg-surface-2 p-3 max-h-72 overflow-auto">{{ event.detail_pretty }}</pre>
+        {% else %}
+            <p class="text-sm text-text-muted">{% trans "Technical detail is only shown to administrators." %}</p>
+        {% endif %}
+    </template>
+{% endfor %}
+<dialog class="dd-dialog w-[min(760px,calc(100vw-2rem))] rounded-xl border border-border bg-surface text-text p-5 shadow-xl backdrop:bg-black/50" data-pro-diag-dialog aria-label="{% trans 'Diagnostic event' %}"></dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/diagnostics.js" %}?v={% static_v "dojo/js/pro/diagnostics.js" %}"></script>
+    <script src="{% static "dojo/js/pro/prioritization-engine.js" %}?v={% static_v "dojo/js/pro/prioritization-engine.js" %}"></script>
+{% endblock %}

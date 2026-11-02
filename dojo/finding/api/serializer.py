@@ -49,6 +49,7 @@ from dojo.models import (
     Vulnerability,
 )
 from dojo.notifications.helper import async_create_notification
+from dojo.pro.prioritization.api.serializer import FindingRiskFieldsMixin  # Pro
 from dojo.user.queries import get_authorized_users
 
 logger = logging.getLogger(__name__)
@@ -382,7 +383,7 @@ class FindingCweSerializer(serializers.ModelSerializer):
         fields = ["cwe"]
 
 
-class FindingSerializer(serializers.ModelSerializer):
+class FindingSerializer(FindingRiskFieldsMixin, serializers.ModelSerializer):  # Pro: risk fields
     mitigated = serializers.DateTimeField(required=False, allow_null=True)
     mitigated_by = serializers.PrimaryKeyRelatedField(required=False, allow_null=True, queryset=User.objects.all())
     request_response = serializers.SerializerMethodField()

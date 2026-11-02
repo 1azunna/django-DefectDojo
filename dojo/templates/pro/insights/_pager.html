@@ -1,0 +1,10 @@
+{% load i18n humanize %}<div class="dd-ins-pager">
+    <span>{% if page_obj.paginator.count %}{% blocktrans with start=page_obj.start_index end=page_obj.end_index n=page_obj.object_list|length total=page_obj.paginator.count|intcomma %}Showing {{ start }} to {{ end }} of {{ n }} on this page &middot; {{ total }} total{% endblocktrans %}{% endif %}</span>
+    {% if page_obj.paginator.num_pages > 1 %}
+        <nav class="dd-ins-pager__buttons" aria-label="{% trans 'Pagination' %}">
+            {% if page_obj.has_previous %}<a class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" href="{% querystring page=page_obj.previous_page_number %}{% if anchor %}#{{ anchor }}{% endif %}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-angle-left" aria-hidden="true"></i></a>{% else %}<span class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" aria-disabled="true"><i class="fa-solid fa-angle-left" aria-hidden="true"></i></span>{% endif %}
+            <span class="dd-btn dd-btn--text dd-btn--sm" aria-current="page">{% blocktrans with n=page_obj.number of=page_obj.paginator.num_pages %}Page {{ n }} of {{ of }}{% endblocktrans %}</span>
+            {% if page_obj.has_next %}<a class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" href="{% querystring page=page_obj.next_page_number %}{% if anchor %}#{{ anchor }}{% endif %}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-angle-right" aria-hidden="true"></i></a>{% else %}<span class="dd-btn dd-btn--secondary dd-btn--sm dd-btn--icon" aria-disabled="true"><i class="fa-solid fa-angle-right" aria-hidden="true"></i></span>{% endif %}
+        </nav>
+    {% endif %}
+</div>

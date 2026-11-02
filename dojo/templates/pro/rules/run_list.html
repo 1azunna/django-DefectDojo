@@ -1,0 +1,119 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rule-runs{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Rule Runs" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every execution of every rule, newest first. Expand a run to see what each node did." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-runs-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-runs-title">{% trans "Rule Runs" %}</h2>
+        {% if filtered_rule %}<p class="dd-card__subtitle">{% blocktrans with name=filtered_rule.name %}Runs of {{ name }}{% endblocktrans %}</p>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if filtered_rule %}<input type="hidden" name="rule" value="{{ filtered_rule.id }}">{% endif %}
+            {% if run_id %}<input type="hidden" name="run" value="{{ run_id }}">{% endif %}
+            <label class="sr-only" for="pro-runs-status">{% trans "Status" %}</label>
+            <select id="pro-runs-status" name="status" class="dd-select dd-select--sm" style="width: auto;" data-pro-autosubmit>
+                <option value="">{% trans "Every status" %}</option>
+                {% for value, label in statuses %}<option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            {% if filtered_rule %}<a class="dd-chip is-active" href="{% url 'pro_rule' filtered_rule.id %}"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> {{ filtered_rule.name }}</a>{% endif %}
+            {% if run_id %}<span class="dd-chip is-active">{% trans "Run" %} #{{ run_id }}</span>{% endif %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon ms-auto" href="{% url 'pro_rule_runs' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+        {% include "pro/rules/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="pro-rules-expander"><span class="sr-only">{% trans "Expand" %}</span></th>
+                        <th scope="col">{% trans "Run" %}</th>
+                        <th scope="col">{% trans "Rule" %}</th>
+                        <th scope="col">{% trans "Status" %}</th>
+                        <th scope="col">{% trans "Trigger" %}</th>
+                        <th scope="col">{% trans "Triggered By" %}</th>
+                        <th scope="col" class="num">{% trans "Items Changed" %}</th>
+                        <th scope="col" class="num">{% trans "Items Left Alone" %}</th>
+                        <th scope="col">{% trans "Cascade Depth" %}</th>
+                        <th scope="col">{% trans "Started" %}</th>
+                        <th scope="col">{% trans "Finished" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in rows %}
+                        <tr>
+                            <td><button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rules-expand="run-detail-{{ run.id }}" aria-expanded="{% if run_id == run.id %}true{% else %}false{% endif %}" aria-controls="run-detail-{{ run.id }}" aria-label="{% blocktrans with id=run.id %}Show the trace of run {{ id }}{% endblocktrans %}"><i class="fa-solid {% if run_id == run.id %}fa-chevron-down{% else %}fa-chevron-right{% endif %}" aria-hidden="true"></i></button></td>
+                            <td class="whitespace-nowrap">#{{ run.id }}</td>
+                            <td class="min-w-[12rem]">{% if run.rule_id %}<a href="{% url 'pro_rule' run.rule_id %}">{{ run.rule_name }}</a>{% else %}{{ run.rule_name }} <span class="text-text-muted">({% trans "deleted" %})</span>{% endif %}
+                                {% if run.mode == "simulate" %}<span class="dd-tag dd-tag--neutral dd-tag--sm ml-1">{% trans "simulate" %}</span>{% endif %}</td>
+                            <td>{% include "pro/rules/_run_status.html" %}</td>
+                            <td><span class="dd-tag dd-tag--low dd-tag--sm font-mono">{{ run.trigger }}</span></td>
+                            <td>{% if run.triggered_by %}{{ run.triggered_by.username }}{% else %}<span class="text-text-muted">{% trans "System" %}</span>{% endif %}</td>
+                            <td class="num">{% if run.status == "R" %}<span class="dd-unavailable" title="{% trans 'The run is still in progress' %}"></span>{% else %}{{ run.changed }}{% endif %}</td>
+                            <td class="num">{% if run.status == "R" %}<span class="dd-unavailable" title="{% trans 'The run is still in progress' %}"></span>{% else %}{{ run.left_alone }}{% endif %}</td>
+                            <td>{% if run.depth %}{{ run.depth }}{% else %}{% trans "root" %}{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ run.started|date:"M. j, Y h:i:s A" }}</td>
+                            <td class="whitespace-nowrap">{% if run.finished %}{{ run.finished|date:"M. j, Y h:i:s A" }}{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</td>
+                        </tr>
+                        <tr class="pro-rules-expand-row" id="run-detail-{{ run.id }}"{% if run_id != run.id %} hidden{% endif %}>
+                            <td colspan="11">
+                                {% if run.error %}<div class="dd-alert dd-alert--danger mb-3"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><p class="m-0">{{ run.error }}{% if run.stats.rolled_back %} {% trans "Every finding change of this run was rolled back and nothing was sent." %}{% endif %}</p></div>{% endif %}
+                                {% if run.trace %}
+                                    <ol class="pro-rules-trace" aria-label="{% trans 'Node trace' %}">
+                                        {% for node in run.trace %}
+                                            <li>
+                                                <span class="pro-rules-trace__in">{% if node.node_type|slice:":8" == "trigger." %}&mdash;{% else %}{{ node.input_count }} {% trans "in" %}{% endif %}</span>
+                                                {% if node.status == "E" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Error" %}</span>{% elif node.status == "N" %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not reached" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Success" %}</span>{% endif %}
+                                                <strong>{{ node.label }}</strong>
+                                                <span class="pro-rules-mono text-text-muted">{{ node.node_type }}</span>
+                                                {% for handle, count in node.output_counts.items %}<span class="pro-rules-mono">{{ handle }}: {{ count }}</span>{% endfor %}
+                                                {% for key, value in node.summary.items %}{% if value %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{{ key }}: {{ value }}</span>{% endif %}{% endfor %}
+                                                {% if node.error %}<span class="text-sm" style="color: var(--dd-danger);">{{ node.error }}</span>{% endif %}
+                                            </li>
+                                        {% endfor %}
+                                    </ol>
+                                {% elif run.status == "R" %}
+                                    <p class="m-0 text-sm text-text-muted">{% trans "The node trace appears when the run finishes." %}</p>
+                                {% endif %}
+                                <p class="text-sm text-text-muted mt-3 mb-1">{% blocktrans with days=retention_days date=run.retention_expires|date:"M. j, Y" %}This run and its node traces will be retained for {{ days }} days, deleted on {{ date }} to reduce storage usage.{% endblocktrans %}</p>
+                                {% if run.status != "R" %}
+                                    {% if run.changed %}
+                                        <p class="text-sm m-0">{% blocktrans count n=run.changed %}This run changed {{ n }} finding.{% plural %}This run changed {{ n }} findings.{% endblocktrans %}
+                                            <span class="dd-tag dd-tag--neutral dd-tag--sm">{% blocktrans with n=run.left_alone %}{{ n }} left alone{% endblocktrans %}</span></p>
+                                        {% if run.changed_sample %}
+                                            <ul class="m-0 mt-1 ps-5 list-disc text-sm">
+                                                {% for fid, title in run.changed_sample %}<li><a href="{% url 'view_finding' fid %}">#{{ fid }} {{ title }}</a></li>{% endfor %}
+                                                {% if run.changed_more %}<li class="text-text-muted" title="{% trans 'Only the first findings you are allowed to view are listed.' %}">{% blocktrans with n=run.changed_more %}and {{ n }} more{% endblocktrans %}</li>{% endif %}
+                                            </ul>
+                                        {% endif %}
+                                    {% else %}
+                                        <p class="text-sm m-0">{% trans "This run changed no findings." %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% blocktrans with n=run.left_alone %}{{ n }} left alone{% endblocktrans %}</span></p>
+                                    {% endif %}
+                                {% endif %}
+                                <p class="text-sm mt-2 mb-0"><a href="{% url 'pro_rule_deliveries' %}?run={{ run.id }}">{% trans "Deliveries of this run" %}</a></p>
+                                {% if run.source_run_id %}<p class="text-sm mt-2 mb-0">{% trans "from run" %} <a href="{% url 'pro_rule_runs' %}?run={{ run.source_run_id }}">#{{ run.source_run_id }}</a></p>{% endif %}
+                            </td>
+
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="11">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-list-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No runs yet" %}</p>
+                                <p class="dd-empty__text">{% trans "Runs appear here when an enabled rule is triggered, or when someone presses Run Now." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

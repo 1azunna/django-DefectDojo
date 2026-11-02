@@ -1,0 +1,28 @@
+{% extends "pro/insights/_base.html" %}
+{% load i18n pro_insights %}
+{% block pro_icon %}fa-solid fa-envelope-open-text{% endblock %}
+{% block pro_subtitle %}{% trans "A snapshot of your findings by severity, risk and SLA, with how they trend over time." %}{% endblock %}
+{% block insights_content %}
+{% include "pro/insights/_summary_table.html" with table_id="overall" title=_("Overall Summary") help_text=_("Snapshot counts of findings and SLA status across all of your data.") rows=summary.overall_summary kind="overall" name_label="" %}
+{% include "pro/insights/_summary_table.html" with table_id="orgs" title=_("Organization Summary") help_text=_("Snapshot counts of findings and SLA status for each organization.") rows=summary.product_type_summary kind="org" name_label=_("Organization") %}
+{% include "pro/insights/_summary_table.html" with table_id="assets" title=_("Asset Summary") help_text=_("Snapshot counts of findings and SLA status for each asset.") rows=summary.product_summary kind="asset" name_label=_("Asset") %}
+{% insight_chart "status_over_time" _("Active, Mitigated, and Risk Accepted Findings") _("How your active, mitigated, and risk-accepted findings have trended over time.") "status" height=448 %}
+{% insight_chart "severity_over_time" _("Active Findings by Severity") _("How your active findings have trended over time, by severity.") "severity_lines" span="dd-col-6" %}
+{% if risk_enabled %}
+    {% insight_chart "severity_over_time" _("Active Findings by Risk") _("How your active findings have trended over time, by risk category.") "risk_lines" span="dd-col-6" %}
+{% else %}
+    {% include "pro/insights/_risk_not_configured.html" with title=_("Active Findings by Risk") span="dd-col-6" %}
+{% endif %}
+{% insight_spark "findings_fixed" _("Findings Fixed Over Time") _("How many findings were remediated in each time period.") %}
+{% insight_spark "products_tested" _("Assets Tested Over Time") _("The number of distinct assets tested in each time period.") %}
+{% insight_spark "tests_performed" _("Tests Performed Over Time") _("The total number of tests, such as scans and imports, performed in each time period.") %}
+{% insight_chart "average_time_to_remediation" _("Average Time to Remediation") _("The average number of days between when a finding is discovered and when it is fixed, over time.") "atr" %}
+{% insight_chart "active_age_by_severity" _("Average Age of Active Findings by Severity") _("The average age, in days, of your active findings, grouped by severity.") "age_severity" span="dd-col-6" %}
+{% if risk_enabled %}
+    {% insight_chart "active_age_by_risk" _("Average Age of Active Findings by Risk") _("The average age, in days, of your active findings, grouped by risk category.") "age_risk" span="dd-col-6" %}
+{% else %}
+    {% include "pro/insights/_risk_not_configured.html" with title=_("Average Age of Active Findings by Risk") span="dd-col-6" %}
+{% endif %}
+{% insight_chart "epss_score_by_tool" _("Average EPSS Probability by Tool") _("Average EPSS score (the estimated probability a vulnerability will be exploited in the wild) of findings, grouped by the tool that reported them.") "epss" span="dd-col-5" %}
+{% insight_chart "mitigated_over_time" _("Mitigated Findings by SLA Compliance") _("Fixed findings in each period, split by whether they were remediated within their SLA.") "mitigated_sla" span="dd-col-7" %}
+{% endblock %}

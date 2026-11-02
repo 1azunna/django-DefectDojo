@@ -94,6 +94,30 @@ alongside). Invoke the matching one when the task fits:
 
 DefectDojo is a Django application (`dojo` app) for vulnerability management. The codebase is undergoing a modular reorganization to move from monolithic files toward self-contained domain modules.
 
+## Fork: Pro feature apps (`dojo/pro/`)
+
+This fork ports DefectDojo Pro features. They live outside the `dojo` app so upstream merges stay clean:
+
+- **One Django app per feature** under `dojo/pro/<app>/` (label `pro_<app>`, own `migrations/`): shell,
+  prioritization, diagnostics, command_center, dashboards, insights, remediation, explorer, rules, connectors,
+  governance, reporting. Registered in `INSTALLED_APPS` (`settings.dist.py`); routes and API registrations are
+  wired once through `dojo/pro/urls.py`. Never add columns to OSS tables: use side tables (e.g.
+  `Finding.pro_priority` -> `pro_prioritization.FindingPriority`).
+- **OSS touch points are few and marked `Pro:`**: the importers call `dojo.pro.hooks.run_post_import` (handlers run
+  on commit, each isolated, and only dispatch Celery work) and `BaseImporter.import_lock_scope` sets
+  `hooks.import_in_progress()` so finding-save signals defer to that hook; a handful of finding templates/filters
+  render the Risk column and cards. Periodic jobs sit in one `CELERY_BEAT_SCHEDULE.update({...})` block.
+- **Pages** extend `dojo/templates/pro/base_pro.html` and use the `dd-*` design-system classes and `window.DDPro`
+  (`components/tailwind.css`, `dojo/static/dojo/js/pro/core.js`); rebuild CSS with `cd components && npm run build:css`
+  and commit `tailwind-out.css`. Dark mode is `html.dojo-dark`.
+- **Rules**: every number from `get_authorized_*` querysets; metrics that OSS cannot compute are shown as
+  unavailable, never defaulted; finding status changes go through OSS helpers; secrets encrypted and write-only;
+  outbound HTTP through `dojo/utils_ssrf.py` from Celery tasks only.
+- **Tests** live in `unittests/pro/`; run them with `./run-pro-unittest.sh <key> <labels...>` (private test
+  database, in-memory Celery broker; its header says why `run-unittest.sh` is not used here).
+- **Outstanding Pro features**: build them by following `dojo/pro/IMPLEMENTATION_GUIDE.md`, which indexes the
+  per-area specs in `dojo/pro/guide/`.
+
 ## Module Reorganization
 
 ### Reference Pattern: `dojo/url/`

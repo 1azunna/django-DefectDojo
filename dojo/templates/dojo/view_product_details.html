@@ -401,6 +401,8 @@
               {% endif %}
             </td>
           </tr>
+          {# Pro: the asset's prioritization engine #}
+          {% include "pro/prioritization/asset_engine_row.html" with product=prod %}
           {% with jira_project=prod|jira_project %}
             {% if jira_project %}
             <tr>

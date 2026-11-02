@@ -1,0 +1,22 @@
+{% load i18n humanize %}{% comment %}Root Causes card for the OSS finding page ({% finding_root_causes finding %}).{% endcomment %}
+{% if causes %}
+<section class="dd-card mb-4" aria-labelledby="pro-finding-root-causes">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-finding-root-causes"><i class="fa-solid fa-share-nodes mr-1.5 text-text-muted" aria-hidden="true"></i>{% trans "Root Causes" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <ul class="m-0 flex list-none flex-col gap-2 p-0">
+            {% for cause in causes %}
+                <li class="flex flex-wrap items-center gap-2 text-sm">
+                    <span class="dd-tag dd-tag--neutral dd-tag--sm">{{ cause.cause_type }}</span>
+                    <a href="{% url 'pro_root_causes' %}?search={{ cause.display_name|urlencode }}&amp;include_subsumed=true">{{ cause.display_name }}</a>
+                    <span class="text-text-muted">{% blocktrans count n=cause.active_member_count %}explains {{ n }} active finding{% plural %}explains {{ n }} active findings{% endblocktrans %}</span>
+                    {% if cause.subsumed_by_name %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% blocktrans with name=cause.subsumed_by_name %}Covered by {{ name }}{% endblocktrans %}</span>{% endif %}
+                    {% if cause.edge_status == "confirmed" %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "confirmed" %}</span>{% endif %}
+                    {% if cause.muted %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Muted" %}</span>{% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    </div>
+</section>
+{% endif %}

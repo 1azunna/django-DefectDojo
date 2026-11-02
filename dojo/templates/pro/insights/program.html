@@ -1,0 +1,32 @@
+{% extends "pro/insights/_base.html" %}
+{% load i18n pro_insights %}
+{% block pro_icon %}fa-solid fa-shop-lock{% endblock %}
+{% block pro_subtitle %}{% trans "How much noise is suppressed automatically, and the analyst time and cost that saves." %}{% endblock %}
+{% block pro_actions %}
+    {% if can_edit_estimates %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_insights_estimates' %}"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Edit Estimates" %}</a>{% endif %}
+{% endblock %}
+{% block insights_content %}
+<span hidden data-ins-currency="{{ estimates.currency_symbol }}"></span>
+{% insight_spark "findings_fixed" _("Findings Fixed Over Time") _("How many findings were remediated in each time period.") span="dd-col-3" %}
+{% insight_spark "products_tested" _("Assets Tested Over Time") _("The number of distinct assets tested in each time period.") span="dd-col-3" %}
+{% insight_spark "tests_performed" _("Tests Performed Over Time") _("The total number of tests, such as scans and imports, performed in each time period.") span="dd-col-3" %}
+<section class="dd-card dd-ins-card dd-col-3" aria-labelledby="ins-efficiency-title">
+    <header class="dd-card__header dd-ins-card__header">
+        <div class="dd-ins-card__heading">
+            <h2 class="dd-card__title" id="ins-efficiency-title">{% trans "Efficiency Increase" %}</h2>
+            <span class="dd-ins-help" tabindex="0" role="img" aria-label="{% trans 'The share of findings that were automatically suppressed as noise (duplicates, false positives and findings closed by reimport), out of all findings in scope.' %}" title="{% trans 'The share of findings that were automatically suppressed as noise (duplicates, false positives and findings closed by reimport), out of all findings in scope.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+    </header>
+    <div class="dd-card__body dd-ins-spark__figure">
+        <span class="dd-ins-spark__value">{% if efficiency is None %}<span class="dd-unavailable" title="{% trans 'No findings in this scope' %}"></span>{% else %}{{ efficiency|floatformat:2 }}%{% endif %}</span>
+        <span class="dd-ins-spark__sub">{% trans "by Noise Reduction" %}</span>
+    </div>
+</section>
+{% insight_chart "noise_reduction_by_category" _("Noise Reduction by Category") _("How many findings were automatically suppressed as noise, grouped by reason such as duplicate or false positive.") "noise_donut" span="dd-col-5" height=340 %}
+{% insight_chart "noise_reduction_categories_over_time" _("Noise Reduction / Hours Saved Over Time") _("Estimated analyst hours saved over time by automatically suppressing noisy findings.") "noise_combo" span="dd-col-7" height=340 estimated=True %}
+{% insight_chart "cumulative_cost_savings" _("Cumulative Cost Savings by Noise Reduction Category") _("Estimated cumulative cost saved by automatically suppressing noise such as duplicates and false positives, broken down by category.") "cost_area" height=380 estimated=True %}
+<p class="dd-col-12 text-sm text-text-muted m-0">
+    {% blocktrans with minutes=estimates.minutes_saved_per_finding symbol=estimates.currency_symbol cost=estimates.cost_saved_per_finding %}Estimates assume {{ minutes }} analyst minutes and {{ symbol }}{{ cost }} saved per suppressed finding.{% endblocktrans %}
+    {% trans "Categories do not overlap: a duplicate counts as Duplicate, a false positive that is not a duplicate as False Positive, and a finding a reimport closed as Reimport Automation." %}
+</p>
+{% endblock %}

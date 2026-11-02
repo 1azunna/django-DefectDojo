@@ -1,0 +1,924 @@
+"""Triage Engine egress: the delivery ledger, SSRF-safe signed webhooks, retries, alerts, email, replay."""
+import hashlib
+import hmac
+import json
+import re
+from datetime import timedelta
+from unittest.mock import MagicMock, patch
+
+from django.core import mail
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+
+from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
+from dojo.pro.rules import nodes, services, tasks
+from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
+from dojo.pro.rules.models import RuleDelivery
+from dojo.pro.rules.services import RuleValidationError
+from dojo.utils import dojo_crypto_encrypt
+from dojo.utils_ssrf import SSRFError
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
+
+SESSION = "dojo.pro.rules.egress.make_ssrf_safe_session"
+VALIDATE = "dojo.pro.rules.egress.validate_url_for_ssrf"
+TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
+
+
+def fake_session(status=200, error=None, json_data=None):
+    session = MagicMock()
+    if error:
+        session.post.side_effect = error
+    else:
+        resp = MagicMock(status_code=status)
+        if json_data is not None:
+            resp.json.return_value = json_data
+        session.post.return_value = resp
+    return session
+
+
+class EgressTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def setUp(self):
+        super().setUp()
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_webhooks_notifications = True
+        settings.enable_mail_notifications = True
+        settings.save()
+
+    def webhook(self, **fields):
+        values = {"channel": Channel.WEBHOOK, "mode": Mode.LIVE, "status": DeliveryStatus.PENDING,
+                  "destination": {"url": "https://hooks.example.com/x"}, "payload": {"count": 1, "findings": []},
+                  "rule_name": "R", "node_id": "n2"}
+        values.update(fields)
+        return RuleDelivery.objects.create(**values)
+
+    def test_webhook_is_signed_and_sent_through_the_ssrf_safe_session(self):
+        delivery = self.webhook(signing_secret=dojo_crypto_encrypt("topsecret"))
+        session = fake_session()
+        with patch(SESSION, return_value=session), patch(VALIDATE) as validate:
+            self.assertEqual(DeliveryStatus.SENT, tasks.dispatch_delivery(delivery.id))
+        validate.assert_called_once_with("https://hooks.example.com/x")
+        kwargs = session.post.call_args.kwargs
+        expected = hmac.new(b"topsecret", kwargs["data"], hashlib.sha256).hexdigest()
+        self.assertEqual(f"sha256={expected}", kwargs["headers"]["X-DefectDojo-Signature"])
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertEqual(10, kwargs["timeout"])
+        delivery.refresh_from_db()
+        self.assertEqual((DeliveryStatus.SENT, 1), (delivery.status, delivery.attempts))
+        self.assertIsNotNone(delivery.sent_at)
+        self.assertIsNotNone(delivery.dispatched_at)
+
+    def test_blocked_destination_is_dead_without_retry(self):
+        delivery = self.webhook(destination={"url": "http://169.254.169.254/latest"})
+        with patch(VALIDATE, side_effect=SSRFError("link-local address")), patch(SESSION) as session, \
+                patch(TASKS_DISPATCH) as dispatch:
+            tasks.dispatch_delivery(delivery.id)
+        session.assert_not_called()
+        dispatch.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, delivery.status)
+        self.assertIn("Blocked destination", delivery.last_error)
+
+    def test_transient_failures_retry_with_backoff_then_die(self):
+        delivery = self.webhook()
+        with patch(SESSION, return_value=fake_session(status=503)), patch(VALIDATE), patch(TASKS_DISPATCH) as dispatch:
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual((DeliveryStatus.FAILED, 1), (delivery.status, delivery.attempts))
+        self.assertEqual(60, dispatch.call_args.kwargs["countdown"])
+        RuleDelivery.objects.filter(id=delivery.id).update(attempts=5)
+        with patch(SESSION, return_value=fake_session(error=ConnectionError("down"))), patch(VALIDATE), \
+                patch(TASKS_DISPATCH) as dispatch:
+            tasks.dispatch_delivery(delivery.id)
+        dispatch.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertEqual((DeliveryStatus.DEAD, 6), (delivery.status, delivery.attempts))
+
+    def test_switched_off_channel_is_skipped_with_reason(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_webhooks_notifications = False
+        settings.save()
+        delivery = self.webhook()
+        with patch(SESSION) as session:
+            tasks.dispatch_delivery(delivery.id)
+        session.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SKIPPED, delivery.status)
+        self.assertIn("switched off", delivery.last_error)
+
+    def test_simulated_rows_are_never_sent(self):
+        delivery = self.webhook(mode=Mode.SIMULATE, status=DeliveryStatus.SIMULATED)
+        with patch(SESSION) as session:
+            self.assertIsNone(tasks.dispatch_delivery(delivery.id))
+        session.assert_not_called()
+
+    def test_alert_and_email_use_oss_notification_machinery(self):
+        alert = RuleDelivery.objects.create(channel=Channel.ALERT, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+                                            destination={"recipients": [self.reader.username]},
+                                            payload={"title": "Triage Engine: R", "description": "2 finding(s)",
+                                                     "url": "/rules-engine-v2/runs"})
+        tasks.dispatch_delivery(alert.id)
+        self.assertEqual(["Triage Engine: R"], list(Alerts.objects.filter(user_id=self.reader).values_list("title", flat=True)))
+        email = RuleDelivery.objects.create(channel=Channel.EMAIL, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+                                            destination={"recipients": ["sec@example.com"]},
+                                            payload={"subject": "Weekly", "body": "3 finding(s)", "url": None})
+        tasks.dispatch_delivery(email.id)
+        email.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, email.status)
+        self.assertEqual(["sec@example.com"], mail.outbox[0].to)
+        self.assertIn("3 finding(s)", mail.outbox[0].body)
+
+    def test_replay_requeues_failed_live_rows_only(self):
+        dead = self.webhook(status=DeliveryStatus.DEAD, attempts=6, last_error="down")
+        with patch("dojo.pro.rules.services._dispatch_deliveries") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            services.replay_delivery(dead, self.admin)
+        dispatch.assert_called_once_with([dead.id])
+        dead.refresh_from_db()
+        self.assertEqual((DeliveryStatus.PENDING, 0, self.admin), (dead.status, dead.attempts, dead.replayed_by))
+        simulated = self.webhook(mode=Mode.SIMULATE, status=DeliveryStatus.SIMULATED)
+        with self.assertRaises(ValueError):
+            services.replay_delivery(simulated, self.admin)
+
+
+class DeliverySweepTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def webhook(self, **fields):
+        values = {
+            "channel": Channel.WEBHOOK,
+            "mode": Mode.LIVE,
+            "status": DeliveryStatus.DISPATCHED,
+            "destination": {"url": "https://hooks.example.com/x"},
+            "payload": {"count": 1, "findings": []},
+            "rule_name": "R",
+            "node_id": "n2",
+            "attempts": 1,
+        }
+        values.update(fields)
+        return RuleDelivery.objects.create(**values)
+
+    def test_stalled_dispatched_becomes_dead(self):
+        stalled = self.webhook(dispatched_at=timezone.now() - timedelta(hours=7))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(1, count)
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+        self.assertIn("No confirmation within 6 hours", stalled.last_error)
+
+    def test_recent_dispatched_untouched(self):
+        recent = self.webhook(dispatched_at=timezone.now() - timedelta(hours=1))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(0, count)
+        recent.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DISPATCHED, recent.status)
+
+    def test_sent_and_simulated_untouched(self):
+        sent = self.webhook(
+            status=DeliveryStatus.SENT,
+            dispatched_at=timezone.now() - timedelta(hours=8),
+            sent_at=timezone.now() - timedelta(hours=8),
+        )
+        simulated = self.webhook(
+            mode=Mode.SIMULATE,
+            status=DeliveryStatus.SIMULATED,
+            dispatched_at=timezone.now() - timedelta(hours=8),
+        )
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(0, count)
+        sent.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, sent.status)
+        simulated.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SIMULATED, simulated.status)
+
+    def test_legacy_row_without_timestamp_swept(self):
+        stalled = self.webhook(dispatched_at=None)
+        RuleDelivery.objects.filter(id=stalled.id).update(created_at=timezone.now() - timedelta(hours=8))
+        count = tasks.sweep_stalled_deliveries()
+        self.assertEqual(1, count)
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+        self.assertIn("No confirmation within 6 hours", stalled.last_error)
+
+    def test_swept_row_is_replayable(self):
+        stalled = self.webhook(dispatched_at=timezone.now() - timedelta(hours=7))
+        tasks.sweep_stalled_deliveries()
+        stalled.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, stalled.status)
+
+        with patch("dojo.pro.rules.services._dispatch_deliveries") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            services.replay_delivery(stalled, self.admin)
+        dispatch.assert_called_once_with([stalled.id])
+        stalled.refresh_from_db()
+        self.assertEqual((DeliveryStatus.PENDING, 0, self.admin), (stalled.status, stalled.attempts, stalled.replayed_by))
+
+
+class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.f1 = cls.make_finding(cls.test_a, "Critical", title="Finding <One> & More")
+        cls.f2 = cls.make_finding(cls.test_a, "High", title="Finding Two")
+
+    def setUp(self):
+        super().setUp()
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = True
+        settings.slack_token = "xoxb-test-token"
+        settings.slack_channel = "#security"
+        settings.enable_msteams_notifications = True
+        settings.msteams_url = "https://example.webhook.office.com/webhookb2/teams"
+        settings.webhooks_notifications_timeout = 10
+        settings.save()
+
+    def test_simulate_records_slack_digest_without_sending(self):
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#security", "per_item": False, "digest_count": 10,
+                              "message": "{{finding.severity}}: {{finding.title}} ({{product.name}})"}),
+            name="Slack Digest Rule", mode=Mode.SIMULATE,
+        )
+        with patch(SESSION) as session:
+            run = self.run_rule(rule)
+        session.assert_not_called()
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(Channel.SLACK, d.channel)
+        self.assertEqual(Mode.SIMULATE, d.mode)
+        self.assertEqual(DeliveryStatus.SIMULATED, d.status)
+        self.assertEqual("#security", d.target)
+        self.assertEqual(Fidelity.EXACT, d.payload_fidelity)
+        self.assertEqual("#security", d.payload.get("channel"))
+        self.assertIn("blocks", d.payload)
+        blocks = d.payload["blocks"]
+        self.assertEqual("header", blocks[0]["type"])
+        found_crit = any("&lt;One&gt; &amp; More" in b.get("text", {}).get("text", "") for b in blocks if b["type"] == "section")
+        self.assertTrue(found_crit)
+
+    def test_per_item_writes_one_row_per_finding(self):
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#sec", "per_item": True,
+                              "message": "{{finding.severity}}: {{finding.title}}"}),
+            name="Slack Per Item Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id).order_by("id"))
+        self.assertEqual(2, len(deliveries))
+        for d in deliveries:
+            self.assertEqual(Channel.SLACK, d.channel)
+            self.assertEqual(Fidelity.EXACT, d.payload_fidelity)
+            self.assertIsNotNone(d.finding)
+            self.assertIn(d.finding.title[:30], d.title)
+
+    def test_slack_send_posts_through_ssrf_session(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi", "blocks": []},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=200, json_data={"ok": True, "ts": "1234567890.123456"})
+        with patch(SESSION, return_value=session), patch(VALIDATE) as validate:
+            status = tasks.dispatch_delivery(delivery.id)
+        self.assertEqual(DeliveryStatus.SENT, status)
+        validate.assert_called_once_with("https://slack.com/api/chat.postMessage")
+        session.post.assert_called_once()
+        args, kwargs = session.post.call_args
+        self.assertEqual("https://slack.com/api/chat.postMessage", args[0])
+        self.assertEqual("Bearer xoxb-test-token", kwargs["headers"]["Authorization"])
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, delivery.status)
+        self.assertEqual("1234567890.123456", delivery.external_ref)
+        self.assertEqual({"status_code": 200, "ts": "1234567890.123456"}, delivery.response)
+
+    def test_slack_invalid_auth_is_dead(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=200, json_data={"ok": False, "error": "invalid_auth"})
+        with patch(SESSION, return_value=session), patch(VALIDATE):
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, delivery.status)
+        self.assertIn("invalid_auth", delivery.last_error)
+
+    def test_slack_ratelimit_retries(self):
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        session = fake_session(status=429)
+        with patch(SESSION, return_value=session), patch(VALIDATE), patch(TASKS_DISPATCH) as dispatch:
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual((DeliveryStatus.FAILED, 1), (delivery.status, delivery.attempts))
+        self.assertEqual(60, dispatch.call_args.kwargs["countdown"])
+
+    def test_teams_blocked_url_is_dead(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.msteams_url = "http://169.254.169.254/teams"
+        settings.save()
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message", "attachments": []},
+            rule_name="R", node_id="n1",
+        )
+        with patch(VALIDATE, side_effect=SSRFError("link-local address")), patch(SESSION) as session:
+            tasks.dispatch_delivery(delivery.id)
+        session.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, delivery.status)
+        self.assertIn("Blocked destination", delivery.last_error)
+
+    def test_teams_connection_error_does_not_leak_url_query_secret(self):
+        import requests  # noqa: PLC0415
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_msteams_notifications = True
+        settings.msteams_url = "https://webhook.office.com/webhookb2/uuid/IncomingWebhook/token?sig=VERY_SECRET_SIGNING_KEY"
+        settings.save()
+        delivery = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message", "attachments": []},
+            rule_name="R", node_id="n1",
+        )
+        fake_conn_error = requests.exceptions.ConnectionError(
+            "HTTPSConnectionPool(host='webhook.office.com', port=443): Max retries exceeded with url: "
+            "/webhookb2/uuid/IncomingWebhook/token?sig=VERY_SECRET_SIGNING_KEY (Caused by NewConnectionError)",
+        )
+        with patch(SESSION, return_value=fake_session(error=fake_conn_error)), patch(VALIDATE), \
+                patch(TASKS_DISPATCH):
+            tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        self.assertEqual(DeliveryStatus.FAILED, delivery.status)
+        self.assertNotIn("VERY_SECRET_SIGNING_KEY", delivery.last_error)
+        self.assertNotIn("sig=", delivery.last_error)
+        self.assertIn("ConnectionError", delivery.last_error)
+        self.assertIn("webhook.office.com", delivery.last_error)
+
+    def test_disabled_channel_skipped_with_reason(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = False
+        settings.enable_msteams_notifications = False
+        settings.save()
+
+        slack_d = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": "#sec"}, payload={"text": "hi"},
+            rule_name="R", node_id="n1",
+        )
+        with patch(SESSION) as session:
+            tasks.dispatch_delivery(slack_d.id)
+        session.assert_not_called()
+        slack_d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SKIPPED, slack_d.status)
+        self.assertIn("switched off", slack_d.last_error)
+
+        teams_d = RuleDelivery.objects.create(
+            channel=Channel.MSTEAMS, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={}, payload={"type": "message"},
+            rule_name="R", node_id="n1",
+        )
+        with patch(SESSION) as session:
+            tasks.dispatch_delivery(teams_d.id)
+        session.assert_not_called()
+        teams_d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SKIPPED, teams_d.status)
+        self.assertIn("switched off", teams_d.last_error)
+
+    def test_token_never_in_payload_or_response(self):
+        secret_token = "top-secret-token-12345"
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.slack_token = secret_token
+        settings.save()
+
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#secret-chan", "message": "msg"}),
+            name="Slack Secret Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertNotIn(secret_token, json.dumps(d.destination))
+        self.assertNotIn(secret_token, json.dumps(d.payload))
+
+        d.mode = Mode.LIVE
+        d.status = DeliveryStatus.PENDING
+        d.save()
+        session = fake_session(status=200, json_data={"ok": True, "ts": "111.222"})
+        with patch(SESSION, return_value=session), patch(VALIDATE):
+            tasks.dispatch_delivery(d.id)
+        d.refresh_from_db()
+        self.assertNotIn(secret_token, json.dumps(d.response))
+
+    def test_unavailable_node_refused_on_enabled_save(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_slack_notifications = False
+        settings.save()
+
+        with self.assertRaises(RuleValidationError) as exc:
+            self.save(
+                manual(),
+                ("notify.slack", {"destination": "#alerts"}),
+                name="Slack When Disabled", enabled=True,
+            )
+        self.assertTrue(any("switched off" in str(e) for e in exc.exception.errors))
+
+        # But saving disabled rule is permitted
+        rule = self.save(
+            manual(),
+            ("notify.slack", {"destination": "#alerts"}),
+            name="Slack When Disabled Draft", enabled=False,
+        )
+        self.assertIsNotNone(rule.id)
+
+
+class JiraEgressTest(RulesWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.jira_instance = JIRA_Instance.objects.create(
+            configuration_name="Test Jira",
+            url="https://jira.example.com",
+            username="jira-user",
+            password="jira-password",  # noqa: S106
+            default_issue_type="Bug",
+            epic_name_id=10011,
+            open_status_key=11,
+            close_status_key=31,
+            info_mapping_severity="Lowest",
+            low_mapping_severity="Low",
+            medium_mapping_severity="Medium",
+            high_mapping_severity="High",
+            critical_mapping_severity="Highest",
+        )
+        cls.jira_project = JIRA_Project.objects.create(
+            jira_instance=cls.jira_instance,
+            product=cls.asset_a,
+            project_key="SEC",
+            enabled=True,
+        )
+
+    def setUp(self):
+        super().setUp()
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_jira = True
+        settings.save()
+
+    @staticmethod
+    def jira_delivery(finding, operation="create"):
+        return RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": operation, "finding_id": finding.id},
+            rule_name="Jira Rule", node_id="n1", finding_id=finding.id,
+        )
+
+    def browse_url(self, key):
+        return f"{self.jira_instance.url}/browse/{key}"
+
+    @staticmethod
+    def partial_warning(key):
+        return f"Jira issue {key} was created, but a follow-up step failed; see the Jira alert for details."
+
+    @staticmethod
+    def row_locks(queries, table, pk):
+        """Positions of the captured SELECT ... FOR UPDATE queries on one row of table."""
+        pattern = re.compile(rf'FROM "{table}" WHERE "{table}"\."id" = {pk}\b.*\bFOR UPDATE\b', re.DOTALL)
+        return [index for index, query in enumerate(queries) if pattern.search(query["sql"])]
+
+    def assert_listed_with_warning(self, warning):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_rule_deliveries"))
+        self.assertContains(response, f"Warning:</strong> {warning}")
+
+    def test_simulate_writes_rows_and_never_pushes(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding One")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Simulate Rule", mode=Mode.SIMULATE,
+        )
+        with patch("dojo.jira.services.push") as mock_push:
+            run = self.run_rule(rule)
+        mock_push.assert_not_called()
+
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(Channel.JIRA, d.channel)
+        self.assertEqual(DeliveryStatus.SIMULATED, d.status)
+        self.assertEqual(Mode.SIMULATE, d.mode)
+        self.assertEqual(Fidelity.DOJO_REQUEST, d.payload_fidelity)
+        self.assertEqual("SEC", d.target)
+        self.assertEqual("Finding One", d.title)
+        self.assertEqual(f.id, d.payload.get("finding_id"))
+        self.assertEqual("create", d.payload.get("operation"))
+        self.assertEqual("SEC", d.payload.get("jira_project"))
+        self.assertEqual("Finding One", d.payload.get("summary"))
+
+    def test_live_push_sets_reference(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Live")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Live Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertEqual(DeliveryStatus.PENDING, d.status)
+
+        mock_issue = MagicMock(jira_key="SEC-100")
+        with patch("dojo.jira.services.push", return_value=(True, "Created SEC-100")) as mock_push, \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=mock_issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-100"):
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-100", d.external_ref)
+        self.assertEqual("https://jira.example.com/browse/SEC-100", d.external_url)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-100"}, d.response)
+
+    def test_jira_delivery_locks_finding_and_skips_when_issue_exists(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Concurrent")
+        d1 = RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
+            rule_name="R1", node_id="n1", finding_id=f.id,
+        )
+        d2 = RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
+            rule_name="R2", node_id="n2", finding_id=f.id,
+        )
+        mock_issue = MagicMock(jira_key="SEC-101")
+        push_called = 0
+
+        def fake_push(finding, **kwargs):
+            nonlocal push_called
+            push_called += 1
+            JIRA_Issue.objects.create(finding=finding, jira_key="SEC-101", jira_id="5101", jira_project=self.jira_project)
+            return (True, "Created SEC-101")
+
+        with patch("dojo.jira.services.push", side_effect=fake_push), \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=mock_issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-101"), \
+             patch.object(Finding.objects, "select_for_update", wraps=Finding.objects.select_for_update) as mock_sfu:
+            status1 = tasks.dispatch_delivery(d1.id)
+            status2 = tasks.dispatch_delivery(d2.id)
+
+        mock_sfu.assert_called()
+        self.assertEqual(1, push_called)
+        self.assertEqual(DeliveryStatus.SENT, status1)
+        self.assertEqual(DeliveryStatus.SKIPPED, status2)
+        d2.refresh_from_db()
+        self.assertIn("already has a Jira issue", d2.last_error)
+
+    def test_no_project_is_skipped_row_with_reason(self):
+        # asset_b has no Jira project
+        self.make_finding(self.test_b, severity="High", title="Finding No Project")
+        rule = self.save(
+            manual(products=[self.asset_b.id]),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira No Project Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual(DeliveryStatus.SKIPPED, d.status)
+        self.assertIn("No Jira project is configured", d.last_error)
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertIsNotNone(node_trace)
+        self.assertEqual(1, node_trace.summary.get("skipped_no_project"))
+        self.assertEqual(1, node_trace.summary.get("recorded"))
+
+    def test_existing_issue_counted_not_recorded(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding With Issue")
+        JIRA_Issue.objects.create(finding=f, jira_key="SEC-50", jira_id="5000", jira_project=self.jira_project)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Skip Existing Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(0, len(deliveries))
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
+        self.assertEqual(0, node_trace.summary.get("recorded"))
+
+    def test_update_existing_pushes_update(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding To Update")
+        issue = JIRA_Issue.objects.create(finding=f, jira_key="SEC-51", jira_id="5001", jira_project=self.jira_project)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": False, "update_existing": True}),
+            name="Jira Update Existing Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+        d = deliveries[0]
+        self.assertEqual("update", d.payload.get("operation"))
+
+        with patch("dojo.jira.services.push", return_value=(True, "Updated SEC-51")) as mock_push, \
+             patch("dojo.jira.services.push_succeeded", return_value=True), \
+             patch("dojo.jira.services.get_issue", return_value=issue), \
+             patch("dojo.jira.services.get_url", return_value="https://jira.example.com/browse/SEC-51"):
+            tasks.dispatch_delivery(d.id)
+
+        mock_push.assert_called_once_with(f, force_sync=True)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-51", d.external_ref)
+        self.assertEqual({"operation": "update", "jira_key": "SEC-51"}, d.response)
+
+    def test_push_failure_retries_then_dead(self):
+        self.make_finding(self.test_a, severity="High", title="Finding Fail")
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Fail Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+
+        # Attempt 1: fail and retry
+        with patch("dojo.jira.services.push", return_value=(False, "Jira connection timeout")), \
+             patch("dojo.jira.services.push_succeeded", return_value=False), \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.FAILED, status)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.FAILED, d.status)
+        self.assertIn("Jira connection timeout", d.last_error)
+        mock_dispatch.assert_called_once()
+
+        # Final attempt: reaches max_attempts and dies
+        d.attempts = d.max_attempts - 1
+        d.status = DeliveryStatus.PENDING
+        d.save()
+        with patch("dojo.jira.services.push", return_value=(False, "Jira server down")), \
+             patch("dojo.jira.services.push_succeeded", return_value=False):
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.DEAD, status)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.DEAD, d.status)
+        self.assertIn("Jira server down", d.last_error)
+
+    def test_partial_failure(self):
+        # OSS saves the JIRA_Issue row, then can still report failure (the epic mapping failed): keep the ticket and
+        # send with a warning, since a retry would create a second ticket.
+        f = self.make_finding(self.test_a, severity="High", title="Finding Partial")
+        d = self.jira_delivery(f)
+
+        def partial_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_id=finding.id, jira_key="SEC-PARTIAL-1", jira_id="9001",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
+
+        with patch("dojo.jira.services.push", side_effect=partial_push) as mock_push, \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        self.assertTrue(JIRA_Issue.objects.filter(finding_id=f.id, jira_key="SEC-PARTIAL-1").exists())
+        warning = self.partial_warning("SEC-PARTIAL-1")
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-PARTIAL-1", d.external_ref)
+        self.assertEqual(self.browse_url("SEC-PARTIAL-1"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-PARTIAL-1", "warning": warning}, d.response)
+        self.assert_listed_with_warning(warning)
+
+    def test_partial_failure_grouped(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Group Partial")
+        fg = Finding_Group.objects.create(name="Partial Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f)
+        d = self.jira_delivery(f)
+
+        def partial_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-1", jira_id="9002",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
+
+        with patch("dojo.jira.services.push", side_effect=partial_push) as mock_push, \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        self.assertTrue(JIRA_Issue.objects.filter(finding_group_id=fg.id, jira_key="SEC-GRP-1").exists())
+        warning = self.partial_warning("SEC-GRP-1")
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-GRP-1", d.external_ref)
+        self.assertEqual(self.browse_url("SEC-GRP-1"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-GRP-1", "warning": warning}, d.response)
+        self.assert_listed_with_warning(warning)
+
+    def test_group_lock_serialises_members(self):
+        # push() on a grouped finding creates the group's ticket, so the group must be locked (after the finding)
+        # before push runs; another member's create then finds the group linked.
+        f1 = self.make_finding(self.test_a, severity="High", title="Group Member One")
+        f2 = self.make_finding(self.test_a, severity="High", title="Group Member Two")
+        fg = Finding_Group.objects.create(name="Lock Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f1, f2)
+        d1 = self.jira_delivery(f1)
+        d2 = self.jira_delivery(f2)
+        locks_at_push = []
+
+        def group_push(finding, **kwargs):
+            queries = captured.captured_queries
+            locks_at_push.append((self.row_locks(queries, "dojo_finding", finding.id),
+                                  self.row_locks(queries, "dojo_finding_group", fg.id)))
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-2", jira_id="9005",
+                                      jira_project=self.jira_project)
+            return (True, "Created SEC-GRP-2")
+
+        with CaptureQueriesContext(connection) as captured, \
+             patch("dojo.jira.services.push", side_effect=group_push) as mock_push, \
+             patch(TASKS_DISPATCH):
+            status1 = tasks.dispatch_delivery(d1.id)
+            status2 = tasks.dispatch_delivery(d2.id)
+
+        self.assertEqual(1, len(locks_at_push))
+        finding_locks, group_locks = locks_at_push[0]
+        self.assertEqual(1, len(group_locks), "the group was not locked before push")
+        self.assertEqual(1, len(finding_locks))
+        self.assertLess(finding_locks[0], group_locks[0])
+        mock_push.assert_called_once_with(f1, force_sync=True)
+        self.assertEqual(DeliveryStatus.SENT, status1)
+        self.assertEqual(DeliveryStatus.SKIPPED, status2)
+        d1.refresh_from_db()
+        d2.refresh_from_db()
+        self.assertEqual("SEC-GRP-2", d1.external_ref)
+        self.assertIn("already has a Jira issue", d2.last_error)
+
+    def test_member_ticket_does_not_hide_new_group_ticket(self):
+        # The finding has its own ticket but its group has none: OSS push creates the group's ticket. If a follow-up
+        # step then fails, that new ticket must be kept, or each retry creates another group ticket.
+        f = self.make_finding(self.test_a, severity="High", title="Finding Member Ticket")
+        JIRA_Issue.objects.create(finding_id=f.id, jira_key="SEC-OWN-1", jira_id="9010", jira_project=self.jira_project)
+        fg = Finding_Group.objects.create(name="Unticketed Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f)
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": False, "update_existing": True}),
+            name="Jira Grouped Update Rule", mode=Mode.LIVE,
+        )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertEqual("update", d.payload.get("operation"))
+
+        def group_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-3", jira_id="9011",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
+
+        with patch("dojo.jira.services.push", side_effect=group_push) as mock_push, \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        group_ticket_kept = JIRA_Issue.objects.filter(finding_group_id=fg.id, jira_key="SEC-GRP-3").exists()
+        self.assertEqual((DeliveryStatus.SENT, True), (status, group_ticket_kept))
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        warning = self.partial_warning("SEC-GRP-3")
+        d.refresh_from_db()
+        self.assertEqual("SEC-GRP-3", d.external_ref)
+        self.assertEqual(self.browse_url("SEC-GRP-3"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "update", "jira_key": "SEC-GRP-3", "warning": warning}, d.response)
+
+    def test_group_ticket_is_the_reference_when_member_has_its_own(self):
+        # A successful push of a grouped finding is recorded against the group's ticket, the one OSS pushed,
+        # not the member's own ticket.
+        f = self.make_finding(self.test_a, severity="High", title="Finding Member Ticket Success")
+        JIRA_Issue.objects.create(finding_id=f.id, jira_key="SEC-OWN-2", jira_id="9020", jira_project=self.jira_project)
+        fg = Finding_Group.objects.create(name="Unticketed Group Success", creator=self.admin, test=self.test_a)
+        fg.findings.add(f)
+        d = self.jira_delivery(f, operation="update")
+
+        def group_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-4", jira_id="9021",
+                                      jira_project=self.jira_project)
+            return (True, "JIRA issue created successfully.")
+
+        with patch("dojo.jira.services.push", side_effect=group_push), patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_dispatch.assert_not_called()
+        d.refresh_from_db()
+        self.assertEqual(("SEC-GRP-4", self.browse_url("SEC-GRP-4"), ""), (d.external_ref, d.external_url, d.last_error))
+        self.assertEqual({"operation": "update", "jira_key": "SEC-GRP-4"}, d.response)
+
+    def test_successful_create(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Success")
+        d = self.jira_delivery(f)
+
+        def succ_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_id=finding.id, jira_key="SEC-SUCC-1", jira_id="9003",
+                                      jira_project=self.jira_project)
+            return (True, "Created SEC-SUCC-1")
+
+        with patch("dojo.jira.services.push", side_effect=succ_push), \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        mock_dispatch.assert_not_called()
+        self.assertEqual(DeliveryStatus.SENT, status)
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.SENT, d.status)
+        self.assertEqual("SEC-SUCC-1", d.external_ref)
+        self.assertEqual(self.browse_url("SEC-SUCC-1"), d.external_url)
+        self.assertEqual("", d.last_error)
+        self.assertNotIn("warning", d.response)
+
+    def test_update_failure_retries(self):
+        f = self.make_finding(self.test_a, severity="High", title="Finding Update Fail")
+        JIRA_Issue.objects.create(finding=f, jira_key="SEC-UPDATE-1", jira_id="9004", jira_project=self.jira_project)
+        d = RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": "update", "finding_id": f.id},
+            rule_name="R_Update_Fail", node_id="n_up_fail", finding_id=f.id,
+        )
+
+        with patch("dojo.jira.services.push", return_value=(False, "Jira timeout during update")), \
+             patch("dojo.jira.services.push_succeeded", return_value=False), \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.FAILED, status)
+        mock_dispatch.assert_called_once()
+        d.refresh_from_db()
+        self.assertEqual(DeliveryStatus.FAILED, d.status)
+        self.assertIn("Jira timeout during update", d.last_error)
+
+    def test_finding_group_recorded_once(self):
+        f1 = self.make_finding(self.test_a, severity="High", title="Group Finding 1")
+        f2 = self.make_finding(self.test_a, severity="High", title="Group Finding 2")
+        fg = Finding_Group.objects.create(name="Test Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f1, f2)
+
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": True, "update_existing": False}),
+            name="Jira Group Rule", mode=Mode.SIMULATE,
+        )
+        run = self.run_rule(rule)
+        deliveries = list(RuleDelivery.objects.filter(run_id=run.id))
+        self.assertEqual(1, len(deliveries))
+
+        node_trace = run.nodes.filter(node_type="ticket.jira").first()
+        self.assertEqual(1, node_trace.summary.get("recorded"))
+        self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
+
+    def test_jira_disabled_makes_node_unavailable(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.enable_jira = False
+        settings.save()
+
+        reasons = nodes.unavailable_nodes(settings)
+        self.assertIn("ticket.jira", reasons)
+        self.assertIn("switched off", reasons["ticket.jira"])
+
+        cat = nodes.catalogue(settings)
+        self.assertIn("ticket.jira", cat["unavailable"])
+
+        with self.assertRaises(RuleValidationError) as exc:
+            self.save(
+                manual(),
+                ("ticket.jira", {"skip_existing": True}),
+                name="Jira Disabled Rule", enabled=True,
+            )
+        self.assertTrue(any("switched off" in str(e) for e in exc.exception.errors))

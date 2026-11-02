@@ -62,6 +62,8 @@ from dojo.notifications.ui.urls import urlpatterns as notifications_urls
 from dojo.object.ui.urls import urlpatterns as object_urls
 from dojo.organization.api.urls import add_organization_urls
 from dojo.organization.urls import urlpatterns as organization_urls
+from dojo.pro.urls import add_pro_api_urls
+from dojo.pro.urls import urlpatterns as pro_urls
 from dojo.product.api.urls import add_product_urls
 from dojo.product_attributes.api.urls import add_product_attribute_urls
 from dojo.product_attributes.ui.urls import urlpatterns as product_attribute_urls
@@ -165,8 +167,11 @@ v2_api.register(r"celery", CeleryViewSet, basename="celery")
 add_asset_urls(v2_api)
 add_cicd_infrastructure_urls(v2_api)
 add_organization_urls(v2_api)
+add_pro_api_urls(v2_api)
 
 ur = []
+# Pro routes first: they own the landing page (/) and a few Pro-shaped paths.
+ur += pro_urls
 ur += asset_urls
 ur += dev_env_urls
 ur += product_attribute_urls

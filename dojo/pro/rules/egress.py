@@ -1,0 +1,716 @@
+"""
+Egress: In-App Alert, Email and Webhook deliveries.
+
+Every outbound side effect is written to the RuleDelivery ledger first. In simulate mode the row is
+``simulated`` and nothing is ever sent; in live mode it is ``pending`` and ``tasks.dispatch_delivery``
+sends it after the run commits. Sending goes through the OSS notification machinery:
+
+* alerts: ``AlertNotificationManger`` (one Alerts row per recipient);
+* email: the OSS mail template (``notifications/mail/other.tpl``) rendered by ``EmailNotificationManger`` and
+  sent with the instance's mail settings;
+* webhooks: an OSS ``Notification_Webhooks`` endpoint (its URL and auth header) or a URL, posted only through
+  ``dojo.utils_ssrf.make_ssrf_safe_session`` with the instance's webhook timeout, signed with HMAC-SHA256
+  when the node has a signing secret.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+from urllib.parse import urlparse
+
+from django.conf import settings
+from django.core.mail import EmailMessage
+from django.db import transaction
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.translation import gettext as _
+
+from dojo import __version__ as dd_version
+from dojo.jira import services as jira_services
+from dojo.models import Dojo_User, System_Settings
+from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
+from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.rules import conditions
+from dojo.pro.rules.conditions import render_template, token_values
+from dojo.pro.rules.constants import (
+    CHANNEL_FOR_NODE,
+    MAX_DIGEST_ITEMS,
+    MAX_ITEM_DELIVERIES,
+    MAX_PAYLOAD_ITEMS,
+    Channel,
+    DeliveryStatus,
+    Fidelity,
+    Mode,
+)
+from dojo.pro.rules.models import RuleDelivery, RuleSecret
+from dojo.utils import dojo_crypto_encrypt, prepare_for_view
+from dojo.utils_ssrf import SSRFError, make_ssrf_safe_session, validate_url_for_ssrf
+
+logger = logging.getLogger(__name__)
+EVENT_NAME = "rules_engine"
+
+
+class PermanentError(Exception):
+
+    """
+    The delivery can never succeed as configured. ``skip`` marks reasons that are about this instance's
+    setup (a channel switched off, nobody to send to): the row becomes Skipped. Otherwise (a blocked
+    destination, a 4xx answer) it becomes Dead without further retries.
+    """
+
+    def __init__(self, message, *, skip=False):
+        super().__init__(message)
+        self.skip = skip
+
+
+def finding_entry(finding):
+    product = finding.test.engagement.product
+    return {
+        "id": finding.id, "title": finding.title, "severity": finding.severity,
+        "url": settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,)),
+        "asset": product.name, "asset_id": product.id, "vulnerability_ids": list(finding.vulnerability_ids),
+    }
+
+
+def _escape_slack(text: str) -> str:
+    if not text:
+        return ""
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _slack_payload(lines, facts, ctx, *, channel=""):
+    blocks = [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": f"Triage Engine: {ctx['rule_name']}"[:150]},
+        },
+    ]
+    for item in lines:
+        if isinstance(item, (list, tuple)):
+            line, url = item[0], item[1]
+        elif isinstance(item, dict):
+            line, url = item.get("line") or item.get("text", ""), item.get("url")
+        else:
+            line, url = str(item), None
+        escaped_line = _escape_slack(line)
+        text = f"<{url}|{escaped_line}>" if url else escaped_line
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": text},
+        })
+
+    total_count = ctx.get("count", len(lines))
+    more = total_count - len(lines)
+    if more > 0:
+        blocks.append({
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": f"_... and {more} more finding(s)_"}],
+        })
+
+    if facts:
+        fact_fields = []
+        for f in facts:
+            if isinstance(f, (list, tuple)):
+                label, val = f[0], f[1]
+            elif isinstance(f, dict):
+                label, val = f.get("label"), f.get("value")
+            else:
+                label = conditions.TEMPLATE_TOKENS.get(f, str(f))
+                val = ctx.get(f, "")
+            if val:
+                fact_fields.append({"type": "mrkdwn", "text": f"*{label}*:\n{_escape_slack(val)}"})
+        if fact_fields:
+            blocks.append({"type": "section", "fields": fact_fields[:10]})
+
+    fallback_text = f"{ctx['rule_name']}: {total_count} finding(s)"
+    payload = {
+        "text": fallback_text,
+        "blocks": blocks,
+    }
+    if channel:
+        payload["channel"] = channel
+    return payload
+
+
+def _teams_payload(lines, facts, ctx, *, run=None):
+    body = [
+        {
+            "type": "TextBlock",
+            "size": "Medium",
+            "weight": "Bolder",
+            "text": f"Triage Engine: {ctx['rule_name']}",
+            "wrap": True,
+        },
+    ]
+    for item in lines:
+        if isinstance(item, (list, tuple)):
+            line, url = item[0], item[1]
+        elif isinstance(item, dict):
+            line, url = item.get("line") or item.get("text", ""), item.get("url")
+        else:
+            line, url = str(item), None
+        text = f"[{line}]({url})" if url else line
+        body.append({
+            "type": "TextBlock",
+            "text": text,
+            "wrap": True,
+        })
+
+    total_count = ctx.get("count", len(lines))
+    more = total_count - len(lines)
+    if more > 0:
+        body.append({
+            "type": "TextBlock",
+            "text": f"_... and {more} more finding(s)_",
+            "isSubtle": True,
+            "wrap": True,
+        })
+
+    if facts:
+        fact_items = []
+        for f in facts:
+            if isinstance(f, (list, tuple)):
+                label, val = f[0], f[1]
+            elif isinstance(f, dict):
+                label, val = f.get("label"), f.get("value")
+            else:
+                label = conditions.TEMPLATE_TOKENS.get(f, str(f))
+                val = ctx.get(f, "")
+            if val:
+                fact_items.append({"title": str(label), "value": str(val)})
+        if fact_items:
+            body.append({
+                "type": "FactSet",
+                "facts": fact_items,
+            })
+
+    run_url = _runs_url(run)
+    card = {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "body": body,
+    }
+    if run_url:
+        card["actions"] = [
+            {"type": "Action.OpenUrl", "title": "View in DefectDojo", "url": run_url},
+        ]
+    return {
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card,
+            },
+        ],
+    }
+
+
+def record(node, findings, ctx, *, rule, run, mode):
+    """
+    Write the deliveries one egress node produces for ``findings`` and return (rows, summary).
+
+    Batch nodes write one row covering every finding (the payload lists at most MAX_PAYLOAD_ITEMS); a
+    webhook with "One Message per Item" writes one row per finding, up to MAX_ITEM_DELIVERIES.
+    """
+    type_, config = node["type"], node["config"]
+    channel = CHANNEL_FOR_NODE[type_]
+    status = DeliveryStatus.SIMULATED if mode == Mode.SIMULATE else DeliveryStatus.PENDING
+    system_settings = System_Settings.objects.get()
+    destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None), system_settings=system_settings)
+    secret = ""
+    if type_ == "notify.webhook" and rule is not None and getattr(rule, "pk", None):
+        secret = RuleSecret.objects.filter(rule=rule, node_id=node["id"]).values_list("value", flat=True).first() or ""
+    common = {
+        "rule": rule if getattr(rule, "pk", None) else None, "rule_name": ctx["rule_name"], "run": run,
+        "node_id": node["id"], "channel": channel, "target": target[:500], "destination": destination,
+        "signing_secret": secret, "mode": mode, "status": status,
+    }
+    rows = []
+    if type_ in {"notify.webhook", "notify.slack", "notify.msteams"} and config.get("per_item"):
+        for finding in findings[:MAX_ITEM_DELIVERIES]:
+            values = token_values(finding, ctx)
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,))
+            if type_ == "notify.webhook":
+                payload = _webhook_payload(ctx, [finding_entry(finding)], len(findings))
+                title = render_template("{{ finding.title }}", values)[:500]
+            elif type_ == "notify.slack":
+                msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+                line = render_template(msg_tpl, values)
+                facts = [(conditions.TEMPLATE_TOKENS.get(k, k), values.get(k, "")) for k in config.get("facts", []) if values.get(k)]
+                payload = _slack_payload([(line, url)], facts, {**ctx, "count": 1}, channel=destination.get("channel", ""))
+                title = line[:500]
+            else:  # notify.msteams
+                msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+                line = render_template(msg_tpl, values)
+                facts = [(conditions.TEMPLATE_TOKENS.get(k, k), values.get(k, "")) for k in config.get("facts", []) if values.get(k)]
+                payload = _teams_payload([(line, url)], facts, {**ctx, "count": 1}, run=run)
+                title = line[:500]
+
+            rows.append(RuleDelivery(**common, title=title, payload=payload, payload_fidelity=Fidelity.EXACT,
+                                     finding=finding, finding_title=finding.title[:511],
+                                     product=finding.test.engagement.product))
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    elif type_ == "notify.slack":
+        digest_limit = min(int(config.get("digest_count") or 10), MAX_DIGEST_ITEMS)
+        lines = []
+        first = findings[0] if len(findings) == 1 else None
+        for f in findings[:digest_limit]:
+            v = token_values(f, ctx)
+            msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+            line = render_template(msg_tpl, v)
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+            lines.append((line, url))
+        gv = token_values(findings[0] if findings else None, ctx)
+        facts = [(conditions.TEMPLATE_TOKENS.get(k, k), gv.get(k, "")) for k in config.get("facts", []) if gv.get(k)]
+        payload = _slack_payload(lines, facts, ctx, channel=destination.get("channel", ""))
+        title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
+    elif type_ == "notify.msteams":
+        digest_limit = min(int(config.get("digest_count") or 10), MAX_DIGEST_ITEMS)
+        lines = []
+        first = findings[0] if len(findings) == 1 else None
+        for f in findings[:digest_limit]:
+            v = token_values(f, ctx)
+            msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
+            line = render_template(msg_tpl, v)
+            url = settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+            lines.append((line, url))
+        gv = token_values(findings[0] if findings else None, ctx)
+        facts = [(conditions.TEMPLATE_TOKENS.get(k, k), gv.get(k, "")) for k in config.get("facts", []) if gv.get(k)]
+        payload = _teams_payload(lines, facts, ctx, run=run)
+        title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
+    elif type_ == "ticket.jira":
+        seen_groups = set()
+        skipped_already_ticketed = 0
+        skipped_no_project = 0
+        skip_existing = config.get("skip_existing", True)
+        update_existing = config.get("update_existing", False)
+        for finding in findings[:MAX_ITEM_DELIVERIES]:
+            fg = getattr(finding, "finding_group", None)
+            if fg is not None:
+                if fg.id in seen_groups:
+                    skipped_already_ticketed += 1
+                    continue
+                seen_groups.add(fg.id)
+
+            has_issue = jira_services.has_issue(finding) or (fg is not None and jira_services.has_issue(fg))
+            if has_issue:
+                if skip_existing or not update_existing:
+                    skipped_already_ticketed += 1
+                    continue
+                operation = "update"
+            else:
+                operation = "create"
+
+            jira_project = jira_services.get_project(finding)
+            if not jira_project:
+                skipped_no_project += 1
+                row_status = DeliveryStatus.SKIPPED
+                error_msg = str(_("No Jira project is configured for this asset or engagement."))
+                project_key = ""
+            else:
+                row_status = status
+                error_msg = ""
+                project_key = jira_project.project_key or ""
+
+            payload = {
+                "finding_id": finding.id,
+                "operation": operation,
+                "jira_project": project_key,
+                "summary": finding.title,
+            }
+            row_common = {k: v for k, v in common.items() if k not in {"target", "status"}}
+            rows.append(RuleDelivery(
+                **row_common,
+                target=project_key[:500],
+                status=row_status,
+                last_error=error_msg,
+                title=finding.title[:500],
+                payload=payload,
+                payload_fidelity=Fidelity.DOJO_REQUEST,
+                finding=finding,
+                finding_title=finding.title[:511],
+                product=finding.test.engagement.product,
+            ))
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    else:
+        values = token_values(None, ctx)
+        entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
+        first = findings[0] if len(findings) == 1 else None
+        if type_ == "notify.alert":
+            title = render_template(config["title"], values)
+            payload = {"title": title, "description": render_template(config["description"], values),
+                       "url": _runs_url(run), "count": len(findings), "findings": entries}
+            fidelity = Fidelity.RENDERED
+        elif type_ == "notify.email":
+            title = render_template(config["subject"], values)
+            payload = {"subject": title, "body": render_template(config["body"], values), "url": _runs_url(run),
+                       "count": len(findings), "findings": entries}
+            fidelity = Fidelity.RENDERED
+        else:
+            title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+            payload = _webhook_payload(ctx, entries, len(findings))
+            fidelity = Fidelity.EXACT
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=fidelity,
+                                 finding=first, finding_title=(first.title[:511] if first else ""),
+                                 product=(first.test.engagement.product if first else None)))
+        skipped = 0
+    if run is not None and rows:
+        RuleDelivery.objects.bulk_create(rows)
+    if type_ == "ticket.jira":
+        summary = {
+            "recorded": len(rows),
+            "skipped_already_ticketed": skipped_already_ticketed,
+            "skipped_no_project": skipped_no_project,
+        }
+    else:
+        summary = {"recorded": len(rows)}
+    if skipped:
+        summary["skipped_limit"] = skipped
+    return rows, summary
+
+
+def _runs_url(run):
+    path = reverse("pro_rule_runs")
+    return f"{settings.SITE_URL.rstrip('/')}{path}?run={run.id}" if run is not None else settings.SITE_URL
+
+
+def _webhook_payload(ctx, entries, count):
+    return {
+        "event": EVENT_NAME, "rule": {"id": ctx.get("rule_id"), "name": ctx["rule_name"]},
+        "run": {"id": ctx.get("run_id"), "trigger": ctx.get("trigger"), "mode": ctx.get("mode")},
+        "count": count, "findings": entries,
+    }
+
+
+def _destination(type_, config, run_owner=None, system_settings=None):
+    if type_ == "notify.alert":
+        users = list(Dojo_User.objects.filter(id__in=config.get("recipients") or [], is_active=True)
+                     .values_list("username", flat=True))
+        if not users:
+            return {"recipients": [], "superusers": True}, _("All superusers")
+        return {"recipients": users}, ", ".join(users)
+    if type_ == "notify.email":
+        addresses = list(config.get("recipients") or [])
+        if not addresses and run_owner is not None and run_owner.email:
+            addresses = [run_owner.email]
+        return {"recipients": addresses}, ", ".join(addresses)
+    if type_ == "notify.slack":
+        channel = (config.get("destination") or "").strip()
+        target = channel
+        if not target and system_settings and system_settings.slack_channel:
+            target = system_settings.slack_channel
+        return {"channel": channel}, str(target or _("Default channel"))
+    if type_ == "notify.msteams":
+        host = urlparse(system_settings.msteams_url).netloc if system_settings and system_settings.msteams_url else ""
+        return {}, host or str(_("Microsoft Teams"))
+    if type_ == "ticket.jira":
+        return {}, str(_("Jira"))
+    endpoint_id = config.get("endpoint")
+    if endpoint_id:
+        endpoint = Notification_Webhooks.objects.filter(id=endpoint_id).values("id", "name").first()
+        return {"endpoint_id": endpoint_id}, (endpoint["name"] if endpoint else _("Deleted endpoint"))
+    return {"url": config.get("url", "")}, config.get("url", "")
+
+
+# --------------------------------------------------------------------------------------------------
+# Sending (called by tasks.dispatch_delivery, never in a request)
+# --------------------------------------------------------------------------------------------------
+
+def send(delivery, system_settings=None):
+    """Send one delivery. Returns a dict for ``response``; raises PermanentError or another exception."""
+    system_settings = system_settings or System_Settings.objects.get()
+    if delivery.channel == Channel.ALERT:
+        return _send_alert(delivery)
+    if delivery.channel == Channel.EMAIL:
+        return _send_email(delivery, system_settings)
+    if delivery.channel == Channel.SLACK:
+        return _send_slack(delivery, system_settings)
+    if delivery.channel == Channel.MSTEAMS:
+        return _send_msteams(delivery, system_settings)
+    if delivery.channel == Channel.JIRA:
+        return _send_jira(delivery)
+    return _send_webhook(delivery, system_settings)
+
+
+def _send_alert(delivery):
+    destination = delivery.destination or {}
+    users = Dojo_User.objects.filter(is_active=True)
+    users = users.filter(is_superuser=True) if destination.get("superusers") else \
+        users.filter(username__in=destination.get("recipients") or [])
+    users = list(users)
+    if not users:
+        raise PermanentError(_("No active recipient to alert."), skip=True)
+    manager = AlertNotificationManger()
+    payload = delivery.payload or {}
+    for user in users:
+        manager.send_alert_notification("other", user=user, title=payload.get("title") or delivery.title,
+                                        description=payload.get("description", ""), url=payload.get("url"),
+                                        icon="diagram-project")
+    return {"alerted": len(users)}
+
+
+def _send_email(delivery, system_settings):
+    if not system_settings.enable_mail_notifications:
+        raise PermanentError(_("Email notifications are switched off for this instance."), skip=True)
+    addresses = [a for a in (delivery.destination or {}).get("recipients") or [] if "@" in a]
+    if not addresses:
+        raise PermanentError(_("No email address to send to."), skip=True)
+    payload = delivery.payload or {}
+    manager = EmailNotificationManger(system_settings=system_settings)
+    body = manager._create_notification_message(
+        "other", None, "mail", {"title": payload.get("subject"), "description": payload.get("body", ""),
+                                "url": payload.get("url")})
+    subject = f"{system_settings.team_name} notification: {payload.get('subject') or delivery.title}"
+    email = EmailMessage(subject, body, system_settings.email_from, addresses,
+                         headers={"From": f"{system_settings.email_from}"})
+    email.content_subtype = "html"
+    email.send(fail_silently=False)
+    return {"recipients": len(addresses)}
+
+
+def _send_slack(delivery, system_settings):
+    if not system_settings.enable_slack_notifications:
+        raise PermanentError(_("Slack notifications are switched off for this instance. "
+                               "Turn them on under System Settings."), skip=True)
+    token = system_settings.slack_token
+    if not token:
+        raise PermanentError(_("No Slack token is set in System Settings."), skip=True)
+    url = "https://slack.com/api/chat.postMessage"
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": f"DefectDojo-{dd_version}",
+    }
+    body = dict(delivery.payload or {})
+    destination = delivery.destination or {}
+    dest_channel = destination.get("channel") or system_settings.slack_channel
+    if dest_channel:
+        body["channel"] = dest_channel
+    encoded = json.dumps(body, sort_keys=True).encode()
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=encoded, headers=headers,
+                                timeout=system_settings.webhooks_notifications_timeout or 10,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    finally:
+        session.close()
+
+    if response.status_code == 429 or response.status_code >= 500:
+        msg = f"Slack answered HTTP {response.status_code}."
+        raise RuntimeError(msg)
+    if 400 <= response.status_code < 500:
+        raise PermanentError(_("Slack answered HTTP %(code)s.") % {"code": response.status_code})
+
+    try:
+        data = response.json()
+    except Exception as exc:
+        msg = "Invalid JSON answer from Slack."
+        raise RuntimeError(msg) from exc
+
+    if not data.get("ok"):
+        error = data.get("error", "unknown_error")
+        permanent = {
+            "invalid_auth", "account_inactive", "token_revoked", "channel_not_found", "not_in_channel",
+        }
+        if error in permanent:
+            raise PermanentError(_("Slack error: %(error)s") % {"error": error})
+        msg = f"Slack error: {error}"
+        raise RuntimeError(msg)
+
+    ts = data.get("ts", "")
+    delivery.external_ref = ts
+    return {"status_code": response.status_code, "ts": ts}
+
+
+def _send_msteams(delivery, system_settings):
+    if not system_settings.enable_msteams_notifications:
+        raise PermanentError(_("Microsoft Teams notifications are switched off for this instance. "
+                               "Turn them on under System Settings."), skip=True)
+    url = system_settings.msteams_url
+    if not url:
+        raise PermanentError(_("No Microsoft Teams webhook URL is set in System Settings."), skip=True)
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+
+    headers = {
+        "User-Agent": f"DefectDojo-{dd_version}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    encoded = json.dumps(delivery.payload or {}, sort_keys=True).encode()
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=encoded, headers=headers,
+                                timeout=system_settings.webhooks_notifications_timeout or 10,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    except Exception as exc:
+        from urllib.parse import urlsplit  # noqa: PLC0415
+        host = urlsplit(url).netloc
+        msg = f"{exc.__class__.__name__} connecting to {host}"
+        raise RuntimeError(msg) from None
+    finally:
+        session.close()
+
+    result = {"status_code": response.status_code}
+    if 200 <= response.status_code < 300:
+        return result
+    if 400 <= response.status_code < 500 and response.status_code not in {408, 429}:
+        raise PermanentError(_("The endpoint answered HTTP %(code)s.") % {"code": response.status_code})
+    msg = f"The endpoint answered HTTP {response.status_code}."
+    raise RuntimeError(msg)
+
+
+def _send_webhook(delivery, system_settings):
+    if not system_settings.enable_webhooks_notifications:
+        raise PermanentError(_("Outbound webhooks are switched off for this instance. Turn them on under System "
+                               "Settings."), skip=True)
+    destination = delivery.destination or {}
+    headers = {
+        "User-Agent": f"DefectDojo-{dd_version}", "Content-Type": "application/json", "Accept": "application/json",
+        "X-DefectDojo-Event": EVENT_NAME, "X-DefectDojo-Instance": settings.SITE_URL,
+        "X-DefectDojo-Delivery": str(delivery.id),
+    }
+    if destination.get("endpoint_id"):
+        endpoint = Notification_Webhooks.objects.filter(id=destination["endpoint_id"]).first()
+        if endpoint is None:
+            raise PermanentError(_("The webhook endpoint was deleted."), skip=True)
+        url = endpoint.url
+        if endpoint.header_name:
+            headers[endpoint.header_name] = endpoint.header_value or ""
+    else:
+        url = destination.get("url") or ""
+    try:
+        validate_url_for_ssrf(url)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    body = json.dumps(delivery.payload or {}, sort_keys=True, separators=(",", ":")).encode()
+    if delivery.signing_secret:
+        secret = prepare_for_view(delivery.signing_secret)
+        digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        headers["X-DefectDojo-Signature"] = f"sha256={digest}"
+    session = make_ssrf_safe_session()
+    try:
+        response = session.post(url, data=body, headers=headers, timeout=system_settings.webhooks_notifications_timeout,
+                                allow_redirects=False)
+    except SSRFError as exc:
+        raise PermanentError(_("Blocked destination: %(reason)s") % {"reason": exc}) from exc
+    except Exception as exc:
+        from urllib.parse import urlsplit  # noqa: PLC0415
+        host = urlsplit(url).netloc
+        msg = f"{exc.__class__.__name__} connecting to {host}"
+        raise RuntimeError(msg) from None
+    finally:
+        session.close()
+    result = {"status_code": response.status_code}
+    if 200 <= response.status_code < 300:
+        return result
+    if 400 <= response.status_code < 500 and response.status_code not in {408, 429}:
+        raise PermanentError(_("The endpoint answered HTTP %(code)s.") % {"code": response.status_code})
+    msg = f"The endpoint answered HTTP {response.status_code}."
+    raise RuntimeError(msg)
+
+
+def _send_jira(delivery):
+    from dojo.jira.models import JIRA_Issue  # noqa: PLC0415
+    from dojo.models import Finding, Finding_Group  # noqa: PLC0415
+
+    finding_id = delivery.finding_id or (delivery.payload or {}).get("finding_id")
+    if not finding_id:
+        raise PermanentError(_("The finding was deleted."), skip=True)
+
+    with transaction.atomic():
+        finding = Finding.objects.select_for_update().filter(id=finding_id).first()
+        if not finding:
+            raise PermanentError(_("The finding was deleted."), skip=True)
+
+        group = None
+        fg = getattr(finding, "finding_group", None)
+        if fg:
+            group_id = getattr(finding, "finding_group_id", None) or fg.id
+            group = Finding_Group.objects.select_for_update().filter(id=group_id).first()
+
+        can_push, reason, _code = jira_services.can_be_pushed(finding)
+        if not can_push:
+            err_msg = str(reason or _("The finding cannot be pushed to Jira."))
+            raise PermanentError(err_msg, skip=True)
+
+        had_link = JIRA_Issue.objects.filter(finding_id=finding.id).exists()
+        if not had_link and group:
+            had_link = JIRA_Issue.objects.filter(finding_group_id=group.id).exists()
+
+        operation = (delivery.payload or {}).get("operation", "create")
+        if operation == "create":
+            if had_link:
+                raise PermanentError(_("The finding already has a Jira issue."), skip=True)
+
+        # OSS push sends the group, not the member, when the finding is grouped: only the target's own link
+        # tells whether this push created the ticket.
+        target = {"finding_group_id": group.id} if group else {"finding_id": finding.id}
+        had_target_link = JIRA_Issue.objects.filter(**target).exists()
+
+        result = jira_services.push(finding, force_sync=True)
+
+        target_issue = JIRA_Issue.objects.filter(**target).first()
+        issue = target_issue
+        if not issue and group:
+            issue = JIRA_Issue.objects.filter(finding_id=finding.id).first()
+        if not issue:
+            issue = jira_services.get_issue(finding)
+            if not issue and group:
+                issue = jira_services.get_issue(group)
+
+        if not jira_services.push_succeeded(result):
+            if not had_target_link and target_issue:
+                jira_key = issue.jira_key or ""
+                url = (jira_services.get_issue_url(issue) if issue else "") or jira_services.get_url(finding) or ""
+                delivery.external_ref = jira_key
+                delivery.external_url = url
+                warning = _("Jira issue %(key)s was created, but a follow-up step failed; see the Jira alert for details.") % {"key": jira_key}
+                return {
+                    "operation": operation,
+                    "jira_key": jira_key,
+                    "warning": warning,
+                }
+            err_detail = (
+                result[1]
+                if isinstance(result, tuple) and len(result) > 1 and result[1]
+                else _("Failed to push finding to Jira.")
+            )
+            msg = str(err_detail)
+            raise RuntimeError(msg)
+
+        jira_key = issue.jira_key if issue else ""
+        url = (jira_services.get_issue_url(issue) if issue else "") or jira_services.get_url(finding) or ""
+        delivery.external_ref = jira_key
+        delivery.external_url = url
+        return {"operation": operation, "jira_key": jira_key}
+
+
+def store_secret(rule, node_id, value):
+    RuleSecret.objects.update_or_create(rule=rule, node_id=node_id, defaults={"value": dojo_crypto_encrypt(value)})
+
+
+def now():
+    return timezone.now()

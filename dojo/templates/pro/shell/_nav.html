@@ -1,0 +1,31 @@
+{% load i18n %}{% with nav=shell.nav %}
+<div class="dd-pinned{% if not nav.pinned %} is-empty{% endif %}" data-dd-pinned data-title-pin="{% trans 'Pin to sidebar' %}" data-title-unpin="{% trans 'Unpin from sidebar' %}">
+  <div class="dd-pinned__label">{% trans "Pinned" %}</div>
+  <ul class="dd-nav-list" data-dd-pinned-list aria-label="{% trans 'Pinned' %}">
+    {% for node in nav.pinned %}
+      <li class="dd-nav-li" data-key="{{ node.key }}">
+        <a class="dd-nav-item{% if node.active %} is-active{% endif %}" href="{{ node.href }}"{% if node.active %} aria-current="page"{% endif %} data-depth="0" data-dd-tip="{{ node.label }}" data-nav-key="{{ node.key }}">
+          <i class="{{ node.icon }} fa-fw dd-nav-item__icon" aria-hidden="true"></i>
+          <span class="dd-nav-item__text"><span class="dd-nav-item__label">{% if node.path|length > 1 %}{{ node.path|last }} &rsaquo; {% endif %}{{ node.label }}</span></span>
+        </a>
+        <button type="button" class="dd-pin is-pinned" data-dd-pin="{{ node.key }}" aria-pressed="true"
+                aria-label="{% blocktrans with label=node.label %}Unpin {{ label }} from the sidebar{% endblocktrans %}" title="{% trans 'Unpin from sidebar' %}">
+          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+        </button>
+      </li>
+    {% endfor %}
+  </ul>
+</div>
+<ul class="dd-menu-root">
+  {% for section in nav.sections %}
+    <li class="dd-nav-section{% if section.collapsed %} is-collapsed{% endif %}" data-section="{{ section.key }}">
+      <button type="button" class="dd-nav-section__toggle" aria-expanded="{% if section.collapsed %}false{% else %}true{% endif %}" aria-controls="dd-section-{{ section.key }}">
+        <i class="fa-solid fa-caret-down dd-nav-section__caret" aria-hidden="true"></i><span>{{ section.label }}</span>
+      </button>
+      <ul class="dd-nav-list" id="dd-section-{{ section.key }}" aria-label="{{ section.label }}">
+        {% for node in section.items %}{% include "pro/shell/_nav_node.html" %}{% endfor %}
+      </ul>
+    </li>
+  {% endfor %}
+</ul>
+{% endwith %}

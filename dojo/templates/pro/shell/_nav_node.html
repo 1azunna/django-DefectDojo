@@ -1,0 +1,24 @@
+{% load i18n %}<li class="dd-nav-li{% if node.children %} dd-nav-li--group{% if node.open %} is-open{% endif %}{% endif %}" data-key="{{ node.key }}">
+{% if node.children %}<button type="button" class="dd-nav-item dd-nav-group{% if node.locked %} is-locked{% endif %}"{% if node.dom_id %} id="{{ node.dom_id }}"{% endif %} aria-expanded="{% if node.open %}true{% else %}false{% endif %}" aria-controls="dd-nav-{{ node.key|slugify }}" data-depth="{{ node.depth }}" data-dd-tip="{{ node.label }}"{% if node.locked %} title="{{ node.tag_title }}"{% endif %}>
+    <i class="{{ node.icon }} fa-fw dd-nav-item__icon" aria-hidden="true"></i>
+    <span class="dd-nav-item__text"><span class="dd-nav-item__label">{{ node.label }}</span>{% include "pro/shell/_nav_tag.html" %}</span>
+    <i class="fa-solid fa-angle-down dd-nav-group__caret" aria-hidden="true"></i>
+  </button>
+  <ul class="dd-nav-sub" id="dd-nav-{{ node.key|slugify }}" aria-label="{{ node.label }}">
+    <li class="dd-flyout__title" aria-hidden="true">{{ node.label }}</li>
+    {% for child in node.children %}{% with node=child %}{% include "pro/shell/_nav_node.html" %}{% endwith %}{% endfor %}
+  </ul>
+{% elif node.locked %}<span class="dd-nav-item is-locked" role="link" aria-disabled="true" tabindex="0" data-depth="{{ node.depth }}" data-dd-tip="{{ node.label }}" title="{{ node.tag_title }}">
+    <i class="{{ node.icon }} fa-fw dd-nav-item__icon" aria-hidden="true"></i>
+    <span class="dd-nav-item__text"><span class="dd-nav-item__label">{{ node.label }}</span>{% include "pro/shell/_nav_tag.html" %}</span>
+  </span>
+{% else %}<a class="dd-nav-item{% if node.active %} is-active{% endif %}" href="{{ node.href }}"{% if node.active %} aria-current="page"{% endif %}{% if node.dom_id %} id="{{ node.dom_id }}"{% endif %} data-depth="{{ node.depth }}" data-dd-tip="{{ node.label }}" data-nav-key="{{ node.key }}">
+    <i class="{{ node.icon }} fa-fw dd-nav-item__icon" aria-hidden="true"></i>
+    <span class="dd-nav-item__text"><span class="dd-nav-item__label">{{ node.label }}</span>{% include "pro/shell/_nav_tag.html" %}</span>
+  </a>
+  <button type="button" class="dd-pin{% if node.pinned %} is-pinned{% endif %}" data-dd-pin="{{ node.key }}" aria-pressed="{% if node.pinned %}true{% else %}false{% endif %}"
+          aria-label="{% if node.pinned %}{% blocktrans with label=node.label %}Unpin {{ label }} from the sidebar{% endblocktrans %}{% else %}{% blocktrans with label=node.label %}Pin {{ label }} to the sidebar{% endblocktrans %}{% endif %}"
+          title="{% if node.pinned %}{% trans 'Unpin from sidebar' %}{% else %}{% trans 'Pin to sidebar' %}{% endif %}">
+    <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+  </button>
+{% endif %}</li>

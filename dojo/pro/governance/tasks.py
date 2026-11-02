@@ -1,0 +1,18 @@
+"""Celery tasks of the governance app. No periodic (beat) task is needed."""
+import logging
+
+from dojo.celery import app
+
+logger = logging.getLogger(__name__)
+
+
+@app.task
+def record_import_usage(*, test_id, product_id, test_import_id, reimport, user_id, counts, timestamp,
+                        duration_ms=None, **kwargs):
+    """Write the usage record of one landed import/reimport (idempotent per Test_Import)."""
+    from dojo.pro.governance.services import record_import_usage as record  # noqa: PLC0415 -- app registry
+
+    record_id = record(test_id=test_id, product_id=product_id, test_import_id=test_import_id, reimport=reimport,
+                       user_id=user_id, counts=counts, timestamp=timestamp, duration_ms=duration_ms)
+    logger.debug("Usage record %s written for test %s", record_id, test_id)
+    return record_id

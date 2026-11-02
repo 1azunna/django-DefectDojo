@@ -1,0 +1,68 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}settings-appearance{% endblock %}
+{% block pro_icon %}fa-solid fa-palette{% endblock %}
+{% block pro_title %}{% trans "Appearance" %}{% endblock %}
+{% block pro_subtitle %}{% trans "How DefectDojo looks for you." %}{% endblock %}
+{% block pro_content %}
+    <div class="dd-alert dd-alert--info" role="note">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div>{% trans "Choose whether DefectDojo follows your system's light or dark setting, or always uses one of them. Your choice is saved to your account and applies in every browser you sign in from." %}</div>
+    </div>
+    <section class="dd-card" aria-labelledby="dd-theme-title">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="dd-theme-title">{% trans "Theme" %}</h2>
+        </div>
+        <div class="dd-card__body">
+            <form method="post" action="{% url 'pro_settings_appearance' %}" class="dd-theme-form" data-dd-theme-form>
+                {% csrf_token %}
+                <div class="dd-segmented" role="radiogroup" aria-label="{% trans 'Theme mode' %}">
+                    {% for theme in themes %}
+                        <button type="submit" name="theme" value="{{ theme }}" role="radio"
+                                aria-checked="{% if theme == theme_pref %}true{% else %}false{% endif %}"
+                                class="dd-segmented__item{% if theme == theme_pref %} is-active{% endif %}" data-theme-value="{{ theme }}">
+                            <i class="fa-solid {% if theme == 'system' %}fa-circle-half-stroke{% elif theme == 'light' %}fa-sun{% else %}fa-moon{% endif %}" aria-hidden="true"></i>
+                            {% if theme == "system" %}{% trans "System" %}{% elif theme == "light" %}{% trans "Light" %}{% else %}{% trans "Dark" %}{% endif %}
+                        </button>
+                    {% endfor %}
+                </div>
+                <p class="dd-card__subtitle dd-theme-form__caption" data-dd-theme-caption
+                   data-caption-system="{% trans 'Following your system setting, currently %(mode)s.' %}"
+                   data-mode-light="{% trans 'light' %}" data-mode-dark="{% trans 'dark' %}"
+                   data-caption-fixed="{% trans 'Always %(mode)s, whatever your system uses.' %}">&nbsp;</p>
+            </form>
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="dd-preview-title">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="dd-preview-title">{% trans "Preview" %}</h2>
+            <p class="dd-card__subtitle">{% trans "The severity and risk colors used across the app in the current theme." %}</p>
+        </div>
+        <div class="dd-card__body dd-appearance-preview">
+            <div class="dd-appearance-preview__row">
+                <span class="dd-kpi__label">{% trans "Severity" %}</span>
+                <span class="dd-tag dd-tag--critical">{% trans "Critical" %}</span>
+                <span class="dd-tag dd-tag--high">{% trans "High" %}</span>
+                <span class="dd-tag dd-tag--medium">{% trans "Medium" %}</span>
+                <span class="dd-tag dd-tag--low">{% trans "Low" %}</span>
+                <span class="dd-tag dd-tag--info">{% trans "Info" %}</span>
+            </div>
+            <div class="dd-appearance-preview__row">
+                <span class="dd-kpi__label">{% trans "Risk" %}</span>
+                <span class="dd-tag dd-tag--urgent">{% trans "Urgent" %}</span>
+                <span class="dd-tag dd-tag--needs-action">{% trans "Needs Action" %}</span>
+                <span class="dd-tag dd-tag--risk-medium">{% trans "Medium" %}</span>
+                <span class="dd-tag dd-tag--risk-low">{% trans "Low" %}</span>
+            </div>
+            <div class="dd-appearance-preview__row">
+                <span class="dd-kpi__label">{% trans "Actions" %}</span>
+                <span class="dd-btn dd-btn--primary dd-btn--sm" aria-hidden="true">{% trans "Primary" %}</span>
+                <span class="dd-btn dd-btn--secondary dd-btn--sm" aria-hidden="true">{% trans "Secondary" %}</span>
+                <span class="dd-btn dd-btn--outlined dd-btn--sm" aria-hidden="true">{% trans "Outlined" %}</span>
+            </div>
+        </div>
+    </section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/shell-settings.js" %}?v={% static_v "dojo/js/pro/shell-settings.js" %}"></script>
+{% endblock %}

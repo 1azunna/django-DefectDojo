@@ -1,0 +1,100 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-upstream{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud-arrow-down{% endblock %}
+{% block pro_title %}{% trans "Upstream Connectors" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Pull findings in from scanners and security tools." %}{% endblock %}
+{% block pro_actions %}
+<div class="dd-segmented" role="group" aria-label="{% trans 'Filter connectors by type' %}" data-pro-type-filter>
+    <button type="button" class="dd-segmented__item is-active" aria-pressed="true" data-type="">{% trans "All" %}</button>
+    <button type="button" class="dd-segmented__item" aria-pressed="false" data-type="assets">{% trans "Asset" %}</button>
+    <button type="button" class="dd-segmented__item" aria-pressed="false" data-type="findings">{% trans "Finding" %}</button>
+</div>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-pro-connector-catalog>
+<section class="dd-card" aria-labelledby="pro-configured-title" data-pro-tile-list>
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-configured-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Configured Connectors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-count>{{ tiles|length }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
+        </div>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% for tile in tiles %}
+            {% with connector=tile.connector %}
+            <article class="dd-card dd-card--small" data-pro-tile data-type="{{ tile.spec.connector_type|default:'findings' }}" data-search="{{ tile.display_name|lower }} {{ connector.label|lower }}"><div class="flex flex-wrap items-center gap-4">
+                <div class="w-12 sm:w-24 h-14 flex items-center justify-center shrink-0" aria-hidden="true"><i class="{{ tile.spec.icon|default:'fa-solid fa-gears' }} text-2xl sm:text-4xl"></i></div>
+                <div class="flex-1 min-w-0 flex flex-col gap-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="text-xl font-bold m-0 leading-tight">{% blocktrans with tool=tile.display_name label=connector.label %}{{ tool }} Connector - {{ label }}{% endblocktrans %}</h3>
+                        {% if tile.spec.connector_type == "assets" %}<i class="fa-solid fa-fw fa-boxes-stacked" title="{% trans 'Asset Connector' %}" aria-label="{% trans 'Asset Connector' %}"></i>{% else %}<i class="fa-solid fa-fw fa-flag" title="{% trans 'Finding Connector' %}" aria-label="{% trans 'Finding Connector' %}"></i>{% endif %}
+                        {% if not connector.enabled %}<span class="dd-tag dd-tag--sm dd-tag--neutral" title="{% trans 'Scheduled runs are turned off; runs only start by hand.' %}">{% trans "Schedule Off" %}</span>{% endif %}
+                        {% if not tile.spec %}<span class="dd-tag dd-tag--sm dd-tag--locked">{% trans "Not available in this edition" %}</span>{% endif %}
+                    </div>
+                    <p class="italic m-0">{% blocktrans with tool=tile.display_name label=connector.label %}Manage the existing {{ label }} {{ tool }} connector.{% endblocktrans %}</p>
+                    {% include "pro/connectors/_health.html" %}
+                </div>
+                <div class="ml-auto relative" data-pro-menu>
+                    <div class="inline-flex">
+                        <a class="dd-btn dd-btn--primary" style="border-start-end-radius: 0; border-end-end-radius: 0;" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Manage Configuration" %}</a>
+                        <button type="button" class="dd-btn dd-btn--primary dd-btn--icon" style="border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 1px solid rgba(0,0,0,.15);" aria-haspopup="menu" aria-expanded="false" aria-label="{% trans 'More configuration actions' %}" data-pro-menu-toggle><i class="fa-solid fa-caret-down" aria-hidden="true"></i></button>
+                    </div>
+                    <div class="dd-menu absolute right-0 mt-1" style="min-width: 16.5rem;" role="menu" hidden data-pro-menu-list>
+                        <a class="dd-menu__item" role="menuitem" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}"><i class="fa-solid fa-table-list" aria-hidden="true"></i>{% trans "Manage Records and Operations" %}</a>
+                        {% if can_change and tile.spec %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_connectors_upstream_edit' cid=connector.id %}"><i class="fa-solid fa-pencil" aria-hidden="true"></i>{% trans "Edit Configuration" %}</a>{% endif %}
+                        {% if can_delete %}
+                        <div class="dd-menu__sep" role="separator"></div>
+                        <form method="post" action="{% url 'pro_connectors_upstream_delete' cid=connector.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this configuration? Its records and API scan configurations are deleted; findings already imported are kept.' %}">
+                            {% csrf_token %}
+                            <button type="submit" class="dd-menu__item dd-menu__item--danger" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>{% trans "Delete Configuration" %}</button>
+                        </form>
+                        {% endif %}
+                    </div>
+                </div>
+            </div></article>
+            {% endwith %}
+        {% endfor %}
+        <p class="m-0 text-text-muted" data-pro-empty {% if tiles %}hidden{% endif %}>{% trans "No configured connectors found." %}</p>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-available-title" data-pro-tile-list>
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-available-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Available Connectors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-count>{{ entries|length }}</span></h2>
+        <div class="dd-card__actions">
+            <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
+        </div>
+        <p class="dd-card__subtitle">{% blocktrans with count=available_count total=entries|length %}{{ count }} of {{ total }} tools can be pulled from in this edition: those with an open-source API importer. The others are listed as not available.{% endblocktrans %}</p>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% for group_label, group_entries in entry_groups %}
+        <div class="flex flex-col gap-3" data-pro-tile-group>
+            <h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted m-0 mt-1">{{ group_label }}</h3>
+        {% for entry in group_entries %}
+            <article class="dd-card dd-card--small{% if not entry.available %} opacity-75{% endif %}" data-pro-tile data-type="{{ entry.connector_type }}" data-search="{{ entry.display_name|lower }} {{ entry.key }}"><div class="flex flex-wrap items-center gap-4">
+                <div class="w-12 sm:w-24 h-14 flex items-center justify-center shrink-0" aria-hidden="true"><i class="{{ entry.icon }} text-2xl sm:text-4xl"></i></div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="text-xl font-bold m-0 leading-tight">{% blocktrans with tool=entry.display_name %}{{ tool }} Connector{% endblocktrans %}</h3>
+                        {% if entry.connector_type == "assets" %}<i class="fa-solid fa-fw fa-boxes-stacked" title="{% trans 'Asset Connector' %}" aria-label="{% trans 'Asset Connector' %}"></i>{% else %}<i class="fa-solid fa-fw fa-flag" title="{% trans 'Finding Connector' %}" aria-label="{% trans 'Finding Connector' %}"></i>{% endif %}
+                    </div>
+                    <p class="italic m-0 mt-0.5">{% if entry.available %}{% blocktrans with tool=entry.display_name %}Configure a new {{ tool }} connector.{% endblocktrans %}{% else %}{% blocktrans with tool=entry.display_name %}{{ tool }} has no API importer in this edition.{% endblocktrans %}{% endif %}</p>
+                </div>
+                <div class="ml-auto">
+                    {% if entry.available %}
+                        {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_upstream_new' key=entry.key %}">{% trans "Add Configuration" %}</a>{% endif %}
+                    {% else %}
+                        <span class="dd-tag dd-tag--locked" title="{% trans 'DefectDojo Pro pulls from this tool. This edition has no API importer for it; import its report files from Add Findings instead.' %}"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Not available" %}</span>
+                    {% endif %}
+                </div>
+            </div></article>
+        {% endfor %}
+        </div>
+        {% endfor %}
+        <p class="m-0 text-text-muted" data-pro-empty hidden>{% trans "No available connectors found." %}</p>
+    </div>
+</section>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

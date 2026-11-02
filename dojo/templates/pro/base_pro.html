@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+Page frame for every Pro page (Pro's page-header card: 44px accent icon tile, title,
+subtitle, right-aligned actions). Fill the blocks you need:
+  pro_icon        Font Awesome classes for the header tile, e.g. "fa-solid fa-screwdriver-wrench"
+  pro_title       page title (plain text)
+  pro_tag         lifecycle tag next to the title, e.g. <span class="dd-tag dd-tag--beta">Beta</span> (optional)
+  pro_subtitle    one-line description under the title (optional)
+  pro_actions     right-aligned header actions (buttons, segmented controls, a search input) (optional)
+  pro_toolbar     a full-width row under the header for filters / tabs, e.g. <div class="dd-toolbar">…</div> (optional)
+  pro_content     the page body (use dd-grid / dd-card / dd-kpi / dd-table from the design system)
+  pro_scripts     page JS, loaded after Chart.js and window.DDPro (core.js, see its header for the API)
+  pro_page_key    a stable key for the page (data-pro-page), used by tests and page JS (optional)
+The breadcrumb bar above the header is rendered by base.html: it uses the session trail when a
+view calls dojo.utils.add_breadcrumb(...) for this page, otherwise the page's place in the
+navigation registry (e.g. "Remediation Center › Campaigns").
+{% endcomment %}
+{% block content %}
+<div class="dd-page" data-pro-page="{% block pro_page_key %}{% endblock %}">
+    <header class="dd-page-header">
+        <div class="dd-page-header__icon" aria-hidden="true"><i class="{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}"></i></div>
+        <div class="dd-page-header__text">
+            <h1 class="dd-page-header__title">{% block pro_title %}{% endblock %}{% block pro_tag %}{% endblock %}</h1>
+            <p class="dd-page-header__subtitle">{% block pro_subtitle %}{% endblock %}</p>
+        </div>
+        <div class="dd-page-header__actions">{% block pro_actions %}{% endblock %}</div>
+    </header>
+    {% block pro_toolbar %}{% endblock %}
+    <div class="dd-page-body">
+        {% block pro_content %}{% endblock %}
+    </div>
+</div>
+{% endblock %}
+{% block postscript %}
+    {{ block.super }}
+    <script src="{% static "chart.js/dist/chart.umd.js" %}"></script>
+    {# core.js is loaded by base.html on every page; it is idempotent, so pages may still include it. #}
+    {% block pro_scripts %}{% endblock %}
+{% endblock %}

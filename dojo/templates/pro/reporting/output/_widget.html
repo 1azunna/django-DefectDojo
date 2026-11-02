@@ -1,0 +1,5 @@
+{% load i18n %}
+<div class="widget-number" style="margin: .5em 0 1em; padding: 1.5em; border: 1px solid var(--line); border-radius: 6px; background: #f7f9fa; display: inline-block; min-width: 180px; text-align: center;">
+    <div style="font-size: 2.5em; font-weight: 700; color: var(--primary); line-height: 1.2;">{{ block.value }}</div>
+    {% if block.unit %}<div style="color: var(--secondary); font-size: 0.9em; margin-top: 0.25em;">{{ block.unit }}</div>{% endif %}
+</div>

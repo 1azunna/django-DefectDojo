@@ -1,0 +1,128 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize pro_remediation %}
+{% block pro_page_key %}remediation-overview{% endblock %}
+{% block pro_icon %}fa-solid fa-screwdriver-wrench{% endblock %}
+{% block pro_title %}{% trans "Remediation Center" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'Open findings grouped into the changes that fix them, and how late that work runs.' %}" aria-label="{% trans 'Open findings grouped into the changes that fix them, and how late that work runs.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_actions %}
+    {% include "pro/remediation/_scope_switch.html" %}
+    {% if can_regroup %}
+        <form method="post" action="{% url 'pro_remediation_regroup' %}" class="m-0">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm" title="{% trans 'Re-run the grouping engine on every asset' %}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> {% trans "Regroup Now" %}</button>
+        </form>
+    {% endif %}
+    <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_remediation_actions' %}{% if scope != 'all' %}?scope={{ scope }}{% endif %}" style="color: var(--dd-link);"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "Action Queue" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% if not data.has_actions %}
+    <section class="dd-card">
+        <div class="dd-empty">
+            <i class="fa-solid fa-screwdriver-wrench dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% if scope == "all" %}{% trans "No remediation actions yet" %}{% else %}{% trans "No actions in this view" %}{% endif %}</p>
+            <p class="dd-empty__text">{% if scope == "assigned_to_me" %}{% trans "No actions are assigned to you." %}{% elif scope == "my_teams" %}{{ teams_hint }}{% else %}{% trans "The grouping engine turns open findings into actions after every import, every night, and when an administrator clicks Regroup Now." %}{% endif %}</p>
+        </div>
+    </section>
+{% else %}
+{% include "pro/remediation/_kpis.html" with headline_mode="findings" %}
+
+<div class="dd-grid dd-grid--12">
+    <section class="dd-card dd-col-8" aria-labelledby="rem-sankey-title" data-rem-chart="sankey">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-sankey-title">{% trans "From Findings to Work" %} <i class="fa-solid fa-circle-question text-text-muted text-xs cursor-help" tabindex="0" title="{% trans 'Open findings by source, the kind of change that resolves them, and where the work sits.' %}" aria-label="{% trans 'Open findings by source, the kind of change that resolves them, and where the work sits.' %}"></i></h2>
+            <div class="dd-card__actions">
+                <label class="sr-only" for="rem-sankey-target">{% trans "Last column shows" %}</label>
+                <select id="rem-sankey-target" class="dd-select dd-select--sm w-auto" aria-label="{% trans 'Last column shows' %}" data-rem-sankey-target>
+                    {% for key, label in sankey_targets %}<option value="{{ key }}"{% if key == data.sankey.target %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                {% include "pro/remediation/_chart_menu.html" with chart="sankey" svg=True %}
+            </div>
+        </div>
+        <div class="dd-card__body">
+            <div class="relative min-h-[360px]" data-rem-sankey role="img" aria-label="{% trans 'Sankey diagram of open findings by source, action type and target' %}"></div>
+            <div class="hidden" data-rem-table></div>
+        </div>
+    </section>
+    <section class="dd-card dd-col-4" aria-labelledby="rem-pressure-title" data-rem-chart="pressure">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-pressure-title">{% trans "Due-Date Pressure" %} <i class="fa-solid fa-circle-question text-text-muted text-xs cursor-help" tabindex="0" title="{% trans 'Open actions by how close they are to their deadline.' %}" aria-label="{% trans 'Open actions by how close they are to their deadline.' %}"></i></h2>
+            <div class="dd-card__actions">{% include "pro/remediation/_chart_menu.html" with chart="pressure" %}</div>
+        </div>
+        <div class="dd-card__body">
+            <div class="relative h-[360px]"><canvas data-rem-canvas="pressure" aria-label="{% trans 'Open actions by SLA state; click a bar to open those actions' %}" role="img"></canvas></div>
+            <div class="hidden" data-rem-table></div>
+        </div>
+    </section>
+</div>
+
+<div class="dd-grid dd-grid--2">
+    <section class="dd-card" aria-labelledby="rem-wins-title" data-rem-chart="pareto">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-wins-title">{% trans "Biggest Wins" %} <i class="fa-solid fa-circle-question text-text-muted text-xs cursor-help" tabindex="0" title="{% trans 'The actions that close the most findings, and the running share of all open findings they clear.' %}" aria-label="{% trans 'The actions that close the most findings, and the running share of all open findings they clear.' %}"></i></h2>
+            <div class="dd-card__actions">{% include "pro/remediation/_chart_menu.html" with chart="pareto" %}</div>
+        </div>
+        <div class="dd-card__body">
+            <div class="relative h-[300px]"><canvas data-rem-canvas="pareto" aria-label="{% trans 'Findings per action for the top actions, with the cumulative share of open findings' %}" role="img"></canvas></div>
+            <div class="hidden" data-rem-table></div>
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="rem-campaigns-title">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-campaigns-title"><i class="fa-solid fa-flag text-text-muted" aria-hidden="true"></i> {% trans "Top Campaigns" %}</h2>
+            <div class="dd-card__actions"><a class="text-sm no-underline" style="color: var(--dd-link);" href="{% url 'pro_remediation_campaigns' %}">{% trans "All campaigns" %}</a></div>
+        </div>
+        <div class="dd-card__body">
+            {% if data.campaigns %}
+                <ul class="m-0 p-0 list-none divide-y divide-border">
+                    {% for c in data.campaigns %}
+                        <li class="py-2.5">
+                            <a class="font-semibold no-underline" style="color: var(--dd-link);" href="{% url 'pro_remediation_campaign' c.id %}">{{ c.title }}</a>
+                            <div class="text-sm text-text-muted">{% blocktrans count n=c.actions %}{{ n }} action{% plural %}{{ n }} actions{% endblocktrans %}, {% blocktrans count n=c.assets %}{{ n }} asset{% plural %}{{ n }} assets{% endblocktrans %}, {% blocktrans count n=c.findings with count=c.findings|intcomma %}{{ count }} finding{% plural %}{{ count }} findings{% endblocktrans %}</div>
+                            <div class="text-sm text-text-muted">{% if c.due_date %}{% blocktrans with date=c.due_date|date:"M j, Y" %}Next due {{ date }}{% endblocktrans %}{% else %}{% trans "No due date" %}{% endif %}</div>
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="text-sm text-text-muted m-0">{% trans "No campaigns yet." %}</p>
+            {% endif %}
+        </div>
+    </section>
+</div>
+
+<div class="dd-grid dd-grid--2">
+    <section class="dd-card" aria-labelledby="rem-teams-title">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-teams-title">{% trans "Work by Team" %}</h2>
+        </div>
+        <div class="dd-card__body">
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Team" %}</th><th scope="col" class="num">{% trans "Actions" %}</th><th scope="col" class="num">{% trans "Findings" %}</th><th scope="col" class="num">{% trans "Overdue" %}</th><th scope="col" class="num">{% trans "Unassigned" %}</th></tr></thead>
+                    <tbody>
+                        {% for t in data.teams %}
+                            <tr><td>{{ t.name }}</td><td class="num">{{ t.actions|intcomma }}</td><td class="num">{{ t.findings|intcomma }}</td><td class="num font-bold" style="color: var(--dd-danger);">{{ t.overdue|intcomma }}</td><td class="num">{{ t.unassigned|intcomma }}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="text-xs text-text-muted mt-2 mb-0">{% trans "Actions have no owning team in this edition, so all work is listed under No team." %}</p>
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="rem-throughput-title" data-rem-chart="throughput">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="rem-throughput-title">{% trans "Throughput" %} <i class="fa-solid fa-circle-question text-text-muted text-xs cursor-help" tabindex="0" title="{% trans 'Actions opened and completed each week, and the findings the completed ones closed.' %}" aria-label="{% trans 'Actions opened and completed each week, and the findings the completed ones closed.' %}"></i></h2>
+            <div class="dd-card__actions">{% include "pro/remediation/_chart_menu.html" with chart="throughput" %}</div>
+        </div>
+        <div class="dd-card__body">
+            <div class="relative h-[300px]"><canvas data-rem-canvas="throughput" aria-label="{% trans 'Actions opened and completed per week' %}" role="img"></canvas></div>
+            <div class="hidden" data-rem-table></div>
+        </div>
+    </section>
+</div>
+{% endif %}
+{{ chart_data|json_script:"rem-overview-data" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+{% endblock %}

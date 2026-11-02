@@ -1,0 +1,28 @@
+{% load i18n %}
+<li class="dd-settings-tile" data-pro-gov-provider="{{ provider.name|lower }} {{ provider.protocol|lower }} {{ provider.key }}">
+    <div class="dd-settings-tile__logo" aria-hidden="true"><i class="{{ provider.icon }}"></i></div>
+    <div class="dd-settings-tile__text">
+        <h3 class="dd-settings-tile__title">{{ provider.name }}</h3>
+        <p class="dd-settings-tile__desc">
+            {% if provider.configured %}{% blocktrans with name=provider.name %}Manage the {{ name }} configuration for this instance.{% endblocktrans %}
+            {% elif provider.kind == "provisioning" %}{% blocktrans with name=provider.name %}Configure {{ name }} to provision users from the directory.{% endblocktrans %}
+            {% else %}{% blocktrans with name=provider.name %}Configure {{ name }} as an identity provider.{% endblocktrans %}{% endif %}
+        </p>
+        <div class="flex flex-wrap items-center gap-1.5">
+            <span class="dd-tag dd-tag--info dd-tag--sm">{{ provider.protocol }}</span>
+            <span class="dd-tag dd-tag--info dd-tag--sm">{% if provider.kind == "provisioning" %}{% trans "Provisioning" %}{% else %}{% trans "Authentication" %}{% endif %}</span>
+            {% if provider.configured %}
+                {% if provider.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% else %}<span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Listed in the settings, but its library is not installed' %}">{% trans "Disabled" %}</span>{% endif %}
+            {% else %}
+                {% if provider.installed %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Library installed" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% blocktrans with package=provider.package %}{{ package }} is not installed in this image{% endblocktrans %}">{% trans "Not installed" %}</span>{% endif %}
+            {% endif %}
+            {% if provider.beta %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endif %}
+            <span class="text-xs text-text-muted">{% trans "One configuration per provider" %}</span>
+        </div>
+    </div>
+    <a class="dd-btn {% if provider.configured %}dd-btn--secondary{% else %}dd-btn--primary{% endif %} dd-btn--sm dd-settings-tile__open"
+       href="{% url 'pro_authorization_provider' provider.key %}" data-pro-gov-drawer
+       data-drawer-title="{% if provider.configured %}{% blocktrans with name=provider.name %}{{ name }} Configuration{% endblocktrans %}{% else %}{% blocktrans with name=provider.name %}Configure {{ name }}{% endblocktrans %}{% endif %}">
+        {% if provider.configured %}<i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Manage Configuration" %}{% else %}<i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Configure" %}{% endif %}
+    </a>
+</li>

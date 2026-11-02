@@ -1,0 +1,15 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-generate{% endblock %}
+{% block pro_icon %}fa-solid fa-file-export{% endblock %}
+{% block pro_title %}{% if preview_only %}{% trans "Preview Template" %}{% else %}{% trans "Generate Report" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=template.name %}Report template: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card max-w-2xl" aria-labelledby="pro-generate-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-generate-title">{% if preview_only %}{% blocktrans with name=template.name %}Preview template: {{ name }}{% endblocktrans %}{% else %}{% blocktrans with name=template.name %}Generate report from template: {{ name }}{% endblocktrans %}{% endif %}</h2></div>
+    <div class="dd-card__body">{% include "pro/reporting/_generate_form.html" %}</div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

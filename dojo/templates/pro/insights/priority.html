@@ -1,0 +1,110 @@
+{% extends "pro/insights/_base.html" %}
+{% load i18n static display_tags pro_insights pro_prioritization %}
+{% block pro_icon %}fa-solid fa-gauge-high{% endblock %}
+{% block pro_subtitle %}{% trans "Where your risk is concentrated, how it trends, and which findings to fix first." %}{% endblock %}
+{% block insights_content %}
+{% if not risk_enabled %}
+    {% include "pro/insights/_risk_not_configured.html" with title=_("Priority Insights") %}
+{% else %}
+    <div class="dd-ins-stack dd-col-3">
+        {% for band, slug, title, value in kpis %}
+            <a class="dd-card dd-card--small dd-ins-kpi"{% with href=risk_links|ins_get:band %}{% if href %} href="{{ href }}"{% endif %}{% endwith %} aria-label="{% blocktrans %}{{ title }}: {{ value }}. Open the findings{% endblocktrans %}">
+                <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{{ title }}</span><i class="fa-solid fa-circle-arrow-right dd-ins-kpi__go" aria-hidden="true"></i></span>
+                <span class="dd-ins-kpi__row">
+                    <span class="dd-ins-meter" aria-hidden="true">
+                        <span>{{ band }}</span>
+                        <span class="dd-ins-meter__bar">
+                            <span style="--seg: var(--dd-risk-low);"{% if slug == "low" %} class="is-lit"{% endif %}></span>
+                            <span style="--seg: var(--dd-risk-medium);"{% if slug == "medium" %} class="is-lit"{% endif %}></span>
+                            <span style="--seg: var(--dd-risk-needs-action);"{% if slug == "needs-action" %} class="is-lit"{% endif %}></span>
+                            <span style="--seg: var(--dd-risk-urgent);"{% if slug == "urgent" %} class="is-lit"{% endif %}></span>
+                        </span>
+                    </span>
+                    <span class="dd-ins-kpi__value">{{ value }}</span>
+                </span>
+            </a>
+        {% endfor %}
+        <div class="dd-card dd-card--small dd-ins-kpi">
+            <span class="dd-ins-kpi__top"><span class="dd-ins-kpi__title">{% trans "Average Finding Priority" %}</span></span>
+            <span class="dd-ins-kpi__value">{% if summary.avg is None %}<span class="dd-unavailable" title="{% trans 'No active finding is scored in this scope' %}"></span>{% else %}{{ summary.avg|floatformat:0 }}{% endif %}</span>
+            <span class="dd-ins-kpi__sub">{% trans "Across all Open Findings" %}</span>
+        </div>
+    </div>
+    {% insight_chart "average_risk_over_time" _("Average Risk Over Time") _("How the average risk score of your findings has trended over time.") "avg_risk" span="dd-col-9" height=420 bands=risk_bands %}
+    {% insight_chart "products_by_risk_category" _("Top Assets by Risk Category") _("The assets with the most urgent and needs-action risk findings.") "risk_table_assets" span="dd-col-6" height=240 png=False expand=False %}
+    {% insight_chart "components_by_risk_category" _("Top Components by Risk Category") _("The components with the most urgent and needs-action risk findings.") "risk_table_components" span="dd-col-6" height=240 png=False expand=False %}
+    {% insight_chart "total_by_risk_category" _("Total Findings by Risk Category") _("The total number of findings in each risk category.") "risk_donut" span="dd-col-5" height=340 %}
+    {% insight_chart "risk_accepted_over_time" _("Findings With Risk Exceptions") _("Findings with an accepted risk or exception over time, grouped by risk category.") "risk_exceptions_risk" span="dd-col-7" height=340 %}
+    {% insight_chart "priority_distribution" _("Finding Priority Distribution") _("How your active findings are distributed across priority levels.") "priority_hist" span="dd-col-7" height=340 %}
+    {% insight_chart "active_age_by_risk_category" _("Average Finding Age by Risk Category") _("The average age, in days, of findings grouped by risk category.") "age_risk_polar" span="dd-col-5" height=340 %}
+    {% insight_chart "mitigated_within_sla_by_risk" _("Mitigated Within SLA Over Time by Risk Category") _("Urgent and needs-action findings that were fixed within their SLA, over time.") "mit_in_sla" span="dd-col-6" %}
+    {% insight_chart "mitigated_outside_of_sla_by_risk" _("Mitigated Outside of SLA Over Time by Risk Category") _("Findings that were fixed only after their SLA had passed, over time, grouped by risk category.") "mit_out_sla" span="dd-col-6" %}
+
+    <section class="dd-card dd-ins-card dd-col-12" aria-label="{% trans 'Prioritized findings' %}" id="prioritized">
+        <header class="dd-card__header dd-ins-card__header">
+            <nav class="dd-segmented" aria-label="{% trans 'Findings view' %}">
+                <a class="dd-segmented__item{% if not soc %} is-active{% endif %}" href="{% querystring soc=None page=None %}#prioritized"{% if not soc %} aria-current="true"{% endif %}><i class="fa-solid fa-bug" aria-hidden="true"></i> {% trans "Prioritized Findings - AppSec" %}</a>
+                <a class="dd-segmented__item{% if soc %} is-active{% endif %}" href="{% querystring soc='true' page=None %}#prioritized"{% if soc %} aria-current="true"{% endif %}><i class="fa-solid fa-flag" aria-hidden="true"></i> {% trans "Prioritized Findings - SOC" %}</a>
+            </nav>
+            {% if not soc and prioritized_url %}<a class="dd-btn dd-btn--outlined dd-btn--sm dd-card__actions" href="{{ prioritized_url }}"><i class="fa-solid fa-list" aria-hidden="true"></i> {% trans "Open in Findings" %}</a>{% endif %}
+        </header>
+        <div class="dd-card__body">
+            {% if soc %}
+                <div class="dd-empty">
+                    <i class="fa-solid fa-flag dd-empty__icon" aria-hidden="true"></i>
+                    <p class="dd-empty__title">{% trans "SOC findings are not available" %}</p>
+                    <p class="dd-empty__text">{% trans "DefectDojo Pro lists findings from security operations sources here. This edition has no SOC source, so there is nothing to prioritize in this view." %}</p>
+                </div>
+            {% else %}
+                {% pro_prefetch_risk findings_page %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">{% trans "Severity" %}</th>
+                                <th scope="col" class="num">{% trans "Priority" %}</th>
+                                <th scope="col">{% trans "Risk" %}</th>
+                                <th scope="col">{% trans "Finding" %}</th>
+                                <th scope="col">{% trans "Vulnerability IDs" %}</th>
+                                <th scope="col">{% trans "Asset" %}</th>
+                                <th scope="col">{% trans "Status" %}</th>
+                                <th scope="col">{% trans "Date" %}</th>
+                                <th scope="col" class="num">{% trans "Age" %}</th>
+                                <th scope="col" class="num">{% trans "SLA" %}</th>
+                                <th scope="col">{% trans "Found By" %}</th>
+                                <th scope="col">{% trans "Tags" %}</th>
+                                <th scope="col">{% trans "Test" %}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for finding in findings_page %}
+                                <tr>
+                                    <td><span class="dd-tag dd-tag--sm {{ finding.severity|severity_css }}">{{ finding.severity }}</span></td>
+                                    <td class="num">{% if finding.pro_priority %}{{ finding.pro_priority.priority|floatformat:2 }}{% else %}<span class="dd-unavailable" title="{% trans 'Not scored yet' %}"></span>{% endif %}</td>
+                                    <td>{% risk_gauge finding %}</td>
+                                    <td class="min-w-[16rem]"><a href="{% url 'view_finding' finding.id %}">{{ finding.title }}</a></td>
+                                    <td class="whitespace-nowrap">{% with ids=finding.vulnerability_ids %}{{ ids|slice:":2"|join:", " }}{% if ids|length > 2 %} <span class="text-text-muted" title="{{ ids|join:', ' }}">+{{ ids|length|add:"-2" }}</span>{% endif %}{% endwith %}</td>
+                                    <td class="whitespace-nowrap"><a href="{% url 'view_product' finding.test.engagement.product_id %}">{{ finding.test.engagement.product.name }}</a></td>
+                                    <td class="whitespace-nowrap">{{ finding.status }}</td>
+                                    <td class="whitespace-nowrap">{{ finding.date|date:"DATE_FORMAT" }}</td>
+                                    <td class="num whitespace-nowrap">{% blocktrans count days=finding.age %}{{ days }} day{% plural %}{{ days }} days{% endblocktrans %}</td>
+                                    <td class="num whitespace-nowrap">{% with sla=finding.sla_days_remaining %}{% if sla is None %}<span class="dd-unavailable" title="{% trans 'No SLA for this finding' %}"></span>{% else %}<span{% if sla < 0 %} class="text-[color:var(--dd-danger)]"{% endif %}>{% blocktrans count days=sla %}{{ days }} day{% plural %}{{ days }} days{% endblocktrans %}</span>{% endif %}{% endwith %}</td>
+                                    <td>{% for tool in finding.found_by.all %}{{ tool.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                                    <td>{% for tag in finding.tags.all %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{{ tag.name }}</span> {% endfor %}</td>
+                                    <td><a href="{% url 'view_test' finding.test_id %}">{{ finding.test }}</a></td>
+                                </tr>
+                            {% empty %}
+                                <tr><td colspan="13"><div class="dd-empty"><i class="fa-solid fa-bug dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__text">{% trans "No findings found." %}</p></div></td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% include "pro/insights/_pager.html" with page_obj=findings_page anchor="prioritized" %}
+            {% endif %}
+        </div>
+    </section>
+{% endif %}
+{% endblock %}
+{% block insights_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+{% endblock %}

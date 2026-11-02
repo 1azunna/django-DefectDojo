@@ -6,6 +6,7 @@
 {% load static %}
 {% load i18n %}
 {% load humanize %}
+{% load pro_prioritization %}{# Pro: risk gauge #}
 {% block add_styles %}
     {{ block.super }}
     ul#select_by_severity a:hover, ul#bulk_edit a:hover {
@@ -941,6 +942,7 @@
                                 <th class="centered severity-sort">
                                     {% trans "Severity" %}
                                 </th>
+                                <th class="nowrap">{% trans "Risk" %}</th>{# Pro: Risk column #}
                                 <th>
                                     {% trans "Name" %}
                                 </th>
@@ -998,6 +1000,7 @@
                         </tr>
                     </thead>
                     <tbody>
+                        {% pro_prefetch_risk findings %}{# Pro: one query for the page's risk #}
                         {% for finding in findings %}
                             <tr class="{% if finding.active %}active_finding{% else %}inactive_finding{% endif %}">
                                 {% block body %}
@@ -1158,6 +1161,7 @@
                                             {{ finding.severity_display }}
                                         </span>
                                     </td>
+                                    <td class="nowrap">{% risk_gauge finding %}</td>{# Pro: Risk column #}
                                     <td>
                                         {% if finding.title %}
                                             <a title="{{ finding.title }}" href="{% url 'view_finding' finding.id %}">{{ finding.title|truncatechars:60 }}</a>
@@ -1378,6 +1382,7 @@
 {% block postscript %}
     {{ block.super }}
     <script type="application/javascript" src="{% static "jquery.hotkeys/jquery.hotkeys.js" %}"></script>
+    <script src="{% static "dojo/js/pro/prioritization-risk.js" %}" defer></script>{# Pro: risk gauge tooltip #}
     <script type="application/javascript">
         {% block datatables_columns %}
             var percentSort = function(data, type, row, meta) {
@@ -1392,6 +1397,7 @@
                 {% endif %}
                 { "data": "action" },
                 { "data": "severity" },
+                { "data": "risk" }, // Pro: Risk column
                 { "data": "finding" , render: function (data, type, row) {
                     return type === 'export' ? getDojoExportValueFromTag(data, 'a') :  data;
                 }},

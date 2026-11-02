@@ -1,0 +1,17 @@
+{
+  "data": {
+    "projects": {
+      "nodes": [
+        {
+          "id": "proj-2",
+          "name": "Staging App",
+          "slug": "staging-app"
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+      }
+    }
+  }
+}

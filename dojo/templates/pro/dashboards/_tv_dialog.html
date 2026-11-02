@@ -1,0 +1,62 @@
+{% load i18n %}
+<dialog class="dd-dialog dd-dash-dialog cc-tv" id="dd-dash-tv" aria-labelledby="dd-dash-tv-title">
+    <form method="dialog">
+        <div class="dd-dialog__header">
+            <h2 class="dd-dialog__title" id="dd-dash-tv-title">{% trans "Present on TV" %}</h2>
+            <button type="submit" class="dd-btn dd-btn--text dd-btn--icon" data-dash-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="dd-dialog__body">
+            <p class="text-text-muted" style="margin-top: 0;">{% trans "A full-screen wall view with no navigation. The TV must be signed in as a user who can see these layouts; numbers are computed for that user." %}</p>
+            <fieldset class="dd-dash-field" style="border: 0; padding: 0;">
+                <legend class="font-semibold mb-1">{% trans "Layouts" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Scenes shown on the wall, in rotation order.' %}" aria-hidden="true"></i></legend>
+                <div class="flex flex-col gap-2" data-tv-layouts>
+                    <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="tv-scene" value="command-center"{% if is_home or not layout %} checked{% endif %}> {% trans "Command Center" %}</label>
+                    {% for item in own_layouts %}
+                        <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="tv-layout" value="{{ item.pk }}"{% if layout and item.pk == layout.pk %} checked{% endif %}> {{ item.name }}</label>
+                    {% endfor %}
+                    {% for item in shared_layouts %}
+                        <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="tv-layout" value="{{ item.pk }}"{% if layout and item.pk == layout.pk %} checked{% endif %}> {{ item.name }}</label>
+                    {% endfor %}
+                    {% if layout and layout.is_catalog %}
+                        <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="tv-layout" value="{{ layout.pk }}" checked> {{ layout.name }} <small class="text-text-muted">({% trans "template" %})</small></label>
+                    {% endif %}
+                </div>
+            </fieldset>
+            <div class="dd-grid dd-grid--3">
+                <div class="dd-dash-field">
+                    <label for="dd-dash-tv-rotate">{% trans "Rotation" %}</label>
+                    <select class="dd-select" id="dd-dash-tv-rotate" name="rotate" data-cc-tv-field="rotate">
+                        <option value="0">{% trans "No Rotation" %}</option>
+                        <option value="20">{% trans "Every 20 Seconds" %}</option>
+                        <option value="30" selected>{% trans "Every 30 Seconds" %}</option>
+                        <option value="45">{% trans "Every 45 Seconds" %}</option>
+                        <option value="120">{% trans "Every 2 Minutes" %}</option>
+                    </select>
+                </div>
+                <div class="dd-dash-field">
+                    <label for="dd-dash-tv-refresh">{% trans "Data Refresh" %}</label>
+                    <select class="dd-select" id="dd-dash-tv-refresh" name="refresh" data-cc-tv-field="refresh">
+                        <option value="60">{% trans "Every Minute" %}</option>
+                        <option value="300" selected>{% trans "Every 5 Minutes" %}</option>
+                        <option value="900">{% trans "Every 15 Minutes" %}</option>
+                    </select>
+                </div>
+                <div class="dd-dash-field">
+                    <label for="dd-dash-tv-theme">{% trans "Theme" %}</label>
+                    <select class="dd-select" id="dd-dash-tv-theme" name="theme" data-cc-tv-field="theme">
+                        <option value="dark" selected>{% trans "Dark (Wall)" %}</option>
+                        <option value="light">{% trans "Light" %}</option>
+                    </select>
+                </div>
+            </div>
+            <div class="dd-dash-field">
+                <label for="dd-dash-tv-url">{% trans "Wall URL" %}</label>
+                <input class="dd-input" id="dd-dash-tv-url" type="text" readonly data-cc-tv-url>
+            </div>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--secondary" id="dd-dash-tv-copy" data-cc-tv-copy><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy Link" %}</button>
+            <a class="dd-btn dd-btn--primary" id="dd-dash-tv-open" href="#" target="_blank" rel="noopener" data-cc-tv-open><i class="fa-solid fa-tv" aria-hidden="true"></i> {% trans "Open TV View" %}</a>
+        </div>
+    </form>
+</dialog>

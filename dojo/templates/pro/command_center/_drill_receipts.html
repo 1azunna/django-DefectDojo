@@ -1,0 +1,22 @@
+{% load i18n %}
+<div class="cc-drill">
+    <p class="cc-drill__lead">{% blocktrans count n=total %}{{ n }} import from {{ start }} to {{ end }}{% plural %}{{ n }} imports from {{ start }} to {{ end }}{% endblocktrans %}. {% trans "Each row is what one import or reimport did: findings it created, closed, reactivated, or matched without change." %}</p>
+    {% if imports %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Date" %}</th><th scope="col">{% trans "Scan Type" %}</th><th scope="col">{{ labels.ASSET_LABEL|default:_("Asset") }}</th>
+                <th scope="col" class="num">{% trans "Created" %}</th><th scope="col" class="num">{% trans "Closed" %}</th><th scope="col" class="num">{% trans "Reactivated" %}</th><th scope="col" class="num">{% trans "Untouched" %}</th></tr></thead>
+            <tbody>
+                {% for item in imports %}
+                    <tr><td style="white-space: nowrap;"><a href="{% url 'view_test' item.test_id %}">{{ item.created|date:"SHORT_DATETIME_FORMAT" }}</a></td>
+                        <td>{{ item.test.test_type.name }}</td><td>{{ item.test.engagement.product.name }}</td>
+                        <td class="num">{{ item.n_created }}</td><td class="num">{{ item.n_closed }}</td><td class="num">{{ item.n_reactivated }}</td><td class="num">{{ item.n_untouched }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table></div>
+        {% if more %}<p class="cc-drill__lead">{% blocktrans %}and {{ more }} more{% endblocktrans %}</p>{% endif %}
+    {% else %}
+        <div class="dd-empty"><p class="dd-empty__title">{% trans "No imports in this window" %}</p></div>
+    {% endif %}
+    <p class="cc-drill__lead"><a href="{{ all_url }}">{% trans "All findings discovered in this window" %}</a></p>
+</div>
+<style>.cc-drill { display: flex; flex-direction: column; gap: .75rem; } .cc-drill__lead { margin: 0; color: var(--dd-muted); font-size: .875rem; }</style>

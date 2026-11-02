@@ -1,0 +1,55 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-theme-form{% endblock %}
+{% block pro_icon %}fa-solid fa-palette{% endblock %}
+{% block pro_title %}{% if theme %}{% trans "Edit Report Theme" %}{% else %}{% trans "New Report Theme" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Applied to the HTML and PDF output of every template that uses this theme." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_themes' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Report Themes" %}</a>
+{% endblock %}
+{% block pro_content %}
+<form method="post" enctype="multipart/form-data" class="dd-card max-w-3xl" data-pro-theme-form aria-labelledby="pro-theme-form-title">
+    {% csrf_token %}
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-theme-form-title">{% if theme %}{% trans "Edit Report Theme" %}{% else %}{% trans "New Report Theme" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+        {% include "pro/reporting/_field.html" with field=form.name %}
+        <div class="dd-grid dd-grid--2">
+            {% for field in color_fields %}
+                <div class="flex flex-col gap-1">
+                    <label class="text-sm font-semibold" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    <span class="flex items-center gap-2">
+                        <input type="color" class="h-[2.375rem] w-12 p-1 rounded-md border border-border bg-surface cursor-pointer" value="{{ field.value|default:'#000000' }}" aria-label="{% blocktrans with label=field.label %}{{ label }} picker{% endblocktrans %}" data-color-picker="{{ field.name }}">
+                        {{ field }}
+                    </span>
+                    {% for e in field.errors %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ e }}</p>{% endfor %}
+                </div>
+            {% endfor %}
+            {% include "pro/reporting/_field.html" with field=form.base_font_size %}
+        </div>
+        <div class="dd-grid dd-grid--2">
+            <div class="flex flex-col gap-1">
+                {% include "pro/reporting/_field.html" with field=form.header_image %}
+                {% if theme.header_image %}<label class="inline-flex items-center gap-2 text-sm">{{ form.remove_header_image }} {{ form.remove_header_image.label }}</label>{% endif %}
+            </div>
+            <div class="flex flex-col gap-1">
+                {% include "pro/reporting/_field.html" with field=form.footer_image %}
+                {% if theme.footer_image %}<label class="inline-flex items-center gap-2 text-sm">{{ form.remove_footer_image }} {{ form.remove_footer_image.label }}</label>{% endif %}
+            </div>
+        </div>
+        {% include "pro/reporting/_field.html" with field=form.footer_text %}
+        <div class="flex flex-col gap-1">
+            <label class="inline-flex items-center gap-2 text-sm font-semibold">{{ form.show_page_numbers }} {{ form.show_page_numbers.label }}</label>
+            <p class="text-xs text-text-muted m-0">{{ form.show_page_numbers.help_text }}</p>
+        </div>
+    </div>
+    <div class="dd-card__footer">
+        <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+    </div>
+</form>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

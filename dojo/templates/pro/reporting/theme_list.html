@@ -1,0 +1,76 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-themes{% endblock %}
+{% block pro_icon %}fa-solid fa-palette{% endblock %}
+{% block pro_title %}{% trans "All Report Themes" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Colours, font size, header and footer images, footer text and page numbers applied to HTML and PDF reports." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-themes-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-themes-title">{% trans "All Report Themes" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2 mb-2" role="search">
+            {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_reporting_theme_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Report Theme" %}</a>{% endif %}
+            <input type="hidden" name="o" value="{{ order }}">
+            <input type="hidden" name="page_size" value="{{ page_size }}">
+            <label class="sr-only" for="pro-theme-q">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon" style="flex: 1 1 220px; width: auto;">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-theme-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+            </span>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_reporting_themes' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+        {% include "pro/reporting/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}{% include "pro/reporting/_sort_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for theme in page %}
+                        <tr>
+                            <td class="w-8">
+                                {% if can_change or can_delete %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=theme.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if can_change %}<a class="dd-menu__item" href="{% url 'pro_reporting_theme_edit' theme.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Theme" %}</a>{% endif %}
+                                        {% if can_delete %}
+                                            <form method="post" action="{% url 'pro_reporting_theme_delete' theme.id %}" class="dd-menu__form" data-pro-confirm="{% if theme.template_count %}{% blocktrans count n=theme.template_count with name=theme.name %}Delete the report theme {{ name }}? {{ n }} template uses it and will use the default styling.{% plural %}Delete the report theme {{ name }}? {{ n }} templates use it and will use the default styling.{% endblocktrans %}{% else %}{% blocktrans with name=theme.name %}Delete the report theme {{ name }}?{% endblocktrans %}{% endif %}">
+                                                {% csrf_token %}
+                                                <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Theme" %}</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td class="num">{{ theme.id }}</td>
+                            <td>{% if can_change %}<a href="{% url 'pro_reporting_theme_edit' theme.id %}">{{ theme.name }}</a>{% else %}{{ theme.name }}{% endif %}</td>
+                            <td><span class="inline-flex items-center gap-2"><span class="inline-block w-4 h-4 rounded border border-border" style="background: {{ theme.primary_color }};" aria-hidden="true"></span><span class="font-mono">{{ theme.primary_color }}</span></span></td>
+                            <td class="max-w-[320px] truncate" title="{{ theme.footer_text }}">{{ theme.footer_text }}</td>
+                            <td>{% if theme.show_page_numbers %}<i class="fa-solid fa-check text-[color:var(--dd-ok)]" aria-hidden="true"></i><span class="sr-only">{% trans "Yes" %}</span>{% else %}<i class="fa-solid fa-xmark text-text-muted" aria-hidden="true"></i><span class="sr-only">{% trans "No" %}</span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="6">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-palette" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No report themes match" %}{% else %}{% trans "No report themes yet" %}{% endif %}</p>
+                                <p class="dd-empty__text">{% trans "Templates without a theme use the default styling." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

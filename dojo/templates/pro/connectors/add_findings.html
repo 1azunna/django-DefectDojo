@@ -1,0 +1,63 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-add-findings{% endblock %}
+{% block pro_icon %}fa-solid fa-upload{% endblock %}
+{% block pro_title %}{% trans "Add Findings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Import a scan report into an engagement, creating the organization, asset and engagement when they do not exist." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-import-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-import-title"><i class="fa-solid fa-file-import" aria-hidden="true"></i> {% trans "Import Scan" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" enctype="multipart/form-data" novalidate class="flex flex-col gap-4 max-w-4xl" data-pro-add-findings data-options-url="{% url 'pro_add_findings_options' %}">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+
+            <div class="flex flex-col gap-1" data-field="file">
+                <label class="font-semibold" for="{{ form.file.id_for_label }}">{{ form.file.label }}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'The report exported by the scanner. Its format must match the scan type.' %}" aria-hidden="true"></i></label>
+                <input type="file" name="{{ form.file.html_name }}" id="{{ form.file.id_for_label }}" accept="{{ form.file.field.widget.attrs.accept }}" required
+                       class="w-full rounded-md border border-border p-2 text-sm cursor-pointer file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:px-3 file:py-1.5 file:font-semibold file:bg-[var(--dd-accent)] file:text-[var(--dd-on-accent)]">
+                {% for error in form.file.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+            </div>
+            {% with field=form.scan_date %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div class="flex flex-col gap-1">
+                {% with field=form.scan_type %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% if can_view_upstream %}<p class="text-sm text-text-muted m-0">{% blocktrans with url=upstream_url %}Pulling findings from a tool's API instead of a file? Configure an <a href="{{ url }}">Upstream Connector</a>.{% endblocktrans %}</p>{% endif %}
+            </div>
+
+            {% with field=form.organization_name %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <datalist id="pro-organization_name-list">{% for name in organizations %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+            {% with field=form.asset_name %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <datalist id="pro-asset_name-list"></datalist>
+            {% with field=form.engagement_name %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <datalist id="pro-engagement_name-list"></datalist>
+
+            {% with field=form.environment %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.minimum_severity %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.tags %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {% with field=form.active %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.verified %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+            <div class="flex flex-wrap gap-6">
+                {% with field=form.apply_tags_to_findings %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.apply_tags_to_endpoints %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+
+            <details class="rounded-lg border border-border"{% if optional_open %} open{% endif %}>
+                <summary class="cursor-pointer px-4 py-3 font-semibold">{% trans "Optional Fields" %}</summary>
+                <div class="flex flex-col gap-4 px-4 pb-4">
+                    {% for field in optional_fields %}{% include "pro/connectors/_field.html" %}{% endfor %}
+                </div>
+            </details>
+
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

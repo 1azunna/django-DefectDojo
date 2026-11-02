@@ -1,0 +1,40 @@
+{% load i18n %}
+<form method="post" action="{% url 'pro_reporting_template_generate' template.id %}" class="flex flex-col gap-4" data-pro-generate-form>
+    {% csrf_token %}
+    <p class="text-sm text-text-muted m-0">
+        {% if variable %}{% trans "This template is generated for one item. Choose what it is about." %}{% else %}{% trans "This template is not tied to one item: it covers everything you can view." %}{% endif %}
+    </p>
+    {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+    {% if not preview_only %}
+    <div>
+        <label class="block text-sm font-semibold mb-1" for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
+        {{ form.name }}
+        {% for e in form.name.errors %}<p class="text-sm text-[color:var(--dd-danger)] mt-1">{{ e }}</p>{% endfor %}
+    </div>
+    {% endif %}
+    {% if variable %}
+    <div>
+        <label class="block text-sm font-semibold mb-1" for="{{ form.scope_id.id_for_label }}">{{ variable_label }}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span></label>
+        {{ form.scope_id }}
+        {% if form.scope_id.help_text %}<p class="text-xs text-text-muted mt-1">{{ form.scope_id.help_text }}</p>{% endif %}
+        {% for e in form.scope_id.errors %}<p class="text-sm text-[color:var(--dd-danger)] mt-1">{{ e }}</p>{% endfor %}
+        {% if form.fields.scope_id.choices|length == 1 %}<p class="text-sm text-text-muted mt-1">{% blocktrans with what=variable_label|lower %}There is no {{ what }} you can view.{% endblocktrans %}</p>{% endif %}
+    </div>
+    {% endif %}
+    {% if not preview_only %}
+    <fieldset>
+        <legend class="block text-sm font-semibold mb-1">{{ form.file_format.label }}</legend>
+        <div class="dd-segmented" role="radiogroup">
+            {% for radio in form.file_format %}
+                <label class="dd-segmented__item{% if radio.data.selected %} is-active{% endif %}" data-segment>{{ radio.tag }} {{ radio.choice_label }}</label>
+            {% endfor %}
+        </div>
+        <p class="text-xs text-text-muted mt-2">{{ pdf_help }}</p>
+        {% for e in form.file_format.errors %}<p class="text-sm text-[color:var(--dd-danger)] mt-1">{{ e }}</p>{% endfor %}
+    </fieldset>
+    {% endif %}
+    <div class="flex flex-wrap gap-2">
+        {% if not preview_only %}<button type="submit" class="dd-btn dd-btn--primary flex-1 justify-center"><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Generate" %}</button>{% endif %}
+        <button type="submit" class="dd-btn dd-btn--secondary{% if preview_only %} flex-1 justify-center{% endif %}" formaction="{{ preview_url }}"{% if not preview_only %} formtarget="_blank"{% endif %} formnovalidate><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
+    </div>
+</form>

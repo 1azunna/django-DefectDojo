@@ -7,9 +7,14 @@ from selenium.webdriver.common.by import By
 
 class SearchTests(BaseTestCase):
 
+    def open_search_palette(self, driver):
+        # The search box lives in the command palette (a closed <dialog>); open it from the rail first.
+        driver.find_element(By.CSS_SELECTOR, "#dd-sidebar [data-dd-palette-open]").click()
+
     def test_search(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("finding")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -17,10 +22,12 @@ class SearchTests(BaseTestCase):
     def test_search_vulnerability_id(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("vulnerability_id:CVE-2020-12345")
         driver.find_element(By.ID, "simple_search_submit").click()
 
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("CVE-2020-12345")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -28,6 +35,7 @@ class SearchTests(BaseTestCase):
     def test_search_tag(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("tag:magento")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -35,6 +43,7 @@ class SearchTests(BaseTestCase):
     def test_search_product_tag(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("product-tag:java")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -42,6 +51,7 @@ class SearchTests(BaseTestCase):
     def test_search_engagement_tag(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("engagement-tag:php")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -49,6 +59,7 @@ class SearchTests(BaseTestCase):
     def test_search_test_tag(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("test-tag:go")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -56,6 +67,7 @@ class SearchTests(BaseTestCase):
     def test_search_tags(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("tags:php")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -63,6 +75,7 @@ class SearchTests(BaseTestCase):
     def test_search_product_tags(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("product-tags:java")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -70,6 +83,7 @@ class SearchTests(BaseTestCase):
     def test_search_engagement_tags(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("engagement-tags:php")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -77,6 +91,7 @@ class SearchTests(BaseTestCase):
     def test_search_test_tags(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("test-tags:go")
         driver.find_element(By.ID, "simple_search_submit").click()
@@ -84,6 +99,7 @@ class SearchTests(BaseTestCase):
     def test_search_id(self):
         # very basic search test to see if it doesn't 500
         driver = self.goto_some_page()
+        self.open_search_palette(driver)
         driver.find_element(By.ID, "simple_search").clear()
         driver.find_element(By.ID, "simple_search").send_keys("id:1")
         driver.find_element(By.ID, "simple_search_submit").click()

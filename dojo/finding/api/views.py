@@ -260,7 +260,7 @@ class FindingViewSet(
         # ordering by to-many fields aggregates via MultivaluedOrderingFilter. Tag filters still apply
         # DojoFilter.qs's tag-conditional distinct. A query-wide DISTINCT over the full wide-row finding
         # result set forces an expensive sort/hash-aggregate on every list request, so it's dropped.
-        return findings
+        return findings.select_related("pro_priority")  # Pro
 
     def get_serializer_class(self):
         if self.request and self.request.method == "POST":

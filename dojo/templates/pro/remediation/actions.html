@@ -1,0 +1,18 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static pro_remediation %}
+{% block pro_page_key %}remediation-actions{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Action Queue" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'One row per change and location, sorted by the earliest due date. Each action closes every finding listed on it.' %}" aria-label="{% trans 'One row per change and location, sorted by the earliest due date. Each action closes every finding listed on it.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_remediation_overview' %}{% if scope != 'all' %}?scope={{ scope }}{% endif %}" style="color: var(--dd-link);"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> {% trans "Overview" %}</a>
+    <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_remediation_campaigns' %}" style="color: var(--dd-link);"><i class="fa-solid fa-flag" aria-hidden="true"></i> {% trans "Campaigns" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% include "pro/remediation/_kpis.html" with headline_mode="actions" %}
+{% include "pro/remediation/_action_table.html" %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+{% endblock %}

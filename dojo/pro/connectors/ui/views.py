@@ -1,0 +1,504 @@
+"""
+Connect area pages: Upstream and Downstream connectors, the global Add Findings page and the MCP service page.
+
+Every connector configuration view needs a configuration permission (staff or superuser in OSS legacy mode);
+mapping a record to an asset also needs the edit permission on that asset. GET handlers never write.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from urllib.parse import quote
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
+from django.http import Http404, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from rest_framework.authtoken.models import Token
+
+from dojo.authorization.authorization import user_has_configuration_permission, user_has_permission
+from dojo.authorization.authorization_decorators import user_is_configuration_authorized
+from dojo.authorization.roles_permissions import Permissions
+from dojo.engagement.queries import get_authorized_engagements
+from dojo.models import Development_Environment, Engagement
+from dojo.pro.connectors import downstream, imports, services
+from dojo.pro.connectors.constants import (
+    ADD_PERMISSION,
+    CHANGE_PERMISSION,
+    DELETE_PERMISSION,
+    MINIMUM_SEVERITY_CHOICES,
+    OPERATION_STATUS_TAGS,
+    RECORD_STATE_DESCRIPTIONS,
+    RECORD_STATE_TAGS,
+    VIEW_PERMISSION,
+    Engine,
+    OperationType,
+    RecordState,
+    RemapMode,
+)
+from dojo.pro.connectors.mcp import TOOLS, mcp_enabled
+from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector, UpstreamRecord
+from dojo.pro.connectors.queries import connector_operations, connector_records, connector_tiles
+from dojo.pro.connectors.registry import catalog, get_spec
+from dojo.pro.connectors.ui.forms import AddFindingsForm, AddRecordForm, RecordForm, UpstreamConnectorForm
+from dojo.product.queries import get_authorized_products
+from dojo.product_type.queries import get_authorized_product_types
+from dojo.utils import add_breadcrumb
+
+logger = logging.getLogger(__name__)
+
+PAGE_SIZE = 25
+NAME_LIST_LIMIT = 500
+
+
+# --------------------------------------------------------------------------------------------------
+# Upstream
+# --------------------------------------------------------------------------------------------------
+
+def _connector_or_404(cid) -> UpstreamConnector:
+    return get_object_or_404(UpstreamConnector.objects.select_related("tool_configuration"), pk=cid)
+
+
+def _editable_products(user):
+    return get_authorized_products(Permissions.Product_Edit, user).select_related("prod_type").order_by("name")
+
+
+@require_GET
+@user_is_configuration_authorized(VIEW_PERMISSION)
+def upstream(request):
+    tiles = connector_tiles()
+    entries = catalog()
+    can_add = user_has_configuration_permission(request.user, ADD_PERMISSION)
+    add_breadcrumb(title=_("Upstream Connectors"), top_level=True, request=request)
+    return render(request, "pro/connectors/upstream.html", {
+        "tiles": tiles,
+        "entries": entries,
+        "entry_groups": [
+            (_("Available in This Edition"), [e for e in entries if e.available]),
+            (_("DefectDojo Pro Only"), [e for e in entries if not e.available]),
+        ],
+        "available_count": sum(1 for e in entries if e.available),
+        "can_add": can_add,
+        "can_change": user_has_configuration_permission(request.user, CHANGE_PERMISSION),
+        "can_delete": user_has_configuration_permission(request.user, DELETE_PERMISSION),
+    })
+
+
+def _connector_form_view(request, spec, connector=None):
+    form = UpstreamConnectorForm(request.POST or None, spec=spec, connector=connector, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        saved = services.save_connector(spec, form.cleaned_data, user=request.user, connector=connector)
+        if connector is None:
+            messages.success(request, _("Connector Configuration Created"))
+        else:
+            messages.success(request, _("Connector Configuration Updated"))
+        return redirect("pro_connectors_upstream_records", cid=saved.id)
+    title = (_("New %(tool)s Connector") % {"tool": spec.display_name} if connector is None
+             else _("Edit %(tool)s Connector - %(label)s") % {"tool": spec.display_name, "label": connector.label})
+    add_breadcrumb(title=_("Upstream Connectors"), url=reverse("pro_connectors_upstream"), top_level=True,
+                   request=request)
+    add_breadcrumb(title=_("New Upstream Connector") if connector is None else _("Edit Upstream Connector"),
+                   request=request)
+    return render(request, "pro/connectors/upstream_form.html", {
+        "form": form, "spec": spec, "connector": connector, "title": title,
+    })
+
+
+@require_http_methods(["GET", "POST"])
+@user_is_configuration_authorized(ADD_PERMISSION)
+def upstream_new(request, key):
+    spec = get_spec(key)
+    if spec is None:
+        raise Http404
+    return _connector_form_view(request, spec)
+
+
+@require_http_methods(["GET", "POST"])
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_edit(request, cid):
+    connector = _connector_or_404(cid)
+    spec = get_spec(connector.connector_key)
+    if spec is None:
+        raise Http404
+    return _connector_form_view(request, spec, connector)
+
+
+@require_POST
+@user_is_configuration_authorized(DELETE_PERMISSION)
+def upstream_delete(request, cid):
+    connector = _connector_or_404(cid)
+    services.delete_connector(connector)
+    messages.success(request, _("Connector Configuration Deleted"))
+    return redirect("pro_connectors_upstream")
+
+
+@require_GET
+@user_is_configuration_authorized(VIEW_PERMISSION)
+def upstream_records(request, cid):
+    connector = _connector_or_404(cid)
+    spec = get_spec(connector.connector_key)
+    view = "operations" if request.GET.get("view") == "operations" else "records"
+    tile = connector_tiles([connector])[0]
+    sync_tooltip = ""
+    if spec:
+        try:
+            sync_tooltip = str(spec.sync_help) % {"tool": spec.display_name}
+        except Exception:
+            sync_tooltip = str(spec.sync_help)
+    context = {
+        "connector": connector, "spec": spec, "tile": tile, "view": view,
+        "display_name": tile.display_name,
+        "can_change": user_has_configuration_permission(request.user, CHANGE_PERMISSION),
+        "state_tags": RECORD_STATE_TAGS, "state_descriptions": RECORD_STATE_DESCRIPTIONS,
+        "operation_tags": OPERATION_STATUS_TAGS,
+        "sync_tooltip": sync_tooltip,
+    }
+    if view == "operations":
+        context["operations"] = Paginator(connector_operations(connector), PAGE_SIZE).get_page(request.GET.get("page"))
+    else:
+        search = (request.GET.get("q") or "").strip()[:200]
+        selected_states = request.GET.getlist("state")
+        search_qs = f"&q={quote(search)}" if search else ""
+        state_qs = "".join(f"&state={quote(s)}" for s in selected_states)
+        pager_extra = f"{search_qs}{state_qs}"
+        products = _editable_products(request.user)
+        mapped = Paginator(
+            connector_records(connector, mapped=True, search=search, states=selected_states),
+            PAGE_SIZE,
+        ).get_page(request.GET.get("mapped_page"))
+        unmapped = Paginator(
+            connector_records(connector, mapped=False, search=search, states=selected_states),
+            PAGE_SIZE,
+        ).get_page(request.GET.get("unmapped_page"))
+        severities = [s[0] for s in MINIMUM_SEVERITY_CHOICES]
+        conn_sev = connector.minimum_severity or "Info"
+        conn_idx = severities.index(conn_sev) if conn_sev in severities else 0
+        allowed_severities = severities[conn_idx:]
+        context.update({
+            "search": search,
+            "search_qs": search_qs,
+            "selected_states": selected_states,
+            "state_choices": RecordState.choices,
+            "allowed_severities": allowed_severities,
+            "pager_extra": pager_extra,
+            "mapped": mapped,
+            "mapped_rows": _record_rows(connector, mapped),
+            "unmapped": unmapped,
+            "unmapped_rows": _record_rows(connector, unmapped),
+            "products": products,
+            "engagements": Engagement.objects.filter(product__in=products, active=True)
+            .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT],
+            "add_form": AddRecordForm(spec=spec, products=products) if (spec and spec.engine == Engine.OSS_API) else None,
+            "record_form": RecordForm(products=products, user=request.user),
+        })
+    add_breadcrumb(title=_("Upstream Connectors"), url=reverse("pro_connectors_upstream"), top_level=True,
+                   request=request)
+    add_breadcrumb(title=f"{tile.display_name} - {connector.label}", request=request)
+    return render(request, "pro/connectors/upstream_records.html", context)
+
+
+ENGAGEMENT_CHOICES_LIMIT = 1000
+
+
+def _record_rows(connector, page):
+    """Each record of a page with the JSON the Edit Record dialog is filled from."""
+    return [(record, json.dumps({
+        "action": reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+        "vendor": record.display_name, "product": record.product_id or "",
+        "engagement": record.engagement_id or "", "state": record.effective_state,
+        "mapped": bool(record.product_id),
+        "attributes": {k: v for k, v in (record.attributes or {}).items() if not k.startswith("_")},
+    })) for record in page.object_list]
+
+
+def _records_url(connector, view="records"):
+    url = reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id})
+    return f"{url}?view=operations" if view == "operations" else url
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_run(request, cid, operation):
+    connector = _connector_or_404(cid)
+    kind = {"sync": OperationType.SYNC, "discover": OperationType.DISCOVER}.get(operation)
+    if kind is None:
+        raise Http404
+    noun = _("Sync") if kind == OperationType.SYNC else _("Discovery")
+    try:
+        services.request_operation(connector, kind, user=request.user)
+    except services.ConnectorError as exc:
+        messages.error(request, _("%(noun)s Unsuccessful: %(reason)s") % {"noun": noun, "reason": exc})
+        return redirect(_records_url(connector))
+    messages.success(request, _("%(noun)s Started: %(noun)s with %(tool)s started. This page shows the result on "
+                                "the Operations view when it finishes.")
+                     % {"noun": noun, "tool": connector.label})
+    return redirect(_records_url(connector, "operations"))
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_record_add(request, cid):
+    connector = _connector_or_404(cid)
+    spec = get_spec(connector.connector_key)
+    if spec is None or spec.engine in {Engine.FETCH, Engine.ASSETS}:
+        raise Http404
+    form = AddRecordForm(request.POST, spec=spec, products=_editable_products(request.user))
+    if not form.is_valid():
+        for field, errors in form.errors.items():
+            label = form.fields[field].label if field in form.fields else ""
+            messages.error(request, f"{label}: {' '.join(errors)}" if label else " ".join(errors))
+        return redirect(_records_url(connector))
+    data = form.cleaned_data
+    try:
+        new_record = services.add_record(
+            connector,
+            vendor_id=data["vendor_id"],
+            vendor_key_2=data.get("vendor_key_2") or "",
+            vendor_name=data.get("vendor_name") or "",
+            product=data["product"],
+            engagement=data.get("engagement"),
+        )
+        services.finalize(new_record, request.user)
+    except services.ConnectorError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, _("Record Added: it is mapped to %(asset)s and syncs with the connector.")
+                         % {"asset": data["product"].name})
+    return redirect(_records_url(connector))
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_record_edit(request, cid, rid):
+    connector = _connector_or_404(cid)
+    record = get_object_or_404(UpstreamRecord.objects.select_related("product"), pk=rid, connector=connector)
+    # A record mapped to an asset the user cannot edit is left alone
+    if record.product_id and not user_has_permission(request.user, record.product, Permissions.Product_Edit):
+        raise PermissionDenied
+    form = RecordForm(request.POST, products=_editable_products(request.user), record=record, user=request.user)
+    if not form.is_valid():
+        for errors in form.errors.values():
+            messages.error(request, " ".join(errors))
+        return redirect(_records_url(connector))
+    data = form.cleaned_data
+    try:
+        if data["state"] == RecordState.GOOD:
+            created_asset = False
+            if data.get("asset_name"):
+                target_product = services.create_asset(
+                    name=data["asset_name"],
+                    organization=data["organization"],
+                    user=request.user,
+                    connector=connector,
+                )
+                created_asset = True
+            else:
+                target_product = data["product"]
+
+            mode = data.get("remap_findings") or RemapMode.MOVE
+            old_product_id = record.product_id
+            services.remap_record(
+                record,
+                product=target_product,
+                mode=mode,
+                user=request.user,
+                engagement=data.get("engagement"),
+            )
+            services.finalize(record, request.user)
+            if created_asset:
+                messages.success(request, _("Asset Created: The asset was created and the record is now GOOD."))
+            elif mode == RemapMode.START_FRESH and old_product_id and old_product_id != target_product.id:
+                messages.success(request, _("Record Updated: The next sync imports a new set into %(asset)s.")
+                                 % {"asset": target_product.name})
+            else:
+                messages.success(request, _("Record Updated"))
+        else:
+            services.set_record_state(record, data["state"], user=request.user)
+            messages.success(request, _("Record Updated"))
+    except services.ConnectorError as exc:
+        messages.error(request, str(exc))
+    else:
+        for warning in getattr(form, "warnings", []):
+            messages.warning(request, warning)
+    return redirect(_records_url(connector))
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_record_subtype(request, cid, rid, subtype):
+    connector = _connector_or_404(cid)
+    record = get_object_or_404(UpstreamRecord.objects.select_related("product"), pk=rid, connector=connector)
+    if not record.product_id or not user_has_permission(request.user, record.product, Permissions.Product_Edit):
+        raise PermissionDenied
+
+    try:
+        spec = services.spec_for(connector)
+    except services.ConnectorError:
+        raise Http404
+    valid_subtypes = {s.key: s for s in spec.effective_subtypes}
+    if subtype not in valid_subtypes:
+        raise Http404
+
+    test_row, _created = record.tests.get_or_create(subtype=subtype)
+
+    if "minimum_severity" in request.POST:
+        min_sev = (request.POST.get("minimum_severity") or "").strip()
+        if min_sev:
+            severities = ["Info", "Low", "Medium", "High", "Critical"]
+            conn_sev = connector.minimum_severity or "Info"
+            conn_idx = severities.index(conn_sev) if conn_sev in severities else 0
+            if min_sev not in severities or severities.index(min_sev) < conn_idx:
+                messages.error(
+                    request,
+                    _("Minimum severity must be at or above the connector's setting (%(min)s).") % {"min": conn_sev},
+                )
+                return redirect(_records_url(connector))
+            test_row.minimum_severity = min_sev
+        else:
+            test_row.minimum_severity = ""
+
+    if "enabled" in request.POST:
+        val = request.POST.get("enabled")
+        if not (test_row.imported_at is not None and test_row.test_id is None):
+            test_row.enabled = str(val).lower() in {"on", "true", "1"}
+    elif "_submitted" in request.POST:
+        if not (test_row.imported_at is not None and test_row.test_id is None):
+            test_row.enabled = False
+
+    test_row.save()
+    messages.success(request, _("Scan Type Updated"))
+    return redirect(_records_url(connector))
+
+
+@require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_record_delete(request, cid, rid):
+    connector = _connector_or_404(cid)
+    record = get_object_or_404(UpstreamRecord.objects.select_related("product"), pk=rid, connector=connector)
+    if record.product_id and not user_has_permission(request.user, record.product, Permissions.Product_Edit):
+        raise PermissionDenied
+    services.delete_record(record)
+    messages.success(request, _("Record Deleted"))
+    return redirect(_records_url(connector))
+
+
+# --------------------------------------------------------------------------------------------------
+# Downstream
+# --------------------------------------------------------------------------------------------------
+
+@require_GET
+@user_is_configuration_authorized(downstream.VIEW_PERMISSION)
+def downstream_view(request):
+    add_breadcrumb(title=_("Downstream Connectors"), top_level=True, request=request)
+    configured = downstream.configured_connectors(request.user)
+    return render(request, "pro/connectors/downstream.html", {
+        "configured": configured,
+        "groups": downstream.catalog_groups(request.user),
+        "available_count": downstream.catalog_size(),
+    })
+
+
+# --------------------------------------------------------------------------------------------------
+# Add Findings
+# --------------------------------------------------------------------------------------------------
+
+def _add_findings_form(request):
+    environment = Development_Environment.objects.filter(name="Development").first()
+    if request.method == "POST":
+        return AddFindingsForm(request.POST, request.FILES, environment=environment)
+    return AddFindingsForm(environment=environment, initial={"minimum_severity": "Info"})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def add_findings(request):
+    form = _add_findings_form(request)
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        target = imports.Target(
+            organization_name=data["organization_name"].strip(), asset_name=data["asset_name"].strip(),
+            engagement_name=data["engagement_name"].strip(),
+            source_code_management_uri=data.get("source_code_management_uri") or None)
+        options = {**data, "endpoints_to_add_list": form.endpoints_to_add_list}
+        try:
+            # Not in a transaction (the OSS importer dispatches tasks that must see committed rows); a failed
+            # import removes the organization, asset or engagement it created itself
+            result = imports.add_findings(request.user, target, scan_file=request.FILES.get("file"),
+                                          scan_type=data["scan_type"], options=options)
+        except imports.AddFindingsError as exc:
+            form.add_error(None, str(exc))
+        except Exception as exc:
+            logger.exception("Add Findings: the import failed")
+            form.add_error(None, _("The import failed: %(error)s") % {"error": exc})
+        else:
+            messages.success(request, _("Findings Imported: %(new)s new, %(closed)s closed. They are in the test "
+                                        "%(test)s.") % {"new": result.new, "closed": result.closed,
+                                                        "test": result.test})
+            return redirect("view_test", result.test.id)
+    organizations = list(get_authorized_product_types(Permissions.Product_Type_View)
+                         .order_by("name").values_list("name", flat=True)[:NAME_LIST_LIMIT])
+    add_breadcrumb(title=_("Add Findings"), top_level=True, request=request)
+    return render(request, "pro/connectors/add_findings.html", {
+        "form": form,
+        "organizations": organizations,
+        "upstream_url": reverse("pro_connectors_upstream"),
+        "can_view_upstream": user_has_configuration_permission(request.user, VIEW_PERMISSION),
+        "optional_fields": [form[name] for name in form.optional_field_names],
+        "optional_open": bool(form.is_bound and any(form[name].errors or form[name].value()
+                                                    for name in form.optional_field_names)),
+    })
+
+
+@login_required
+@require_GET
+def add_findings_options(request):
+    """Names to pick from: the assets of an organization, or the engagements of an asset (authorized only)."""
+    organization = (request.GET.get("organization") or "").strip()
+    asset = (request.GET.get("asset") or "").strip()
+    if asset:
+        products = get_authorized_products(Permissions.Product_View, request.user).filter(name=asset)
+        names = (get_authorized_engagements(Permissions.Engagement_View).filter(product__in=products)
+                 .order_by("name").values_list("name", flat=True).distinct()[:NAME_LIST_LIMIT])
+        return JsonResponse({"engagements": list(names)})
+    if organization:
+        names = (get_authorized_products(Permissions.Product_View, request.user)
+                 .filter(prod_type__name=organization).order_by("name")
+                 .values_list("name", flat=True)[:NAME_LIST_LIMIT])
+        return JsonResponse({"assets": list(names)})
+    return JsonResponse({"error": _("Pass organization or asset.")}, status=400)
+
+
+# --------------------------------------------------------------------------------------------------
+# MCP service
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def mcp_service(request):
+    if request.method == "POST":
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        settings_row = McpServiceSettings.objects.order_by("id").first() or McpServiceSettings()
+        settings_row.enabled = request.POST.get("enabled") == "true"
+        settings_row.updated_by = request.user
+        settings_row.save()
+        messages.success(request, _("MCP Service Enabled") if settings_row.enabled else _("MCP Service Disabled"))
+        return redirect("pro_mcp_service")
+    base_url = request.build_absolute_uri("/").rstrip("/")
+    add_breadcrumb(title=_("MCP Service"), top_level=True, request=request)
+    return render(request, "pro/connectors/mcp_service.html", {
+        "enabled": mcp_enabled(),
+        "base_url": base_url,
+        "mcp_url": request.build_absolute_uri(reverse("pro_mcp_endpoint")),
+        "has_token": Token.objects.filter(user=request.user).exists(),
+        "api_key_url": reverse("api_v2_key"),
+        "tokens_enabled": bool(getattr(settings, "API_TOKENS_ENABLED", True)),
+        "tools": TOOLS,
+        "can_toggle": request.user.is_superuser,
+    })

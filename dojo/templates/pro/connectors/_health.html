@@ -1,0 +1,51 @@
+{% load i18n humanize %}
+{% comment %}Pro's ConnectorHealthSummary for one upstream connector tile (tile = queries.ConnectorTile).{% endcomment %}
+<ul class="flex flex-col gap-1 text-sm m-0 p-0 list-none" data-pro-health="{{ tile.health }}">
+    {% with op=tile.last_operation noun=tile.operation_noun %}
+    <li class="flex items-center gap-2">
+        {% if tile.health == "ok" %}
+            <i class="fa-solid fa-circle-check fa-fw" style="color: var(--dd-ok);" aria-hidden="true"></i>
+            <span title="{% if noun == 'discovery' %}{% trans 'The most recent discovery completed successfully.' %}{% else %}{% trans 'The most recent sync completed successfully.' %}{% endif %}">{% if noun == "discovery" %}{% trans "Last discovery succeeded" %}{% else %}{% trans "Last sync succeeded" %}{% endif %} <time datetime="{{ op.end_time|date:'c' }}">{{ op.end_time|naturaltime }}</time></span>
+        {% elif tile.health == "in_progress" %}
+            <i class="fa-solid fa-rotate fa-spin fa-fw" style="color: var(--dd-accent);" aria-hidden="true"></i>
+            <span title="{% blocktrans with started=op.start_time|default:op.queued_at|naturaltime %}Started {{ started }}{% endblocktrans %}">{% if noun == "discovery" %}{% trans "Discovery in Progress" %}{% else %}{% trans "Sync in Progress" %}{% endif %}</span>
+        {% elif tile.health == "stalled" %}
+            <i class="fa-solid fa-triangle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
+            <span title="{% blocktrans with started=op.start_time|default:op.queued_at|naturaltime %}This run started {{ started }} and never finished. The operation may have died without reporting back. Data from this tool is not being updated.{% endblocktrans %}">{% if noun == "discovery" %}{% trans "Discovery Stalled" %}{% else %}{% trans "Sync Stalled" %}{% endif %}</span>
+        {% elif tile.health == "error" %}
+            <i class="fa-solid fa-circle-xmark fa-fw" style="color: var(--dd-danger);" aria-hidden="true"></i>
+            <span title="{% if op.errors %}{{ op.errors.0 }}{% elif noun == 'discovery' %}{% trans 'The last discovery failed.' %}{% else %}{% trans 'The last sync failed.' %}{% endif %}">{% if noun == "discovery" %}{% trans "Last Discovery Failed" %}{% else %}{% trans "Last Sync Failed" %}{% endif %}</span>
+        {% else %}
+            <i class="fa-regular fa-circle fa-fw text-text-muted" aria-hidden="true"></i>
+            <span title="{% trans 'This connector has not discovered or synced anything yet.' %}">{% trans "No Operations Run Yet" %}</span>
+        {% endif %}
+    </li>
+    {% endwith %}
+    <li class="flex items-center gap-2">
+        {% if tile.records_total and tile.records_visible == 0 and tile.health == "ok" %}
+            <i class="fa-solid fa-triangle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
+            <span title="{% trans 'The connector authenticates, but the tool no longer reports these records. This is usually a permissions or scoping problem in the tool.' %}">{% blocktrans count count=tile.records_total %}All {{ count }} Record Missing From the Tool{% plural %}All {{ count }} Records Missing From the Tool{% endblocktrans %}</span>
+        {% elif tile.records_total == 0 %}
+            <i class="fa-solid fa-diagram-project fa-fw text-text-muted" aria-hidden="true"></i>
+            <span>{% if tile.spec.supports_discovery %}{% trans "No Records Discovered Yet" %}{% else %}{% trans "No Records Added Yet" %}{% endif %}</span>
+        {% elif tile.records_unmapped and tile.spec.connector_type != "assets" and tile.spec.engine != "assets" %}
+            <i class="fa-solid fa-triangle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
+            <span title="{% trans 'No findings are imported for unmapped records. Map them to start importing.' %}">{% blocktrans with count=tile.records_unmapped total=tile.records_total %}{{ count }} of {{ total }} Records Not Mapped{% endblocktrans %}</span>
+        {% else %}
+            <i class="fa-solid fa-diagram-project fa-fw text-text-muted" aria-hidden="true"></i>
+            <span>{% blocktrans with count=tile.records_mapped total=tile.records_total %}{{ count }} of {{ total }} Records Mapped{% endblocktrans %}</span>
+        {% endif %}
+    </li>
+    {% if tile.zero_results %}
+    <li class="flex items-center gap-2">
+        <i class="fa-solid fa-circle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
+        <span title="{% blocktrans count runs=tile.zero_results.runs with since=tile.zero_results.since|date:'DATETIME_FORMAT' %}Every mapped record returned zero findings for {{ runs }} sync in a row, since {{ since }}, after importing findings in the previous 30 days.{% plural %}Every mapped record returned zero findings for {{ runs }} syncs in a row, since {{ since }}, after importing findings in the previous 30 days.{% endblocktrans %}">{% blocktrans count runs=tile.zero_results.runs %}Zero Results: {{ runs }} Run{% plural %}Zero Results: {{ runs }} Runs{% endblocktrans %}</span>
+    </li>
+    {% endif %}
+    {% if not tile.connector.has_secret %}
+    <li class="flex items-center gap-2">
+        <i class="fa-solid fa-key fa-fw" style="color: var(--dd-danger);" aria-hidden="true"></i>
+        <span title="{% trans 'Edit the configuration to store the secret this connector authenticates with.' %}">{% trans "No Secret Stored" %}</span>
+    </li>
+    {% endif %}
+</ul>

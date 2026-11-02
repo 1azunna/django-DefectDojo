@@ -1,0 +1,86 @@
+{% load i18n static display_tags %}<!DOCTYPE html>
+<html lang="{{ LANGUAGE_CODE|default:'en' }}"{% if theme == "dark" %} class="dojo-dark dd-js cc-kiosk" data-theme="dark" style="color-scheme: dark;"{% elif theme == "light" %} class="dd-js cc-kiosk" data-theme="light" style="color-scheme: light;"{% else %} class="dd-js cc-kiosk"{% endif %}>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>{% if slides %}{{ slides.0.title }} · {% endif %}{% trans "Wall View" %} | DefectDojo</title>
+    <link rel="icon" type="image/svg+xml" href="{% static 'dojo/img/favicon.svg' %}">
+    <link href="{% static 'fontawesomefree/css/fontawesome.min.css' %}" rel="stylesheet" type="text/css">
+    <link href="{% static 'fontawesomefree/css/solid.min.css' %}" rel="stylesheet" type="text/css">
+    <link rel="stylesheet" href="{% static 'dojo/css/tailwind-out.css' %}?v={% static_v 'dojo/css/tailwind-out.css' %}">
+    <style>
+        {% include "pro/command_center/_scene_css.html" %}
+        {% include "pro/dashboards/_styles.css.html" %}
+        html, body { margin: 0; min-height: 100vh; background: var(--dd-ground, #0f172a); color: var(--dd-text, #f8fafc); }
+        .dd-kiosk-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem 1.25rem; border-bottom: 1px solid var(--dd-card-border, #334155); background: var(--dd-card-bg, #1e293b); font-size: .9rem; }
+        .dd-kiosk-bar__left { display: flex; align-items: center; gap: .75rem; }
+        .dd-kiosk-bar__title { margin: 0; font-size: 1.05rem; font-weight: 700; display: flex; align-items: center; gap: .6rem; letter-spacing: -.01em; }
+        .dd-kiosk-bar__dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--dd-ok, #22c55e); }
+        .dd-kiosk-bar__status { font-weight: 500; font-size: .85rem; color: var(--dd-danger, #ef4444); }
+        .dd-kiosk-bar__meta { display: flex; align-items: center; gap: 1.25rem; color: var(--dd-muted, #94a3b8); font-variant-numeric: tabular-nums; }
+        .dd-kiosk-bar__clock { color: var(--dd-text, #f8fafc); font-weight: 600; font-size: 1.05rem; }
+        .dd-kiosk-dwell { width: 100%; height: 3px; background: transparent; position: relative; overflow: hidden; }
+        .dd-kiosk-dwell__bar { height: 100%; width: 0%; background: var(--dd-primary, #6366f1); }
+        .dd-kiosk-main { padding: 1rem 1.25rem 1.5rem; }
+        .dd-kiosk-slide { display: none; }
+        .dd-kiosk-slide.is-active { display: block; }
+        .cc-kiosk .cc-stage { min-width: 0; }
+        .cc-kiosk .cc-stage-card { overflow: hidden; }
+        .cc-kiosk-main { display: flex; flex-direction: column; gap: 1rem; }
+    </style>
+</head>
+<body>
+    <header class="dd-kiosk-bar">
+        <div class="dd-kiosk-bar__left">
+            <h1 class="dd-kiosk-bar__title"><span class="dd-kiosk-bar__dot" aria-hidden="true"></span><span id="dd-kiosk-title">{% if slides %}{{ slides.0.title }}{% endif %}</span></h1>
+        </div>
+        <div class="dd-kiosk-bar__status" id="dd-kiosk-status" aria-live="polite" role="status"></div>
+        <div class="dd-kiosk-bar__meta">
+            <span id="dd-kiosk-updated">{% trans "updated" %} {{ generated|time:"h:i:s A" }}</span>
+            <time class="dd-kiosk-bar__clock" id="dd-kiosk-clock">{% now "h:i A" %}</time>
+        </div>
+    </header>
+    <div class="dd-kiosk-dwell" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="dd-kiosk-dwell">
+        <div class="dd-kiosk-dwell__bar" id="dd-kiosk-dwell-bar"></div>
+    </div>
+    <main class="dd-kiosk-main">
+        {% if slides %}
+            {% for slide in slides %}
+                <section data-slide="{{ slide.id }}" class="dd-kiosk-slide{% if forloop.first %} is-active{% endif %}" data-slide-title="{{ slide.title }}" data-slide-kind="{{ slide.kind }}"{% if slide.kind == 'layout' %} data-layout-id="{{ slide.layout.pk }}"{% endif %}>
+                    {% if slide.kind == "scene" %}
+                        <div class="cc-page" id="cc-root" data-cc-kiosk>
+                            <main class="cc-kiosk-main" style="padding: 0;">
+                                <section class="cc-brief" aria-label="{% trans 'Brief' %}" data-cc-brief>
+                                    {% for item in slide.scene.brief %}
+                                        <div class="dd-card cc-brief__card cc-brief__card--static"><span class="cc-brief__text">{{ item.text }}</span></div>
+                                    {% endfor %}
+                                </section>
+                                <section class="dd-card cc-stage-card" aria-label="{% trans 'Scene' %}">
+                                    {% include "pro/command_center/_scene.html" %}
+                                </section>
+                                <div class="cc-strip" data-cc-strip></div>
+                                {% include "pro/command_center/_numbers_table.html" with table=slide.context.table %}
+                            </main>
+                        </div>
+                    {% elif slide.kind == "layout" %}
+                        <div class="dd-dash-grid" id="dd-dash-grid-{{ slide.layout.pk }}" aria-live="off"></div>
+                    {% endif %}
+                </section>
+            {% endfor %}
+        {% else %}
+            <div class="dd-empty"><i class="fas fa-tv dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Nothing to show" %}</p><p class="dd-empty__text">{% trans "None of the requested layouts exist or are visible to this user." %}</p></div>
+        {% endif %}
+    </main>
+    {% if scene %}
+        {{ scene|json_script:"cc-scene" }}
+        {{ config|json_script:"cc-config" }}
+    {% endif %}
+    {{ kiosk_json|json_script:"dd-dash-kiosk" }}
+    <script src="{% static 'chart.js/dist/chart.umd.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/core.js' %}?v={% static_v 'dojo/js/pro/core.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/command_center.js' %}?v={% static_v 'dojo/js/pro/command_center.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/dashboards.js' %}?v={% static_v 'dojo/js/pro/dashboards.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/wall.js' %}?v={% static_v 'dojo/js/pro/wall.js' %}"></script>
+</body>
+</html>

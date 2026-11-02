@@ -1,0 +1,21 @@
+{% load i18n pro_governance %}
+<div class="flex items-start justify-between gap-3 py-2" data-pro-gov-setting="{{ s.key }}">
+    <div class="min-w-0">
+        <div class="flex items-center gap-1.5 font-medium">
+            {{ s.label }}
+            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ s.help }}" aria-label="{{ s.help }}" role="img">?</span>
+        </div>
+        <div class="text-xs text-text-muted mt-0.5">
+            {% if s.env %}<span class="font-mono">{{ s.env }}</span> &middot; {% if s.source == "environment" %}{% trans "set in the environment" %}{% else %}{% trans "default" %}{% endif %}{% elif s.reason %}{{ s.reason }}{% endif %}
+        </div>
+    </div>
+    <div class="shrink-0 text-end">
+        {% if not s.available %}
+            <span class="dd-unavailable" title="{{ s.reason }}">&mdash;</span>
+        {% elif s.kind == "bool" %}
+            <span class="dd-tag {{ s|setting_tag }}">{{ s.display }}</span>
+        {% else %}
+            <span class="font-mono text-sm">{{ s.display }}</span>
+        {% endif %}
+    </div>
+</div>

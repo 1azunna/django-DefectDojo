@@ -1,0 +1,50 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}openvex-export{% endblock %}
+{% block pro_icon %}fa-solid fa-file-export{% endblock %}
+{% block pro_title %}{% trans "Export OpenVEX" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Download an OpenVEX document stating, for each vulnerability, whether your assets are affected. Statuses come from each finding's status in DefectDojo." %}{% endblock %}
+{% block pro_content %}
+<div class="dd-grid dd-grid--2">
+    <section class="dd-card" aria-labelledby="pro-vex-scope">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-vex-scope">{% trans "Scope" %}</h2></div>
+        <div class="dd-card__body">
+            <form method="get" class="flex flex-col gap-3">
+                <div class="pro-rules-field">
+                    <label for="pro-vex-product">{% trans "Asset" %}</label>
+                    <select id="pro-vex-product" name="product" class="dd-select" data-pro-autosubmit>
+                        <option value="">{% trans "Every asset I can view" %}</option>
+                        {% for item in products %}<option value="{{ item.id }}"{% if product and product.id == item.id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+                    </select>
+                    <p class="pro-rules-help">{% trans "Only findings you are allowed to view are exported. Duplicates are left out: their original carries the statement." %}</p>
+                </div>
+                <div>
+                    <button type="submit" name="download" value="1" class="dd-btn dd-btn--primary"{% if not counts.total %} disabled{% endif %}><i class="fa-solid fa-download" aria-hidden="true"></i> {% trans "Download OpenVEX JSON" %}</button>
+                </div>
+            </form>
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="pro-vex-statements">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-vex-statements">{% trans "Statements" %}</h2>
+            <p class="dd-card__subtitle">{% blocktrans count n=counts.total %}{{ n }} finding with a vulnerability ID{% plural %}{{ n }} findings with a vulnerability ID{% endblocktrans %}</p>
+        </div>
+        <div class="dd-card__body">
+            <div class="dd-grid dd-grid--kpis">
+                <div class="dd-kpi dd-kpi--danger"><span class="dd-kpi__label">{% trans "affected" %}</span><span class="dd-kpi__value">{{ counts.affected }}</span><span class="dd-kpi__sub">{% trans "Verified and open, or risk accepted" %}</span></div>
+                <div class="dd-kpi dd-kpi--warn"><span class="dd-kpi__label">{% trans "under_investigation" %}</span><span class="dd-kpi__value">{{ counts.under_investigation }}</span><span class="dd-kpi__sub">{% trans "Open but not verified, or under review" %}</span></div>
+                <div class="dd-kpi dd-kpi--ok"><span class="dd-kpi__label">{% trans "fixed" %}</span><span class="dd-kpi__value">{{ counts.fixed }}</span><span class="dd-kpi__sub">{% trans "Mitigated" %}</span></div>
+                <div class="dd-kpi"><span class="dd-kpi__label">{% trans "not_affected" %}</span><span class="dd-kpi__value">{{ counts.not_affected }}</span><span class="dd-kpi__sub">{% trans "False positive or out of scope" %}</span></div>
+            </div>
+            {% if counts.skipped_no_vulnerability_id %}
+                <p class="pro-rules-help mt-3">{% blocktrans count n=counts.skipped_no_vulnerability_id %}{{ n }} finding has no vulnerability ID (such as a CVE) and is left out: a VEX statement is about a vulnerability.{% plural %}{{ n }} findings have no vulnerability ID (such as a CVE) and are left out: a VEX statement is about a vulnerability.{% endblocktrans %}</p>
+            {% endif %}
+            <p class="pro-rules-help mt-2">{% trans "Not-affected statements carry an impact statement rather than a justification, because DefectDojo does not record which OpenVEX justification applies." %}</p>
+        </div>
+    </section>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}
