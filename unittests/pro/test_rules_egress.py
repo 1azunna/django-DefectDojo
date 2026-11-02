@@ -2,10 +2,14 @@
 import hashlib
 import hmac
 import json
+import re
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from django.core import mail
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
@@ -473,6 +477,32 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         settings.enable_jira = True
         settings.save()
 
+    @staticmethod
+    def jira_delivery(finding, operation="create"):
+        return RuleDelivery.objects.create(
+            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"project_key": "SEC"}, payload={"operation": operation, "finding_id": finding.id},
+            rule_name="Jira Rule", node_id="n1", finding_id=finding.id,
+        )
+
+    def browse_url(self, key):
+        return f"{self.jira_instance.url}/browse/{key}"
+
+    @staticmethod
+    def partial_warning(key):
+        return f"Jira issue {key} was created, but a follow-up step failed; see the Jira alert for details."
+
+    @staticmethod
+    def row_locks(queries, table, pk):
+        """Positions of the captured SELECT ... FOR UPDATE queries on one row of table."""
+        pattern = re.compile(rf'FROM "{table}" WHERE "{table}"\."id" = {pk}\b.*\bFOR UPDATE\b', re.DOTALL)
+        return [index for index, query in enumerate(queries) if pattern.search(query["sql"])]
+
+    def assert_listed_with_warning(self, warning):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_rule_deliveries"))
+        self.assertContains(response, f"Warning:</strong> {warning}")
+
     def test_simulate_writes_rows_and_never_pushes(self):
         f = self.make_finding(self.test_a, severity="High", title="Finding One")
         rule = self.save(
@@ -660,109 +690,168 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertIn("Jira server down", d.last_error)
 
     def test_partial_failure(self):
+        # OSS saves the JIRA_Issue row, then can still report failure (the epic mapping failed): keep the ticket and
+        # send with a warning, since a retry would create a second ticket.
         f = self.make_finding(self.test_a, severity="High", title="Finding Partial")
-        d = RuleDelivery.objects.create(
-            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
-            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
-            rule_name="R_Partial", node_id="n_partial", finding_id=f.id,
-        )
+        d = self.jira_delivery(f)
 
         def partial_push(finding, **kwargs):
-            JIRA_Issue.objects.create(finding=finding, jira_key="SEC-PARTIAL-1", jira_id="9001", jira_project=self.jira_project)
-            return (False, "Issue created but label update failed")
+            JIRA_Issue.objects.create(finding_id=finding.id, jira_key="SEC-PARTIAL-1", jira_id="9001",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
 
-        with patch("dojo.jira.services.push", side_effect=partial_push), \
-             patch("dojo.jira.services.push_succeeded", return_value=False), \
-             patch("dojo.jira.services.get_issue_url", return_value="https://jira.example.com/browse/SEC-PARTIAL-1"), \
+        with patch("dojo.jira.services.push", side_effect=partial_push) as mock_push, \
              patch(TASKS_DISPATCH) as mock_dispatch:
             status = tasks.dispatch_delivery(d.id)
 
-        mock_dispatch.assert_not_called()
         self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        self.assertTrue(JIRA_Issue.objects.filter(finding_id=f.id, jira_key="SEC-PARTIAL-1").exists())
+        warning = self.partial_warning("SEC-PARTIAL-1")
         d.refresh_from_db()
         self.assertEqual(DeliveryStatus.SENT, d.status)
         self.assertEqual("SEC-PARTIAL-1", d.external_ref)
-        self.assertEqual("https://jira.example.com/browse/SEC-PARTIAL-1", d.external_url)
-        self.assertIn("SEC-PARTIAL-1", d.last_error)
-        self.assertIn("follow-up step failed", d.last_error)
+        self.assertEqual(self.browse_url("SEC-PARTIAL-1"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-PARTIAL-1", "warning": warning}, d.response)
+        self.assert_listed_with_warning(warning)
 
     def test_partial_failure_grouped(self):
         f = self.make_finding(self.test_a, severity="High", title="Finding Group Partial")
         fg = Finding_Group.objects.create(name="Partial Group", creator=self.admin, test=self.test_a)
         fg.findings.add(f)
-        d = RuleDelivery.objects.create(
-            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
-            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
-            rule_name="R_Group_Partial", node_id="n_grp_partial", finding_id=f.id,
-        )
+        d = self.jira_delivery(f)
 
-        def partial_push_grp(finding, **kwargs):
-            JIRA_Issue.objects.create(finding_group=fg, jira_key="SEC-GRP-1", jira_id="9002", jira_project=self.jira_project)
-            return (False, "Group issue created but comment failed")
+        def partial_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-1", jira_id="9002",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
 
-        with patch("dojo.jira.services.push", side_effect=partial_push_grp), \
-             patch("dojo.jira.services.push_succeeded", return_value=False), \
-             patch("dojo.jira.services.get_issue_url", return_value="https://jira.example.com/browse/SEC-GRP-1"), \
+        with patch("dojo.jira.services.push", side_effect=partial_push) as mock_push, \
              patch(TASKS_DISPATCH) as mock_dispatch:
             status = tasks.dispatch_delivery(d.id)
 
-        mock_dispatch.assert_not_called()
         self.assertEqual(DeliveryStatus.SENT, status)
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        self.assertTrue(JIRA_Issue.objects.filter(finding_group_id=fg.id, jira_key="SEC-GRP-1").exists())
+        warning = self.partial_warning("SEC-GRP-1")
         d.refresh_from_db()
         self.assertEqual(DeliveryStatus.SENT, d.status)
         self.assertEqual("SEC-GRP-1", d.external_ref)
-        self.assertEqual("https://jira.example.com/browse/SEC-GRP-1", d.external_url)
-        self.assertIn("SEC-GRP-1", d.last_error)
-        self.assertIn("follow-up step failed", d.last_error)
+        self.assertEqual(self.browse_url("SEC-GRP-1"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "create", "jira_key": "SEC-GRP-1", "warning": warning}, d.response)
+        self.assert_listed_with_warning(warning)
 
-    def test_group_lock_order(self):
-        f = self.make_finding(self.test_a, severity="High", title="Finding Lock Order")
-        fg = Finding_Group.objects.create(name="Lock Order Group", creator=self.admin, test=self.test_a)
+    def test_group_lock_serialises_members(self):
+        # push() on a grouped finding creates the group's ticket, so the group must be locked (after the finding)
+        # before push runs; another member's create then finds the group linked.
+        f1 = self.make_finding(self.test_a, severity="High", title="Group Member One")
+        f2 = self.make_finding(self.test_a, severity="High", title="Group Member Two")
+        fg = Finding_Group.objects.create(name="Lock Group", creator=self.admin, test=self.test_a)
+        fg.findings.add(f1, f2)
+        d1 = self.jira_delivery(f1)
+        d2 = self.jira_delivery(f2)
+        locks_at_push = []
+
+        def group_push(finding, **kwargs):
+            queries = captured.captured_queries
+            locks_at_push.append((self.row_locks(queries, "dojo_finding", finding.id),
+                                  self.row_locks(queries, "dojo_finding_group", fg.id)))
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-2", jira_id="9005",
+                                      jira_project=self.jira_project)
+            return (True, "Created SEC-GRP-2")
+
+        with CaptureQueriesContext(connection) as captured, \
+             patch("dojo.jira.services.push", side_effect=group_push) as mock_push, \
+             patch(TASKS_DISPATCH):
+            status1 = tasks.dispatch_delivery(d1.id)
+            status2 = tasks.dispatch_delivery(d2.id)
+
+        self.assertEqual(1, len(locks_at_push))
+        finding_locks, group_locks = locks_at_push[0]
+        self.assertEqual(1, len(group_locks), "the group was not locked before push")
+        self.assertEqual(1, len(finding_locks))
+        self.assertLess(finding_locks[0], group_locks[0])
+        mock_push.assert_called_once_with(f1, force_sync=True)
+        self.assertEqual(DeliveryStatus.SENT, status1)
+        self.assertEqual(DeliveryStatus.SKIPPED, status2)
+        d1.refresh_from_db()
+        d2.refresh_from_db()
+        self.assertEqual("SEC-GRP-2", d1.external_ref)
+        self.assertIn("already has a Jira issue", d2.last_error)
+
+    def test_member_ticket_does_not_hide_new_group_ticket(self):
+        # The finding has its own ticket but its group has none: OSS push creates the group's ticket. If a follow-up
+        # step then fails, that new ticket must be kept, or each retry creates another group ticket.
+        f = self.make_finding(self.test_a, severity="High", title="Finding Member Ticket")
+        JIRA_Issue.objects.create(finding_id=f.id, jira_key="SEC-OWN-1", jira_id="9010", jira_project=self.jira_project)
+        fg = Finding_Group.objects.create(name="Unticketed Group", creator=self.admin, test=self.test_a)
         fg.findings.add(f)
-        d = RuleDelivery.objects.create(
-            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
-            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
-            rule_name="R_Lock", node_id="n_lock", finding_id=f.id,
+        rule = self.save(
+            manual(),
+            ("ticket.jira", {"skip_existing": False, "update_existing": True}),
+            name="Jira Grouped Update Rule", mode=Mode.LIVE,
         )
+        run = self.run_rule(rule)
+        d = RuleDelivery.objects.get(run_id=run.id)
+        self.assertEqual("update", d.payload.get("operation"))
 
-        locks_acquired = []
-        orig_finding_sfu = Finding.objects.select_for_update
-        orig_group_sfu = Finding_Group.objects.select_for_update
+        def group_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-3", jira_id="9011",
+                                      jira_project=self.jira_project)
+            return (False, "epic mapping failed")
 
-        def wrap_finding_sfu(*args, **kwargs):
-            locks_acquired.append("finding")
-            return orig_finding_sfu(*args, **kwargs)
+        with patch("dojo.jira.services.push", side_effect=group_push) as mock_push, \
+             patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
 
-        def wrap_group_sfu(*args, **kwargs):
-            locks_acquired.append("group")
-            return orig_group_sfu(*args, **kwargs)
+        group_ticket_kept = JIRA_Issue.objects.filter(finding_group_id=fg.id, jira_key="SEC-GRP-3").exists()
+        self.assertEqual((DeliveryStatus.SENT, True), (status, group_ticket_kept))
+        mock_push.assert_called_once_with(f, force_sync=True)
+        mock_dispatch.assert_not_called()
+        warning = self.partial_warning("SEC-GRP-3")
+        d.refresh_from_db()
+        self.assertEqual("SEC-GRP-3", d.external_ref)
+        self.assertEqual(self.browse_url("SEC-GRP-3"), d.external_url)
+        self.assertEqual(warning, d.last_error)
+        self.assertEqual({"operation": "update", "jira_key": "SEC-GRP-3", "warning": warning}, d.response)
 
-        mock_issue = MagicMock(jira_key="SEC-LOCK-1")
-        with patch.object(Finding.objects, "select_for_update", side_effect=wrap_finding_sfu), \
-             patch.object(Finding_Group.objects, "select_for_update", side_effect=wrap_group_sfu), \
-             patch("dojo.jira.services.push", return_value=(True, "Created SEC-LOCK-1")), \
-             patch("dojo.jira.services.push_succeeded", return_value=True), \
-             patch("dojo.jira.services.get_issue_url", return_value="https://jira.example.com/browse/SEC-LOCK-1"), \
-             patch("dojo.jira.models.JIRA_Issue.objects.filter", return_value=MagicMock(exists=lambda: False, first=lambda: mock_issue)):
-            tasks.dispatch_delivery(d.id)
+    def test_group_ticket_is_the_reference_when_member_has_its_own(self):
+        # A successful push of a grouped finding is recorded against the group's ticket, the one OSS pushed,
+        # not the member's own ticket.
+        f = self.make_finding(self.test_a, severity="High", title="Finding Member Ticket Success")
+        JIRA_Issue.objects.create(finding_id=f.id, jira_key="SEC-OWN-2", jira_id="9020", jira_project=self.jira_project)
+        fg = Finding_Group.objects.create(name="Unticketed Group Success", creator=self.admin, test=self.test_a)
+        fg.findings.add(f)
+        d = self.jira_delivery(f, operation="update")
 
-        self.assertEqual(["finding", "group"], locks_acquired)
+        def group_push(finding, **kwargs):
+            JIRA_Issue.objects.create(finding_group_id=fg.id, jira_key="SEC-GRP-4", jira_id="9021",
+                                      jira_project=self.jira_project)
+            return (True, "JIRA issue created successfully.")
+
+        with patch("dojo.jira.services.push", side_effect=group_push), patch(TASKS_DISPATCH) as mock_dispatch:
+            status = tasks.dispatch_delivery(d.id)
+
+        self.assertEqual(DeliveryStatus.SENT, status)
+        mock_dispatch.assert_not_called()
+        d.refresh_from_db()
+        self.assertEqual(("SEC-GRP-4", self.browse_url("SEC-GRP-4"), ""), (d.external_ref, d.external_url, d.last_error))
+        self.assertEqual({"operation": "update", "jira_key": "SEC-GRP-4"}, d.response)
 
     def test_successful_create(self):
         f = self.make_finding(self.test_a, severity="High", title="Finding Success")
-        d = RuleDelivery.objects.create(
-            channel=Channel.JIRA, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
-            destination={"project_key": "SEC"}, payload={"operation": "create", "finding_id": f.id},
-            rule_name="R_Success", node_id="n_succ", finding_id=f.id,
-        )
+        d = self.jira_delivery(f)
 
         def succ_push(finding, **kwargs):
-            JIRA_Issue.objects.create(finding=finding, jira_key="SEC-SUCC-1", jira_id="9003", jira_project=self.jira_project)
+            JIRA_Issue.objects.create(finding_id=finding.id, jira_key="SEC-SUCC-1", jira_id="9003",
+                                      jira_project=self.jira_project)
             return (True, "Created SEC-SUCC-1")
 
         with patch("dojo.jira.services.push", side_effect=succ_push), \
-             patch("dojo.jira.services.push_succeeded", return_value=True), \
-             patch("dojo.jira.services.get_issue_url", return_value="https://jira.example.com/browse/SEC-SUCC-1"), \
              patch(TASKS_DISPATCH) as mock_dispatch:
             status = tasks.dispatch_delivery(d.id)
 
@@ -771,7 +860,7 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         d.refresh_from_db()
         self.assertEqual(DeliveryStatus.SENT, d.status)
         self.assertEqual("SEC-SUCC-1", d.external_ref)
-        self.assertEqual("https://jira.example.com/browse/SEC-SUCC-1", d.external_url)
+        self.assertEqual(self.browse_url("SEC-SUCC-1"), d.external_url)
         self.assertEqual("", d.last_error)
         self.assertNotIn("warning", d.response)
 

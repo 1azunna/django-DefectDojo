@@ -665,18 +665,24 @@ def _send_jira(delivery):
             if had_link:
                 raise PermanentError(_("The finding already has a Jira issue."), skip=True)
 
+        # OSS push sends the group, not the member, when the finding is grouped: only the target's own link
+        # tells whether this push created the ticket.
+        target = {"finding_group_id": group.id} if group else {"finding_id": finding.id}
+        had_target_link = JIRA_Issue.objects.filter(**target).exists()
+
         result = jira_services.push(finding, force_sync=True)
 
-        issue = JIRA_Issue.objects.filter(finding_id=finding.id).first()
+        target_issue = JIRA_Issue.objects.filter(**target).first()
+        issue = target_issue
         if not issue and group:
-            issue = JIRA_Issue.objects.filter(finding_group_id=group.id).first()
+            issue = JIRA_Issue.objects.filter(finding_id=finding.id).first()
         if not issue:
             issue = jira_services.get_issue(finding)
             if not issue and group:
                 issue = jira_services.get_issue(group)
 
         if not jira_services.push_succeeded(result):
-            if not had_link and issue:
+            if not had_target_link and target_issue:
                 jira_key = issue.jira_key or ""
                 url = (jira_services.get_issue_url(issue) if issue else "") or jira_services.get_url(finding) or ""
                 delivery.external_ref = jira_key
