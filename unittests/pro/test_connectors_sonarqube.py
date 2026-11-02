@@ -279,84 +279,91 @@ class SonarQubeConnectorTest(ConnectorWorldMixin, DojoTestCase):
         parser = SonarQubeConnectorParser(options=saved.options)
         self.assertTrue(parser._has_issue_types(test))
 
-    def test_hotspots_only_initial_and_edit_view_round_trip(self):
-        spec = get_spec("sonarqube")
+    def _make_legacy(self):
+        # Saved before issue types were configurable: no OSS types in extras and no "hotspots" option
+        connector = self.make_connector("sonarqube", label="Sonar Legacy", location="https://sonar.example.com/api")
+        connector.tool_configuration.extras = None
+        connector.tool_configuration.save()
+        connector.options = {}
+        connector.save()
+        return connector
 
-        # 1. Check form initial issue_types for shapes:
-        # a) Legacy with no "hotspots" in options under hotspots True
-        leg_conn = self.make_connector("sonarqube", label="Leg 1", location="https://sonar.example.com/api")
-        leg_conn.tool_configuration.extras = None
-        leg_conn.tool_configuration.save()
-        leg_conn.options = {}
-        leg_conn.save()
-        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=True):
-            form = UpstreamConnectorForm(spec=spec, connector=leg_conn)
-            self.assertEqual(sorted(["VULNERABILITY", "HOTSPOT"]), sorted(form.initial["issue_types"]))
+    def _initial(self, connector):
+        return UpstreamConnectorForm(spec=get_spec("sonarqube"), connector=connector).initial
 
-        # b) Legacy under hotspots False
-        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=False):
-            form = UpstreamConnectorForm(spec=spec, connector=leg_conn)
-            self.assertEqual(["VULNERABILITY"], form.initial["issue_types"])
+    def _make_sonarcloud_hotspots_only(self):
+        return self.make_connector("sonarqube", label="SonarCloud Hotspots", location="https://sonarcloud.io",
+                                   organization="acme", issue_types=["HOTSPOT"])
 
-        # c) Hotspots-only connector
-        hotspots_conn = self.make_connector("sonarqube", label="Hotspots Only", location="https://sonar.example.com/api", issue_types=["HOTSPOT"])
-        self.assertIsNone(hotspots_conn.tool_configuration.extras)
-        self.assertEqual({"hotspots": True}, hotspots_conn.options)
-        form = UpstreamConnectorForm(spec=spec, connector=hotspots_conn)
-        self.assertEqual(["HOTSPOT"], form.initial["issue_types"])
-
-        # d) Both vulnerabilities and hotspots
-        both_conn = self.make_connector("sonarqube", label="Both", location="https://sonar.example.com/api", issue_types=["VULNERABILITY", "HOTSPOT"])
-        form = UpstreamConnectorForm(spec=spec, connector=both_conn)
-        self.assertEqual(sorted(["VULNERABILITY", "HOTSPOT"]), sorted(form.initial["issue_types"]))
-
-        # e) SonarCloud with org and both
-        sc_conn = self.make_connector("sonarqube", label="SC Both", location="https://sonarcloud.io/api", issue_types=["VULNERABILITY", "HOTSPOT"], organization="my-org")
-        form = UpstreamConnectorForm(spec=spec, connector=sc_conn)
-        self.assertEqual(sorted(["VULNERABILITY", "HOTSPOT"]), sorted(form.initial["issue_types"]))
-
-        # f) SonarCloud with org and hotspots only
-        sc_hot_conn = self.make_connector("sonarqube", label="SC Hot", location="https://sonarcloud.io/api", issue_types=["HOTSPOT"], organization="my-org")
-        form = UpstreamConnectorForm(spec=spec, connector=sc_hot_conn)
-        self.assertEqual(["HOTSPOT"], form.initial["issue_types"])
-
-        # 2. View round trip GET + POST edit form for hotspots-only connector
+    def _edit_through_view(self, connector):
+        """GET the edit page, POST the rendered form back unchanged, and return the connector as stored."""
+        url = reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id})
         self.client.force_login(self.admin)
-        url = reverse("pro_connectors_upstream_edit", args=[hotspots_conn.id])
-        get_res = self.client.get(url)
-        self.assertEqual(200, get_res.status_code)
-        view_form = get_res.context["form"]
-        self.assertEqual(["HOTSPOT"], view_form.initial["issue_types"])
+        response = self.client.get(url)
+        self.assertEqual(200, response.status_code)
+        # The rendered values, not connector_data(), whose default issue_types include VULNERABILITY. secret and
+        # auto_map_organization render as None: leaving secret out keeps the stored one.
+        form = response.context["form"]
+        data = {name: value for name in form.fields if (value := form[name].value()) is not None}
+        response = self.client.post(url, data)
+        # A 200 here means the form did not validate and nothing was saved
+        self.assertRedirects(response, reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}),
+                             fetch_redirect_response=False)
+        connector.refresh_from_db()
+        return connector
 
-        post_data = connector_data(
-            label="Hotspots Only Edited",
-            location=hotspots_conn.tool_configuration.url,
-            secret=SECRET,
-            minimum_severity=hotspots_conn.minimum_severity,
-            issue_types=view_form.initial["issue_types"],
-        )
-        post_res = self.client.post(url, data=post_data)
-        self.assertEqual(302, post_res.status_code)
+    @staticmethod
+    def _imports_issues(connector):
+        # Built only from the rows reloaded after the POST, never from objects loaded before it
+        test = Test(api_scan_configuration=Product_API_Scan_Configuration(
+            tool_configuration=connector.tool_configuration))
+        return SonarQubeConnectorParser(options=connector.options)._has_issue_types(test)
 
-        hotspots_conn.refresh_from_db()
-        hotspots_conn.tool_configuration.refresh_from_db()
-        self.assertEqual({"hotspots": True}, hotspots_conn.options)
-        self.assertIsNone(hotspots_conn.tool_configuration.extras)
+    def test_edit_form_opens_legacy_connector_with_vulnerabilities_first(self):
+        legacy = self._make_legacy()
+        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=True):
+            self.assertEqual(["VULNERABILITY", "HOTSPOT"], self._initial(legacy)["issue_types"])
+        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=False):
+            self.assertEqual(["VULNERABILITY"], self._initial(legacy)["issue_types"])
 
-        scan_config = Product_API_Scan_Configuration.objects.create(
-            product=self.asset_a,
-            tool_configuration=hotspots_conn.tool_configuration,
-            service_key_1="test_proj_hotspots",
-        )
-        test = Test.objects.create(
-            engagement=self.test_a.engagement,
-            test_type=self.test_type,
-            target_start=timezone.now(),
-            target_end=timezone.now(),
-            api_scan_configuration=scan_config,
-        )
-        parser = SonarQubeConnectorParser(options=hotspots_conn.options)
-        self.assertFalse(parser._has_issue_types(test))
+        # A legacy SonarCloud connector: its extras hold only the organization, which is not an issue type
+        sonarcloud = self._make_sonarcloud_hotspots_only()
+        sonarcloud.options = {}
+        sonarcloud.save()
+        self.assertEqual("OrgID=acme", sonarcloud.tool_configuration.extras)
+        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=True):
+            self.assertEqual(["VULNERABILITY", "HOTSPOT"], self._initial(sonarcloud)["issue_types"])
+        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=False):
+            self.assertEqual(["VULNERABILITY"], self._initial(sonarcloud)["issue_types"])
+
+    def test_edit_form_opens_configured_connector_with_its_issue_types(self):
+        hotspots_only = self.make_connector("sonarqube", label="Sonar Hotspots",
+                                            location="https://sonar.example.com/api", issue_types=["HOTSPOT"])
+        self.assertEqual(["HOTSPOT"], self._initial(hotspots_only)["issue_types"])
+
+        both = self.make_connector("sonarqube", label="Sonar Both", location="https://sonar.example.com/api",
+                                   issue_types=["VULNERABILITY", "HOTSPOT"])
+        self.assertEqual(["VULNERABILITY", "HOTSPOT"], self._initial(both)["issue_types"])
+
+        initial = self._initial(self._make_sonarcloud_hotspots_only())
+        self.assertEqual(["HOTSPOT"], initial["issue_types"])
+        self.assertEqual("acme", initial["organization"])
+
+    def test_edit_view_round_trip_keeps_hotspots_only(self):
+        connector = self.make_connector("sonarqube", label="Sonar Hotspots", location="https://sonar.example.com/api",
+                                        issue_types=["HOTSPOT"])
+        connector = self._edit_through_view(connector)
+        self.assertIsNone(connector.tool_configuration.extras)
+        self.assertEqual({"hotspots": True}, connector.options)
+        self.assertFalse(self._imports_issues(connector))
+
+    def test_edit_view_round_trip_keeps_legacy_vulnerabilities(self):
+        connector = self._make_legacy()
+        with override_settings(SONARQUBE_API_PARSER_HOTSPOTS=True):
+            connector = self._edit_through_view(connector)
+        self.assertEqual("VULNERABILITY", connector.tool_configuration.extras)
+        self.assertEqual({"hotspots": True}, connector.options)
+        self.assertTrue(self._imports_issues(connector))
 
     def test_discovery_sets_component_attributes(self):
         spec = get_spec("sonarqube")
