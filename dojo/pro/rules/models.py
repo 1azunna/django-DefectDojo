@@ -262,8 +262,11 @@ class PendingFindingEventGate(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        # Two constraints rather than nulls_distinct=False: Django skips that one on PostgreSQL 14 (W047).
         constraints = [
-            models.UniqueConstraint(fields=["kind", "actor"], name="pro_rules_pending_gate_unique", nulls_distinct=False),
+            models.UniqueConstraint(fields=["kind", "actor"], name="pro_rules_pending_gate_unique"),
+            models.UniqueConstraint(fields=["kind"], condition=models.Q(actor__isnull=True),
+                                    name="pro_rules_pending_gate_unique_null_actor"),
         ]
 
     def __str__(self):

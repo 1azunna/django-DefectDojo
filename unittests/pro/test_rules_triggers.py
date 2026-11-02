@@ -322,6 +322,7 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
 
     def test_bulk_save_autocommit_debounces_to_one_dispatch(self):
         from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.constants import FINDING_CHANGE_DEBOUNCE_SECONDS  # noqa: PLC0415
         rule = self.save(finding_trigger("closed"), ("finding.add_tags", {"tags": ["bulk-tag"]}), name="Autocommit Listener")
         findings = [self.make_finding(self.test_a, "High", title=f"Autocommit {i}") for i in range(5)]
         events.clear_listener_cache()
@@ -332,6 +333,8 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
                     f.is_mitigated = True
                     f.save()
         dispatch.assert_called_once()
+        self.assertEqual({"kind": "closed", "actor_user_id": None}, dispatch.call_args.args[1])
+        self.assertEqual(FINDING_CHANGE_DEBOUNCE_SECONDS, dispatch.call_args.kwargs.get("countdown"))
         self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
         run = RuleRun.objects.get(rule=rule)
         self.assertEqual(sorted([f.id for f in findings]), sorted(run.event["finding_ids"]))
@@ -476,6 +479,7 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
     def test_cross_kind(self):
         import time  # noqa: PLC0415
 
+        from crum import impersonate  # noqa: PLC0415
         from django.db import transaction  # noqa: PLC0415
 
         from dojo.pro.rules import events  # noqa: PLC0415
@@ -487,7 +491,8 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         events.clear_listener_cache()
 
         dispatches = []
-        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=lambda f, *a, **kw: dispatches.append((f, a, kw))):
+        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=lambda f, *a, **kw: dispatches.append((f, a, kw))), \
+                impersonate(self.admin):
             with self.captureOnCommitCallbacks(execute=True):
                 finding_c.title = "Cross C Updated"
                 finding_c.save()
@@ -513,6 +518,7 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         for r in updated_runs:
             updated_ids.extend(r.event["finding_ids"])
         self.assertEqual(sorted([finding_b.id, finding_c.id]), sorted(updated_ids))
+        self.assertEqual({self.admin.id}, {r.triggered_by_id for r in (*closed_runs, *updated_runs)})
 
     def test_g4(self):
         from dojo.pro.rules import events  # noqa: PLC0415
@@ -531,7 +537,18 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
             with self.captureOnCommitCallbacks(execute=True):
                 f2.title = "G4 Finding 2 Renamed"
                 f2.save()
-            self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        # One task claimed both: the two saves dispatched once, and that task starts one run per field set.
+        dispatch.assert_called_once()
+        payload = dispatch.call_args.args[1]
+        with patch(TASKS_DISPATCH) as rule_dispatch:
+            self.assertEqual(2, tasks.run_rules_for_changes(payload))
+        claimed = {tuple(c.kwargs["event"]["changed_fields"]): c.kwargs["event"]["finding_ids"]
+                   for c in rule_dispatch.call_args_list}
+        self.assertEqual({("severity",): [f1.id], ("title",): [f2.id]}, claimed)
+        with patch(TASKS_DISPATCH) as later_dispatch:
+            self.assertEqual(0, tasks.run_rules_for_changes(payload))
+        later_dispatch.assert_not_called()
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in rule_dispatch.call_args_list])
 
         f1.refresh_from_db()
         f2.refresh_from_db()
@@ -581,10 +598,6 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
 
     def test_isolation_flush_dispatch_raises_and_sweep(self):
         from dojo.pro.rules import events, tasks  # noqa: PLC0415
-        from dojo.pro.rules.models import (  # noqa: PLC0415
-            PendingFindingEvent,
-            PendingFindingEventGate,
-        )
         rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["swept"]}), name="Sweep Rule")
         finding = self.make_finding(self.test_a, "High", title="Sweep Finding")
         events.clear_listener_cache()
@@ -594,6 +607,10 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
             finding.title = "Sweep Finding Updated"
             finding.save()
 
+        from dojo.pro.rules.models import (  # noqa: PLC0415
+            PendingFindingEvent,
+            PendingFindingEventGate,
+        )
         # The save succeeds, the error is logged, the pending row exists, and no gate remains.
         self.assertTrue(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
         self.assertFalse(PendingFindingEventGate.objects.exists())
@@ -674,3 +691,150 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(0, res)
         self.assertFalse(PendingFindingEvent.objects.exists())
         self.assertFalse(PendingFindingEventGate.objects.exists())
+
+    def test_hand_edits_carry_the_user(self):
+        from crum import impersonate  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent, PendingFindingEventGate  # noqa: PLC0415
+        rule = self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["by-user"]}), name="User Rule")
+        findings = [self.make_finding(self.test_a, "High", title=f"User Finding {i}") for i in range(2)]
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, impersonate(self.admin):
+            for f in findings:
+                with self.captureOnCommitCallbacks(execute=True):
+                    f.title = f"{f.title} Updated"
+                    f.save()
+        dispatch.assert_called_once()
+        self.assertEqual({"kind": "updated", "actor_user_id": self.admin.id}, dispatch.call_args.args[1])
+        rows = PendingFindingEvent.objects.filter(finding_id__in=[f.id for f in findings])
+        self.assertEqual([self.admin.id, self.admin.id], list(rows.values_list("actor_id", flat=True)))
+        self.assertEqual([("updated", self.admin.id)], list(PendingFindingEventGate.objects.values_list("kind", "actor_id")))
+
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        run = RuleRun.objects.get(rule=rule)
+        self.assertEqual(sorted(f.id for f in findings), sorted(run.event["finding_ids"]))
+        self.assertEqual(self.admin.id, run.event["actor_user_id"])
+        self.assertEqual(self.admin.id, run.triggered_by_id)
+
+    def test_flush_isolates_each_key_and_cascade(self):
+        from django.db import connection, transaction  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent, PendingFindingEventGate  # noqa: PLC0415
+        self.save(finding_trigger("closed"), name="Key Closed Rule")
+        self.save(finding_trigger("updated"), name="Key Updated Rule")
+        source = self.save(manual(cond("finding.title", "eq", "Key Cascade")), ("finding.set_severity", {"severity": "Low"}),
+                           name="Key Source Rule")
+        finding_a = self.make_finding(self.test_a, "High", title="Key A")
+        finding_b = self.make_finding(self.test_a, "High", title="Key B")
+        finding_c = self.make_finding(self.test_a, "High", title="Key Cascade")
+        events.clear_listener_cache()
+
+        get_or_create = PendingFindingEventGate.objects.get_or_create
+
+        def gate_fails_for_closed(**kwargs):
+            if kwargs["kind"] == "closed":
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1/0")
+            return get_or_create(**kwargs)
+
+        # One flush holds two hand keys, (closed) first and (updated) second, and the source rule's cascade.
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                patch.object(PendingFindingEventGate.objects, "get_or_create", side_effect=gate_fails_for_closed), \
+                self.assertLogs("dojo.pro.rules.events", level="ERROR"), \
+                self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+            finding_a.active = False
+            finding_a.is_mitigated = True
+            finding_a.save()
+            finding_b.title = "Key B Updated"
+            finding_b.save()
+            run = self.run_rule(source)
+
+        self.assertEqual(2, dispatch.call_count)
+        hand, cascade = (c.args[1] for c in dispatch.call_args_list)
+        self.assertEqual({"kind": "updated", "actor_user_id": None}, hand)
+        self.assertEqual(([finding_c.id], 1, run.id), (cascade["finding_ids"], cascade["depth"], cascade["source_run_id"]))
+        self.assertEqual(["title"], list(PendingFindingEvent.objects.filter(finding_id=finding_b.id, kind="updated")
+                                          .values_list("changed_fields", flat=True)))
+        self.assertTrue(PendingFindingEventGate.objects.filter(kind="updated").exists())
+        # The failed key keeps its rows for the sweep, and holds no gate.
+        self.assertTrue(PendingFindingEvent.objects.filter(finding_id=finding_a.id, kind="closed").exists())
+        self.assertFalse(PendingFindingEventGate.objects.filter(kind="closed").exists())
+
+    def test_flush_isolates_each_cascade(self):
+        from django.db import transaction  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        self.save(finding_trigger("updated"), name="Cascade Listener Rule")
+        first = self.save(manual(cond("finding.title", "eq", "Cascade One")), ("finding.set_severity", {"severity": "Low"}),
+                          name="First Source Rule")
+        second = self.save(manual(cond("finding.title", "eq", "Cascade Two")), ("finding.set_severity", {"severity": "Low"}),
+                           name="Second Source Rule")
+        self.make_finding(self.test_a, "High", title="Cascade One")
+        finding_two = self.make_finding(self.test_a, "High", title="Cascade Two")
+        events.clear_listener_cache()
+        dispatched = []
+
+        def first_cascade_fails(task, payload, **kwargs):
+            dispatched.append(payload)
+            if len(dispatched) == 1:
+                msg = "broker down"
+                raise RuntimeError(msg)
+
+        # One flush holds the cascades of two source runs; the first one's dispatch fails.
+        with patch("dojo.pro.rules.events.dojo_dispatch_task", side_effect=first_cascade_fails), \
+                self.assertLogs("dojo.pro.rules.events", level="ERROR"), \
+                self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+            run_one = self.run_rule(first)
+            run_two = self.run_rule(second)
+
+        self.assertEqual([run_one.id, run_two.id], [payload["source_run_id"] for payload in dispatched])
+        self.assertEqual([finding_two.id], dispatched[1]["finding_ids"])
+
+    def test_gate_unique_per_kind_with_null_actor(self):
+        from django.db import IntegrityError, transaction  # noqa: PLC0415
+
+        from dojo.pro.rules.models import PendingFindingEventGate  # noqa: PLC0415
+        PendingFindingEventGate.objects.create(kind="updated")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PendingFindingEventGate.objects.create(kind="updated")
+        PendingFindingEventGate.objects.create(kind="closed")
+        PendingFindingEventGate.objects.create(kind="updated", actor=self.admin)
+        self.assertEqual(3, PendingFindingEventGate.objects.count())
+
+    def test_gate_unique_per_kind_and_actor(self):
+        from django.db import IntegrityError, transaction  # noqa: PLC0415
+
+        from dojo.pro.rules.models import PendingFindingEventGate  # noqa: PLC0415
+        PendingFindingEventGate.objects.create(kind="updated", actor=self.admin)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PendingFindingEventGate.objects.create(kind="updated", actor=self.admin)
+        PendingFindingEventGate.objects.create(kind="updated", actor=self.reader)
+        PendingFindingEventGate.objects.create(kind="closed", actor=self.admin)
+        self.assertEqual(3, PendingFindingEventGate.objects.count())
+
+    def test_duplicate_gates_count_as_an_existing_gate(self):
+        from django.db import connection  # noqa: PLC0415
+
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent, PendingFindingEventGate  # noqa: PLC0415
+        self.save(finding_trigger("updated"), name="Duplicate Gate Rule")
+        finding = self.make_finding(self.test_a, "High", title="Duplicate Gate Finding")
+        events.clear_listener_cache()
+        # Without the partial index (rolled back with the test) two NULL-actor gates can exist, as on PostgreSQL 14
+        # before 0006; get_or_create then raises MultipleObjectsReturned.
+        partial = next(c for c in PendingFindingEventGate._meta.constraints if c.condition is not None)
+        with connection.schema_editor() as editor:
+            editor.remove_constraint(PendingFindingEventGate, partial)
+        PendingFindingEventGate.objects.bulk_create([PendingFindingEventGate(kind="updated") for _ in range(2)])
+
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.assertNoLogs("dojo.pro.rules.events", level="ERROR"), \
+                self.captureOnCommitCallbacks(execute=True):
+            finding.title = "Duplicate Gate Finding Updated"
+            finding.save()
+        dispatch.assert_not_called()
+        self.assertEqual(["title"], list(PendingFindingEvent.objects.filter(finding_id=finding.id, kind="updated")
+                                          .values_list("changed_fields", flat=True)))
+        self.assertEqual(2, PendingFindingEventGate.objects.filter(kind="updated").count())

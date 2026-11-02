@@ -5,16 +5,18 @@ import contextvars
 import logging
 
 from django.core.cache import cache
-from django.db import transaction
+from django.core.exceptions import MultipleObjectsReturned
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.rules.constants import (
+    FINDING_CHANGE_DEBOUNCE_SECONDS,
     FINDING_EVENTS,
     FINDING_TRIGGER,
     LISTENER_CACHE_SECONDS,
 )
-from dojo.pro.rules.models import Rule
+from dojo.pro.rules.models import PendingFindingEvent, PendingFindingEventGate, Rule
 
 logger = logging.getLogger(__name__)
 
@@ -146,75 +148,64 @@ def flush():
     if not buf:
         return
 
+    by_key = {}
+    for (kind, actor_id, finding_id), fields in buf.get("hand", {}).items():
+        by_key.setdefault((kind, actor_id), {})[finding_id] = fields
+    # One try per key and per cascade: a failure must not drop the other keys' rows, which the sweep cannot
+    # recover, or the cascades, which have no sweep.
+    for (kind, actor_id), fields_by_finding in by_key.items():
+        try:
+            _flush_hand_key(kind, actor_id, fields_by_finding)
+        except Exception:
+            logger.exception("Error flushing %s finding events for actor %s", kind, actor_id)
+    for entry in buf.get("cascades", {}).values():
+        try:
+            _dispatch_cascade(entry)
+        except Exception:
+            logger.exception("Error dispatching %s cascade of run %s", entry.get("kind"), entry.get("source_run_id"))
+
+
+def _flush_hand_key(kind, actor_id, fields_by_finding):
+    """Store one key's pending rows; only the flush that creates the key's gate dispatches the claiming task."""
+    from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415 -- celery app import order
+
+    rows = [
+        PendingFindingEvent(finding_id=finding_id, kind=kind, actor_id=actor_id, changed_fields=",".join(sorted(fields)))
+        for finding_id, fields in fields_by_finding.items()
+    ]
+    with transaction.atomic():
+        PendingFindingEvent.objects.bulk_create(rows)
     try:
-        from django.db import IntegrityError  # noqa: PLC0415
-
-        from dojo.pro.rules.constants import FINDING_CHANGE_DEBOUNCE_SECONDS  # noqa: PLC0415
-        from dojo.pro.rules.models import (  # noqa: PLC0415
-            PendingFindingEvent,
-            PendingFindingEventGate,
-        )
-        from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415
-
-        hand_events = buf.get("hand", {})
-        if hand_events:
-            by_key = {}
-            for (kind, actor_id, finding_id), fields in hand_events.items():
-                fields_str = ",".join(sorted(fields))
-                event = PendingFindingEvent(
-                    finding_id=finding_id,
-                    kind=kind,
-                    actor_id=actor_id,
-                    changed_fields=fields_str,
-                )
-                by_key.setdefault((kind, actor_id), []).append(event)
-
-            for (kind, actor_id), events_list in by_key.items():
-                with transaction.atomic():
-                    PendingFindingEvent.objects.bulk_create(events_list)
-
-                gate_created = False
-                try:
-                    with transaction.atomic():
-                        _, gate_created = PendingFindingEventGate.objects.get_or_create(
-                            kind=kind, actor_id=actor_id,
-                        )
-                except IntegrityError:
-                    gate_created = False
-
-                if gate_created:
-                    try:
-                        payload = {"kind": kind, "actor_user_id": actor_id}
-                        dojo_dispatch_task(
-                            run_rules_for_changes,
-                            payload,
-                            countdown=FINDING_CHANGE_DEBOUNCE_SECONDS,
-                            force_async=True,
-                        )
-                    except Exception:
-                        logger.exception("Failed to dispatch run_rules_for_changes for %s:%s", kind, actor_id)
-                        try:
-                            with transaction.atomic():
-                                PendingFindingEventGate.objects.filter(kind=kind, actor_id=actor_id).delete()
-                        except Exception:
-                            logger.exception("Failed to delete gate after dispatch failure")
-
-        cascades = buf.get("cascades", {})
-        for entry in cascades.values():
-            payload = {
-                "kind": entry["kind"],
-                "source": entry["source"],
-                "finding_ids": list(entry["finding_ids"]),
-                "changed_fields": sorted(entry["changed_fields"]),
-                "depth": entry["depth"],
-                "rule_path": entry["rule_path"],
-                "source_run_id": entry["source_run_id"],
-                "source_rule_id": entry["source_rule_id"],
-                "actor_user_id": entry["actor_user_id"],
-                "occurred_at": entry["occurred_at"],
-            }
-            dojo_dispatch_task(run_rules_for_changes, payload, force_async=True)
-
-    except Exception:
-        logger.exception("Error in rules flush")
+        with transaction.atomic():
+            gate, gate_created = PendingFindingEventGate.objects.get_or_create(kind=kind, actor_id=actor_id)
+    except (IntegrityError, MultipleObjectsReturned):
+        # The gate exists, so its task claims these rows too.
         return
+    if not gate_created:
+        return
+    try:
+        dojo_dispatch_task(run_rules_for_changes, {"kind": kind, "actor_user_id": actor_id},
+                           countdown=FINDING_CHANGE_DEBOUNCE_SECONDS, force_async=True)
+    except Exception:
+        logger.exception("Failed to dispatch run_rules_for_changes for %s:%s", kind, actor_id)
+        # Free the gate so the next flush, or the sweep, dispatches for these rows.
+        with transaction.atomic():
+            PendingFindingEventGate.objects.filter(pk=gate.pk).delete()
+
+
+def _dispatch_cascade(entry):
+    from dojo.pro.rules.tasks import run_rules_for_changes  # noqa: PLC0415 -- celery app import order
+
+    payload = {
+        "kind": entry["kind"],
+        "source": entry["source"],
+        "finding_ids": list(entry["finding_ids"]),
+        "changed_fields": sorted(entry["changed_fields"]),
+        "depth": entry["depth"],
+        "rule_path": entry["rule_path"],
+        "source_run_id": entry["source_run_id"],
+        "source_rule_id": entry["source_rule_id"],
+        "actor_user_id": entry["actor_user_id"],
+        "occurred_at": entry["occurred_at"],
+    }
+    dojo_dispatch_task(run_rules_for_changes, payload, force_async=True)
