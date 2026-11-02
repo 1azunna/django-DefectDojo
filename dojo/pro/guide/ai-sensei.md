@@ -453,10 +453,11 @@ Pro's second prompt with "2. Triage of Known Exploited Vulnerabilities". The tes
   the one repository.
 - GitHub code search covers the default branch only. The agent falls back to listing the tree.
 - The rail item stays locked until the fix agent ships.
-- Pro's "From a Connection" linking is not built: the only SCM connection planned elsewhere is the GitHub asset
-  connector (`connectors-import.md`), whose token is scoped to read metadata and must never be reused to push
-  branches. Once that connector exists, the repository form may offer its discovered repositories as a picker for
-  `full_name`, but the access token is still entered here.
+- Pro's "From a Connection" linking is not built. `connectors-import.md` plans several SCM connections, all
+  read-only: GitHub Advanced Security (a token that reads alerts), GitHub assets and GitLab assets (`read_api`), and
+  the fork-only GitLab security reports. Their tokens must never be reused to push branches. Once those connectors
+  exist, the repository form may offer their discovered repositories as a picker for `full_name`, but the
+  write-capable access token is always entered here.
 
 ## Sensei fix agent for dependency upgrades
 

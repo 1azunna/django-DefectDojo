@@ -773,7 +773,8 @@ has `status`, `completed_at`, `file`.
 `test_retention_settings_denied_to_readers` (403), `test_settings_post_requires_csrf` pass; the beat entry exists;
 ruff/check/makemigrations clean.
 
-**Watch for.** Delete files through the storage API (`FieldFile.delete`), never by path.
+**Watch for.** A rule's Report egress `delete_after` (`rules-engine.md`) can delete a report sooner than this
+setting; whichever comes first wins, and both deletions record a Diagnostics event. Delete files through the storage API (`FieldFile.delete`), never by path.
 
 ## Server-rendered PDF
 

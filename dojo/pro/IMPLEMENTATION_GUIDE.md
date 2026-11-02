@@ -15,9 +15,10 @@ entry is your spec: build what it describes.
 
 Run these steps for one feature at a time.
 
-1. **Pick.** Take the highest-priority feature in the [feature index](#feature-index) whose dependencies are
-   built. Skip any feature marked "owner decision" until the owner has answered it. Done when you have
-   exactly one feature.
+1. **Pick.** Take the first feature in the [build order](#build-order-p1) that `dojo/pro/guide/PROGRESS.md` does
+   not record as done and whose dependencies are built; after the build order, take P2 then P3 features. A
+   feature marked **decision** waits until the [owner decisions](#owner-decisions) table has an answer for it.
+   Done when you have exactly one feature.
 2. **Read.** Read the feature's entry in full, then the code it names under "Current state": the app's
    `models.py`, `services.py`/`queries.py`, `ui/views.py`, one existing template of that app, and its tests.
    Done when you can list every file you will create or change, and every existing contract you will call.
@@ -104,4 +105,114 @@ you touched (for example `unittests.test_rest_framework`, `unittests.test_import
 
 ## Feature index
 
-<!-- FEATURE_INDEX -->
+### Build order (P1)
+
+The owner's connector focus first, then quick correctness fixes, then the rest by area; every feature's
+dependencies come before it. Skip features `PROGRESS.md` already records as done, and features marked **decision**
+until the [owner decisions](#owner-decisions) table has an answer for them.
+
+| # | Feature | Area | Size | Decision |
+|---|---|---|---|---|
+| 1 | [Connector framework: native finding connectors](guide/connectors-import.md#connector-framework-native-finding-connectors) | Connectors and import | L |  |
+| 2 | [Partial-failure guard for API pulls](guide/connectors-import.md#partial-failure-guard-for-api-pulls) | Connectors and import | S | **decision** |
+| 3 | [Record remap: Move / Start Fresh](guide/connectors-import.md#record-remap-move--start-fresh) | Connectors and import | M |  |
+| 4 | [Auto-mapping and asset creation](guide/connectors-import.md#auto-mapping-and-asset-creation) | Connectors and import | M | **decision** |
+| 5 | [Connector framework: asset connectors](guide/connectors-import.md#connector-framework-asset-connectors) | Connectors and import | M |  |
+| 6 | [Records table parity](guide/connectors-import.md#records-table-parity) | Connectors and import | S |  |
+| 7 | [Connector egress policy](guide/connectors-import.md#connector-egress-policy) | Connectors and import | M | **decision** |
+| 8 | [SonarQube connector](guide/connectors-import.md#sonarqube-connector) | Connectors and import | S |  |
+| 9 | [Wiz connector](guide/connectors-import.md#wiz-connector) | Connectors and import | L |  |
+| 10 | [Backstage connector](guide/connectors-import.md#backstage-connector) | Connectors and import | L | **decision** |
+| 11 | [Google Cloud connectors](guide/connectors-import.md#google-cloud-connectors) | Connectors and import | L |  |
+| 12 | [GitHub connectors](guide/connectors-import.md#github-connectors) | Connectors and import | L |  |
+| 13 | [GitLab connectors](guide/connectors-import.md#gitlab-connectors) | Connectors and import | M |  |
+| 14 | [Cloudflare connector](guide/connectors-import.md#cloudflare-connector) | Connectors and import | M |  |
+| 15 | [Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data](guide/platform-settings.md#housekeeping-selenium-sidebar-tests-tagulous-console-error-leftover-dev-data) | Platform, settings, remaining pages | S | **decision** |
+| 16 | [Nav gating conformance (hidden means denied)](guide/platform-settings.md#nav-gating-conformance-hidden-means-denied) | Platform, settings, remaining pages | S |  |
+| 17 | [Tests list (`/test/all`)](guide/platform-settings.md#tests-list-testall) | Platform, settings, remaining pages | M |  |
+| 18 | [Risk Acceptances list (`/risk-acceptance/all`)](guide/platform-settings.md#risk-acceptances-list-risk-acceptanceall) | Platform, settings, remaining pages | M |  |
+| 19 | [Estimates settings entry](guide/analytics.md#estimates-settings-entry) | Home, dashboards, insights, reporting | S |  |
+| 20 | [Insights charts in reports](guide/analytics.md#insights-charts-in-reports) | Home, dashboards, insights, reporting | S |  |
+| 21 | [TV wall: scene and layouts in one rotation](guide/analytics.md#tv-wall-scene-and-layouts-in-one-rotation) | Home, dashboards, insights, reporting | M |  |
+| 22 | [Widget settings dialog](guide/analytics.md#widget-settings-dialog) | Home, dashboards, insights, reporting | M |  |
+| 23 | [Widget report blocks](guide/analytics.md#widget-report-blocks) | Home, dashboards, insights, reporting | L |  |
+| 24 | [Delivery sweep and housekeeping](guide/rules-engine.md#delivery-sweep-and-housekeeping) | Rules Engine | S |  |
+| 25 | [Slack and Microsoft Teams egress](guide/rules-engine.md#slack-and-microsoft-teams-egress) | Rules Engine | M |  |
+| 26 | [Jira egress (Create a JIRA Issue)](guide/rules-engine.md#jira-egress-create-a-jira-issue) | Rules Engine | M |  |
+| 27 | [Finding risk fields in the REST API](guide/prioritization.md#finding-risk-fields-in-the-rest-api) | Prioritization and finding workflow | S |  |
+| 28 | [Reachability evidence and resolved reachability](guide/prioritization.md#reachability-evidence-and-resolved-reachability) | Prioritization and finding workflow | L | **decision** |
+| 29 | [Merge actions, manual membership, hand back](guide/remediation-explorer.md#merge-actions-manual-membership-hand-back) | Remediation Center and Explorer | M |  |
+| 30 | [Regroup after a risk recalculation](guide/remediation-explorer.md#regroup-after-a-risk-recalculation) | Remediation Center and Explorer | S |  |
+| 31 | [Audit Log: sign-in attribution and deleted-user names](guide/identity.md#audit-log-sign-in-attribution-and-deleted-user-names) | Identity and access | S |  |
+| 32 | [Multi-Factor Authentication (TOTP)](guide/identity.md#multi-factor-authentication-totp) | Identity and access | L |  |
+| 33 | [Editable Login Settings](guide/identity.md#editable-login-settings) | Identity and access | M | **decision** |
+| 34 | [AI Model Settings](guide/ai-sensei.md#ai-model-settings) | Sensei + AI | M |  |
+| 35 | [MCP tools for remediation, trends, SLA and scanners](guide/ai-sensei.md#mcp-tools-for-remediation-trends-sla-and-scanners) | Sensei + AI | M |  |
+| 36 | [Sensei repository connections (Targets)](guide/ai-sensei.md#sensei-repository-connections-targets) | Sensei + AI | M |  |
+| 37 | [Sensei fix agent for dependency upgrades](guide/ai-sensei.md#sensei-fix-agent-for-dependency-upgrades) | Sensei + AI | L |  |
+
+### P2 and P3
+
+After the build order, take P2 before P3, area by area, from each section's own feature index.
+
+| Area | P2 | P3 | Section |
+|---|---|---|---|
+| Connectors and import | 6 | 7 | [guide/connectors-import.md](guide/connectors-import.md#feature-index) |
+| Platform, settings, remaining pages | 3 | 5 | [guide/platform-settings.md](guide/platform-settings.md#feature-index) |
+| Home, dashboards, insights, reporting | 6 | 10 | [guide/analytics.md](guide/analytics.md#feature-index) |
+| Rules Engine | 8 | 4 | [guide/rules-engine.md](guide/rules-engine.md#feature-index) |
+| Prioritization and finding workflow | 8 | 4 | [guide/prioritization.md](guide/prioritization.md#feature-index) |
+| Remediation Center and Explorer | 4 | 7 | [guide/remediation-explorer.md](guide/remediation-explorer.md#feature-index) |
+| Identity and access | 5 | 3 | [guide/identity.md](guide/identity.md#feature-index) |
+| Sensei + AI | 4 | 1 | [guide/ai-sensei.md](guide/ai-sensei.md#feature-index) |
+
+### Owner decisions
+
+These features wait on a decision from the repository owner, who records the answer in the last column. A
+feature becomes buildable once its row has an answer; build exactly what the answer says.
+
+| Feature | Priority | Decision needed | Answer |
+|---|---|---|---|
+| [Partial-failure guard for API pulls](guide/connectors-import.md#partial-failure-guard-for-api-pulls) | P1 | approve two `Pro:` lines in `dojo/tools/api_sonarqube/importer.py`, or take the fork-only fallback | |
+| [Auto-mapping and asset creation](guide/connectors-import.md#auto-mapping-and-asset-creation) | P1 | which organization receives auto-created assets | |
+| [Connector egress policy](guide/connectors-import.md#connector-egress-policy) | P1 | private-network allowlist setting, and how OSS client sessions are pinned | |
+| [Backstage connector](guide/connectors-import.md#backstage-connector) | P1 | may the connector create organizations and groups (global permissions) | |
+| [GitLab security reports (fork-only)](guide/connectors-import.md#gitlab-security-reports-fork-only) | P2 | build a fork-only GitLab findings connector (Pro's catalog has none) | |
+| [Later connectors](guide/connectors-import.md#later-connectors) | P3 | which catalog entries come next, and in what order | |
+| [Universal Parser](guide/connectors-import.md#universal-parser) | P2 | whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types | |
+| [Jira push errors](guide/connectors-import.md#jira-push-errors) | P2 | approve two `Pro:` lines in `dojo/jira/helper.py` | |
+| [Smart Upload and Unassigned Findings](guide/connectors-import.md#smart-upload-and-unassigned-findings) | P2 | retention of unrouted findings; whether existing asset endpoints count as assignment rules | |
+| [Connector Field Mappings](guide/connectors-import.md#connector-field-mappings) | P3 | apply to connector syncs only, or to every import of the scan type | |
+| [Asynchronous Add Findings](guide/connectors-import.md#asynchronous-add-findings) | P3 | where queued scan files are stored and for how long | |
+| [External Tools page](guide/connectors-import.md#external-tools-page) | P3 | whether to list third-party OSS import clients | |
+| [Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data](guide/platform-settings.md#housekeeping-selenium-sidebar-tests-tagulous-console-error-leftover-dev-data) | P1 | approve deleting the leftover dev records | |
+| [Feature Flags (`/settings/feature-flags`)](guide/platform-settings.md#feature-flags-settingsfeature-flags) | P2 | whether Pro apps get their own on/off flags (the first slice ships without them) | |
+| [Email settings (`/settings/email`)](guide/platform-settings.md#email-settings-settingsemail) | P2 | whether SMTP may be edited in the UI (the first slice is read-only plus a test email) | |
+| [Layout Defaults (`/settings/layout-defaults`)](guide/platform-settings.md#layout-defaults-settingslayout-defaults) | P3 | confirm that restricting layout customization is wanted | |
+| [Appearance: instance colours, Legacy preset, Legibility](guide/platform-settings.md#appearance-instance-colours-legacy-preset-legibility) | P3 | the Legacy preset's palette, and whether to support Pro's Neutral Tint | |
+| [Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence](guide/platform-settings.md#compliance-records-cra-article-14-reports-targeted-risk-analyses-pci-scan-evidence) | P3 | whether to start a regulatory pack, and which record first | |
+| [Form Configuration (`/settings/form-configuration`)](guide/platform-settings.md#form-configuration-settingsform-configuration) | P3 | accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` | |
+| [Manual triage attribution](guide/analytics.md#manual-triage-attribution) | P2 | accept the audit-trail definition of a manual closure | |
+| [Scheduled reports and Schedule Exec Pack](guide/analytics.md#scheduled-reports-and-schedule-exec-pack) | P3 | email delivery of scheduled files, or generation only | |
+| [Server-rendered PDF](guide/analytics.md#server-rendered-pdf) | P3 | add WeasyPrint (Python package and system libraries) to the image | |
+| [Drill breadcrumbs and risk-acceptance drills](guide/analytics.md#drill-breadcrumbs-and-risk-acceptance-drills) | P3 | one `Pro:` include in the OSS findings list template | |
+| [Finding-change events and cascades](guide/rules-engine.md#finding-change-events-and-cascades) | P2 | whether hand edits wake rules | |
+| [Webhook receivers, On an Inbound Webhook, Find Findings by a Value](guide/rules-engine.md#webhook-receivers-on-an-inbound-webhook-find-findings-by-a-value) | P2 | a public token URL and its login exemption | |
+| [Jira receiver (two-way sync)](guide/rules-engine.md#jira-receiver-two-way-sync) | P3 | coexist with or retire OSS `jira_web_hook` | |
+| [Asset nodes and On Asset Event](guide/rules-engine.md#asset-nodes-and-on-asset-event) | P3 | which asset nodes and events to ship | |
+| [Reachability evidence and resolved reachability](guide/prioritization.md#reachability-evidence-and-resolved-reachability) | P1 | how scanner reachability reaches Pro (parser attribute + two `Pro:` importer lines) | |
+| [Risk and threat-intelligence settings on the finding](guide/prioritization.md#risk-and-threat-intelligence-settings-on-the-finding) | P2 | embed the panels in OSS Edit Finding, or keep them on the Pro page | |
+| [Risk-based SLA configuration](guide/prioritization.md#risk-based-sla-configuration) | P2 | set `FINDING_SLA_PERIOD_METHOD`, and let Pro rewrite `Finding.sla_expiration_date` after rescoring | |
+| [Custom Fields](guide/prioritization.md#custom-fields) | P3 | which record types get an editor now; whether to convert DojoMeta | |
+| [Dedupe Pools](guide/prioritization.md#dedupe-pools) | P3 | route OSS deduplication through the `FINDING_DEDUPE_*` settings hooks | |
+| [Matching Configuration](guide/prioritization.md#matching-configuration) | P3 | DB-driven hash fields through `FINDING_COMPUTE_HASH_METHOD` | |
+| [Asset Hierarchy](guide/remediation-explorer.md#asset-hierarchy) | P2 | does the roll-up feed OSS metrics and reports, and which permission edits the tree | |
+| [Team ownership and Work by Team](guide/remediation-explorer.md#team-ownership-and-work-by-team) | P3 | is a team a DefectDojo group, and how is an action's team derived | |
+| [Saved table views](guide/remediation-explorer.md#saved-table-views) | P3 | who may publish Shared views | |
+| [Editable Login Settings](guide/identity.md#editable-login-settings) | P1 | who may use the password form via `?force_login_form` when password login is off | |
+| [SSO core with OIDC and OAuth 2.0 providers](guide/identity.md#sso-core-with-oidc-and-oauth-20-providers) | P2 | new dependencies; IdPs on private networks; rule for linking existing accounts | |
+| [SAML 2.0 provider](guide/identity.md#saml-20-provider) | P2 | `djangosaml2` dependency; SP key pair source | |
+| [RBAC mode with Roles and Groups pages](guide/identity.md#rbac-mode-with-roles-and-groups-pages) | P3 | whether to change permission semantics at all, and how | |
+| [LDAP provider (BETA)](guide/identity.md#ldap-provider-beta) | P3 | `python-ldap` and its system libraries | |
+| [SCIM provisioning (BETA)](guide/identity.md#scim-provisioning-beta) | P3 | library or hand-built endpoints; a login-exempt `scim/v2/` path | |
+| [MCP endpoint at /mcp and page parity](guide/ai-sensei.md#mcp-endpoint-at-mcp-and-page-parity) | P2 | approve one `LOGIN_EXEMPT_URLS` line in `dojo/settings/settings.dist.py` | |

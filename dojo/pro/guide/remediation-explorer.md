@@ -31,6 +31,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Team ownership and Work by Team | P3 | M | RBAC mode with Roles and Groups pages (`identity.md`): this fork has no other way to create groups or group memberships | yes: is a team a DefectDojo group, and how is an action's team derived |
 | Saved table views | P3 | M | none | yes: who may publish Shared views |
 | Read-only REST API | P3 | M | none | no |
+| Needs Attention: Unplaced reason | P2 | S | Connector framework: asset connectors (`connectors-import.md`) | no |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -824,6 +825,52 @@ The only JSON is the session-auth `pro_remediation_summary` and the explorer pan
 
 **Watch for.** Upstream's API tests enumerate registered routes. Run `unittests.test_apiv2_methods_and_endpoints`.
 
+## Needs Attention: Unplaced reason
+
+**Pro reference.** On Assets > Needs Attention (`/asset/needs-attention`) the Reason segmented control reads
+`All (n) | Unplaced (n) | Missing Priority Data (n)`. An asset is **Unplaced** while it still sits in the
+organization a connector created by default. Its Reason tag is amber, text "Unplaced", tooltip "Still in the
+organization a connector created by default." The CONNECTOR column lists the names of the connectors that placed it
+(comma-joined), and a "Connector" dropdown filter appears when any asset has one. The summary's `by_reason` carries
+`connector_default_org`. Moving the asset to another organization clears the reason.
+
+**Current state.** `dojo/pro/explorer/constants.py` defines `REASON_UNPLACED = "connector_default_org"`;
+`dojo/pro/explorer/queries.py` (`assets_needing_attention`, `needs_attention_summary`, and the comment near the
+priority-field rules) computes only Missing Priority Data, and the page hides the Unplaced segment
+(`unittests/pro/test_explorer_needs_attention.py` asserts "Unplaced" is absent). The asset-connector framework
+(`connectors-import.md`, "Connector framework: asset connectors") gives every ASSETS spec a `default_organization`
+and creates that organization in `organization_for(...)` when a discovered record names none.
+
+**Build.**
+1. `dojo/pro/connectors/models.py`: new side table `ConnectorOrganization(product_type OneToOne "dojo.Product_Type"
+   on_delete CASCADE, connector FK UpstreamConnector on_delete CASCADE, created_at)`. Write a row in
+   `organization_for(...)` at the moment the framework creates a default organization (never for an organization
+   that already existed). Data migration: link existing organizations whose name equals the `default_organization`
+   of a configured connector's spec and that hold only assets mapped by that connector's records.
+2. `dojo/pro/connectors/queries.py`: `connector_default_organizations() -> dict[int, list[str]]` (organization id to
+   connector names), one query.
+3. `dojo/pro/explorer/queries.py`: `assets_needing_attention` accepts `reason="unplaced"` and annotates
+   `unplaced = Q(prod_type_id__in=<ids from step 2>)`; `needs_attention_summary` adds
+   `by_reason["connector_default_org"]` and `by_connector` in the same aggregate. Replace the comment that says the
+   reason cannot be computed.
+4. Template: show the Unplaced segment, the amber tag with Pro's tooltip, the Connector column and dropdown only when
+   at least one connector default organization exists; otherwise keep today's page.
+
+**Done when.**
+- With a connector that created "GitHub Connector" and two assets in it, the page shows `Unplaced (2)`, the amber
+  tag with the tooltip text and the connector name; moving one asset to another organization shows `Unplaced (1)`.
+- An organization a user created by hand with the same name never counts as Unplaced.
+- A reader who can see only one of the two assets sees `Unplaced (1)`; counts come from
+  `get_authorized_products(Permissions.Product_View, user)` only.
+- With no connector default organization the segment stays hidden, as today.
+- New tests in `unittests/pro/test_explorer_needs_attention.py`: `test_unplaced_counts_connector_default_org`,
+  `test_unplaced_ignores_hand_made_namesake`, `test_unplaced_is_scoped`, `test_unplaced_hidden_without_default_org`;
+  the page stays within its existing query bound. ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.** The data migration must not claim an organization a user made by hand: link only when every asset in
+it is mapped by that connector. Deleting a connector deletes its `ConnectorOrganization` rows (the organization and
+its assets stay), which ends Unplaced for them.
+
 ## Deliberately not planned
 
 - **Beat entries for the Remediation Center.** Already done: `dojo/settings/settings.dist.py` lines 1169-1176
@@ -849,9 +896,8 @@ The only JSON is the session-auth `pro_remediation_summary` and the explorer pan
   `pro_prioritization` enrichment ever ingests fixed versions.
 - **Source Ratings.** There is no threat-intelligence ratings source in OSS. The Pro empty state ("No source
   ratings for this vulnerability.") is already rendered (`vulnerability_detail.html` lines 110-113).
-- **"Unplaced" reason, hierarchy suggestions banner, "Create a Rule From This Filter".**
-  - Unplaced: OSS and fork connectors never create a default organization (`explorer/queries.py` line 287
-    comment).
+- **Hierarchy suggestions banner, "Create a Rule From This Filter".** (The "Unplaced" reason is now planned: see
+  [Needs Attention: Unplaced reason](#needs-attention-unplaced-reason).)
   - Hierarchy suggestions: these need container-image locations, which OSS lacks.
   - Create a Rule From This Filter: superseded by the rules-engine section's "Asset nodes and On Asset Event"
     feature (`dojo/pro/guide/rules-engine.md`). Add the button there once an asset trigger exists.

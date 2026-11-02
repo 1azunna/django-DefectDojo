@@ -70,8 +70,9 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
   `dojo/templates/dojo/filter_js_snippet.html:16-17`. That file is identical to `master`; `base.html` removed no
   `<script>` tag relative to `master`; no file in `dojo/static/dojo/js/pro/` touches jQuery, select2 or Tagulous. The
   evidence points upstream, but it is unproven.
-- Records left in the shared dev database by verification: upstream connector "SonarCloud Demo" (fake token), two
-  disabled Triage Engine rules with runs and deliveries, one in-app alert, and reporting and dashboard objects.
+- Records left in the shared dev database by verification: upstream connector "SonarCloud Demo" (fake token) with
+  record `demo_project`, tests 15 and 17 ("Add Findings check"), the admin's REST API token, two disabled Triage
+  Engine rules with runs and deliveries, one in-app alert, and reporting and dashboard objects.
 
 **Build.**
 1. With the dev stack up, run the sidebar-dependent files:
@@ -562,6 +563,9 @@ uses Pro's fallback (High and Very High). Building blocks: `create_notification(
   ruff, check and `makemigrations --check` (new `pro_compliance` migrations only) are clean.
 
 **Watch for.**
+- Scan Cadence times a scan from `Test.target_start`, while the rules engine's "On a Missing Scan" trigger
+  (`rules-engine.md`) uses `Test_Import.created`; each follows Pro's docs for its own feature. Keep both bases; ask
+  the owner before unifying them.
 - Evaluate with aggregates per policy, never per asset; the hourly task must stay fast on thousands of assets.
 - Never Scanned is not Overdue: no alert, and its own KPI.
 - The evaluator writes statuses for every in-scope asset; the views must still filter by the viewer's assets, because
