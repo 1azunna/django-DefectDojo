@@ -618,6 +618,7 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             "DEFAULT_BRANCH",
             "VISIBILITY",
             "ORGANIZATION",
+            "HAS_ISSUES",
         ),
         import_fields=(
             FieldSpec(

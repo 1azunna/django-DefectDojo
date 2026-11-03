@@ -409,6 +409,62 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertFalse(existing_finding.is_mitigated)
         self.assertEqual((op.summary or {}).get("skipped"), 1)
 
+    def test_repo_without_issues_skips_the_issue_sync_and_closes_nothing(self):
+        connector = self._make_ghas_connector(issue_labels="security")
+        with Path(FIXTURES_DIR / "issues.json").open(encoding="utf-8") as f:
+            issues_data = json.load(f)
+        world = {"has_issues": True, "issues": issues_data}
+        calls = []
+
+        def transport(_session, method, url, **kwargs):
+            path = urlparse(url).path
+            calls.append(path)
+            if path == "/orgs/test-org":
+                return MockResponse({"login": "test-org"})
+            if path == "/orgs/test-org/repos":
+                return MockResponse([{"id": 101, "name": "repo-1", "full_name": "test-org/repo-1",
+                                      "has_issues": world["has_issues"]}])
+            if path == "/repos/test-org/repo-1/issues":
+                return MockResponse(world["issues"])
+            return MockResponse({"message": "unexpected"}, status_code=500)
+
+        def run(operation):
+            with patch("requests.Session.request", autospec=True, side_effect=transport):
+                op = services.request_operation(connector, operation, user=self.admin)
+                return services.execute_operation(op.id)
+
+        op = run(OperationType.DISCOVER)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        record = connector.records.get(vendor_id="101")
+        services.map_record(record, product=self.asset_a)
+        record.tests.exclude(subtype="issues").update(enabled=False)
+        op = run(OperationType.SYNC)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        finding = Finding.objects.get(unique_id_from_tool="MDU6SXNzdWUxMDAx")
+        self.assertTrue(finding.active)
+
+        # Issues are turned off on the repository; the issues endpoint would now return nothing
+        world["has_issues"] = False
+        world["issues"] = []
+        op = run(OperationType.DISCOVER)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        record.refresh_from_db()
+        self.assertIn("HAS_ISSUES", record.attributes)
+        self.assertFalse(record.attributes["HAS_ISSUES"])
+
+        calls.clear()
+        op = run(OperationType.SYNC)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.findings_closed, 0)
+        self.assertEqual((op.summary or {}).get("skipped"), 1)
+        outcome = op.imports.get(subtype="issues")
+        self.assertFalse(outcome.succeeded)
+        self.assertIn("Issues are not enabled", outcome.skipped_reason)
+        self.assertNotIn("/repos/test-org/repo-1/issues", calls)
+        finding.refresh_from_db()
+        self.assertTrue(finding.active)
+        self.assertFalse(finding.is_mitigated)
+
     def test_rate_limit_is_not_feature_disabled(self):
         connector = self._make_ghas_connector()
         spec = get_spec("github-security")
