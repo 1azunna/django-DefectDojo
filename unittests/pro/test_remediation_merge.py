@@ -1,7 +1,10 @@
 """Tests for merge actions, manual membership, and hand back in Remediation Center."""
+import re
 from unittest.mock import patch
 
 from django.contrib.messages import get_messages
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from dojo.pro.remediation import services
@@ -247,3 +250,17 @@ class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
         with self.assertRaises(services.ActionConflictError):
             services.hand_back(stale, user=self.admin)
         self.assertEqual(before, self.remediation_state())
+
+    def test_rm5_release_locks_the_assets_actions_before_the_membership(self):
+        finding = self.sast[0]
+        services.move_finding(finding, self.upgrade_a, user=self.admin)
+        with CaptureQueriesContext(connection) as queries:
+            self.assertTrue(services.release_finding(finding, user=self.admin))
+        locks = [q["sql"] for q in queries.captured_queries if "FOR UPDATE" in q["sql"]]
+        actions_by_asset = re.compile(r'FROM "pro_remediation_remediationaction" WHERE '
+                                      r'"pro_remediation_remediationaction"\."product_id" = \d+')
+        membership = re.compile(r'FROM "pro_remediation_remediationactionfinding" WHERE')
+        self.assertTrue(locks)
+        self.assertRegex(locks[0], actions_by_asset)
+        first_membership = next(i for i, sql in enumerate(locks) if membership.search(sql))
+        self.assertLess(0, first_membership)

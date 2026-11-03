@@ -746,11 +746,17 @@ def release_finding(finding, *, user) -> bool:
     Release a manually-moved finding back to automatic grouping.
     Sets membership to AUTO, writes REGROUPED activity, and regroups the asset.
     """
+    product_id = finding.test.engagement.product_id
     with transaction.atomic():
+        # Lock order as in merge and move: the asset's actions first, then the membership row.
+        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
         member = RemediationActionFinding.objects.select_for_update().filter(finding_id=finding.id).first()
         if member is None:
             return False
-        action = RemediationAction.objects.select_for_update().filter(id=member.action_id).first()
+        action = actions.get(member.action_id)
+        if action is None:
+            # The finding's engagement moved to another asset and no regroup has run since.
+            action = RemediationAction.objects.select_for_update().filter(id=member.action_id).first()
         if action is None:
             return False
 
