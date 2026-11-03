@@ -511,6 +511,31 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         import_row = op.imports.get(record=record, subtype="cf")
         self.assertIn("underlying test was deleted", import_row.skipped_reason)
 
+    def test_remap_to_another_asset_re_enables_a_row_whose_test_was_deleted(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+            Test.objects.filter(id__in=record.tests.values_list("test_id", flat=True)).delete()
+            cf_row = record.tests.get(subtype="cf")
+            self.assertIsNone(cf_row.test_id)
+            self.assertIsNotNone(cf_row.imported_at)
+
+            # The record has no tests left, so the cross-asset remap takes its no-tests branch
+            services.remap_record(record, product=self.asset_b, user=self.admin)
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        import_row = op.imports.get(record=record, subtype="cf")
+        self.assertEqual(import_row.skipped_reason, "")
+        self.assertTrue(import_row.succeeded)
+        cf_row.refresh_from_db()
+        self.assertIsNotNone(cf_row.test_id)
+        self.assertEqual(cf_row.test.engagement.product_id, self.asset_b.id)
+
     def test_fork_parser_runs_through_connector_importer(self):
         connector = self._make_fetch_connector()
         with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):

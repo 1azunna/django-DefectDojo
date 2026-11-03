@@ -612,6 +612,8 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     ).exists():
         msg = _("Cannot remap record while a sync operation is running.")
         raise ConnectorError(msg)
+    # A remap re-enables rows whose test was deleted, on every path below
+    record.tests.filter(test__isnull=True).update(imported_at=None)
     from dojo.engagement.services import reassign_engagement_product_endpoints  # noqa: PLC0415
     from dojo.pro.connectors import tasks  # noqa: PLC0415
     from dojo.pro.prioritization.tasks import schedule_product_recalculation  # noqa: PLC0415
