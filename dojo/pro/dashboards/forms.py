@@ -73,7 +73,6 @@ FIELDS = {
         {"key": "title", "label": _("Title"), "kind": "text", "default": ""},
         {"key": "model", "label": _("Model"), "kind": "select", "default": "finding",
          "choices": [(k, str(v[0])) for k, v in MODEL_UNITS.items()]},
-        {"key": "max", "label": _("Maximum Target"), "kind": "number", "default": 100},
         {"key": "warning", "label": _("Warning Threshold"), "kind": "number", "default": 50},
         {"key": "ok", "label": _("OK Threshold"), "kind": "number", "default": 80},
         {"key": "refresh_interval", "label": _("Refresh interval"), "kind": "select", "default": 0,

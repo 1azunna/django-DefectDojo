@@ -284,7 +284,7 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
                      pass_filters={"sla_days_remaining_greater_than_equal_to": 0},
                      ok=90, warning=75, max=100)
         self.assertEqual({"ok": 90, "warning": 75}, gauge["thresholds"])
-        self.assertEqual(100, gauge["max"])
+        self.assertNotIn("max", gauge)
         self.assertEqual("danger", gauge["tone"])
 
         # 6. sla_burndown respects window_days
@@ -343,6 +343,16 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
         Finding.objects.filter(pk=self.a_high.pk).update(cwe=89)
         cwe_res2 = data(self.reader, "count", model="finding", measure="unique_cwes", filters={"active": "true"})
         self.assertEqual(2, cwe_res2["count"])
+
+    def test_an4_gauge_ignores_a_stored_max(self):
+        self.assertNotIn("max", [f["key"] for f in forms.FIELDS["gauge"]])
+        cfg = {"model": "finding", "filters": {"active": "true"}, "ok": 90, "warning": 75,
+               "pass_filters": {"sla_days_remaining_greater_than_equal_to": 0}}
+        ctx = QueryContext(self.reader)
+        self.assertEqual(widgets.gauge_data(cfg, ctx), widgets.gauge_data({**cfg, "max": 500}, ctx))
+        # A stored max, whatever its value, is ignored rather than refused
+        widgets.validate_config("gauge", {"model": "finding", "max": "abc"})
+        self.assertNotIn("max", widgets.gauge_data({**cfg, "max": "abc"}, ctx))
 
     def test_an12_graph_unique_cwes_ignores_cwe_0(self):
         # The world has no active Medium finding: this group holds exactly CWEs 0, 79 and 79

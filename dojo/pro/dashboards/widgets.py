@@ -480,7 +480,6 @@ def gauge_data(config, ctx):
     thresholds = parse_object(config.get("thresholds"), "thresholds") if "thresholds" in config and config.get("thresholds") is not None else {}
     ok_val = config.get("ok") if "ok" in config and config.get("ok") is not None else thresholds.get("ok", 80)
     warning_val = config.get("warning") if "warning" in config and config.get("warning") is not None else thresholds.get("warning", 50)
-    max_val = parse_int(config.get("max", 100), "max", 1, 1_000_000)
     ok = parse_int(ok_val, "ok", 0, 100)
     warning = parse_int(warning_val, "warning", 0, 100)
     invert = parse_bool(config.get("invert", False), "invert")
@@ -493,7 +492,7 @@ def gauge_data(config, ctx):
         tone = "ok" if pct >= ok else "warn" if pct >= warning else "danger"
     return {"value": pct, "numerator": numerator, "denominator": denominator,
             "label": str(config.get("label") or "")[:60], "thresholds": {"ok": ok, "warning": warning},
-            "max": max_val, "invert": invert, "tone": tone, "unit": str(MODEL_UNITS[model][1])}
+            "invert": invert, "tone": tone, "unit": str(MODEL_UNITS[model][1])}
 
 
 def ctx_q(ctx, model, filters):
@@ -900,8 +899,6 @@ def validate_config(widget_type, config):
 
     elif widget_type == "gauge":
         model = _model(config, tuple(MODEL_UNITS))
-        if "max" in config and config["max"] is not None:
-            parse_int(config["max"], "max", 1, 1_000_000)
         if "warning" in config and config["warning"] is not None:
             parse_int(config["warning"], "warning", 0, 100)
         if "ok" in config and config["ok"] is not None:
