@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "System",
+      "metadata": {"uid": "mock-uid-sys-1", "namespace": "default", "name": "payments", "title": "Payments Platform"},
+      "spec": {"owner": "team-payments", "domain": "commerce"}
+    },
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "Group",
+      "metadata": {"uid": "mock-uid-grp-1", "namespace": "default", "name": "team-payments"},
+      "spec": {"type": "team", "profile": {"displayName": "Payments Team", "email": "payments-team@example.com"}, "children": []}
+    },
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "User",
+      "metadata": {"uid": "mock-uid-usr-1", "namespace": "default", "name": "jane.doe"},
+      "spec": {"profile": {"displayName": "Jane Doe", "email": "jane.doe@example.com"}, "memberOf": ["team-payments"]}
+    }
+  ]
+}

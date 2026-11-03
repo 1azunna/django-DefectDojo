@@ -143,6 +143,7 @@ class ConnectorSpec:
     build_options: Callable[[dict], dict] | None = None
     parse_options: Callable[[dict], dict] | None = None
     validate_form: str | None = None
+    validate_discovery: str | None = None
     dynamic_attribute_keys: str | None = None
     tenant_covers_projects: bool = False
     record_key: KeySpec | None = None
@@ -155,6 +156,7 @@ class ConnectorSpec:
     default_organization: str = ""
     refresh_assets: bool = True
     prune_vanished_new: bool = False
+    prune_tags: bool = False
     asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
 
     @property
@@ -352,7 +354,7 @@ EMPTY_WIZ_VULNERABILITIES_CSV = (
 )
 
 
-def validate_sonarqube_form(cleaned: dict) -> None:
+def validate_sonarqube_form(cleaned: dict, user=None) -> None:
     from urllib.parse import urlparse  # noqa: PLC0415 -- keeps registry import-light
 
     from django.core.exceptions import ValidationError  # noqa: PLC0415
@@ -365,7 +367,7 @@ def validate_sonarqube_form(cleaned: dict) -> None:
         raise ValidationError({"organization": _("SonarCloud needs the organization key.")})
 
 
-def validate_github_security_form(cleaned: dict) -> None:
+def validate_github_security_form(cleaned: dict, user=None) -> None:
     from django.core.exceptions import ValidationError  # noqa: PLC0415
 
     from dojo.pro.connectors.fetchers.base import FetchError  # noqa: PLC0415 -- keeps registry import-light
@@ -375,6 +377,64 @@ def validate_github_security_form(cleaned: dict) -> None:
         github_graphql_url(cleaned.get("location") or "")
     except FetchError as exc:
         raise ValidationError({"location": str(exc)}) from exc
+
+
+BACKSTAGE_ORGANIZATIONS_REFUSED = _("Creating organizations from Backstage systems needs the Add Organization "
+                                    "permission, which %(user)s does not have.")
+BACKSTAGE_ATTRIBUTE_NAME = r"^[A-Z][A-Z0-9_]{0,63}$"
+
+
+def _may_create_organizations(user) -> bool:
+    from dojo.authorization.authorization import user_has_global_permission  # noqa: PLC0415 -- keeps registry import-light
+    from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
+
+    return user is not None and user_has_global_permission(user, Permissions.Product_Type_Add)
+
+
+def validate_backstage_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    if cleaned.get("create_organizations") and not _may_create_organizations(user):
+        raise ValidationError({"create_organizations": BACKSTAGE_ORGANIZATIONS_REFUSED
+                               % {"user": getattr(user, "username", "") or "this user"}})
+
+
+def validate_backstage_discovery(connector, user) -> None:
+    """Only an auto-mapping Discover creates organizations: refuse it before anything is fetched or written."""
+    from django.utils.translation import gettext as _  # noqa: PLC0415
+
+    from dojo.pro.connectors.services import ConnectorError  # noqa: PLC0415 -- services imports the registry
+
+    if user is None or not connector.auto_map or not (connector.options or {}).get("create_organizations"):
+        return
+    if not _may_create_organizations(user):
+        raise ConnectorError(_("Creating organizations from Backstage systems needs the Add Organization permission, "
+                               "which %(user)s no longer has.") % {"user": user.username})
+
+
+def validate_annotation_mappings(value) -> None:
+    import re  # noqa: PLC0415
+
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+    from django.utils.translation import gettext as _  # noqa: PLC0415
+
+    try:
+        data = json.loads(value) if isinstance(value, str) else value
+    except ValueError as exc:
+        raise ValidationError(_("Enter a JSON object.")) from exc
+    if not isinstance(data, dict):
+        raise ValidationError(_("Enter a JSON object of annotation keys to attribute names."))
+    for key, target in data.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(target, str):
+            raise ValidationError(_("Annotation keys and attribute names must be strings."))
+        if target != "tag" and not re.match(BACKSTAGE_ATTRIBUTE_NAME, target):
+            raise ValidationError(_('"%(name)s" is not a valid attribute name: use upper-case letters, digits and '
+                                    'underscores (at most 64), or "tag".') % {"name": target})
+
+
+def normalize_backstage_location(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    return cleaned.removesuffix("/api/catalog")
 
 
 def _sonarqube_extras(cleaned: dict) -> str | None:
@@ -714,6 +774,62 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             "VISIBILITY",
             "ARCHIVED",
         ),
+    ),
+    ConnectorSpec(
+        key="backstage",
+        display_name="Backstage",
+        connector_type=ConnectorType.ASSETS,
+        engine=Engine.ASSETS,
+        fetcher="dojo.pro.connectors.fetchers.backstage.BackstageFetcher",
+        tool_type_name="Backstage",
+        secret_help=_("The static external access token defined under backend.auth.externalAccess."),
+        location_help=_("The Backstage backend root URL, for example https://backstage.example.com. /api/catalog is "
+                        "appended."),
+        normalize_location=normalize_backstage_location,
+        validate_form="dojo.pro.connectors.registry.validate_backstage_form",
+        validate_discovery="dojo.pro.connectors.registry.validate_backstage_discovery",
+        dynamic_attribute_keys="dojo.pro.connectors.fetchers.backstage.annotation_attribute_keys",
+        refresh_assets=True,
+        prune_tags=True,
+        record_key=KeySpec(_("Component"), _("The Backstage component.")),
+        custom_attribute_keys=(
+            "ENTITY_UID", "ENTITY_REF", "NAMESPACE", "NAME", "TITLE", "DESCRIPTION", "TYPE", "LIFECYCLE", "OWNER",
+            "SYSTEM", "DOMAIN", "TAGS", "LINKS", "OWNER_EMAIL", "ANNOTATIONS",
+        ),
+        import_fields=(
+            FieldSpec("namespaces", _("Namespaces"),
+                      _("Comma-separated catalog namespaces to import; blank imports every namespace."),
+                      placeholder=_("e.g. default,payments (leave blank for all namespaces)")),
+            FieldSpec("component_types", _("Component Types"),
+                      _("Comma-separated spec.type values, such as service,website; blank imports every type."),
+                      placeholder=_("e.g. service,website")),
+            FieldSpec("page_size", _("Page Size"), _("Components requested per catalog page (1-500)."),
+                      kind="int", min_value=1, max_value=500, placeholder=_("e.g. 250")),
+            FieldSpec("tls_verify", _("TLS Verification"),
+                      _("Turn off only for a certificate DefectDojo cannot verify, such as an internal CA."),
+                      kind="bool", default=True),
+            FieldSpec("create_organizations", _("Create organizations from Backstage systems"),
+                      _("When on, each system becomes an organization, created by auto-mapping if it does not exist; "
+                        "saving needs the Add Organization permission, and so does every auto-mapping Discover. "
+                        "When off, new assets go to the Organization for New Assets and the system becomes a "
+                        "backstage:system tag."),
+                      kind="bool", default=False),
+            FieldSpec("uncategorized_organization", _("Uncategorized Organization"),
+                      _("Only used when Create organizations from Backstage systems is on: the organization for "
+                        "components without a system. Blank uses Backstage / Uncategorized."),
+                      placeholder="Backstage / Uncategorized"),
+            FieldSpec("owner_group_role", _("Owner Group Role"),
+                      _("The role granted to the owning team on mapped assets."),
+                      placeholder=_("e.g. Maintainer"),
+                      disabled_reason=_("This edition's authorization has no roles; owners are added as authorized "
+                                        "users of the asset.")),
+            FieldSpec("annotation_mappings", _("Annotation Mappings"),
+                      _('A JSON object mapping an annotation key to a record attribute name, or to "tag" for an '
+                        "asset tag."),
+                      kind="json", placeholder='{"github.com/project-slug": "GITHUB_PROJECT"}',
+                      validate="dojo.pro.connectors.registry.validate_annotation_mappings"),
+        ),
+        asset_sync_help=_("Update the mapped assets, their tags, lifecycle and owners from %(tool)s."),
     ),
     ConnectorSpec(
         key="wiz",

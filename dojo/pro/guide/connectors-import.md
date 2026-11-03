@@ -181,7 +181,7 @@ record and subtype, or raises: it never returns part of one.
      `immutable_fields: tuple[str, ...]` (base form fields locked on Edit, e.g. Pro's Wiz `"minimum_severity"`),
      `build_options`/`parse_options` (callables, OSS_API specs only: options the OSS client does not read, stored in
      `UpstreamConnector.options` next to `build_extras`/`parse_extras`, e.g. SonarQube's hotspot choice),
-     `validate_form` (dotted path of a `callable(cleaned: dict) -> None` raising `ValidationError`, run at the end of
+     `validate_form` (dotted path of a `callable(cleaned: dict, user) -> None` raising `ValidationError`, run at the end of
      the form's `clean` for a rule that spans fields, e.g. SonarCloud needs an organization),
      `dynamic_attribute_keys` (dotted path of a `callable(options: dict) -> tuple[str, ...]`: attribute names the
      connector's own options add, e.g. Backstage's Annotation Mappings), `tenant_covers_projects: bool = False`

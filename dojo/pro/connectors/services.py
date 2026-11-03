@@ -471,7 +471,8 @@ def apply_asset_record(
     When spec.refresh_assets is True:
     - renames asset if not colliding with another asset (or uses fallback if free)
     - updates description
-    - adds lowercased spec-prefixed tags (truncated to 255 chars)
+    - adds lowercased spec-prefixed tags (truncated to 255 chars); with spec.prune_tags, removes the spec-prefixed
+      tags the discovery no longer gives (authorized users are never removed)
     - updates lifecycle if empty or matching last written value (_lifecycle)
     - adds existing member_emails to product.authorized_users
     Counts go to op.summary (assets_created, assets_updated, renames_skipped, members_added).
@@ -528,22 +529,27 @@ def apply_asset_record(
 
     # 3. Tags
     disc_tags = getattr(discovered, "tags", ()) or ()
-    if disc_tags:
-        existing_tags = {t.name.lower() for t in product.tags.all()}
-        prefix = f"{spec.key}:"
+    prefix = f"{spec.key}:"
+    wanted_tags = set()
+    for tag in disc_tags:
+        tag_str = str(tag).strip().lower()
+        if tag_str:
+            wanted_tags.add((tag_str if tag_str.startswith(prefix) else f"{prefix}{tag_str}")[:255])
+    if wanted_tags or spec.prune_tags:
+        current_tags = list(product.tags.all())
+        existing_tags = {t.name.lower() for t in current_tags}
         tags_added = False
-        for tag in disc_tags:
-            tag_str = str(tag).strip().lower()
-            if not tag_str:
-                continue
-            tag_name = tag_str if tag_str.startswith(prefix) else f"{prefix}{tag_str}"
-            tag_name = tag_name[:255]
-            if tag_name not in existing_tags:
-                product.tags.add(tag_name)
-                existing_tags.add(tag_name)
-                tags_added = True
+        for tag_name in sorted(wanted_tags - existing_tags):
+            product.tags.add(tag_name)
+            tags_added = True
         if tags_added:
             product_dirty = True
+        if spec.prune_tags:
+            # The vendor's own tags follow the vendor: one it no longer gives (an old owner or system) is removed
+            stale = [t for t in current_tags if t.name.lower().startswith(prefix) and t.name.lower() not in wanted_tags]
+            if stale:
+                product.tags.remove(*stale)
+                product_dirty = True
 
     # 4. Lifecycle
     disc_lifecycle = getattr(discovered, "lifecycle", "")
@@ -1352,6 +1358,10 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
         op.warnings = []
     if op.summary is None:
         op.summary = {}
+
+    if spec.validate_discovery:
+        # Before the fetcher runs, so a refused run changes no record, asset or organization
+        import_string(spec.validate_discovery)(connector, op.requested_by or connector.created_by)
 
     if spec.engine in {Engine.FETCH, Engine.ASSETS}:
         fetcher_cls = import_string(spec.fetcher)

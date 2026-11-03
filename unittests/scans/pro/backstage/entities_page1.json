@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "Component",
+      "metadata": {
+        "uid": "mock-uid-0001",
+        "namespace": "default",
+        "name": "payments-api",
+        "title": "Payments API",
+        "description": "Takes card payments.",
+        "tags": ["java", "pci"],
+        "annotations": {
+          "backstage.io/managed-by-location": "url:https://git.example.com/payments/catalog-info.yaml",
+          "github.com/project-slug": "example-org/payments-api",
+          "example.com/tier": "gold"
+        },
+        "links": [{"url": "https://payments.example.com", "title": "Dashboard"}]
+      },
+      "spec": {
+        "type": "service",
+        "lifecycle": "production",
+        "owner": "team-payments",
+        "system": "payments"
+      },
+      "relations": [
+        {"type": "ownedBy", "targetRef": "group:default/team-payments"},
+        {"type": "partOf", "targetRef": "system:default/payments"}
+      ]
+    },
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "Component",
+      "metadata": {
+        "uid": "mock-uid-0002",
+        "namespace": "default",
+        "name": "docs-site",
+        "description": "The public documentation site.",
+        "annotations": {}
+      },
+      "spec": {
+        "type": "website",
+        "lifecycle": "experimental",
+        "owner": "user:default/jane.doe"
+      },
+      "relations": [
+        {"type": "ownedBy", "targetRef": "user:default/jane.doe"}
+      ]
+    }
+  ],
+  "totalItems": 3,
+  "pageInfo": {"nextCursor": "mock-cursor-page-2"}
+}

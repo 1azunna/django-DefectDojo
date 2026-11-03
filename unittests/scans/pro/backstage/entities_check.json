@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "Component",
+      "metadata": {"uid": "mock-uid-0001", "namespace": "default", "name": "payments-api"},
+      "spec": {"type": "service", "lifecycle": "production", "owner": "team-payments"}
+    }
+  ],
+  "totalItems": 3,
+  "pageInfo": {"nextCursor": "mock-cursor-check"}
+}

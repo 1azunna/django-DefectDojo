@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "apiVersion": "backstage.io/v1alpha1",
+      "kind": "Component",
+      "metadata": {
+        "uid": "mock-uid-0003",
+        "namespace": "default",
+        "name": "legacy-batch",
+        "title": "Legacy Batch",
+        "description": "Nightly batch jobs.",
+        "annotations": {"backstage.io/orphan": "true"}
+      },
+      "spec": {
+        "type": "service",
+        "lifecycle": "deprecated",
+        "owner": "team-payments",
+        "system": "payments"
+      },
+      "relations": [
+        {"type": "ownedBy", "targetRef": "group:default/team-payments"},
+        {"type": "partOf", "targetRef": "system:default/payments"}
+      ]
+    }
+  ],
+  "totalItems": 3,
+  "pageInfo": {}
+}

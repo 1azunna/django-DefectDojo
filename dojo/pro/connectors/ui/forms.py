@@ -361,7 +361,7 @@ class UpstreamConnectorForm(forms.Form):
             from django.utils.module_loading import import_string  # noqa: PLC0415
             try:
                 fn = import_string(self.spec.validate_form)
-                fn(cleaned)
+                fn(cleaned, self.user)
             except forms.ValidationError:
                 raise
             except Exception as exc:
