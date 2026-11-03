@@ -6,6 +6,7 @@ import re
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings as django_settings
 from django.core import mail
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -13,7 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
-from dojo.pro.rules import nodes, services, tasks
+from dojo.pro.rules import egress, nodes, services, tasks
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
 from dojo.pro.rules.services import RuleValidationError
@@ -239,6 +240,44 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
         settings.msteams_url = "https://example.webhook.office.com/webhookb2/teams"
         settings.webhooks_notifications_timeout = 10
         settings.save()
+
+    def test_teams_payload_escapes_markdown_and_keeps_only_the_finding_link(self):
+        findings = [
+            self.make_finding(self.test_a, "Critical", title="x](https://evil.example) [y"),
+            self.make_finding(self.test_a, "Critical", title="[click](https://evil.example) *b* _i_"),
+            self.make_finding(self.test_a, "Critical", title="a\\](https://evil.example) \\[b"),
+        ]
+        ctx = {"rule_name": "R_[x](https://evil.example)"}
+        live_link = r"(?<!\\)(?:\\\\)*\]\(([^)]*)\)"
+        live_markup = r"(?<!\\)(?:\\\\)*[\[\]*_]"
+
+        def finding_url(f):
+            return django_settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+
+        for per_item in (False, True):
+            with self.subTest(per_item=per_item):
+                node = {"id": "t1", "type": "notify.msteams", "config": {"per_item": per_item, "facts": ["finding.title"]}}
+                rows, _summary = egress.record(node, findings, ctx, rule=None, run=None, mode=Mode.SIMULATE)
+                self.assertEqual(len(rows), 3 if per_item else 1)
+                row_findings = [[f] for f in findings] if per_item else [findings]
+                for row, line_findings in zip(rows, row_findings, strict=True):
+                    body = row.payload["attachments"][0]["content"]["body"]
+                    n = len(line_findings)
+                    line_blocks = body[1:1 + n]
+                    self.assertEqual(len(line_blocks), n)
+                    for block, f in zip(line_blocks, line_findings, strict=True):
+                        self.assertEqual(re.findall(live_link, block["text"]), [finding_url(f)], block["text"])
+                    self.assertEqual(re.findall(live_link, body[0]["text"]), [], body[0]["text"])
+                    title_facts = [fact["value"] for block in body if block["type"] == "FactSet"
+                                   for fact in block["facts"] if fact["title"] == "Title"]
+                    self.assertEqual(len(title_facts), 1)
+                    for value in title_facts:
+                        self.assertIsNone(re.search(live_markup, value), value)
+                    if per_item:
+                        f = line_findings[0]
+                        self.assertEqual(row.title, f"Critical: {f.title} ({f.test.engagement.product.name})")
+                    else:
+                        self.assertEqual(row.title, f"3 finding(s) from {ctx['rule_name']}")
 
     def test_simulate_records_slack_digest_without_sending(self):
         rule = self.save(

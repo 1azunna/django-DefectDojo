@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -80,6 +81,28 @@ def _escape_slack(text: str) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+_TEAMS_MARKUP = re.compile(r"([\\\[\]*_])")
+_TEAMS_LEADING_LIST = re.compile(r"^(\s*)(?:([-+])|(\d+)\.)")
+
+
+def _escape_teams(text) -> str:
+    """
+    Neutralise Teams Markdown (links, bold, italic, lists) in text shown in a TextBlock or Fact.
+
+    One pass over backslash, [ ] * and _ so an escaped backslash can never re-arm a bracket; a leading "-", "+" or
+    "<digits>." is escaped so the line is not rendered as a list.
+    """
+    if not text:
+        return ""
+    escaped = _TEAMS_MARKUP.sub(r"\\\1", str(text).replace("\r", " ").replace("\n", " "))
+    return _TEAMS_LEADING_LIST.sub(_escape_teams_list_marker, escaped, count=1)
+
+
+def _escape_teams_list_marker(match) -> str:
+    indent, sign, digits = match.groups()
+    return f"{indent}\\{sign}" if sign else f"{indent}{digits}\\."
+
+
 def _slack_payload(lines, facts, ctx, *, channel=""):
     blocks = [
         {
@@ -140,7 +163,7 @@ def _teams_payload(lines, facts, ctx, *, run=None):
             "type": "TextBlock",
             "size": "Medium",
             "weight": "Bolder",
-            "text": f"Triage Engine: {ctx['rule_name']}",
+            "text": f"Triage Engine: {_escape_teams(ctx['rule_name'])}",
             "wrap": True,
         },
     ]
@@ -151,7 +174,8 @@ def _teams_payload(lines, facts, ctx, *, run=None):
             line, url = item.get("line") or item.get("text", ""), item.get("url")
         else:
             line, url = str(item), None
-        text = f"[{line}]({url})" if url else line
+        # The finding URL is SITE_URL + reverse(): it stays the only live link.
+        text = f"[{_escape_teams(line)}]({url})" if url else _escape_teams(line)
         body.append({
             "type": "TextBlock",
             "text": text,
@@ -179,7 +203,7 @@ def _teams_payload(lines, facts, ctx, *, run=None):
                 label = conditions.TEMPLATE_TOKENS.get(f, str(f))
                 val = ctx.get(f, "")
             if val:
-                fact_items.append({"title": str(label), "value": str(val)})
+                fact_items.append({"title": _escape_teams(label), "value": _escape_teams(val)})
         if fact_items:
             body.append({
                 "type": "FactSet",
