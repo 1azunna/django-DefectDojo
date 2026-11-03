@@ -9,10 +9,10 @@ from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
 
+from dojo.models import Product
 from dojo.pro import hooks
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.prioritization import enrichment, services, tasks
-from dojo.models import Product
 from dojo.pro.prioritization.models import FindingEnrichmentSettings, FindingPriority, ProductPrioritization
 from dojo.pro.prioritization.services import AssetInputs, FindingInputs, compute_priority
 from dojo.vulnerability.models import Vulnerability
