@@ -115,7 +115,8 @@ def note(
     if buf is None or not is_registered:
         buf = {"cascades": {}}
         _events_buffer.set(buf)
-    key = (kind, depth, tuple(rule_path), source_run_id, source_rule_id, actor_id)
+    # Keyed by the exact field set too, so one run's cascade never widens a finding's changed fields (G4).
+    key = (kind, depth, tuple(rule_path), source_run_id, source_rule_id, actor_id, frozenset(fields))
     if key not in buf["cascades"]:
         buf["cascades"][key] = {
             "kind": kind,
@@ -125,14 +126,12 @@ def note(
             "source_run_id": source_run_id,
             "source_rule_id": source_rule_id,
             "actor_user_id": actor_id,
-            "finding_ids": [],
-            "changed_fields": set(),
+            "finding_ids": {},
+            "changed_fields": set(fields),
             "occurred_at": timezone.now().isoformat(),
         }
-    entry = buf["cascades"][key]
-    if finding_id not in entry["finding_ids"]:
-        entry["finding_ids"].append(finding_id)
-    entry["changed_fields"].update(fields)
+    # A dict keeps insertion order with an O(1) membership test (G6).
+    buf["cascades"][key]["finding_ids"].setdefault(finding_id, None)
 
     if not is_registered:
         transaction.on_commit(flush)

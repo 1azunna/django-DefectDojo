@@ -649,6 +649,33 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(1, all_ids.count(f1.id))
         self.assertEqual(1, all_ids.count(f2.id))
 
+    def test_g4_cascade_keeps_each_findings_field_set(self):
+        from dojo.pro.rules import events  # noqa: PLC0415
+        source = self.save(
+            manual(cond("finding.title", "eq", "G4C A"), cond("finding.title", "eq", "G4C B"), mode="any"),
+            ("finding.set_severity", {"severity": "Low"}),
+            ("finding.add_tags", {"tags": ["g4c"]}),
+            name="G4 Source",
+        )
+        downstream = self.save(
+            finding_trigger("updated", conditions=[cond("ctx.changed_fields", "has", "severity")]),
+            ("finding.add_tags", {"tags": ["severity-cascaded"]}),
+            name="G4 Downstream",
+        )
+        a = self.make_finding(self.test_a, "High", title="G4C A")
+        b = self.make_finding(self.test_a, "Low", title="G4C B")
+        events.clear_listener_cache()
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            self.run_rule(source)
+        dispatched = {(tuple(c.args[1]["changed_fields"]), tuple(c.args[1]["finding_ids"]))
+                      for c in dispatch.call_args_list}
+        self.assertEqual({(("severity", "tags"), (a.id,)), (("tags",), (b.id,))}, dispatched)
+        self._drain_tasks([(c.args[0], c.args[1:], c.kwargs) for c in dispatch.call_args_list])
+        self.assertTrue(a.tags.filter(name="severity-cascaded").exists())
+        self.assertFalse(b.tags.filter(name="severity-cascaded").exists())
+        self.assertTrue(RuleRun.objects.filter(rule=downstream).exists())
+
     def test_isolation_note_raises(self):
         from dojo.pro.rules import events  # noqa: PLC0415
         self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["t"]}), name="Iso 1")
