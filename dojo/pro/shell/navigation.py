@@ -17,7 +17,11 @@ only renders when it links to a page that exists in this fork:
 Every item is gated by the same check as the view it links to (see
 ``services.NavContext``): the OSS ``URL_PERMISSIONS`` table that the
 authorization middleware enforces, plus each item's ``visible`` predicate for the
-checks a view performs itself (superuser-only pages, feature flags).
+checks a view performs itself (superuser-only pages, feature flags). Both
+directions are enforced per role: every item shown opens
+(``unittests.pro.test_shell_review``), and every reversible item hidden is a page
+the user is denied (``unittests.pro.test_shell_nav_conformance``). A ``visible``
+predicate must be the exact check its view performs, never a guess.
 """
 from __future__ import annotations
 

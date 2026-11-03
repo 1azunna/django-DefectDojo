@@ -279,6 +279,22 @@ def iter_leaves(nav: dict):
                 yield section, node
 
 
+def registry_leaves():
+    """Every non-locked leaf of the unfiltered registry as ``(section_key, item)``, depth-first in rail order."""
+    def walk(items):
+        for item in items:
+            if item.locked:
+                continue
+            if item.is_group:
+                yield from walk(item.children)
+            else:
+                yield item
+
+    for section in registry():
+        for item in walk(section.items):
+            yield section.key, item
+
+
 def active_node(nav: dict) -> dict | None:
     for _section, node in iter_leaves(nav):
         if node["active"]:
