@@ -1,5 +1,5 @@
 /*
- * Explorer pages (Vulnerability Explorer, Root Causes, Needs Attention, Tests): small progressive enhancements over
+ * Explorer pages (Vulnerability Explorer, Root Causes, Needs Attention, Tests, Risk Acceptances): small progressive enhancements over
  * server-rendered pages. Everything works without this file except the per-viewer conveniences.
  *
  *  - [popover] menus (column filters, Columns chooser) open anchored under their invoker.
@@ -9,7 +9,8 @@
  *    data-pro-default-hidden columns start hidden.
  *  - [data-pro-rc-open] opens a root cause in the right drawer (DDPro.drawer, HTML fragment).
  *  - Needs Attention: row selection, the bulk "Set priority data" dialog.
- *  - [data-pro-picker-open] opens an engagement picker dialog (New Test): options come from the dialog's
+ *  - form[data-pro-confirm-dialog] asks in the page's [data-pro-confirm-box] dialog before it submits.
+ *  - [data-pro-picker-open] opens an engagement picker dialog (New Test, New Risk Acceptance): options come from the dialog's
  *    data-pro-picker JSON URL, and Continue goes to the chosen option's server-built url.
  * DOM is built with textContent only.
  */
@@ -308,6 +309,29 @@
         var option = e.target.closest && e.target.closest("[data-pro-picker-select] option");
         if (option) { pickerContinue(option.closest("dialog")); }
     });
+
+    /* ---------- confirmation dialog for row actions (Risk Acceptances) ---------- */
+
+    var pendingConfirm = null;
+
+    document.addEventListener("submit", function (e) {
+        var form = e.target.closest && e.target.closest("form[data-pro-confirm-dialog]");
+        var box = document.querySelector("[data-pro-confirm-box]");
+        if (!form || !box || !box.showModal) { return; }
+        e.preventDefault();
+        pendingConfirm = form;
+        box.querySelector("[data-pro-confirm-message]").textContent = form.getAttribute("data-pro-confirm-dialog");
+        box.showModal();
+    });
+    document.addEventListener("click", function (e) {
+        if (!e.target.closest("[data-pro-confirm-ok]") || !pendingConfirm) { return; }
+        var form = pendingConfirm;
+        pendingConfirm = null;
+        form.submit(); // HTMLFormElement.submit() does not fire "submit" again
+    });
+    document.addEventListener("close", function (e) {
+        if (e.target.matches && e.target.matches("[data-pro-confirm-box]")) { pendingConfirm = null; }
+    }, true);
 
     function init() {
         initTables(document);

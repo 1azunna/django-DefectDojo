@@ -1,6 +1,7 @@
 """Column definitions (header, sort key, filter widget) for the explorer tables. Built per request."""
 from django.utils.translation import gettext_lazy as _
 
+from dojo.models import Risk_Acceptance
 from dojo.pro.explorer.constants import CAUSE_TYPES, SEVERITIES
 from dojo.pro.explorer.filtering import Column
 
@@ -64,4 +65,30 @@ def root_cause_columns(asset_options, organization_options):
                options=(("Urgent", _("Urgent")), ("Needs Action", _("Needs Action")), ("Medium", _("Medium")),
                         ("Low", _("Low")))),
         Column("muted", _("Muted")),
+    ]
+
+
+def risk_acceptance_columns(owner_options):
+    """The Risk Acceptances list. ``owner_options``: owners of the records the user can see."""
+    treatments = tuple(Risk_Acceptance.TREATMENT_CHOICES)
+    return [
+        Column("id", _("ID"), sort="id"),
+        Column("name", _("Risk Acceptance"), sort="name", css="min-w-[12rem]"),
+        Column("recommendation", _("Security Recommendation"), sort="recommendation", kind="multi",
+               options=treatments),
+        Column("decision", _("Decision"), sort="decision", kind="multi", options=treatments),
+        Column("host", _("Host"), kind="text", placeholder=_("Host contains, e.g. example.com")),
+        Column("owner", _("Owner"), sort="owner", kind="multi", options=tuple(owner_options)),
+        Column("accepted_by", _("Accepted By"), sort="accepted_by", kind="text"),
+        Column("expiration", _("Expiration"), sort="expiration", kind="date"),
+        Column("accepted_findings", _("Accepted Findings"), sort="accepted_findings", kind="number"),
+        Column("notes", _("Notes"), sort="notes", kind="number"),
+    ]
+
+
+def risk_acceptance_drill_filters():
+    """Filters without a column of their own (the Command Center outcome drills link with them)."""
+    return [
+        Column("expired", _("Expired"), kind="bool"),
+        Column("expiration_handled", _("Expiration Handled"), kind="bool"),
     ]

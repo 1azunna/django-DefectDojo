@@ -1,0 +1,111 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize %}
+{% block pro_page_key %}risk-acceptances{% endblock %}
+{% block pro_icon %}fa-solid fa-circle-check{% endblock %}
+{% block pro_title %}{% trans "All Risk Acceptances" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Accepted risk with an owner, an expiry and the findings it covers." %}{% endblock %}
+{% block pro_actions %}
+    {% if can_add %}<button type="button" class="dd-btn dd-btn--primary" data-pro-picker-open="pro-new-risk-acceptance"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Risk Acceptance" %}</button>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Risk Acceptances' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-ra-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-ra-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="risk-acceptances" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% if drills %}
+            <div class="flex flex-wrap items-center gap-2 text-sm">
+                {% for drill in drills %}
+                    <span class="dd-tag dd-tag--neutral" data-pro-drill="{{ drill.key }}">{{ drill.label }}: {% if drill.state.value == "true" %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}
+                        <a href="{{ request.path }}{% if drill.state.clear_query %}?{{ drill.state.clear_query }}{% endif %}" aria-label="{% blocktrans with label=drill.label %}Clear {{ label }}{% endblocktrans %}" title="{% trans 'Clear' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></a>
+                    </span>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        {% include "pro/explorer/_pager.html" with pager_id="ra-top" %}
+        <div class="dd-table-wrap" data-pro-table="risk-acceptances">
+            <table class="dd-table">
+                <thead>
+                    <tr><th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with ra=row.ra %}
+                        <tr data-risk-acceptance-id="{{ ra.id }}">
+                            <td class="w-8">
+                                {% if ra.eid %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=ra.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'view_risk_acceptance' ra.eid ra.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Risk Acceptance" %}</a>
+                                        {% if row.can_edit and not ra.is_expired %}
+                                            <form method="post" action="{% url 'expire_risk_acceptance' ra.eid ra.id %}" class="dd-menu__form" data-pro-confirm-dialog="{% trans 'Expire this risk acceptance? Its findings will be reactivated according to its settings.' %}">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="return_url" value="{{ return_url }}">
+                                                <button type="submit" class="dd-menu__item"><i class="fa-solid fa-hourglass-end fa-fw" aria-hidden="true"></i> {% trans "Expire Risk Acceptance" %}</button>
+                                            </form>
+                                        {% elif row.can_reinstate and ra.is_expired %}
+                                            <form method="post" action="{% url 'reinstate_risk_acceptance' ra.eid ra.id %}" class="dd-menu__form" data-pro-confirm-dialog="{% trans 'Reinstate this risk acceptance? Its findings will be accepted again.' %}">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="return_url" value="{{ return_url }}">
+                                                <button type="submit" class="dd-menu__item"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Reinstate Risk Acceptance" %}</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td data-col="id" class="tabular-nums">{{ ra.id }}</td>
+                            <td data-col="name">{% if ra.eid %}<a href="{% url 'view_risk_acceptance' ra.eid ra.id %}" style="color: var(--dd-link);">{{ ra.name }}</a>{% else %}{{ ra.name }}{% endif %}</td>
+                            <td data-col="recommendation"><span class="block truncate" style="max-width: 14rem;" title="{{ ra.get_recommendation_display }}">{{ ra.get_recommendation_display }}</span></td>
+                            <td data-col="decision"><span class="block truncate" style="max-width: 14rem;" title="{{ ra.get_decision_display }}">{{ ra.get_decision_display }}</span></td>
+                            <td data-col="host">{% for host in row.hosts %}<span class="block">{{ host }}</span>{% endfor %}</td>
+                            <td data-col="owner">{{ ra.owner.get_full_name|default:ra.owner.username }}</td>
+                            <td data-col="accepted_by">{{ ra.accepted_by|default:"" }}</td>
+                            <td data-col="expiration" class="whitespace-nowrap">{% if ra.expiration_date %}{{ ra.expiration_date|date:"M. d, Y" }}{% if ra.pro_expired %} <span class="dd-tag dd-tag--neutral" data-pro-expired>{% trans "Expired" %}</span>{% endif %}{% else %}{% trans "Never" %}{% endif %}</td>
+                            <td data-col="accepted_findings" class="tabular-nums">{{ ra.accepted_count|intcomma }}</td>
+                            <td data-col="notes" class="tabular-nums">{{ ra.notes_count|intcomma }}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-circle-check dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% trans "No risk acceptances match these filters." %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                                {% else %}
+                                    <p class="dd-empty__title">{% trans "No risk acceptances found." %}</p>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="ra-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Please confirm" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--primary" data-pro-confirm-ok>{% trans "Confirm" %}</button></div>
+</dialog>
+{% if can_add %}
+    {% url 'pro_risk_acceptances_engagement_options' as options_url %}
+    {% trans "New Risk Acceptance" as picker_title %}
+    {% include "pro/explorer/_engagement_picker.html" with picker_id="pro-new-risk-acceptance" picker_title=picker_title options_url=options_url %}
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

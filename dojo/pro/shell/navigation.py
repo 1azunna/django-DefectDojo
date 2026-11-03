@@ -221,6 +221,9 @@ def _act() -> NavSection:
             NavItem("remediation.campaigns", _("Campaigns"), "fa-flag", ("pro_remediation_campaigns",),
                     active_for=("pro_remediation_campaign",)),
         )),
+        # The list is scoped to the viewer's risk acceptances, so every signed-in user may open it.
+        NavItem("risk_acceptances", _("Risk Acceptances"), "fa-circle-check", ("pro_risk_acceptances",),
+                active_for=("view_risk_acceptance",)),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

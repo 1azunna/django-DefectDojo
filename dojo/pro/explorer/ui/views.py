@@ -1,5 +1,7 @@
 """
-Explorer pages: Vulnerability Explorer (list + detail), Root Causes, Assets Needs Attention and the Tests list.
+Explorer pages: Vulnerability Explorer (list + detail), Root Causes, Assets Needs Attention and the Tests and Risk
+Acceptances lists. The Risk Acceptances row actions post to the OSS expire / reinstate routes; this module never
+changes a finding or a risk acceptance.
 
 Views are thin: they parse and validate GET parameters, call ``dojo.pro.explorer.queries`` /
 ``rootcauses`` / ``services`` with the requesting user (every query is authorization-scoped there) and render.
@@ -27,7 +29,13 @@ from dojo.pro.explorer.constants import (
     REASON_MISSING,
 )
 from dojo.pro.explorer.filtering import filter_widget_context, parse_columns, query_without
-from dojo.pro.explorer.ui.filters import root_cause_columns, test_columns, vulnerability_columns
+from dojo.pro.explorer.ui.filters import (
+    risk_acceptance_columns,
+    risk_acceptance_drill_filters,
+    root_cause_columns,
+    test_columns,
+    vulnerability_columns,
+)
 from dojo.pro.explorer.ui.forms import PriorityDataForm
 from dojo.utils import add_breadcrumb
 
@@ -74,7 +82,9 @@ def _sort_links(columns, order, default):
                                                                          "cause_type", "fixed_version", "name",
                                                                          "organization", "title", "test_type",
                                                                          "engagement", "asset", "environment",
-                                                                         "lead"} else f"-{column.sort}"
+                                                                         "lead", "recommendation", "decision",
+                                                                         "owner", "accepted_by",
+                                                                         "expiration"} else f"-{column.sort}"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -452,5 +462,61 @@ def tests_engagement_options(request):
     return JsonResponse({"results": [
         {"id": engagement.id, "name": engagement.name or "", "asset": engagement.product.name,
          "url": reverse("add_tests", args=[engagement.id])}
+        for engagement in engagements
+    ]})
+
+
+# --------------------------------------------------------------------------------------------------
+# Risk Acceptances list
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_GET
+def risk_acceptances_list(request):
+    columns = risk_acceptance_columns(queries.risk_acceptance_owner_options(request.user))
+    drills = risk_acceptance_drill_filters()
+    conditions = parse_columns(columns, request.GET) + parse_columns(drills, request.GET)
+    search = _search(request)
+    page_size = _int(request.GET.get("page_size"), PAGE_SIZES[0], PAGE_SIZES)
+    records, order = queries.risk_acceptance_rows(request.user, search=search, conditions=conditions,
+                                                  order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_RISK_ACCEPTANCE_ORDER)
+    page = Paginator(records, page_size).get_page(request.GET.get("page"))
+    hosts = queries.risk_acceptance_hosts([record.id for record in page.object_list])
+    # {engagement id: product.enable_full_risk_acceptance} for the engagements the user may edit.
+    editable = queries.risk_acceptance_engagements(request.user, {r.eid for r in page.object_list if r.eid})
+    rows = [{
+        "ra": record,
+        "hosts": hosts.get(record.id, []),
+        "can_edit": record.eid in editable,
+        "can_reinstate": editable.get(record.eid, False),
+    } for record in page.object_list]
+
+    add_breadcrumb(title=_("All Risk Acceptances"), top_level=True, request=request)
+    return render(request, "pro/explorer/risk_acceptances_list.html", {
+        "columns": columns,
+        "drills": [column for column in drills if column.state.get("active")],
+        "rows": rows,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        "return_url": request.get_full_path(),
+        "can_add": queries.can_add_risk_acceptances(request.user),
+        **filter_widget_context(),
+    })
+
+
+@login_required
+@require_GET
+def risk_acceptances_engagement_options(request):
+    """New Risk Acceptance dialog: engagements the user may edit on assets with full risk acceptance."""
+    engagements = queries.risk_acceptance_add_engagements(request.user, search=_search(request, "q"))
+    return JsonResponse({"results": [
+        {"id": engagement.id, "name": engagement.name or "", "asset": engagement.product.name,
+         "url": reverse("add_risk_acceptance", args=[engagement.id])}
         for engagement in engagements
     ]})

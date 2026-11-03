@@ -31,3 +31,9 @@ urlpatterns += [
     path("test/all", views.tests_list, name="pro_tests"),
     path("test/all/engagements", views.tests_engagement_options, name="pro_tests_engagement_options"),
 ]
+urlpatterns += [
+    # Risk Acceptances list. Expire / reinstate post to the OSS engagement routes.
+    path("risk-acceptance/all", views.risk_acceptances_list, name="pro_risk_acceptances"),
+    path("risk-acceptance/all/engagements", views.risk_acceptances_engagement_options,
+         name="pro_risk_acceptances_engagement_options"),
+]

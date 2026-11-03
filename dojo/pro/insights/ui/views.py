@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.core.paginator import Paginator
-from django.db.models import Count, Min, Q
+from django.db.models import Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -14,7 +14,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
-from dojo.models import Risk_Acceptance
+from dojo.pro.explorer.queries import risk_acceptance_rows
 from dojo.pro.insights import queries
 from dojo.pro.insights.constants import (
     DATE_RANGE_LABELS,
@@ -297,12 +297,9 @@ def _my_findings(user, tab):
 
 
 def _my_risk_acceptances(user):
-    return (Risk_Acceptance.objects
-            .filter(owner=user, engagement__product__in=queries.authorized_products(user))
-            .select_related("owner")
-            .annotate(accepted_count=Count("accepted_findings", distinct=True), notes_count=Count("notes", distinct=True),
-                      eid=Min("engagement__id"))
-            .order_by("expiration_date", "-created", "id"))
+    # The same scoped rows as the Risk Acceptances list, so the two pages cannot disagree.
+    records, _order = risk_acceptance_rows(user)
+    return records.filter(owner=user).order_by("expiration_date", "-created", "id")
 
 
 @require_GET

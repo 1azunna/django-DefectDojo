@@ -1,6 +1,6 @@
 """
-Authorized aggregations for the Vulnerability Explorer, Assets Needs Attention and the Tests list (root causes:
-``rootcauses``).
+Authorized aggregations for the Vulnerability Explorer, Assets Needs Attention and the Tests and Risk Acceptances
+lists (root causes: ``rootcauses``).
 
 Every function takes the requesting user and starts from an authorization-scoped queryset
 (``get_authorized_finding_vulnerability_references`` / ``get_authorized_findings`` /
@@ -21,11 +21,13 @@ from __future__ import annotations
 from operator import itemgetter
 
 from crum import impersonate
-from django.db.models import Count, F, Max, Min, Q, Value
+from django.db.models import BooleanField, Count, ExpressionWrapper, F, Max, Min, Q, Value
 from django.db.models.functions import Coalesce, NullIf
+from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
+from dojo.location.models import LocationFindingReference
 from dojo.models import Development_Environment, Dojo_User, Finding, Test, Test_Type
 from dojo.pro.explorer.constants import (
     BREAKDOWN_CAP,
@@ -37,6 +39,7 @@ from dojo.pro.explorer.constants import (
 )
 from dojo.pro.explorer.filtering import apply_conditions
 from dojo.product.queries import get_authorized_products
+from dojo.risk_acceptance.queries import get_authorized_risk_acceptances
 from dojo.test.queries import get_authorized_tests
 from dojo.vulnerability.models import Vulnerability
 from dojo.vulnerability.queries import get_authorized_finding_vulnerability_references
@@ -513,3 +516,120 @@ def new_test_engagements(user, search="", limit=50):
 def can_add_tests(user):
     """Whether the user may add a test to any engagement (the New Test button)."""
     return _new_test_engagement_queryset(user).exists()
+
+
+# --------------------------------------------------------------------------------------------------
+# Risk Acceptances list
+# --------------------------------------------------------------------------------------------------
+
+# Public column key -> ORM lookup on the annotated risk acceptance queryset. ``host`` is matched through a subquery.
+# ``pro_expired`` (the expiration date has passed) and ``pro_handled`` (expiration_date_handled is set) are named so
+# they never shadow ``Risk_Acceptance.is_expired``, the OSS property (handled) that the row menu and My Work read.
+# The Command Center outcome drills link here with decision, expiration, expired and expiration_handled.
+RISK_ACCEPTANCE_FIELDS = {
+    "recommendation": "recommendation",
+    "decision": "decision",
+    "owner": "owner_id",
+    "accepted_by": "accepted_by",
+    "expiration": "expiration_date__date",
+    "expired": "pro_expired",
+    "expiration_handled": "pro_handled",
+    "accepted_findings": "accepted_count",
+    "notes": "notes_count",
+    "host": "host",
+}
+RISK_ACCEPTANCE_ORDERING = {
+    "id": ("id", False),
+    "name": ("name", False),
+    "recommendation": ("recommendation", False),
+    "decision": ("decision", False),
+    "owner": ("owner__username", False),
+    "accepted_by": ("accepted_by", True),
+    "expiration": ("expiration_date", True),
+    "accepted_findings": ("accepted_count", False),
+    "notes": ("notes_count", False),
+    "created": ("created", False),
+}
+DEFAULT_RISK_ACCEPTANCE_ORDER = "-created"
+
+
+def authorized_risk_acceptances(user):
+    """``get_authorized_risk_acceptances`` for ``user`` (it reads the user from crum)."""
+    with impersonate(user):
+        return get_authorized_risk_acceptances(Permissions.Risk_Acceptance)
+
+
+def risk_acceptance_rows(user, *, search="", conditions=(), order=None):
+    """
+    The Risk Acceptances list: the user's records with exact accepted-finding and note counts, the engagement id
+    (a reverse M2M, so ``Min`` rather than a per-row join) and Pro's expired flag (the expiration date has passed).
+    """
+    now = timezone.now()
+    rows = (authorized_risk_acceptances(user).order_by()
+            .select_related("owner")
+            .annotate(accepted_count=Count("accepted_findings", distinct=True),
+                      notes_count=Count("notes", distinct=True),
+                      eid=Min("engagement__id"),
+                      # isnull=False keeps "Never" rows FALSE rather than NULL, so expired=false matches them.
+                      pro_expired=ExpressionWrapper(Q(expiration_date__isnull=False, expiration_date__lte=now),
+                                                    output_field=BooleanField()),
+                      pro_handled=ExpressionWrapper(Q(expiration_date_handled__isnull=False),
+                                                    output_field=BooleanField())))
+    if search:
+        rows = rows.filter(Q(name__icontains=search) | Q(accepted_by__icontains=search)
+                           | Q(owner__username__icontains=search))
+    host = next((c for c in conditions if c.field == "host"), None)
+    if host is not None:
+        rows = rows.filter(id__in=LocationFindingReference.objects
+                           .filter(location__url__host__icontains=host.value)
+                           .values("finding__risk_acceptance"))
+    rows = apply_conditions(rows, [c for c in conditions if c.field != "host"], RISK_ACCEPTANCE_FIELDS)
+    order, expressions = order_expressions(order, RISK_ACCEPTANCE_ORDERING, DEFAULT_RISK_ACCEPTANCE_ORDER,
+                                           F("id").desc())
+    return rows.order_by(*expressions), order
+
+
+def risk_acceptance_hosts(ra_ids):
+    """``{risk acceptance id: [host, ...]}`` for a page: each URL host of the accepted findings once (one query)."""
+    hosts = {}
+    pairs = (LocationFindingReference.objects
+             .filter(finding__risk_acceptance__in=ra_ids, location__url__isnull=False)
+             .values_list("finding__risk_acceptance", "location__url__host").distinct()
+             .order_by("finding__risk_acceptance", "location__url__host"))
+    for ra_id, host in pairs:
+        if host:
+            hosts.setdefault(ra_id, []).append(host)
+    return hosts
+
+
+def risk_acceptance_engagements(user, engagement_ids):
+    """``{engagement id: full risk acceptance enabled}`` for the engagements on a page the user may edit (one query)."""
+    with impersonate(user):
+        engagements = get_authorized_engagements(Permissions.Engagement_Edit)
+    return dict(engagements.filter(id__in=engagement_ids).order_by()
+                .values_list("id", "product__enable_full_risk_acceptance"))
+
+
+def risk_acceptance_owner_options(user):
+    """Owners of the risk acceptances the user can see (one query)."""
+    owners = authorized_risk_acceptances(user).order_by().values("owner_id")
+    return list(Dojo_User.objects.filter(id__in=owners).order_by("username").values_list("id", "username"))
+
+
+def _risk_acceptance_add_engagement_queryset(user):
+    with impersonate(user):
+        engagements = get_authorized_engagements(Permissions.Engagement_Edit)
+    return engagements.filter(product__enable_full_risk_acceptance=True)
+
+
+def risk_acceptance_add_engagements(user, search="", limit=50):
+    """Engagements the user may add a full risk acceptance to (the New Risk Acceptance dialog)."""
+    engagements = (_risk_acceptance_add_engagement_queryset(user).order_by("-active", "name", "id")
+                   .select_related("product"))
+    if search:
+        engagements = engagements.filter(Q(name__icontains=search) | Q(product__name__icontains=search))
+    return list(engagements[:limit])
+
+
+def can_add_risk_acceptances(user):
+    return _risk_acceptance_add_engagement_queryset(user).exists()
