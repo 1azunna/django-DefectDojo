@@ -400,6 +400,32 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertFalse(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
         dispatch.assert_not_called()
 
+    def test_hand_events_of_a_rolled_back_savepoint_are_dropped(self):
+        from django.db import transaction  # noqa: PLC0415
+
+        from dojo.models import Finding  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["g3"]}), name="G3 Listener")
+        events.clear_listener_cache()
+        other = self.make_finding(self.test_a, "High", title="G3 B")
+        kept = Finding.objects.get(id=self.new.id)
+        dropped = Finding.objects.get(id=other.id)
+        with patch("dojo.pro.rules.events.dojo_dispatch_task"), self.captureOnCommitCallbacks(execute=True), \
+                transaction.atomic():
+            kept.title = "G3 A kept"
+            kept.save()
+            try:
+                with transaction.atomic():
+                    dropped.title = "G3 B rolled back"
+                    dropped.save()
+                    msg = "roll back the savepoint"
+                    raise RuntimeError(msg)
+            except RuntimeError:
+                pass
+        self.assertEqual(1, PendingFindingEvent.objects.filter(finding_id=kept.id).count())
+        self.assertFalse(PendingFindingEvent.objects.filter(finding_id=dropped.id).exists())
+
     def test_run_rules_for_changes_skips_out_of_scope_rules(self):
         rule_in_scope = self.save(
             finding_trigger("closed", products=[self.asset_a.id]),

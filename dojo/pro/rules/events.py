@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+from functools import partial
 
 from django.core.cache import cache
 from django.core.exceptions import MultipleObjectsReturned
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 rule_run_active = contextvars.ContextVar("pro_rules_rule_run_active", default=False)
 _events_buffer = contextvars.ContextVar("pro_rules_events_buffer", default=None)
+_hand_buffers = contextvars.ContextVar("pro_rules_hand_buffers", default=None)
 
 
 def _new_val(val):
@@ -92,14 +94,8 @@ def note(
     source_rule_id=None,
     actor=None,
 ):
-    """Buffer a finding change event for the current transaction and register one on_commit flush."""
+    """Buffer a finding change event for the current transaction (hand edits: savepoint level) and flush on commit."""
     conn = transaction.get_connection()
-    buf = _events_buffer.get()
-    is_registered = _is_flush_registered(conn)
-    if buf is None or not is_registered or "hand" not in buf:
-        buf = {"hand": {}, "cascades": {}}
-        _events_buffer.set(buf)
-
     actor_id = getattr(actor, "id", actor) if actor else None
 
     fields = set()
@@ -111,37 +107,84 @@ def note(
         fields.add(str(changed_fields))
 
     if depth == 0 and source == "hand":
-        hand_key = (kind, actor_id, finding_id)
-        if hand_key not in buf["hand"]:
-            buf["hand"][hand_key] = set(fields)
-        else:
-            buf["hand"][hand_key].update(fields)
-    else:
-        key = (kind, depth, tuple(rule_path), source_run_id, source_rule_id, actor_id)
-        if key not in buf["cascades"]:
-            buf["cascades"][key] = {
-                "kind": kind,
-                "source": source,
-                "depth": depth,
-                "rule_path": list(rule_path),
-                "source_run_id": source_run_id,
-                "source_rule_id": source_rule_id,
-                "actor_user_id": actor_id,
-                "finding_ids": [],
-                "changed_fields": set(),
-                "occurred_at": timezone.now().isoformat(),
-            }
-        entry = buf["cascades"][key]
-        if finding_id not in entry["finding_ids"]:
-            entry["finding_ids"].append(finding_id)
-        entry["changed_fields"].update(fields)
+        _note_hand(conn, (kind, actor_id, finding_id), fields)
+        return
+
+    buf = _events_buffer.get()
+    is_registered = _is_flush_registered(conn)
+    if buf is None or not is_registered:
+        buf = {"cascades": {}}
+        _events_buffer.set(buf)
+    key = (kind, depth, tuple(rule_path), source_run_id, source_rule_id, actor_id)
+    if key not in buf["cascades"]:
+        buf["cascades"][key] = {
+            "kind": kind,
+            "source": source,
+            "depth": depth,
+            "rule_path": list(rule_path),
+            "source_run_id": source_run_id,
+            "source_rule_id": source_rule_id,
+            "actor_user_id": actor_id,
+            "finding_ids": [],
+            "changed_fields": set(),
+            "occurred_at": timezone.now().isoformat(),
+        }
+    entry = buf["cascades"][key]
+    if finding_id not in entry["finding_ids"]:
+        entry["finding_ids"].append(finding_id)
+    entry["changed_fields"].update(fields)
 
     if not is_registered:
         transaction.on_commit(flush)
 
 
+def _note_hand(conn, hand_key, fields):
+    """
+    Buffer a hand edit at the current savepoint level: each level has its own buffer and one on_commit flush.
+
+    Django discards the flush registered inside a savepoint when that savepoint rolls back, so its events are
+    dropped while the outer levels keep theirs. Several flushes per commit are safe: only the flush that creates
+    a key's gate dispatches. Django replaces conn.run_on_commit whenever a commit, a rollback or a savepoint
+    rollback drops callbacks, so buffers whose flush is gone are pruned only when that list changes, and a
+    buffer left by a rolled-back transaction never stops the next one from registering its flush.
+    """
+    state = _hand_buffers.get()
+    if state is None or state["run_on_commit"] is not conn.run_on_commit:
+        pending = {id(func) for _, func, _ in conn.run_on_commit}
+        levels = {level: buf for level, buf in (state["levels"] if state else {}).items() if id(buf["flush"]) in pending}
+        state = {"run_on_commit": conn.run_on_commit, "levels": levels}
+        _hand_buffers.set(state)
+    level = tuple(conn.savepoint_ids)
+    buf = state["levels"].get(level)
+    created = buf is None
+    if created:
+        buf = {"events": {}}
+        buf["flush"] = partial(_flush_hand_buffer, state, level, buf)
+        state["levels"][level] = buf
+    buf["events"].setdefault(hand_key, set()).update(fields)
+    if created:
+        # Under autocommit this runs the flush at once, so the event is added first.
+        transaction.on_commit(buf["flush"])
+
+
+def _flush_hand_buffer(state, level, buf):
+    """Flush one savepoint level's hand edits via the pending DB tables and the gate."""
+    if state["levels"].get(level) is buf:
+        del state["levels"][level]
+    events, buf["events"] = buf["events"], {}
+    by_key = {}
+    for (kind, actor_id, finding_id), fields in events.items():
+        by_key.setdefault((kind, actor_id), {})[finding_id] = fields
+    # One try per key: a failure must not drop the other keys' rows, which the sweep cannot recover.
+    for (kind, actor_id), fields_by_finding in by_key.items():
+        try:
+            _flush_hand_key(kind, actor_id, fields_by_finding)
+        except Exception:
+            logger.exception("Error flushing %s finding events for actor %s", kind, actor_id)
+
+
 def flush():
-    """Flush buffered events: hand edits via pending DB tables and gate, cascades via direct dispatch."""
+    """Flush buffered cascades via direct dispatch."""
     buf = _events_buffer.get()
     _events_buffer.set(None)
     conn = transaction.get_connection()
@@ -150,16 +193,7 @@ def flush():
     if not buf:
         return
 
-    by_key = {}
-    for (kind, actor_id, finding_id), fields in buf.get("hand", {}).items():
-        by_key.setdefault((kind, actor_id), {})[finding_id] = fields
-    # One try per key and per cascade: a failure must not drop the other keys' rows, which the sweep cannot
-    # recover, or the cascades, which have no sweep.
-    for (kind, actor_id), fields_by_finding in by_key.items():
-        try:
-            _flush_hand_key(kind, actor_id, fields_by_finding)
-        except Exception:
-            logger.exception("Error flushing %s finding events for actor %s", kind, actor_id)
+    # One try per cascade: a failure must not drop the other cascades, which have no sweep.
     for entry in buf.get("cascades", {}).values():
         try:
             _dispatch_cascade(entry)
