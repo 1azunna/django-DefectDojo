@@ -246,7 +246,9 @@ def jira_lookups(findings):
     Sets each finding's ``finding_group`` (``finding_group_set.all().first()``, so the lowest id) from the prefetch,
     so the ticket.jira node's has_issue / get_project calls stay at a fixed number of queries per call. The
     engagement's and the asset's Jira projects (what get_project reads) are prefetched too, so findings spread over
-    many engagements cost no more than findings in one.
+    many engagements cost no more than findings in one. Jira enablement is read once here and passed on, because
+    get_project otherwise reads System_Settings on every call, and nothing caches that row when
+    SETTINGS_CACHE_L1_TTL is -1 or a long task outlives the TTL.
     """
     prefetch_related_objects(findings, "jira_issue",
                              Prefetch("finding_group_set", queryset=Finding_Group.objects.select_related("jira_issue")),
@@ -254,12 +256,14 @@ def jira_lookups(findings):
     for finding in findings:
         groups = list(finding.finding_group_set.all())
         finding.__dict__["finding_group"] = min(groups, key=lambda group: group.id) if groups else None
+    if not jira_services.is_enabled():
+        return lambda _finding: None
     projects = {}
 
     def project_of(finding):
         engagement_id = finding.test.engagement_id
         if engagement_id not in projects:
-            projects[engagement_id] = jira_services.get_project(finding)
+            projects[engagement_id] = jira_services.get_project(finding, jira_enabled=True)
         return projects[engagement_id]
 
     return project_of

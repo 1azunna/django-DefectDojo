@@ -4,6 +4,7 @@ import hmac
 import html
 import json
 import re
+from contextlib import contextmanager
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -12,15 +13,18 @@ import markdown
 from django.conf import settings as django_settings
 from django.core import mail
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+from dojo.caching import reset_l1_cache
 from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
 from dojo.pro.rules import egress, nodes, services, tasks
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
 from dojo.pro.rules.services import RuleValidationError
+from dojo.request_cache import begin_task_cache, end_task_cache
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
@@ -1166,6 +1170,47 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         with self.assertNumQueries(len(queries)):
             executor.node_egress(node, large, trace)
         self.assertEqual((28, 0), (trace.summary["would_record"], trace.summary["skipped_no_project"]))
+
+    def test_jira_queries_do_not_grow_with_distinct_engagements_in_a_task_without_settings_cache(self):
+        from dojo.pro.rules.engine import Executor, NodeTrace, load_findings  # noqa: PLC0415
+        node = {"id": "n2", "type": "ticket.jira", "config": {"skip_existing": True, "update_existing": False}}
+        graph = {"nodes": [node], "edges": []}
+
+        @contextmanager
+        def task_boundary():
+            # What DojoAsyncTask.__call__ does around every task (dojo/celery.py); there is no request here.
+            reset_l1_cache()
+            begin_task_cache()
+            try:
+                yield
+            finally:
+                end_task_cache()
+
+        def record(ids):
+            rows, summary = egress.record(node, load_findings(ids), {"rule_name": "Jira N+1"}, rule=None,
+                                          run=None, mode=Mode.SIMULATE)
+            self.assertEqual((len(ids) - 2, 2, 0), (summary["recorded"], summary["skipped_already_ticketed"],
+                                                    summary["skipped_no_project"]))
+            self.assertEqual({"SEC"}, {row.target for row in rows})
+
+        def preview(ids):
+            executor = Executor(graph=graph, owner=self.admin, rule_name="Jira N+1", mode=Mode.SIMULATE,
+                                preview=True)
+            executor._findings(ids)
+            trace = NodeTrace("n2", "ticket.jira", "Jira", 1)
+            executor.node_egress(node, ids, trace)
+            self.assertEqual((len(ids) - 2, 0), (trace.summary["would_record"], trace.summary["skipped_no_project"]))
+
+        small, large = self.jira_world(10, distinct_engagements=True), self.jira_world(30, distinct_engagements=True)
+        # The default per-thread settings cache, and none at all (SETTINGS_CACHE_L1_TTL=-1, or a task outliving the
+        # cache TTL): either way System_Settings is read a fixed number of times, not once per engagement.
+        for l1_ttl in (30, -1):
+            with self.subTest(SETTINGS_CACHE_L1_TTL=l1_ttl), override_settings(SETTINGS_CACHE_L1_TTL=l1_ttl):
+                for run in (record, preview):
+                    with task_boundary(), CaptureQueriesContext(connection) as queries:
+                        run(small)
+                    with task_boundary(), self.assertNumQueries(len(queries)):
+                        run(large)
 
     def test_jira_disabled_makes_node_unavailable(self):
         settings = System_Settings.objects.get(no_cache=True)
