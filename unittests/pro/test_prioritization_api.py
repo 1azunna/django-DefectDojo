@@ -65,27 +65,39 @@ class FindingRiskApiTest(ProWorldMixin, DojoTestCase):
         self.assertFalse(data["overridden_priority_risk_calculation"])
 
     def test_finding_list_risk_fields_query_bound(self):
-        """Listing findings joins pro_priority with select_related without N+1 queries."""
+        """Listing findings reads pro_priority in the main query (select_related), whatever the page size."""
         now = timezone.now()
+        scored = {}
         for i in range(25):
             f = self.make_finding(self.test_a, "Low", title=f"Batch Finding {i}")
             if i % 2 == 0:
-                FindingPriority.objects.create(
+                scored[f.id] = FindingPriority.objects.create(
                     finding=f,
                     priority=float(10 + i),
-                    risk=RiskBand.LOW,
+                    risk=RiskBand.LOW if i < 12 else RiskBand.MEDIUM,
                     risk_score=10,
                     factors={"bands": [10, 20, 30, 40]},
                     calculated_at=now,
                 )
 
         self.client.force_authenticate(user=self.admin)
-        with CaptureQueriesContext(connection) as queries:
-            response = self.client.get("/api/v2/findings/?limit=25")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # pro_priority is joined in the main query via select_related; no per-finding queries are issued
-        prio_queries = [q["sql"] for q in queries if "findingpriority" in q["sql"].lower()]
-        self.assertEqual(len(prio_queries), 1, "FindingPriority joined once in main query")
+        for limit in (5, 25):
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.get(f"/api/v2/findings/?limit={limit}")
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            prio_queries = [q["sql"] for q in queries if "findingpriority" in q["sql"].lower()]
+            # The OSS FindingSerializer runs per-row queries of its own, so only the findingpriority ones are
+            # bounded: exactly one (the main query's join) at each page size.
+            self.assertEqual(1, len(prio_queries), f"limit={limit}")
+            rows = response.json()["results"]
+            self.assertEqual(limit, len(rows))
+            for row in rows:
+                priority = scored.get(row["id"])
+                if priority is None:
+                    self.assertEqual((None, None), (row["priority"], row["risk"]), row["id"])
+                else:
+                    self.assertAlmostEqual(priority.priority, row["priority"], places=2)
+                    self.assertEqual(priority.risk, row["risk"])
 
     def test_priority_filter_and_ordering_nulls_last(self):
         """Filtering by priority works and sorting by priority puts unscored findings last both ways."""

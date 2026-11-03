@@ -7,6 +7,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.remediation import services
 from dojo.pro.remediation.constants import ActionStatus, ActivityKind, Membership
 from dojo.pro.remediation.models import (
@@ -171,19 +172,27 @@ class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
         url_merge = reverse("pro_remediation_action_update", args=[self.upgrade_a.id, "merge"])
         url_hb = reverse("pro_remediation_action_update", args=[self.upgrade_a.id, "handback"])
         url_mem = reverse("pro_remediation_membership", args=[self.upgrade_a.id, self.lodash[0].id, "release"])
+        self.client.force_login(self.reader)  # an authorized user of asset A
 
-        with patch("dojo.pro.remediation.ui.views._can_work", return_value=False):
+        # A view-only role, simulated at the permission backend: View is granted, Edit is not.
+        with patch("dojo.pro.remediation.ui.views.user_has_permission",
+                   side_effect=lambda _user, _obj, perm: perm == Permissions.Product_View):
             assert_denied(self, self.client.post(url_merge, {"ids": str(self.generic_a.id)}))
             assert_denied(self, self.client.post(url_hb))
             assert_denied(self, self.client.post(url_mem))
+        self.assertTrue(RemediationAction.objects.filter(id=self.generic_a.id).exists())
+        self.assertTrue(RemediationAction.objects.filter(id=self.upgrade_a.id).exists())
+        self.assertEqual(self.upgrade_a.id, RemediationActionFinding.objects.get(finding=self.lodash[0]).action_id)
 
         self.assertEqual(405, self.client.get(url_merge).status_code)
         self.assertEqual(405, self.client.get(url_hb).status_code)
         self.assertEqual(405, self.client.get(url_mem).status_code)
 
+        # The same reader with Edit: the denial above came from the Edit check.
         resp = self.client.post(url_merge, {"ids": str(self.generic_a.id)}, follow=True)
         self.assertEqual(200, resp.status_code)
         self.assertContains(resp, "Action updated.")
+        self.assertFalse(RemediationAction.objects.filter(id=self.generic_a.id).exists())
 
     def test_merge_rejects_cross_asset_ids(self):
         url_merge = reverse("pro_remediation_action_update", args=[self.upgrade_a.id, "merge"])
