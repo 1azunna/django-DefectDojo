@@ -15,6 +15,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -304,27 +305,29 @@ def upstream_record_edit(request, cid, rid):
     try:
         if data["state"] == RecordState.GOOD:
             created_asset = False
-            if data.get("asset_name"):
-                target_product = services.create_asset(
-                    name=data["asset_name"],
-                    organization=data["organization"],
-                    user=request.user,
-                    connector=connector,
-                )
-                created_asset = True
-            else:
-                target_product = data["product"]
-
             mode = data.get("remap_findings") or RemapMode.MOVE
             old_product_id = record.product_id
-            services.remap_record(
-                record,
-                product=target_product,
-                mode=mode,
-                user=request.user,
-                engagement=data.get("engagement"),
-            )
-            services.finalize(record, request.user)
+            # One transaction: a remap that is refused (a sync is running, a mixed risk acceptance) must not
+            # leave the asset it was about to map to behind
+            with transaction.atomic():
+                if data.get("asset_name"):
+                    target_product = services.create_asset(
+                        name=data["asset_name"],
+                        organization=data["organization"],
+                        user=request.user,
+                        connector=connector,
+                    )
+                    created_asset = True
+                else:
+                    target_product = data["product"]
+                services.remap_record(
+                    record,
+                    product=target_product,
+                    mode=mode,
+                    user=request.user,
+                    engagement=data.get("engagement"),
+                )
+                services.finalize(record, request.user)
             if created_asset:
                 messages.success(request, _("Asset Created: The asset was created and the record is now GOOD."))
             elif mode == RemapMode.START_FRESH and old_product_id and old_product_id != target_product.id:

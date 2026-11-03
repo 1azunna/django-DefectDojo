@@ -712,3 +712,27 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertTrue(any("while a sync operation is running" in m for m in messages))
         record.refresh_from_db()
         self.assertEqual(self.asset_a, record.product)
+
+    def test_refused_remap_to_a_new_asset_leaves_no_orphan_asset(self):
+        connector = self._make_cobalt_connector("Orphan Asset")
+        record = services.add_record(connector, vendor_id="rec-orphan-1", product=self.asset_a)
+        UpstreamOperation.objects.create(
+            connector=connector,
+            operation=OperationType.SYNC,
+            status=OperationStatus.RUNNING,
+            start_time=timezone.now(),
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            data={"product": "__new__", "asset_name": "Orphan Asset New", "organization": self.prod_type.id,
+                  "state": RecordState.GOOD, "remap_findings": RemapMode.MOVE},
+            follow=True,
+        )
+
+        messages = [str(m) for m in response.context["messages"]]
+        self.assertTrue(any("while a sync operation is running" in m for m in messages), messages)
+        self.assertFalse(Product.objects.filter(name="Orphan Asset New").exists())
+        record.refresh_from_db()
+        self.assertEqual(self.asset_a, record.product)
