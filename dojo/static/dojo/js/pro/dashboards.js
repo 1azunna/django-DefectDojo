@@ -785,7 +785,9 @@
         var box = el('div', 'dd-dash-section dd-dash-section--' + (cfg.accent === 'secondary' ? 'secondary' : 'primary'));
         box.appendChild(el('div', 'dd-dash-section__accent'));
         var text = el('div');
-        text.appendChild(el('div', 'dd-dash-section__header', cfg.header || widget.title));
+        // The Title alone: a catalog row or copy may still carry config.header, which must not come back when the
+        // Title is cleared (the settings dialog copies the old config), so a blank Title leaves the bar blank.
+        text.appendChild(el('div', 'dd-dash-section__header', widget.title || ''));
         if (cfg.description) { text.appendChild(el('div', 'dd-dash-section__text', cfg.description)); }
         box.appendChild(text);
         body.appendChild(box);
