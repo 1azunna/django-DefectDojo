@@ -32,10 +32,12 @@ def on_risk_recalculated(product_ids):
     clean_ids = list(dict.fromkeys(int(pid) for pid in product_ids)) if product_ids else []
     if not clean_ids:
         return
+    # force_async: a block_execution user would otherwise run the regroup inline, inside the caller's transaction.
     if len(clean_ids) <= 5000:
-        dojo_dispatch_task(regroup_products, clean_ids, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS)
+        dojo_dispatch_task(regroup_products, clean_ids, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS,
+                           force_async=True)
     else:
-        dojo_dispatch_task(regroup_all, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS)
+        dojo_dispatch_task(regroup_all, trigger=Trigger.AUTO, countdown=PRODUCT_DEBOUNCE_SECONDS, force_async=True)
 
 
 def _product_id_for_test(test_id):

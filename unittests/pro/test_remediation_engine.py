@@ -321,6 +321,19 @@ class RiskRecalculationHookTest(RemediationWorldMixin, DojoTestCase):
             DiagnosticEvent.objects.filter(provider="Remediation Center", operation="regroup").exists(),
         )
 
+    def test_rm4_hook_dispatches_async_for_a_block_execution_user(self):
+        from crum import impersonate  # noqa: PLC0415
+
+        from dojo.models import UserContactInfo  # noqa: PLC0415
+        from dojo.pro.remediation import tasks as rem_tasks  # noqa: PLC0415
+        UserContactInfo.objects.update_or_create(user=self.admin, defaults={"block_execution": True})
+        self.admin.refresh_from_db()
+        with impersonate(self.admin), patch("dojo.celery_dispatch.dojo_dispatch_task") as dispatch:
+            signals.on_risk_recalculated([self.asset_a.id])
+            signals.on_risk_recalculated(range(1, 5002))
+        self.assertEqual([rem_tasks.regroup_products, rem_tasks.regroup_all], [c.args[0] for c in dispatch.call_args_list])
+        self.assertEqual([True, True], [c.kwargs.get("force_async") for c in dispatch.call_args_list])
+
     def test_enrichment_sync_regroups_changed_assets_only(self):
         services.regroup([self.asset_a.id, self.asset_b.id])
         FindingEnrichmentSettings.objects.update_or_create(
