@@ -274,6 +274,8 @@ def record(node, findings, ctx, *, rule, run, mode):
     status = DeliveryStatus.SIMULATED if mode == Mode.SIMULATE else DeliveryStatus.PENDING
     system_settings = System_Settings.objects.get()
     destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None), system_settings=system_settings)
+    # Slack rows are "exact": resolve the channel now, so the stored payload is the body sent.
+    slack_channel = (destination.get("channel") or system_settings.slack_channel or "") if type_ == "notify.slack" else ""
     secret = ""
     if type_ == "notify.webhook" and rule is not None and getattr(rule, "pk", None):
         secret = RuleSecret.objects.filter(rule=rule, node_id=node["id"]).values_list("value", flat=True).first() or ""
@@ -294,7 +296,7 @@ def record(node, findings, ctx, *, rule, run, mode):
                 msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
                 line = render_template(msg_tpl, values)
                 facts = [(conditions.TEMPLATE_TOKENS.get(k, k), values.get(k, "")) for k in config.get("facts", []) if values.get(k)]
-                payload = _slack_payload([(line, url)], facts, {**ctx, "count": 1}, channel=destination.get("channel", ""))
+                payload = _slack_payload([(line, url)], facts, {**ctx, "count": 1}, channel=slack_channel)
                 title = line[:500]
             else:  # notify.msteams
                 msg_tpl = config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})"
@@ -319,7 +321,7 @@ def record(node, findings, ctx, *, rule, run, mode):
             lines.append((line, url))
         gv = token_values(findings[0] if findings else None, ctx)
         facts = [(conditions.TEMPLATE_TOKENS.get(k, k), gv.get(k, "")) for k in config.get("facts", []) if gv.get(k)]
-        payload = _slack_payload(lines, facts, ctx, channel=destination.get("channel", ""))
+        payload = _slack_payload(lines, facts, ctx, channel=slack_channel)
         title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
         rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
                                  finding=first, finding_title=(first.title[:511] if first else ""),
@@ -553,10 +555,11 @@ def _send_slack(delivery, system_settings):
         "User-Agent": f"DefectDojo-{dd_version}",
     }
     body = dict(delivery.payload or {})
-    destination = delivery.destination or {}
-    dest_channel = destination.get("channel") or system_settings.slack_channel
-    if dest_channel:
-        body["channel"] = dest_channel
+    if "channel" not in body:
+        # A row recorded before the channel was stored in its payload: keep sending it to the default channel.
+        dest_channel = (delivery.destination or {}).get("channel") or system_settings.slack_channel
+        if dest_channel:
+            body["channel"] = dest_channel
     encoded = json.dumps(body, sort_keys=True).encode()
     session = make_ssrf_safe_session()
     try:

@@ -448,6 +448,49 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual("1234567890.123456", delivery.external_ref)
         self.assertEqual({"status_code": 200, "ts": "1234567890.123456"}, delivery.response)
 
+    def send_with_channel_changed(self, rule):
+        run = self.run_rule(rule)
+        rows = list(RuleDelivery.objects.filter(run_id=run.id).order_by("id"))
+        self.assertTrue(rows)
+        self.assertTrue(all(r.status == DeliveryStatus.PENDING for r in rows))
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.slack_channel = "#other"
+        settings.save()
+        for row in rows:
+            session = fake_session(json_data={"ok": True, "ts": "1"})
+            with patch(SESSION, return_value=session), patch(VALIDATE):
+                tasks.dispatch_delivery(row.id)
+            row.refresh_from_db()
+            self.assertEqual(DeliveryStatus.SENT, row.status)
+            posted = json.loads(session.post.call_args.kwargs["data"])
+            self.assertEqual(row.payload, posted)
+            self.assertEqual("#security", posted["channel"])
+        return rows
+
+    def test_slack_digest_posts_its_stored_payload_with_the_channel_resolved_at_record(self):
+        rule = self.save(manual(), ("notify.slack", {"destination": "", "per_item": False}), name="Slack Default Digest")
+        rows = self.send_with_channel_changed(rule)
+        self.assertEqual(1, len(rows))
+
+    def test_slack_per_item_posts_each_stored_payload_with_the_channel_resolved_at_record(self):
+        rule = self.save(manual(), ("notify.slack", {"destination": "", "per_item": True}), name="Slack Default Items")
+        rows = self.send_with_channel_changed(rule)
+        self.assertEqual({self.f1.id, self.f2.id}, {r.finding_id for r in rows})
+
+    def test_slack_row_recorded_without_a_channel_goes_to_the_current_default(self):
+        settings = System_Settings.objects.get(no_cache=True)
+        settings.slack_channel = "#other"
+        settings.save()
+        old = RuleDelivery.objects.create(
+            channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
+            destination={"channel": ""}, payload={"text": "hi", "blocks": []}, rule_name="R", node_id="n1",
+        )
+        session = fake_session(json_data={"ok": True, "ts": "1"})
+        with patch(SESSION, return_value=session), patch(VALIDATE):
+            tasks.dispatch_delivery(old.id)
+        self.assertEqual({"text": "hi", "blocks": [], "channel": "#other"},
+                         json.loads(session.post.call_args.kwargs["data"]))
+
     def test_slack_invalid_auth_is_dead(self):
         delivery = RuleDelivery.objects.create(
             channel=Channel.SLACK, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
