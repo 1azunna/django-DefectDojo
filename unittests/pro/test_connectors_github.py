@@ -633,6 +633,58 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIn("location", form.errors)
         self.assertIn("ghe.com", form.errors["location"][0])
 
+    HTTP_LOCATIONS = (
+        "http://ghe.example/api/v3",
+        "http://api.github.com",
+        "http://api.octocorp.ghe.com",
+    )
+
+    def test_http_location_is_refused(self):
+        for location in self.HTTP_LOCATIONS:
+            with self.subTest(location=location), self.assertRaisesMessage(FetchError, "must use https"):
+                GitHubApi(self._ghas_ctx(location))
+
+    def test_connector_form_refuses_http_location(self):
+        form_data = {
+            "label": "GHAS Cleartext",
+            "location": "http://ghe.example/api/v3",
+            "secret": SECRET,
+            "organization": "test-org",
+            "default_issue_severity": "Medium",
+            "minimum_severity": "Info",
+            "sync_interval_hours": 24,
+            "sync_hour": 12,
+            "sync_minute": 15,
+            "sync_ampm": "AM",
+            "discovery_interval_hours": 24,
+            "discovery_hour": 12,
+            "discovery_minute": 0,
+            "discovery_ampm": "AM",
+        }
+        form = UpstreamConnectorForm(form_data, spec=get_spec("github-security"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("location", form.errors)
+        self.assertIn("must use https", form.errors["location"][0])
+
+    def test_http_location_fails_connector_check_without_sending_the_token(self):
+        connector = self._make_ghas_connector()
+        # A row saved before this check existed: the form would refuse it today.
+        tool_config = connector.tool_configuration
+        type(tool_config).objects.filter(pk=tool_config.pk).update(url="http://ghe.example/api/v3")
+        calls = []
+
+        def transport(self, method, url, **kwargs):
+            calls.append((method, url, kwargs.get("headers")))
+            return MockResponse([])
+
+        with patch("requests.Session.request", autospec=True, side_effect=transport):
+            op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
+            op = services.execute_operation(op.id)
+
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertTrue(any("must use https" in err for err in op.errors), op.errors)
+        self.assertEqual(calls, [])
+
     @staticmethod
     def _repo_view():
         return RecordView(

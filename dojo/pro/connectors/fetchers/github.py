@@ -101,13 +101,21 @@ GHE_COM_API_HOST = re.compile(r"^api\.[a-z0-9-]+\.ghe\.com$")
 
 
 def github_graphql_url(location: str) -> str:
-    """Map a connector Location URL to its GraphQL endpoint; raise FetchError for anything else."""
+    """
+    Map a connector Location URL to its GraphQL endpoint; raise FetchError for anything else.
+
+    Every accepted form, and so the REST base derived from the same location, must be https: the token
+    travels as a Bearer header on both.
+    """
     rest_base = location.rstrip("/")
     parsed = urlparse(rest_base)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme == "https" and not parsed.path and host == "api.github.com":
+    if parsed.scheme != "https":
+        msg = _("The Location URL must use https: the token would otherwise be sent in cleartext.")
+        raise FetchError(msg)
+    if not parsed.path and host == "api.github.com":
         return "https://api.github.com/graphql"
-    if parsed.scheme == "https" and not parsed.path and GHE_COM_API_HOST.match(host):
+    if not parsed.path and GHE_COM_API_HOST.match(host):
         return f"https://{host}/graphql"
     if parsed.path.endswith("/api/v3"):
         return f"{rest_base[:-len('/api/v3')]}/api/graphql"
