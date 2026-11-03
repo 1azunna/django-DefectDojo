@@ -300,6 +300,51 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         self.assertTrue(policy(networks=["100.64.0.0/10", "fd00::/8"]).allows("", "100.100.100.201"))
         self.assertTrue(policy(networks=["100.64.0.0/10", "fd00::/8"]).allows("", "fd00:ec2::253"))
 
+    def test_forbidden_ipv4_embedded_in_ipv6_is_refused(self):
+        def teredo(ipv4):
+            server = int(ipaddress.IPv4Address("65.54.227.120"))
+            return ipaddress.IPv6Address((0x20010000 << 96) | (server << 64) | (0x8000 << 48) | (0xFFFF << 32)
+                                         | (int(ipv4) ^ 0xFFFFFFFF))
+
+        forms = {
+            "IPv4-compatible": lambda ipv4: ipaddress.IPv6Address(int(ipv4)),
+            "NAT64 64:ff9b::/96": lambda ipv4: ipaddress.IPv6Address(int(ipaddress.IPv6Address("64:ff9b::")) | int(ipv4)),
+            "NAT64 64:ff9b:1::/48": lambda ipv4: ipaddress.IPv6Address(int(ipaddress.IPv6Address("64:ff9b:1::"))
+                                                                       | int(ipv4)),
+            "6to4": lambda ipv4: ipaddress.IPv6Address((0x2002 << 112) | (int(ipv4) << 80) | 1),
+            "Teredo": teredo,
+        }
+        self.assertEqual("64:ff9b::7f00:1", str(forms["NAT64 64:ff9b::/96"](ipaddress.IPv4Address("127.0.0.1"))))
+        self.assertEqual("2002:7f00:1::1", str(forms["6to4"](ipaddress.IPv4Address("127.0.0.1"))))
+        self.assertEqual(ipaddress.IPv4Address("127.0.0.1"),
+                         teredo(ipaddress.IPv4Address("127.0.0.1")).teredo[1])
+        empty = policy()
+        covering = policy(hosts=["svc.corp.example"], networks=EVERYTHING)
+        private_listed = policy(networks=["::/0", "10.0.0.0/8"])
+        for form, build in forms.items():
+            for ipv4 in ("127.0.0.1", "169.254.1.1", "169.254.169.254", "100.100.100.200", "0.0.0.0"):  # noqa: S104
+                ip = str(build(ipaddress.IPv4Address(ipv4)))
+                if ip == "::":
+                    continue  # IPv4-compatible 0.0.0.0 is the unspecified address itself
+                for listed in (empty, covering, private_listed):
+                    reason = listed.refusal("svc.corp.example", ip)
+                    self.assertIsNotNone(reason, (form, ipv4, listed))
+                    self.assertIn(f"carries {ipv4}", reason, (form, ipv4))
+            # An embedded private address needs a listed network: a covering IPv6 CIDR or a listed host is not enough
+            ip = str(build(ipaddress.IPv4Address("10.1.2.3")))
+            ipv6_covering = policy(hosts=["svc.corp.example"], networks=["::/0"])
+            for listed in (empty, ipv6_covering, policy(networks=["::/0", "192.168.0.0/16"])):
+                self.assertIsNotNone(listed.refusal("svc.corp.example", ip), (form, listed))
+            self.assertIn("carries non-public address 10.1.2.3", ipv6_covering.refusal("svc.corp.example", ip), form)
+            # An embedded private address is permitted when a listed network contains it
+            self.assertIsNone(private_listed.refusal("", ip), form)
+        # The always-refused embedded address is refused through a resolver too, before any connect
+        self.dns["nat64.example"] = ["64:ff9b::7f00:1"]
+        self.assertIn("carries 127.0.0.1", self.assert_refused(egress.check_url, "http://nat64.example/", empty))
+        self.assert_refused(egress.session(covering).get, "http://nat64.example/", timeout=5)
+        # A public IPv4 address behind NAT64 stays accepted with nothing listed
+        self.assertIsNone(empty.refusal("", str(forms["NAT64 64:ff9b::/96"](ipaddress.IPv4Address(PUBLIC_IP)))))
+
     # ------------------------------------------------------------------ pinning
 
     def test_dns_change_between_check_and_connect_cannot_redirect(self):

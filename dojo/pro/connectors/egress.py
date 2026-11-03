@@ -4,9 +4,11 @@ Connector egress policy: which addresses a connector may reach.
 A globally routable address is always allowed. A non-public address is allowed only when the hostname of that
 connection (the URL host of that hop, redirects included) is in ``PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS``, or the
 address is inside a network of ``PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS``. Loopback, link-local, unspecified,
-multicast and the cloud metadata addresses are refused whatever either list holds. Both lists are parsed here, at
-call time, so a malformed entry fails the connector operation with a message that names it and never stops Django
-from starting.
+multicast and the cloud metadata addresses are refused whatever either list holds. An IPv6 address that carries an
+IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 ``64:ff9b::/96`` and ``64:ff9b:1::/48`` read as /96, 6to4 and the
+Teredo client) is checked as both: the IPv4 address is refused when it is never permitted, and when it is non-public
+unless a listed network contains it. Both lists are parsed here, at call time, so a malformed entry fails the
+connector operation with a message that names it and never stops Django from starting.
 
 - ``check_url(url, policy)``: the pre-flight check of a location; raises ``dojo.utils_ssrf.SSRFError``.
 - ``session(policy)``: a ``requests.Session`` whose connections resolve once, check every address and connect to
@@ -65,6 +67,29 @@ def _normalize_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address):
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         return ip.ipv4_mapped
     return ip
+
+
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
+def _embedded_ipv4(address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 address carries: 6to4, Teredo (the client), NAT64 or IPv4-compatible; else None."""
+    if address.version != 6:
+        return None
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if address.teredo is not None:
+        return address.teredo[1]
+    # 64:ff9b:1::/48 may use any RFC 6052 prefix length; only the /96 form (the last 32 bits) is decoded
+    if address in _IPV4_COMPATIBLE or any(address in network for network in _NAT64):
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return None
+
+
+def _never_permitted(address) -> bool:
+    return (address in METADATA_ADDRESSES or address.is_loopback or address.is_link_local
+            or address.is_unspecified or address.is_multicast)
 
 
 def _is_ip_literal(text: str) -> bool:
@@ -143,18 +168,27 @@ class EgressPolicy:
             address = _normalize_ip(ipaddress.ip_address(ip))
         except ValueError:
             return f"Cannot parse IP address: {ip!r}"
-        if (address in METADATA_ADDRESSES or address.is_loopback or address.is_link_local
-                or address.is_unspecified or address.is_multicast):
+        if _never_permitted(address):
             return (f"Blocked: URL resolved to {address}, a loopback, link-local, unspecified, multicast or cloud "
                     "metadata address, which is never permitted.")
+        embedded = _embedded_ipv4(address)
+        if embedded is not None:
+            if _never_permitted(embedded):
+                return (f"Blocked: URL resolved to {address}, which carries {embedded}, a loopback, link-local, "
+                        "unspecified, multicast or cloud metadata address, which is never permitted.")
+            if not embedded.is_global and not self.network_listed(embedded):
+                return (f"Blocked: URL resolved to {address}, which carries non-public address {embedded}. "
+                        "An embedded private address is permitted only inside a listed network.")
         if address.is_global:
             return None
-        if self.host_listed(host) or any(address in network for network in self.networks
-                                         if network.version == address.version):
+        if self.host_listed(host) or self.network_listed(address):
             return None
         return (f"Blocked: URL resolved to non-public address {address}. "
                 "Requests to private, loopback, link-local, or reserved "
                 "addresses are not permitted.")
+
+    def network_listed(self, address) -> bool:
+        return any(address in network for network in self.networks if network.version == address.version)
 
     def allows(self, host: str, ip: str) -> bool:
         return self.refusal(host, ip) is None
