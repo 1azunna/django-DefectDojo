@@ -395,6 +395,40 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
 
         self.assertEqual(op.status, OperationStatus.TIMEOUT, op.errors)
 
+    def test_row_minimum_severity_below_the_connector_does_not_import_lower_findings(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            # The row was set to Low, then the connector was raised to High
+            record.tests.filter(subtype="fork").update(minimum_severity="Low")
+            UpstreamConnector.objects.filter(pk=connector.pk).update(minimum_severity="High")
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        fork_row = record.tests.get(subtype="fork")
+        self.assertIsNotNone(fork_row.test_id)
+        # FakeForkParser reports one Medium finding, below the connector's High
+        self.assertFalse(Finding.objects.filter(test=fork_row.test).exists())
+
+    def test_closing_a_deselected_subtype_uses_the_stricter_minimum_severity(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+            record.tests.filter(subtype="fork").update(minimum_severity="Low")
+            UpstreamConnector.objects.filter(pk=connector.pk).update(
+                minimum_severity="High", options={**connector.options, "enable_fork": False})
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        close_row = op.imports.get(subtype="fork")
+        self.assertTrue(close_row.succeeded)
+        self.assertEqual(close_row.test_import.import_settings["minimum_severity"], "High")
+
     def test_feature_disabled_skips_and_closes_nothing(self):
         connector = self._make_fetch_connector()
         with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):

@@ -959,6 +959,14 @@ def _cleanup_empty_test_on_failure(engagement, title: str, start_time: datetime 
                          getattr(engagement, "id", None))
 
 
+def _minimum_severity(row: UpstreamRecordTest, connector: UpstreamConnector) -> str:
+    """The stricter of the row's and the connector's minimum severity: a row never imports below its connector."""
+    levels = [level for level in (row.minimum_severity, connector.minimum_severity) if level in Finding.SEVERITIES]
+    if not levels:
+        return row.minimum_severity or connector.minimum_severity
+    return min(levels, key=Finding.SEVERITIES.get)
+
+
 def _safe_error(exc: BaseException) -> str:
     text, _was_redacted = redact_text(str(exc) or exc.__class__.__name__)
     return text[:MAX_ERROR_LENGTH]
@@ -1039,7 +1047,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                             result = reimport_scan(
                                 test=row.test, scan_file=empty_file, scan_type=subtype.scan_type,
                                 close_old_findings=True, user=user, auto_create_context=True,
-                                minimum_severity=row.minimum_severity or connector.minimum_severity,
+                                minimum_severity=_minimum_severity(row, connector),
                                 **importer_kwargs,
                             )
                         op.findings_closed += result.closed
@@ -1064,7 +1072,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
             try:
                 report = fetcher.fetch(view, subtype)
                 scan_file = ContentFile(report.content, name=report.file_name)
-                min_sev = row.minimum_severity or connector.minimum_severity
+                min_sev = _minimum_severity(row, connector)
 
                 importer_kwargs = {}
                 if subtype.parser:
