@@ -661,9 +661,25 @@ def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> 
             overridden.append("title")
         into.overridden_fields = overridden
         into.is_manual = True
-        into.save(update_fields=["is_manual", "overridden_fields", "updated_at"])
+        update_fields = ["is_manual", "overridden_fields", "updated_at"]
+        # The sources' comments and activity, and an assignee or ticket the target lacks, move to the target;
+        # read from the locked rows, not the caller's objects.
+        sources = [actions[o.id] for o in others]
+        RemediationActivity.objects.filter(action_id__in=other_ids).update(action_id=into.id)
+        if not into.assignee_id:
+            assignee_id = next((src.assignee_id for src in sources if src.assignee_id), None)
+            if assignee_id:
+                into.assignee_id = assignee_id
+                update_fields.append("assignee")
+        if not into.ticket_url:
+            ticket_url = next((src.ticket_url for src in sources if src.ticket_url), "")
+            if ticket_url:
+                into.ticket_url = ticket_url
+                update_fields.append("ticket_url")
+        into.save(update_fields=update_fields)
 
-        merged_info = [{"id": o.id, "title": o.title} for o in others]
+        merged_info = [{"id": src.id, "title": src.title, "assignee_id": src.assignee_id,
+                        "ticket_url": src.ticket_url} for src in sources]
         RemediationAction.objects.filter(id__in=other_ids).delete()
 
         message = _("Merged %(n)s actions into this one") % {"n": len(others)}

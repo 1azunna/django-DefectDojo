@@ -264,3 +264,32 @@ class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
         self.assertRegex(locks[0], actions_by_asset)
         first_membership = next(i for i, sql in enumerate(locks) if membership.search(sql))
         self.assertLess(0, first_membership)
+
+    def test_merge_keeps_source_comment_assignee_and_ticket(self):
+        source, into = self.generic_a, self.upgrade_a
+        comment = services.add_comment(source, "RM7 keep me", user=self.admin)
+        RemediationAction.objects.filter(id=source.id).update(assignee=self.reader,
+                                                              ticket_url="https://tickets.example.com/SRC-1")
+        RemediationAction.objects.filter(id=into.id).update(assignee=None, ticket_url="")
+        services.merge(RemediationAction.objects.get(id=into.id), [RemediationAction.objects.get(id=source.id)],
+                       user=self.admin)
+        self.assertEqual(into.id, RemediationActivity.objects.get(id=comment.id).action_id)
+        into.refresh_from_db()
+        self.assertEqual((self.reader.id, "https://tickets.example.com/SRC-1"), (into.assignee_id, into.ticket_url))
+        merged = RemediationActivity.objects.get(action=into, kind=ActivityKind.MERGED).data["merged"][0]
+        self.assertEqual((source.id, self.reader.id, "https://tickets.example.com/SRC-1"),
+                         (merged["id"], merged["assignee_id"], merged["ticket_url"]))
+
+    def test_merge_keeps_target_assignee_and_ticket_on_conflict(self):
+        source, into = self.generic_a, self.upgrade_a
+        RemediationAction.objects.filter(id=source.id).update(assignee=self.reader,
+                                                              ticket_url="https://tickets.example.com/SRC-1")
+        RemediationAction.objects.filter(id=into.id).update(assignee=self.staff,
+                                                            ticket_url="https://tickets.example.com/DST-1")
+        services.merge(RemediationAction.objects.get(id=into.id), [RemediationAction.objects.get(id=source.id)],
+                       user=self.admin)
+        into.refresh_from_db()
+        self.assertEqual((self.staff.id, "https://tickets.example.com/DST-1"), (into.assignee_id, into.ticket_url))
+        merged = RemediationActivity.objects.get(action=into, kind=ActivityKind.MERGED).data["merged"][0]
+        self.assertEqual((self.reader.id, "https://tickets.example.com/SRC-1"),
+                         (merged["assignee_id"], merged["ticket_url"]))
