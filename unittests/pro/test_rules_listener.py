@@ -1,11 +1,15 @@
 """G5: the Finding field-change receiver is connected only while an enabled On Finding Event rule exists."""
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
+from django.db.backends.signals import connection_created
 from django.db.models.signals import post_init
 from django.utils import timezone
 from fieldsignals import pre_save_changed
 
+from dojo.celery import app
 from dojo.finding.helper import pre_save_finding_status_change
 from dojo.models import Finding
 from dojo.pro.rules import services, signals
@@ -18,6 +22,14 @@ from unittests.pro.test_rules_fixtures import RulesWorldMixin
 EVENTS_DISPATCH = "dojo.pro.rules.events.dojo_dispatch_task"
 OSS_KEY = (id(pre_save_changed), id(pre_save_finding_status_change))
 PRO_KEY = (id(pre_save_changed), id(on_finding_fields_changed))
+
+
+@app.task(name="unittests.pro.test_rules_listener.edit_severity")
+def edit_severity(finding_id, severity):
+    """A task that hand-edits a finding, as a worker task or an inline (eager) one would."""
+    finding = Finding.objects.get(id=finding_id)
+    finding.severity = severity
+    finding.save()
 
 
 def finding_trigger(on="any"):
@@ -54,9 +66,12 @@ class FindingListenerTest(RulesWorldMixin, DojoTestCase):
         # before the rollback, so restoring through sync_finding_listener would still see this test's rules.
         connected_at_start = bool(pro_proxies())
 
+        checked_at_start = (signals._listener_checked_at, getattr(signals, "_startup_checked", False))
+
         def restore():
             set_connected(connected_at_start)
             cache.delete(FINDING_LISTENER_CACHE_KEY)
+            signals._listener_checked_at, signals._startup_checked = checked_at_start
 
         self.addCleanup(restore)
         # Findings made here carry no Pro snapshot and register no on_commit flush before the test's own saves.
@@ -150,3 +165,34 @@ class FindingListenerTest(RulesWorldMixin, DojoTestCase):
         # Without the throttle, the cache miss would make the handler query pro_rules_rule
         with self.assertNumQueries(0):
             signals.recheck_on_request(sender=None)
+
+    def fresh_process_with_a_listening_rule(self):
+        """A rule saved by another process before this one started: nothing here has connected or checked yet."""
+        self.save_rule("any")
+        set_connected(False)
+        cache.delete(FINDING_LISTENER_CACHE_KEY)
+        signals._listener_checked_at = None
+        signals._startup_checked = False
+
+    def test_management_command_sees_a_listening_rule(self):
+        self.fresh_process_with_a_listening_rule()
+        # A management command has no request and no task: its first database connection is the startup check
+        connection_created.send(sender=connection.__class__, connection=connection)
+        self.assertEqual(1, len(pro_proxies()))
+        finding = Finding.objects.get(id=self.finding.id)
+        _dispatch, rows = self.edit_and_capture(finding, severity="Critical")
+        self.assertEqual([("updated", "severity")], [(row.kind, row.changed_fields) for row in rows])
+
+    def test_eager_task_in_an_unchecked_process_sees_a_listening_rule(self):
+        self.fresh_process_with_a_listening_rule()
+        with patch(EVENTS_DISPATCH), self.captureOnCommitCallbacks(execute=True):
+            result = edit_severity.apply(args=[self.finding.id, "Critical"])
+        self.assertTrue(result.successful(), result.traceback)
+        rows = PendingFindingEvent.objects.filter(finding_id=self.finding.id)
+        self.assertEqual([("updated", "severity")], [(row.kind, row.changed_fields) for row in rows])
+
+    def test_eager_task_in_a_checked_process_runs_no_query(self):
+        sync_finding_listener(force=True)
+        cache.delete(FINDING_LISTENER_CACHE_KEY)
+        with self.assertNumQueries(0):
+            signals.recheck_on_task(task=SimpleNamespace(request=SimpleNamespace(is_eager=True)))

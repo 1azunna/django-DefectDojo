@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 FINDING_LISTENER_UID = "pro_rules_finding_fields"
 _listener_lock = threading.Lock()
 _listener_checked_at = None  # time.monotonic() of this process's last re-check
+_startup_checked = False  # this process has run its startup check (check_on_connect)
 
 
 def on_import(event):
@@ -148,8 +149,40 @@ def recheck_on_request(sender, **kwargs):
 
 
 def recheck_on_task(sender=None, task=None, **kwargs):
-    # An inline (eager) task runs inside a request or test that is already covered; a query here would land
-    # inside the caller's assertNumQueries.
+    # An inline (eager) task runs inside a request, a test or a command that has already checked; a throttled
+    # re-check there would land inside the caller's assertNumQueries. It checks only if this process never has.
     if task is not None and getattr(task.request, "is_eager", False):
+        if _listener_checked_at is None:
+            _recheck()
         return
     _recheck()
+
+
+def check_on_connect(sender, connection, **kwargs):
+    """
+    Check at startup: on the first default-database connection a process opens once the app registry is ready.
+
+    Management commands and shells have no request or task to re-check from, so this is how they see a rule
+    saved before they started. Not in AppConfig.ready(): querying there warns (an error under PYTHONWARNINGS=error).
+    """
+    global _startup_checked, _listener_checked_at  # noqa: PLW0603 -- process-local check state
+    from django.apps import apps  # noqa: PLC0415
+    from django.db import DEFAULT_DB_ALIAS  # noqa: PLC0415
+
+    if _startup_checked or connection.alias != DEFAULT_DB_ALIAS or not apps.ready:
+        return
+    from dojo.pro.rules.models import Rule  # noqa: PLC0415
+
+    try:
+        if Rule._meta.db_table not in connection.introspection.table_names():
+            # migrate on a fresh install, or a test database still being built: no rule can listen yet
+            _startup_checked = True
+            with _listener_lock:
+                _listener_checked_at = time.monotonic()
+            return
+        # A savepoint when the connection opens inside a transaction, so a failed query poisons nothing
+        with transaction.atomic(using=connection.alias):
+            sync_finding_listener(force=True)
+        _startup_checked = True
+    except Exception:
+        logger.exception("Finding change listener: startup check failed")
