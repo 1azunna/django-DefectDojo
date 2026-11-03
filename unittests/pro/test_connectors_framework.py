@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Finding, Test
+from dojo.models import Finding, Product, Product_Type, Test
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import (
     Engine,
@@ -203,6 +203,18 @@ FAKE_SPEC = ConnectorSpec(
 )
 
 
+class GeneratorFakeFetcher(FakeFetcher):
+
+    """discover() is a generator, as WizFetcher.discover is: it can be iterated only once."""
+
+    def discover(self):
+        yield from self.discover_records
+
+
+GENERATOR_SPEC = replace(FAKE_SPEC, key="fake_gen",
+                         fetcher="unittests.pro.test_connectors_framework.GeneratorFakeFetcher")
+
+
 class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
@@ -273,6 +285,40 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         ten = UpstreamRecord.objects.get(connector=connector, vendor_id="ten-1")
         self.assertEqual(RecordKind.TENANT, ten.kind)
         self.assertEqual("acct-1", ten.attributes.get("account"))
+
+    def test_auto_map_of_a_generator_discovery_keeps_asset_and_organization_names(self):
+        named_org = Product_Type.objects.create(name="CF10 Named Organization")
+        self.assertNotEqual(named_org.id, self.prod_type.id)
+        self.assertFalse(GENERATOR_SPEC.default_organization)
+        FakeFetcher.discover_records = [
+            DiscoveredRecord(vendor_id="gen-1", vendor_name="gen-vendor-name", kind=RecordKind.PROJECT,
+                             asset_name="CF10 Asset Name", organization_name=named_org.name),
+        ]
+        data = {
+            "label": "Generator Tool",
+            "location": "https://api.fake.example.com",
+            "secret": "valid-secret-123",
+            "minimum_severity": "Info",
+            "enabled": True,
+            "sync_interval_hours": 24,
+            "sync_time": time(0, 15),
+            "discovery_interval_hours": 24,
+            "discovery_time": time(0, 0),
+            "auto_map": True,
+            "auto_map_organization": self.prod_type,
+        }
+        with patch.dict(SUPPORTED, {"fake_gen": GENERATOR_SPEC}):
+            connector = services.save_connector(GENERATOR_SPEC, data, user=self.admin)
+            op = services.execute_operation(
+                services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        record = connector.records.select_related("product").get(vendor_id="gen-1")
+        self.assertEqual(record.state, RecordState.GOOD)
+        self.assertIsNotNone(record.product)
+        self.assertEqual(record.product.name, "CF10 Asset Name")
+        self.assertEqual(record.product.prod_type_id, named_org.id)
+        self.assertFalse(Product.objects.filter(name="gen-vendor-name").exists())
 
     def test_unknown_attribute_keys_are_dropped(self):
         connector = self._make_fetch_connector()

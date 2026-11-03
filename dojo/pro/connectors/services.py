@@ -1311,6 +1311,7 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
         found = fetcher.discover()
     else:
         found = spec.discover(_runtime_tool_configuration(connector))
+    found = list(found)
 
     now = timezone.now()
     existing = {(r.vendor_id, r.vendor_key_2): r for r in connector.records.all()}
