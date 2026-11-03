@@ -1331,6 +1331,14 @@
         cleanup();
         form.addEventListener('submit', onSubmit);
         dlg.addEventListener('close', cleanup);
+        // Cancel and X: wireDialogs handles them only inside #dd-dash-root, and the report block page has none.
+        // Bound once per dialog; closing an already closed dialog does nothing, so a page with both is safe.
+        if (!dlg.hasAttribute('data-dash-close-wired')) {
+            dlg.setAttribute('data-dash-close-wired', '');
+            dlg.addEventListener('click', function (e) {
+                if (e.target.closest('[data-dash-close]')) { dlg.close(); }
+            });
+        }
         dlg.showModal();
     }
     DD.openWidgetSettings = openWidgetSettingsModal;
