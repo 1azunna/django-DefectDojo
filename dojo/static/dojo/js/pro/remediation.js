@@ -518,6 +518,10 @@
     }
 
     function loadCandidates(url, listEl, renderItem, search) {
+        // Each search on this list gets an increasing number; a response older than the latest is dropped,
+        // so a slow earlier search never overwrites a later one (and reopening the dialog supersedes both).
+        var seq = (listEl._remCandidatesSeq || 0) + 1;
+        listEl._remCandidatesSeq = seq;
         listEl.textContent = '';
         var loading = el('div', { 'class': 'text-sm text-text-muted p-2' }, 'Loading actions...');
         listEl.appendChild(loading);
@@ -527,6 +531,7 @@
         }
         var fetcher = DDPro.fetchJSON || function (u) { return fetch(u, { headers: { 'Accept': 'application/json' } }).then(function (r) { return r.json(); }); };
         return fetcher(targetUrl).then(function (data) {
+            if (listEl._remCandidatesSeq !== seq) { return; }
             listEl.textContent = '';
             var items = (data && data.results) || [];
             if (!items.length) {
@@ -539,6 +544,7 @@
                 listEl.appendChild(node);
             });
         }).catch(function () {
+            if (listEl._remCandidatesSeq !== seq) { return; }
             listEl.textContent = '';
             listEl.appendChild(el('div', { 'class': 'text-sm text-danger p-2' }, 'Failed to load actions.'));
         });
