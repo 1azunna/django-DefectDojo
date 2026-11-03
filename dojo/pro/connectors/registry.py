@@ -365,6 +365,18 @@ def validate_sonarqube_form(cleaned: dict) -> None:
         raise ValidationError({"organization": _("SonarCloud needs the organization key.")})
 
 
+def validate_github_security_form(cleaned: dict) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError  # noqa: PLC0415 -- keeps registry import-light
+    from dojo.pro.connectors.fetchers.github import github_graphql_url  # noqa: PLC0415
+
+    try:
+        github_graphql_url(cleaned.get("location") or "")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+
+
 def _sonarqube_extras(cleaned: dict) -> str | None:
     # dojo/tools/api_sonarqube/api_client.py: "<TYPES>|OrgID=<org>", "OrgID=<org>" or "<TYPES>"
     # HOTSPOT is handled via UpstreamConnector.options and must never be written to Tool_Configuration.extras.
@@ -590,8 +602,10 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         fetcher="dojo.pro.connectors.fetchers.github.GitHubSecurityFetcher",
         location_default="https://api.github.com",
         location_help=_(
-            "https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise Server.",
+            "https://api.github.com, https://api.<subdomain>.ghe.com for GHE.com, or https://<host>/api/v3 for "
+            "GitHub Enterprise Server.",
         ),
+        validate_form="dojo.pro.connectors.registry.validate_github_security_form",
         secret_help=_(
             "A personal access token (fine-grained: read-only Code scanning alerts, Dependabot alerts and Secret "
             "scanning alerts on the organization's repositories, plus read-only Issues for issue import; classic: repo "

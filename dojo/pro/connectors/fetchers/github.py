@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.utils.translation import gettext as _
@@ -92,16 +94,33 @@ query($owner: String!, $name: String!, $after: String) {
 """
 
 
+GHE_COM_API_HOST = re.compile(r"^api\.[a-z0-9-]+\.ghe\.com$")
+
+
+def github_graphql_url(location: str) -> str:
+    """Map a connector Location URL to its GraphQL endpoint; raise FetchError for anything else."""
+    rest_base = location.rstrip("/")
+    parsed = urlparse(rest_base)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and not parsed.path and host == "api.github.com":
+        return "https://api.github.com/graphql"
+    if parsed.scheme == "https" and not parsed.path and GHE_COM_API_HOST.match(host):
+        return f"https://{host}/graphql"
+    if parsed.path.endswith("/api/v3"):
+        return f"{rest_base[:-len('/api/v3')]}/api/graphql"
+    msg = _(
+        "The Location URL must be https://api.github.com, https://api.<subdomain>.ghe.com for GHE.com, "
+        "or https://<host>/api/v3 for GitHub Enterprise Server.",
+    )
+    raise FetchError(msg)
+
+
 class GitHubApi:
 
     def __init__(self, ctx: FetchContext):
         self.ctx = ctx
         self.rest_base = ctx.location.rstrip("/")
-        if self.rest_base.endswith("/api/v3"):
-            host_base = self.rest_base[:-len("/api/v3")]
-            self.graphql_url = f"{host_base}/api/graphql"
-        else:
-            self.graphql_url = "https://api.github.com/graphql"
+        self.graphql_url = github_graphql_url(ctx.location)
 
         self.default_headers = {
             "Authorization": f"Bearer {ctx.secret}",

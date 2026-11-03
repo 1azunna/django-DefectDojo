@@ -1,10 +1,12 @@
 """Tests for GitHub connectors: GitHub Advanced Security (findings) and GitHub (assets)."""
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import time
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 from django.core.exceptions import ValidationError
 from django.urls import reverse
@@ -21,6 +23,7 @@ from dojo.pro.connectors.constants import (
 from dojo.pro.connectors.fetchers.base import (
     CheckResult,
     FetchContext,
+    FetchError,
     RateLimited,
     RecordView,
 )
@@ -36,6 +39,7 @@ from dojo.pro.connectors.registry import (
     subtype_on,
     validate_issue_severity_labels,
 )
+from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_connectors_upstream import (
     SECRET,
@@ -555,6 +559,78 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         )
         api = GitHubApi(ctx_ghes)
         self.assertEqual(api.graphql_url, "https://ghes.corp.example.com/api/graphql")
+
+    def _ghas_ctx(self, location):
+        connector = self._make_ghas_connector()
+        ctx = services.fetch_context(connector, get_spec("github-security"))
+        return dataclasses.replace(ctx, location=location)
+
+    def test_ghe_com_location_uses_tenant_graphql(self):
+        api = GitHubApi(self._ghas_ctx("https://api.octocorp.ghe.com/"))
+        self.assertEqual(api.graphql_url, "https://api.octocorp.ghe.com/graphql")
+
+    def test_ghe_com_dependabot_posts_to_tenant_graphql(self):
+        ctx = self._ghas_ctx("https://api.octocorp.ghe.com")
+        fetcher = GitHubSecurityFetcher(ctx)
+        view = RecordView(
+            vendor_id="101",
+            vendor_name="repo-1",
+            vendor_key_2="",
+            kind=RecordKind.PROJECT,
+            attributes={"FULL_NAME": "test-org/repo-1"},
+        )
+        subtype = [st for st in get_spec("github-security").effective_subtypes if st.key == "dependabot"][0]
+        page = {
+            "data": {
+                "repository": {
+                    "url": "https://octocorp.ghe.com/test-org/repo-1",
+                    "vulnerabilityAlerts": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []},
+                },
+            },
+        }
+        calls = []
+
+        def transport(method, url, **kwargs):
+            calls.append((method, url))
+            return MockResponse(page)
+
+        with patch.object(ctx.session, "request", side_effect=transport):
+            report = fetcher.fetch(view, subtype)
+
+        self.assertEqual(report.count, 0)
+        self.assertEqual(calls, [("POST", "https://api.octocorp.ghe.com/graphql")])
+        self.assertFalse([url for _method, url in calls if urlparse(url).hostname == "api.github.com"])
+
+    def test_unrecognised_location_is_refused(self):
+        for location in (
+            "https://github.example.com",
+            "https://api.octocorp.ghe.com.evil.example",
+            "https://evil.example/api.github.com",
+        ):
+            with self.subTest(location=location), self.assertRaises(FetchError):
+                GitHubApi(self._ghas_ctx(location))
+
+    def test_connector_form_refuses_unrecognised_location(self):
+        form_data = {
+            "label": "GHAS Evil",
+            "location": "https://api.octocorp.ghe.com.evil.example",
+            "secret": SECRET,
+            "organization": "test-org",
+            "default_issue_severity": "Medium",
+            "minimum_severity": "Info",
+            "sync_interval_hours": 24,
+            "sync_hour": 12,
+            "sync_minute": 15,
+            "sync_ampm": "AM",
+            "discovery_interval_hours": 24,
+            "discovery_hour": 12,
+            "discovery_minute": 0,
+            "discovery_ampm": "AM",
+        }
+        form = UpstreamConnectorForm(form_data, spec=get_spec("github-security"))
+        self.assertFalse(form.is_valid())
+        self.assertIn("location", form.errors)
+        self.assertIn("ghe.com", form.errors["location"][0])
 
     def test_asset_discovery_follows_link_pagination(self):
         connector = self._make_github_asset_connector()
