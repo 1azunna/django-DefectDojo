@@ -1375,6 +1375,7 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
             )
             matched_count = 0
             created_count = 0
+            mapped_kinds = set()
             with crum.impersonate(user):
                 for rec in records_to_automap:
                     disc = discovered_map.get((rec.vendor_id, rec.vendor_key_2))
@@ -1383,8 +1384,17 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
                         matched_count += 1
                     elif outcome == "created":
                         created_count += 1
+                    if outcome in {"matched", "created"}:
+                        mapped_kinds.add(rec.kind)
             op.summary["matched"] = matched_count
             op.summary["created"] = created_count
+            if spec.tenant_covers_projects and mapped_kinds & {RecordKind.TENANT, RecordKind.PROJECT}:
+                # Mapping both is allowed (a tenant without projects relies on its tenant record): warn only
+                mapped = connector.records.filter(product__isnull=False, state=RecordState.GOOD)
+                if ((RecordKind.TENANT in mapped_kinds and mapped.filter(kind=RecordKind.PROJECT).exists())
+                        or (RecordKind.PROJECT in mapped_kinds and mapped.filter(kind=RecordKind.TENANT).exists())):
+                    op.warnings.append(_("The tenant record also imports the findings of every project; "
+                                         "mapping both imports them twice."))
         else:
             op.warnings.append(_("No user to attribute auto-mapping to: the connector's creator was deleted."))
 

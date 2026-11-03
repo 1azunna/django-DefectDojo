@@ -688,6 +688,57 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(connector.label, "Renamed Wiz")
         self.assertEqual(connector.minimum_severity, "Medium")  # Kept original!
 
+    TENANT_AND_PROJECTS_WARNING = ("The tenant record also imports the findings of every project; "
+                                   "mapping both imports them twice.")
+
+    def _auto_map_discovery(self, connector, handler):
+        with patch("requests.Session.request", side_effect=handler), \
+             patch("requests.Session.post", side_effect=handler):
+            op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
+            return services.execute_operation(op.id)
+
+    def test_auto_map_of_tenant_and_projects_warns_once(self):
+        connector = self._make_wiz_connector(auto_map=True, auto_map_organization=self.prod_type)
+
+        op = self._auto_map_discovery(connector, self._mock_request_handler(None))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        records = {r.vendor_id: r for r in connector.records.all()}
+        self.assertEqual(set(records), {"tenant", "proj-1", "proj-2"})
+        for record in records.values():
+            self.assertEqual(record.state, RecordState.GOOD, record.vendor_id)
+            self.assertIsNotNone(record.product_id, record.vendor_id)
+        self.assertEqual(records["tenant"].kind, RecordKind.TENANT)
+        self.assertEqual(op.warnings.count(self.TENANT_AND_PROJECTS_WARNING), 1, op.warnings)
+
+        # A later discovery that maps nothing stays quiet
+        op = self._auto_map_discovery(connector, self._mock_request_handler(None))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertNotIn(self.TENANT_AND_PROJECTS_WARNING, op.warnings)
+
+    def test_auto_map_of_a_tenant_without_projects_does_not_warn(self):
+        connector = self._make_wiz_connector(client_id="empty123", auto_map=True,
+                                             auto_map_organization=self.prod_type)
+
+        def empty_tenant(*args, **kwargs):
+            url = kwargs.get("url") or (args[1] if len(args) >= 2 else (args[0] if args else ""))
+            if url == WIZ_TOKEN_URL:
+                return MockResponse(self.token_data)
+            query = (kwargs.get("json") or {}).get("query") or ""
+            if "CheckProjects" in query or "totalCount" in query:
+                return MockResponse({"data": {"projects": {"totalCount": 0}}})
+            if "DiscoverProjects" in query:
+                return MockResponse({"data": {"projects": {"nodes": [], "pageInfo": {"hasNextPage": False}}}})
+            return MockResponse({"data": {}})
+
+        op = self._auto_map_discovery(connector, empty_tenant)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        tenant = connector.records.get(vendor_id="tenant")
+        self.assertEqual(tenant.state, RecordState.GOOD)
+        self.assertIsNotNone(tenant.product_id)
+        self.assertNotIn(self.TENANT_AND_PROJECTS_WARNING, op.warnings)
+
     def test_mapping_tenant_and_project_warns(self):
         connector = self._make_wiz_connector()
         UpstreamRecord.objects.create(
