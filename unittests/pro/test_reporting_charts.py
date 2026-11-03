@@ -1,11 +1,12 @@
 """Tests for Insights charts in Universal Reports."""
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from dojo.pro.insights import queries as insights_queries
 from dojo.pro.insights.models import InsightsSettings
 from dojo.pro.prioritization.constants import RiskBand
-from dojo.pro.reporting import charts, svg
+from dojo.pro.reporting import blocks, charts, services, svg, writers
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_insights_queries import InsightsWorldMixin
 
@@ -63,6 +64,25 @@ class ReportingChartsTest(InsightsWorldMixin, DojoTestCase):
         geom = svg.layout(chart_data)
         self.assertIsNotNone(geom)
         self.assertTrue(len(geom["bars"]) > 0 or len(geom["lines"]) > 0)
+
+    def test_an11_hours_saved_has_a_right_axis(self):
+        chart_data = charts.noise_reduction_hours_saved(self._chart_context(user=self.admin, date_range=30))
+        hours = chart_data.secondary[0].values
+        self.assertTrue(max(hours) > 0)
+        geom = svg.layout(chart_data)
+        top_label = svg._fmt(svg._nice_max(max(hours)))
+        self.assertEqual(5, len(geom["ticks_right"]))
+        self.assertEqual(top_label, geom["ticks_right"][-1]["label"])
+        self.assertEqual("hours", geom["unit_right"])
+
+        block = blocks.RenderedBlock(id=1, name="Hours", block_type="chart", header="Hours", title="Hours",
+                                     kind="chart", chart=chart_data, chart_svg=geom)
+        html = writers.write_html(services.Document(
+            name="AN11", template_name="Default", generated_at=timezone.now(), requested_by=self.admin.username,
+            scope=services.Scope(), blocks=[block]))
+        top_y = geom["ticks_right"][-1]["y"]
+        self.assertIn(f'<text x="{geom["right"] + 6}" y="{top_y}" text-anchor="start" dominant-baseline="middle" '
+                      f'fill="#6b7a7e">{top_label}</text>', html)
 
     def test_average_risk_unavailable_without_scoring(self):
         ctx = self._chart_context(user=self.admin, risk_available=False)

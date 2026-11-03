@@ -64,10 +64,11 @@ def _line_entries(s, categories, slot, scale):
 def layout(chart):
     if chart.unavailable or chart.is_empty:
         return None
-    plot_w = WIDTH - LEFT - RIGHT
+    secondary = getattr(chart, "secondary", None) or []
+    right_margin = LEFT if secondary else RIGHT  # room for the secondary axis labels
+    plot_w = WIDTH - LEFT - right_margin
     plot_h = HEIGHT - TOP - BOTTOM
     n = len(chart.categories)
-    secondary = getattr(chart, "secondary", None) or []
     secondary_names = {s.name for s in secondary}
     bar_series = [s for s in chart.series if s.name not in secondary_names] if secondary else chart.series
     if chart.kind == "stacked":
@@ -84,9 +85,9 @@ def layout(chart):
     every = max(1, math.ceil(n / MAX_X_LABELS))
     x_labels = [{"x": round(LEFT + slot * (i + 0.5), 1), "label": _short(c), "title": str(c)}
                 for i, c in enumerate(chart.categories) if i % every == 0]
-    result = {"width": WIDTH, "height": HEIGHT, "left": LEFT, "right": WIDTH - RIGHT, "top": TOP,
-              "bottom": TOP + plot_h, "ticks": ticks, "x_labels": x_labels, "label_y": TOP + plot_h + 18,
-              "bars": [], "lines": [], "unit": chart.unit}
+    result = {"width": WIDTH, "height": HEIGHT, "left": LEFT, "right": WIDTH - right_margin, "top": TOP,
+              "bottom": TOP + plot_h, "ticks": ticks, "ticks_right": [], "x_labels": x_labels,
+              "label_y": TOP + plot_h + 18, "bars": [], "lines": [], "unit": chart.unit, "unit_right": ""}
     per_category_colors = getattr(chart, "colors", None)
     if chart.kind in {"bar", "stacked"}:
         bar_w = max(2.0, min(48.0, slot * 0.7))
@@ -114,6 +115,10 @@ def layout(chart):
 
         def y_sec(value):
             return TOP + plot_h - (value / sec_top) * plot_h
+
+        result["ticks_right"] = [{"y": round(y_sec(sec_top * i / 4), 1), "label": _fmt(sec_top * i / 4)}
+                                 for i in range(5)]
+        result["unit_right"] = getattr(chart, "secondary_unit", "")
 
         for s in secondary:
             result["lines"].extend(_line_entries(s, chart.categories, slot, y_sec))
