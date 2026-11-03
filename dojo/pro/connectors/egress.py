@@ -12,9 +12,16 @@ from starting.
 - ``session(policy)``: a ``requests.Session`` whose connections resolve once, check every address and connect to
   the checked one, so a DNS answer that changes between the check and the connect cannot redirect it.
 - ``enforce(policy)``: for the duration of the block, every ``HTTPAdapter`` created (and so every
-  ``requests.Session``, including those the OSS clients build) is pinned the same way. Through a proxy, the
-  target host of every request is resolved and checked instead; the proxy itself is the operator's choice and
-  is not checked. Process-wide while active: use it in Celery tasks only, never in a web request.
+  ``requests.Session``, including those the OSS clients build) is pinned the same way. Process-wide while active:
+  use it in Celery tasks only, never in a web request.
+
+Through an HTTP(S) proxy the target is resolved and checked here and the proxy is sent the checked address, so the
+proxy never resolves the name itself: a CONNECT tunnel names ``<checked-ip>:port`` while TLS (SNI and the
+certificate check) keeps the hostname; a plain-HTTP request is sent as ``http://<checked-ip>/...`` with the original
+``Host`` header. A proxy that follows RFC 9112 forwards Host as the IP, so a name-based virtual host behind a
+plain-HTTP proxy may answer for the wrong site; use https. HTTPS forwarded without a tunnel and SOCKS proxies (the
+proxy would resolve the name, and requests here has no SOCKS support) are refused. The proxy address itself is the
+operator's choice and is not checked.
 """
 import contextlib
 import functools
@@ -206,18 +213,62 @@ class _PinnedConnection:
             self._dns_host = hostname
 
 
+def _url_host(ip: str) -> str:
+    return f"[{ip}]" if ":" in ip else ip
+
+
+class _PinnedTunnel:
+
+    """A connection through a CONNECT proxy: CONNECT names the checked address; TLS keeps the hostname."""
+
+    egress_policy: EgressPolicy
+    _pro_tunnel_ip: str | None = None
+
+    def _new_conn(self):
+        # Checked before the socket to the proxy opens, so a refused target never reaches it
+        if self._tunnel_host:
+            self._pro_tunnel_ip = resolve_and_check(_normalize_host(self._tunnel_host), self._tunnel_port,
+                                                    self.egress_policy)
+        return super()._new_conn()
+
+    def _tunnel(self):
+        hostname, headers, checked = self._tunnel_host, self._tunnel_headers, self._pro_tunnel_ip
+        if checked is None:
+            msg = f"The proxy tunnel to {hostname!r} was not checked by the connector egress policy."
+            raise SSRFError(msg)
+        self._tunnel_host = checked
+        self._tunnel_headers = {name: value for name, value in headers.items() if name.lower() != "host"}
+        self._tunnel_headers["Host"] = f"{_url_host(checked)}:{self._tunnel_port}"
+        try:
+            return super()._tunnel()
+        finally:
+            # HTTPSConnection.connect takes server_hostname (SNI and the certificate check) from _tunnel_host after this
+            self._tunnel_host, self._tunnel_headers = hostname, headers
+
+
 class _CheckedTarget:
 
-    """A proxied pool: the proxy resolves the target, so the target host of every request is checked here."""
+    """
+    A proxied pool. A tunnelled request (a relative URL here) is pinned by its connection's CONNECT; an absolute URL
+    is forwarded by the proxy, so it is rewritten to the checked address with the original Host header.
+    """
 
     egress_policy: EgressPolicy
 
-    def urlopen(self, method, url, *args, **kwargs):
+    def urlopen(self, method, url, body=None, headers=None, *args, **kwargs):
         parsed = parse_url(url)
-        host = parsed.host or self.host
-        port = parsed.port or (self.port if not parsed.host else (443 if parsed.scheme == "https" else 80))
-        resolve_and_check(_normalize_host(host), port, self.egress_policy)
-        return super().urlopen(method, url, *args, **kwargs)
+        if parsed.host is None:
+            return super().urlopen(method, url, body, headers, *args, **kwargs)
+        if parsed.scheme == "https":
+            msg = ("HTTPS forwarded through a proxy without a CONNECT tunnel is not permitted by the connector egress "
+                   "policy: the proxy would resolve and verify the host itself.")
+            raise SSRFError(msg)
+        checked = resolve_and_check(_normalize_host(parsed.host), parsed.port or 80, self.egress_policy)
+        pinned = {name: value for name, value in (self.headers if headers is None else headers).items()
+                  if name.lower() != "host"}
+        pinned["Host"] = parsed.netloc
+        url = parsed._replace(host=_url_host(checked)).url
+        return super().urlopen(method, url, body, pinned, *args, **kwargs)
 
 
 @functools.cache
@@ -234,12 +285,22 @@ def _pool_classes(policy: EgressPolicy) -> dict:
 
 @functools.cache
 def _checked_pool_class(policy: EgressPolicy, base: type) -> type:
-    return type(f"EgressChecked{base.__name__}", (_CheckedTarget, base), {"egress_policy": policy})
+    conn_cls = type(f"EgressTunnel{base.ConnectionCls.__name__}", (_PinnedTunnel, base.ConnectionCls),
+                    {"egress_policy": policy})
+    return type(f"EgressChecked{base.__name__}", (_CheckedTarget, base),
+                {"egress_policy": policy, "ConnectionCls": conn_cls})
 
 
 def _pin_adapter(adapter: HTTPAdapter, policy: EgressPolicy) -> None:
     adapter._pro_egress_policy = policy
     adapter.poolmanager.pool_classes_by_scheme = _pool_classes(policy)
+
+
+def _refuse_socks(adapter: HTTPAdapter, proxy: str) -> None:
+    if getattr(adapter, "_pro_egress_policy", None) is not None and proxy.lower().startswith("socks"):
+        msg = (f"SOCKS proxy {proxy.split('://', 1)[0]}:// is not permitted by the connector egress policy: "
+               "use an HTTP(S) proxy, which egress can pin to the checked address.")
+        raise SSRFError(msg)
 
 
 def _pin_proxy_manager(adapter: HTTPAdapter, manager):
@@ -262,6 +323,7 @@ class _PinnedAdapter(HTTPAdapter):
         _pin_adapter(self, self._pro_egress_policy)
 
     def proxy_manager_for(self, proxy, **proxy_kwargs):
+        _refuse_socks(self, proxy)
         return _pin_proxy_manager(self, super().proxy_manager_for(proxy, **proxy_kwargs))
 
 
@@ -297,6 +359,7 @@ def _enforced_init_poolmanager(self, *args, **kwargs):
 
 
 def _enforced_proxy_manager_for(self, proxy, **proxy_kwargs):
+    _refuse_socks(self, proxy)
     return _pin_proxy_manager(self, _state.originals[1](self, proxy, **proxy_kwargs))
 
 

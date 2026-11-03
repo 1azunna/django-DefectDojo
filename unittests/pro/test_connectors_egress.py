@@ -4,17 +4,27 @@ Connector egress policy: private hosts and networks the connectors may reach, pi
 The network is faked at its two edges only: name resolution (socket.getaddrinfo) and the socket connect
 (urllib3.util.connection.create_connection, replaced by a recorder). Everything between them, requests' adapter,
 redirect handling, urllib3's pools and the egress module, runs for real. A connection the recorder serves goes to a
-throwaway HTTP server on 127.0.0.1; every other connection is refused.
+throwaway HTTP server on 127.0.0.1; every other connection is refused. The server also plays an HTTP proxy: it
+records absolute-form requests and CONNECT lines, and behind a CONNECT it terminates TLS with a certificate for
+TLS_HOST, recording the SNI.
 """
+import datetime
 import errno
 import ipaddress
 import json
 import socket
+import ssl
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from django.test import override_settings
 from django.urls import reverse
 from requests.adapters import HTTPAdapter
@@ -29,6 +39,31 @@ from unittests.pro.test_connectors_upstream import ConnectorWorldMixin
 PUBLIC_IP = "93.184.216.34"
 METADATA = ("169.254.169.254", "fd00:ec2::254", "100.100.100.200", "192.0.0.192")
 EVERYTHING = ["0.0.0.0/0", "::/0"]
+TLS_HOST = "secure.example"
+PROXIES = {"http": "http://proxy.corp.example:3128", "https": "http://proxy.corp.example:3128"}
+
+
+def _write_certificate(directory: Path) -> tuple[str, str]:
+    """A self-signed certificate valid for TLS_HOST only (no IP address), as (cert path, key path)."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, TLS_HOST)])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(TLS_HOST)]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                         crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = directory / "cert.pem", directory / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return str(cert_path), str(key_path)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -48,6 +83,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_CONNECT(self):
+        # A CONNECT proxy: answer 200, then be the origin behind the tunnel over TLS
+        self.server.requests.append({"connect": self.path, "host": self.headers.get("Host")})
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        with self.server.tls_context.wrap_socket(self.connection, server_side=True) as tls:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = tls.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            lines = head.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+            fields = dict(line.split(": ", 1) for line in lines[1:])
+            self.server.requests.append({"tunnelled": lines[0], "host": fields.get("Host")})
+            tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+
     def log_message(self, *args):
         pass
 
@@ -62,6 +116,12 @@ class EgressNetworkMixin:
         cls.server = HTTPServer(("127.0.0.1", 0), _Handler)
         cls.server.requests = []
         cls.server.redirect_to = None
+        cls.certificate_dir = tempfile.TemporaryDirectory()
+        cls.certificate, key = _write_certificate(Path(cls.certificate_dir.name))
+        cls.server.tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.server.tls_context.load_cert_chain(cls.certificate, key)
+        cls.server.sni = []
+        cls.server.tls_context.sni_callback = lambda _sock, name, _ctx: cls.server.sni.append(name)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.server_thread.start()
 
@@ -69,11 +129,13 @@ class EgressNetworkMixin:
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.certificate_dir.cleanup()
         super().tearDownClass()
 
     def setUp(self):
         super().setUp()
         self.server.requests.clear()
+        self.server.sni.clear()
         self.server.redirect_to = None
         self.dns = {}  # host -> list of answers; a list of lists answers one entry per lookup
         self.lookups = []
@@ -300,18 +362,65 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         self.dns["public.example"] = [PUBLIC_IP]
         self.dns["proxy.corp.example"] = ["10.0.0.3"]
         self.served.add(("proxy.corp.example", 3128))
-        proxies = {"http": "http://proxy.corp.example:3128", "https": "http://proxy.corp.example:3128"}
         with egress.enforce(policy()):
             client = requests.Session()
             pinned = egress.session(policy())
             for s in (client, pinned):
-                self.assert_refused(s.get, "http://internal.example/", proxies=proxies, timeout=5)
-                self.assert_refused(s.get, "https://internal.example/", proxies=proxies, timeout=5)
-                self.assert_refused(s.get, "http://169.254.169.254/", proxies=proxies, timeout=5)
-            response = client.get("http://public.example/p", proxies=proxies, timeout=5)
+                self.assert_refused(s.get, "http://internal.example/", proxies=PROXIES, timeout=5)
+                self.assert_refused(s.get, "https://internal.example/", proxies=PROXIES, timeout=5)
+                self.assert_refused(s.get, "http://169.254.169.254/", proxies=PROXIES, timeout=5)
+            response = client.get("http://public.example/p", proxies=PROXIES, timeout=5)
         self.assertEqual(200, response.status_code)
         self.assertEqual([("proxy.corp.example", 3128)], self.connects)
-        self.assertEqual("http://public.example/p", self.server.requests[0]["path"])
+        self.assertEqual(f"http://{PUBLIC_IP}/p", self.server.requests[0]["path"])
+        self.assertEqual("public.example", self.server.requests[0]["host"])
+
+    def test_proxy_tunnel_connects_to_the_checked_address(self):
+        # A rebinding resolver answers public at the check and loopback afterwards. The CONNECT names the checked
+        # address, so the proxy never resolves the name; TLS still verifies the certificate for the hostname.
+        self.served.add(("proxy.corp.example", 3128))
+        for make in (requests.Session, lambda: egress.session(policy())):
+            self.server.requests.clear()
+            self.server.sni.clear()
+            self.lookups.clear()
+            self.connects.clear()
+            self.dns[TLS_HOST] = [[PUBLIC_IP], ["127.0.0.1"]]
+            with egress.enforce(policy()):
+                response = make().get(f"https://{TLS_HOST}/x", proxies=PROXIES, verify=self.certificate, timeout=5)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual([{"connect": f"{PUBLIC_IP}:443", "host": f"{PUBLIC_IP}:443"},
+                              {"tunnelled": "GET /x HTTP/1.1", "host": TLS_HOST}], self.server.requests)
+            self.assertEqual([TLS_HOST], self.server.sni)
+            self.assertEqual([TLS_HOST], self.lookups)
+            self.assertEqual([("proxy.corp.example", 3128)], self.connects)
+
+    def test_proxy_forward_requests_the_checked_address(self):
+        # Plain HTTP through a proxy: the absolute URI names the checked address and Host keeps the hostname
+        self.served.add(("proxy.corp.example", 3128))
+        for make in (requests.Session, lambda: egress.session(policy())):
+            self.server.requests.clear()
+            self.lookups.clear()
+            self.dns["plain.example"] = [[PUBLIC_IP], ["127.0.0.1"]]
+            with egress.enforce(policy()):
+                response = make().get("http://plain.example:8080/p?q=1", proxies=PROXIES,
+                                      headers={"Host": "internal.example"}, timeout=5)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual([{"path": f"http://{PUBLIC_IP}:8080/p?q=1", "host": "plain.example:8080"}],
+                             self.server.requests)
+            self.assertEqual(["plain.example"], self.lookups)
+
+    def test_socks_proxy_is_refused(self):
+        self.dns["public.example"] = [PUBLIC_IP]
+        for scheme in ("socks5", "socks5h", "socks4"):
+            proxies = {"http": f"{scheme}://proxy.corp.example:1080", "https": f"{scheme}://proxy.corp.example:1080"}
+            with egress.enforce(policy()):
+                for s in (requests.Session(), egress.session(policy())):
+                    # Without the refusal requests fails on its own (no SOCKS support installed), so catch both
+                    with self.assertRaises((SSRFError, requests.RequestException)) as ctx:
+                        s.get("https://public.example/", proxies=proxies, timeout=5)
+                    self.assertIsInstance(ctx.exception, SSRFError)
+                    self.assertIn(f"SOCKS proxy {scheme}://", str(ctx.exception))
+                    self.assertEqual([], self.connects)
 
     # ------------------------------------------------------------------ enforce()
 
