@@ -918,7 +918,8 @@
         window.history.replaceState(null, '', window.location.pathname + '?' + params.toString());
     }
 
-    function load() {
+    // Resolves on failure (the toast reports it) unless called with {rethrow: true}, as the wall's refresh does.
+    function load(opts) {
         var id = ++state.req;
         var params = new URLSearchParams();
         params.set('window', String(state.window));
@@ -930,7 +931,7 @@
             updateUrl();
         }).catch(function (err) {
             if (DD.toast) { DD.toast('The Command Center could not be refreshed. ' + (err && err.message ? err.message : ''), 'error'); }
-            throw err;
+            if (opts && opts.rethrow) { throw err; }
         }).finally(function () { if (id === state.req) { root.removeAttribute('aria-busy'); } });
     }
 
@@ -1039,7 +1040,7 @@
     render(scene);
 
     window.DDCommandCenter = {
-        refresh: load,
+        refresh: function () { return load({ rethrow: true }); },
         render: render
     };
 })();

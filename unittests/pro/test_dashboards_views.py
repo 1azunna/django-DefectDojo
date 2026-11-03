@@ -1,6 +1,7 @@
 """Dashboard pages and endpoints: render with data, read-only GETs, ownership checks, CSRF and scoping."""
 import json
 import re
+from datetime import datetime
 
 from django.db import connection
 from django.test import Client
@@ -199,6 +200,14 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertIsNotNone(home)
         self.assertNotIn("kiosk", home)
         self.assertNotIn("wallManaged", home)
+
+    def test_an3_wall_generated_at_is_the_scene_time(self):
+        response = self.client.get(reverse("pro_dashboard_kiosk") + "?scene=command-center")
+        self.assertEqual(200, response.status_code)
+        wall = rendered_json(response, "dd-dash-kiosk")
+        generated = datetime.fromisoformat(wall["generatedAt"])
+        self.assertIsNotNone(generated.utcoffset())
+        self.assertEqual(datetime.fromisoformat(response.context["scene"]["generated_at"]), generated)
 
     def test_kiosk_shows_only_visible_layouts(self):
         self.client.force_login(self.reader)

@@ -819,6 +819,7 @@
         this.def = def;
         this.pos = pos;
         this.loadedAt = null;
+        this.renderedAt = null;  // last successful render; loadedAt (any outcome) paces tick()'s retries
         this.csv = null;
         this.chart = null;
         this.charts = [];
@@ -910,7 +911,18 @@
         this.body.replaceChildren(emptyState('fas fa-triangle-exclamation', 'This widget could not load', message));
     };
 
-    Widget.prototype.load = function () {
+    // A failed load shows the error tile, unless the dashboard keeps the last render (the wall) and this widget has
+    // rendered data: then the data stays and only the wall's banner reports it. The promise resolves on failure
+    // unless the caller asks for {rethrow: true}.
+    Widget.prototype.loadFailed = function (err, opts) {
+        this.loadedAt = Date.now();
+        if (!(this.dash.keepLastRender && this.renderedAt)) {
+            this.showError((err.data && err.data.error) || err.message);
+        }
+        if (opts && opts.rethrow) { throw err; }
+    };
+
+    Widget.prototype.load = function (opts) {
         var self = this;
         if (this.isStatic()) {
             this.renderInto({});
@@ -933,12 +945,9 @@
                 .then(function (data) {
                     self.loadedAt = Date.now();
                     self.renderInto(data);
+                    self.renderedAt = self.loadedAt;
                 })
-                .catch(function (err) {
-                    self.loadedAt = Date.now();
-                    self.showError((err.data && err.data.error) || err.message);
-                    throw err;
-                })
+                .catch(function (err) { self.loadFailed(err, opts); })
                 .finally(function () {
                     if (self.refreshBtn) { self.refreshBtn.disabled = false; }
                     self.tick();
@@ -951,12 +960,9 @@
             .then(function (data) {
                 self.loadedAt = Date.now();
                 self.renderInto(data);
+                self.renderedAt = self.loadedAt;
             })
-            .catch(function (err) {
-                self.loadedAt = Date.now();
-                self.showError((err.data && err.data.error) || err.message);
-                throw err;
-            })
+            .catch(function (err) { self.loadFailed(err, opts); })
             .finally(function () {
                 if (self.refreshBtn) { self.refreshBtn.disabled = false; }
                 self.tick();
@@ -965,9 +971,11 @@
 
     Widget.prototype.tick = function () {
         if (!this.loadedAt) { this.fresh.textContent = this.isStatic() ? '' : 'loading…'; return; }
-        var text = freshText((Date.now() - this.loadedAt) / 1000);
+        // A kept render (wall) keeps its own age; the label does not reset on a failed refresh
+        var shownAt = (this.dash.keepLastRender && this.renderedAt) || this.loadedAt;
+        var text = freshText((Date.now() - shownAt) / 1000);
         if (this.fresh.textContent !== text) { this.fresh.textContent = text; }
-        if (this.refreshBtn) { this.refreshBtn.title = 'Refresh (last ' + new Date(this.loadedAt).toLocaleTimeString() + ')'; }
+        if (this.refreshBtn) { this.refreshBtn.title = 'Refresh (last ' + new Date(shownAt).toLocaleTimeString() + ')'; }
         var every = Number(this.def.refresh_interval) || 0;
         if (every >= 30 && !this.dash.editing && Date.now() - this.loadedAt >= every * 1000) { this.load(); }
     };
@@ -991,6 +999,7 @@
         this.staticTypes = opts.staticTypes || [];
         this.onChange = opts.onChange || function () {};
         this.save = opts.save || function () {};
+        this.keepLastRender = !!opts.keepLastRender;
         this.widgets = [];
         this.editing = false;
         this.render();
@@ -1022,8 +1031,8 @@
             .forEach(function (w) { self.grid.appendChild(w.el); });
     };
 
-    Dashboard.prototype.loadAll = function () {
-        return Promise.all(this.widgets.map(function (w) { return w.load(); }));
+    Dashboard.prototype.loadAll = function (opts) {
+        return Promise.all(this.widgets.map(function (w) { return w.load(opts); }));
     };
 
     Dashboard.prototype.destroy = function () {
@@ -1351,7 +1360,9 @@
                 self.onChange();
 
                 if (typeof self.save === 'function') {
-                    self.save();
+                    var saved = self.save();
+                    // save() has already reported a failure in a toast
+                    if (saved && saved.catch) { saved.catch(function () {}); }
                 }
             }
         });
@@ -1631,6 +1642,7 @@
                     dash.render();
                     dash.loadAll();
                 })
+                .catch(function () { /* save() has already reported it in a toast; stay in edit mode */ })
                 .finally(function () {
                     btn.disabled = false;
                 });

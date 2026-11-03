@@ -304,6 +304,8 @@ def kiosk(request):
         "sceneUrl": reverse("pro_home_scene") if include_scene else "",
         "widgetTypes": {key: {"label": str(label), "icon": icon} for key, (label, icon) in WIDGET_TYPES.items()},
         "staticTypes": sorted(STATIC_WIDGET_TYPES),
+        # One clock: wall.js shows this server time as "updated" until its first refresh
+        "generatedAt": (scene_context["generated"] if scene_context else timezone.now()).isoformat(),
     }
 
     return render(request, "pro/dashboards/kiosk.html", {

@@ -83,7 +83,8 @@
             mountedDashboards[id] = window.DDDashboards.mount(grid, layoutPayload, {
                 dataUrl: dataUrl,
                 widgetTypes: cfg.widgetTypes,
-                staticTypes: cfg.staticTypes
+                staticTypes: cfg.staticTypes,
+                keepLastRender: true
             });
             return mountedDashboards[id];
         }
@@ -179,7 +180,7 @@
             } else if (slide.kind === 'layout' && slide.layoutId) {
                 var dash = mountLayout(slide);
                 if (dash && dash.loadAll) {
-                    var p2 = dash.loadAll();
+                    var p2 = dash.loadAll({ rethrow: true });
                     if (p2 && p2.then) { promises.push(p2); }
                 }
             }
@@ -221,7 +222,14 @@
         clockEl.textContent = formatTime(new Date());
     }
 
-    // Initialize wall
+    // Initialize wall: one clock, the server's render time, until the first refresh
+    if (cfg.generatedAt) {
+        var generated = new Date(cfg.generatedAt);
+        if (!isNaN(generated.getTime())) {
+            lastSuccessTime = generated;
+            if (updatedEl) { updatedEl.textContent = 'updated ' + formatTime(lastSuccessTime); }
+        }
+    }
     showSlide(0);
     clockTick();
     setInterval(clockTick, 1000);
