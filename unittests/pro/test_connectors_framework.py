@@ -516,6 +516,42 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(record.last_synced_at, synced_at)
         self.assertTrue(Finding.objects.filter(test=cf_test, active=True).exists())
 
+    def test_failed_import_cleanup_keeps_another_records_empty_test_of_the_same_title(self):
+        FakeFetcher.discover_records = [
+            DiscoveredRecord(vendor_id="dup-1", vendor_name="Same Name", kind=RecordKind.PROJECT),
+            DiscoveredRecord(vendor_id="dup-2", vendor_name="Same Name", kind=RecordKind.PROJECT),
+        ]
+        FakeFetcher.fetch_reports["cf"] = Report(content=b"[]", file_name="cf.json")
+        connector = self._make_fetch_connector()
+        real_import = services.import_scan
+        created = []
+
+        def import_scan(*args, **kwargs):
+            result = real_import(*args, **kwargs)
+            created.append(result.test.id)
+            if len(created) == 2:
+                # The second record's import creates its test, then fails
+                msg = "import broke after creating the test"
+                raise RuntimeError(msg)
+            return result
+
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            records = list(connector.records.order_by("vendor_id"))
+            for record in records:
+                services.map_record(record, product=self.asset_a)
+            with patch("dojo.pro.connectors.services.import_scan", side_effect=import_scan):
+                op = services.execute_operation(
+                    services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(len(created), 2)
+        first_test = Test.objects.filter(id=created[0]).first()
+        self.assertIsNotNone(first_test, "the first record's empty test was deleted")
+        self.assertFalse(Finding.objects.filter(test=first_test).exists())
+        self.assertFalse(Test.objects.filter(id=created[1]).exists())
+        self.assertEqual(first_test.title, "Same Name (Cloudflare Insights)")
+
     def test_feature_disabled_skips_and_closes_nothing(self):
         connector = self._make_fetch_connector()
         with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):

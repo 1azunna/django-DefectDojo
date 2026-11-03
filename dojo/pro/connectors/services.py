@@ -984,13 +984,18 @@ def _import_record(connector: UpstreamConnector, spec: ConnectorSpec, record: Up
     return result
 
 
-def _cleanup_empty_test_on_failure(engagement, title: str, start_time: datetime | None) -> None:
+def _tests_titled(engagement, title: str) -> set[int]:
+    """Ids of the engagement's tests with this title, taken before an import so a failure cleans up only its own."""
+    if engagement is None or not title:
+        return set()
+    return set(Test.objects.filter(engagement=engagement, title=title).values_list("id", flat=True))
+
+
+def _cleanup_empty_test_on_failure(engagement, title: str, existing_ids: set[int]) -> None:
     if engagement is None or not title:
         return
     try:
-        qs = Test.objects.filter(engagement=engagement, title=title)
-        if start_time is not None:
-            qs = qs.filter(created__gte=start_time - timedelta(seconds=5))
+        qs = Test.objects.filter(engagement=engagement, title=title).exclude(id__in=existing_ids)
         for t in qs:
             if not Finding.objects.filter(test=t).exists():
                 t.delete()
@@ -1117,6 +1122,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
             )
             had_test = bool(row.test_id and row.test and row.test.engagement_id == engagement.id)
             title = record.display_name[:255] if single_subtype else f"{record.display_name} ({subtype.label})"[:255]
+            existing_ids = set() if had_test else _tests_titled(engagement, title)
             try:
                 report = fetcher.fetch(view, subtype)
                 scan_file = ContentFile(report.content, name=report.file_name)
@@ -1197,7 +1203,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 outcome.save()
                 op.errors.append(f"{record.display_name} [{subtype.label}]: {outcome.error}")
                 if not had_test:
-                    _cleanup_empty_test_on_failure(engagement, title, op.start_time)
+                    _cleanup_empty_test_on_failure(engagement, title, existing_ids)
 
         if rate_limited:
             deferred.extend(records[idx + 1:])
@@ -1299,6 +1305,7 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
         engagement = _connector_engagement(connector, spec, record, user)
         row = record.test_for_subtype("default") or record.tests.filter(subtype="default").first()
         had_test = bool(row and row.test_id and row.test and row.test.engagement_id == engagement.id)
+        existing_ids = set() if had_test else _tests_titled(engagement, record.display_name[:255])
         try:
             # The import runs as this user: it may only write where they could import by hand
             if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
@@ -1314,7 +1321,7 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
             outcome.error = _safe_error(exc)
             op.errors.append(f"{record.display_name}: {outcome.error}")
             if not had_test:
-                _cleanup_empty_test_on_failure(engagement, record.display_name[:255], op.start_time)
+                _cleanup_empty_test_on_failure(engagement, record.display_name[:255], existing_ids)
         else:
             outcome.succeeded = True
             outcome.reimport = result.mode_resolved == "reimport"
