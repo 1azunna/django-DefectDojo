@@ -133,6 +133,31 @@ class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
         only_mttd = self._an8_block(metric="mttd")
         self.assertEqual(["MTTD (days)"], [s.name for s in only_mttd.chart.series])
 
+    def test_an14_treemap_block_is_in_csv_xlsx_and_json(self):
+        from openpyxl import load_workbook  # noqa: PLC0415 -- only this test reads Excel
+
+        block = ReportBlock.objects.create(name="Asset Map", block_type=BlockType.WIDGET,
+                                           config={"widget_type": "treemap", "config": {}})
+        rendered = blocks.render_widget(block, self._render_ctx(user=self.admin))
+        org = dash_widgets.treemap_data({}, QueryContext(self.admin))["rows"][0]
+        asset = org["children"][0]
+        self.assertGreater(asset["value"], 0)
+        expected = [org["label"], asset["label"], asset["value"], asset["severity"]]
+        document = self._document(rendered)
+
+        rows = list(csv.reader(io.StringIO(writers.write_csv(document).decode("utf-8-sig"))))
+        self.assertEqual(["Organization", "Asset", "Findings", "Worst Severity"], rows[1])
+        self.assertIn([str(v) for v in expected], rows[2:])
+
+        workbook = load_workbook(io.BytesIO(writers.write_xlsx(document)), read_only=True)
+        sheet_rows = [list(r) for r in workbook.worksheets[1].iter_rows(values_only=True)]
+        self.assertEqual(["Organization", "Asset", "Findings", "Worst Severity"], sheet_rows[0])
+        self.assertIn(expected, sheet_rows[1:])
+
+        entry = json.loads(writers.write_json(document))["blocks"][0]
+        self.assertIn({"organization": expected[0], "asset": expected[1], "findings": expected[2],
+                       "severity": expected[3]}, entry["rows"])
+
     def test_widget_block_scoped_to_report_asset(self):
         """Widget block with variables=['asset'] only aggregates data for that asset."""
         block = ReportBlock.objects.create(

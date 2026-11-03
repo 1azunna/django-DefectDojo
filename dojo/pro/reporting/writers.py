@@ -131,6 +131,9 @@ def _tables(document):
             else:
                 columns, rows = block.chart.table()
                 yield title, columns, rows
+        elif block.kind == "chart" and block.columns:
+            # a chart without ChartData (the treemap) carries its own table
+            yield title, [label for _k, label, _kind in block.columns], block.rows
         elif block.kind == "number":
             if block.unavailable:
                 yield title, ["Note"], [[str(block.unavailable)]]
@@ -206,6 +209,10 @@ def write_json(document):
                     entry["categories"] = [plain(c) for c in chart.categories]
                     entry["series"] = [{"name": s.name, "values": s.values} for s in chart.series]
                     entry["unit"] = chart.unit
+            elif block.columns:
+                entry["columns"] = [{"key": k, "label": label} for k, label, _kind in block.columns]
+                entry["rows"] = [{k: plain(v) for (k, _l, _kind), v in zip(block.columns, row, strict=True)}
+                                 for row in block.rows]
         elif block.kind == "text":
             entry["text"] = block.text
         elif block.kind == "cover_page":

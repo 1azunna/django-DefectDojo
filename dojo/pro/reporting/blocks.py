@@ -338,8 +338,14 @@ def render_widget(block, ctx):
     if widget_type == "treemap":
         rows = data.get("rows") or []
         svg_data = svg.treemap(rows)
+        # The treemap has no ChartData; its table (one row per asset) feeds the CSV, Excel and JSON exports
+        columns = [("organization", str(_("Organization")), registry.TEXT), ("asset", str(_("Asset")), registry.TEXT),
+                   ("findings", str(_("Findings")), registry.INT), ("severity", str(_("Worst Severity")), registry.TEXT)]
+        table = [[org.get("label"), child.get("label"), child.get("value"), child.get("severity")]
+                 for org in rows for child in org.get("children") or []]
         return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
-                             header=header, title=title, kind="chart", chart_svg=svg_data)
+                             header=header, title=title, kind="chart", chart_svg=svg_data,
+                             columns=columns, rows=table, total=len(table))
 
     if widget_type == "graph":
         categories = data.get("labels") or []
