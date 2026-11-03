@@ -63,6 +63,7 @@ from dojo.pro.connectors.constants import (
     RemapMode,
 )
 from dojo.pro.connectors.fetchers.base import (
+    AuthError,
     FeatureDisabled,
     FetchContext,
     RateLimited,
@@ -1045,6 +1046,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                             subtype=subtype.key, test=row.test, test_import=result.test_import,
                             reimport=True, succeeded=True, findings_closed=result.closed,
                         )
+                    except SoftTimeLimitExceeded:
+                        raise
                     except Exception:
                         logger.warning("Upstream connector %s: close-old failed for record %s subtype %s",
                                        connector.id, record.id, subtype.key, exc_info=True)
@@ -1126,6 +1129,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 rate_limited = True
                 record_failed = True
                 break
+            except (SoftTimeLimitExceeded, AuthError):
+                raise
             except Exception as exc:
                 logger.warning("Upstream connector %s: import of record %s subtype %s failed",
                                connector.id, record.id, subtype.key, exc_info=True)

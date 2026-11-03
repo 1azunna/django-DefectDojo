@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import requests
+from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.utils import timezone
@@ -16,11 +17,13 @@ from dojo.models import Finding, Test
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import (
     Engine,
+    OperationStatus,
     OperationType,
     RecordKind,
     RecordState,
 )
 from dojo.pro.connectors.fetchers.base import (
+    AuthError,
     CheckResult,
     FeatureDisabled,
     Fetcher,
@@ -58,10 +61,14 @@ class FakeForkParser:
 
     """Test-only fork parser run through ConnectorImporter."""
 
+    raise_exc: BaseException | None = None
+
     def __init__(self, options: dict | None = None):
         self.options = options or {}
 
     def get_findings(self, filename, test):
+        if self.raise_exc is not None:
+            raise self.raise_exc
         finding = Finding(
             test=test,
             title="Fake Fork Finding",
@@ -111,6 +118,7 @@ class FakeFetcher(Fetcher):
     fetch_reports: dict[str | tuple[str, str], Report | Exception] = {}
     raise_on_check: Exception | None = None
     raise_on_discover: Exception | None = None
+    fetch_calls: list[tuple[str, str]] = []
 
     def check(self) -> CheckResult:
         if self.raise_on_check:
@@ -123,6 +131,7 @@ class FakeFetcher(Fetcher):
         return self.discover_records
 
     def fetch(self, record, subtype: SubtypeSpec) -> Report:
+        self.fetch_calls.append((record.vendor_id, subtype.key))
         key = (record.vendor_id, subtype.key)
         if key in self.fetch_reports:
             val = self.fetch_reports[key]
@@ -221,6 +230,8 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         FakeFetcher.fetch_reports = {}
         FakeFetcher.raise_on_check = None
         FakeFetcher.raise_on_discover = None
+        FakeFetcher.fetch_calls = []
+        FakeForkParser.raise_exc = None
 
     def _make_fetch_connector(self, **options_override) -> UpstreamConnector:
         options = {
@@ -340,6 +351,49 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
 
         self.assertFalse(Finding.objects.filter(test=cf_test, active=True).exists())
         self.assertTrue(Finding.objects.filter(test=cf_test, is_mitigated=True).exists())
+
+    def test_auth_error_fails_the_sync_once_without_retrying_each_record(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            services.map_record(UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1"), product=self.asset_a)
+            services.map_record(UpstreamRecord.objects.get(connector=connector, vendor_id="ten-1"), product=self.asset_b)
+            FakeFetcher.fetch_reports["cf"] = AuthError("401")
+            FakeFetcher.fetch_reports["fork"] = AuthError("401")
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(len(op.errors), 1, op.errors)
+        self.assertEqual(len(FakeFetcher.fetch_calls), 1, FakeFetcher.fetch_calls)
+
+    def test_soft_time_limit_in_a_fetch_times_the_sync_out(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            services.map_record(UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1"), product=self.asset_a)
+            services.map_record(UpstreamRecord.objects.get(connector=connector, vendor_id="ten-1"), product=self.asset_b)
+            FakeFetcher.fetch_reports["cf"] = SoftTimeLimitExceeded()
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.TIMEOUT)
+        self.assertEqual(len(FakeFetcher.fetch_calls), 1, FakeFetcher.fetch_calls)
+
+    def test_soft_time_limit_while_closing_a_deselected_subtype_times_the_sync_out(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+            self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+            self.assertIsNotNone(record.tests.get(subtype="fork").test_id)
+
+            connector.options = {**connector.options, "enable_fork": False}
+            connector.save()
+            FakeForkParser.raise_exc = SoftTimeLimitExceeded()
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.TIMEOUT, op.errors)
 
     def test_feature_disabled_skips_and_closes_nothing(self):
         connector = self._make_fetch_connector()
