@@ -91,7 +91,7 @@ def fake_field_validator(value):
         raise ValidationError(msg)
 
 
-def fake_form_validator(cleaned_data):
+def fake_form_validator(cleaned_data, user):
     if cleaned_data.get("opt_text") == "bad_combo":
         msg = "Bad combination of fields"
         raise ValidationError(msg)
