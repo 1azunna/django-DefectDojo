@@ -62,14 +62,20 @@ def schedule_product_recalculation(product_id):
 def recalculate_product_task(product_id, **kwargs):
     cache.delete(_product_key(product_id))
     _recently_scheduled.pop(product_id, None)
-    return services.recalculate_product(product_id)
+    changed_products: set[int] = set()
+    stats = services.recalculate_product(product_id, changed_products=changed_products)
+    hooks.run_risk_recalculated(changed_products)
+    return stats
 
 
 @app.task
 def recalculate_products_task(product_ids, **kwargs):
+    """Asset engine changes and engine delete: rescore the assets, then regroup those whose priorities changed."""
     stats = {}
+    changed_products: set[int] = set()
     for product_id in product_ids:
-        stats[product_id] = services.recalculate_product(product_id)
+        stats[product_id] = services.recalculate_product(product_id, changed_products=changed_products)
+    hooks.run_risk_recalculated(changed_products)
     return stats
 
 

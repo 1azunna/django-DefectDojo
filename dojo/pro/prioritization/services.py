@@ -57,6 +57,7 @@ from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
 
+from dojo.pro import hooks
 from dojo.pro.prioritization.constants import (
     BAND_ORDER,
     CONFIRMED_REACHABLE,
@@ -565,13 +566,16 @@ def set_override(finding, *, priority: float, risk: str | None, user=None):
                       "risk_score": risk_score_for(float(priority), thresholds[3]), "factors": factors,
                       "engine": engine, "overridden": True, "calculated_at": timezone.now()},
         )
+    hooks.run_risk_recalculated([finding.test.engagement.product_id])
 
 
 def clear_override(finding):
     from dojo.pro.prioritization.models import FindingPriority  # noqa: PLC0415 -- app registry
 
     FindingPriority.objects.filter(finding=finding).update(overridden=False)
-    recalculate_finding_ids([finding.id])
+    changed_products: set[int] = set()
+    recalculate_finding_ids([finding.id], changed_products=changed_products)
+    hooks.run_risk_recalculated(changed_products)
 
 
 def formula_terms(engine) -> list[dict]:

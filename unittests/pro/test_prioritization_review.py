@@ -12,6 +12,7 @@ from django.utils import timezone
 from dojo.pro import hooks
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.prioritization import enrichment, services, tasks
+from dojo.models import Product
 from dojo.pro.prioritization.models import FindingEnrichmentSettings, FindingPriority, ProductPrioritization
 from dojo.pro.prioritization.services import AssetInputs, FindingInputs, compute_priority
 from dojo.vulnerability.models import Vulnerability
@@ -253,3 +254,44 @@ class RiskRecalculatedHookTest(ProWorldMixin, DojoTestCase):
             outcome = tasks.sync_enrichment(trigger="ui")
         self.assertFalse(outcome["kev"]["ok"])
         self.assertEqual([[self.asset_b.id]], self.hook_calls)
+
+    def test_rm9_asset_criticality_edit_fires_for_the_asset(self):
+        services.recalculate_product(self.asset_a.id)
+        cache.delete(f"pro_prio_asset_sig:{self.asset_a.id}")
+        cache.delete(tasks._product_key(self.asset_a.id))
+        tasks._recently_scheduled.pop(self.asset_a.id, None)
+        product = Product.objects.get(id=self.asset_a.id)
+        product.business_criticality = "low"
+        with patch("dojo.pro.prioritization.tasks.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            product.save()
+        queued = [c for c in dispatch.call_args_list if c.args[0] is tasks.recalculate_product_task]
+        self.assertEqual([(tasks.recalculate_product_task, self.asset_a.id)], [c.args for c in queued])
+        self.assertEqual([], self.hook_calls)
+        with self.captureOnCommitCallbacks(execute=True):
+            tasks.recalculate_product_task(self.asset_a.id)
+        self.assertEqual([[self.asset_a.id]], self.hook_calls)
+
+    def test_rm9_engine_delete_fires_for_the_reassigned_asset(self):
+        strict = self.make_engine("RM9 Strict", low_risk_threshold=0.1, medium_risk_threshold=0.2,
+                                  needs_action_risk_threshold=0.3, urgent_risk_threshold=0.4)
+        ProductPrioritization.objects.create(product=self.asset_b, engine=strict)
+        services.recalculate_product(self.asset_b.id)
+        self.client.force_login(self.admin)
+        with patch("dojo.pro.prioritization.ui.views.dojo_dispatch_task") as dispatch:
+            response = self.client.post(reverse("pro_prioritization_engine_delete", args=[strict.id]))
+        self.assertEqual(302, response.status_code)
+        self.assertEqual([(tasks.recalculate_products_task, [self.asset_b.id])],
+                         [c.args for c in dispatch.call_args_list])
+        with self.captureOnCommitCallbacks(execute=True):
+            tasks.recalculate_products_task([self.asset_b.id])
+        self.assertEqual([[self.asset_b.id]], self.hook_calls)
+
+    def test_rm9_set_and_clear_override_each_fire_for_the_findings_asset(self):
+        services.recalculate_finding_ids([self.epss_finding.id])
+        with self.captureOnCommitCallbacks(execute=True):
+            services.set_override(self.epss_finding, priority=5.0, risk=None, user=self.admin)
+        self.assertEqual([[self.asset_a.id]], self.hook_calls)
+        with self.captureOnCommitCallbacks(execute=True):
+            services.clear_override(self.epss_finding)
+        self.assertEqual([[self.asset_a.id], [self.asset_a.id]], self.hook_calls)
