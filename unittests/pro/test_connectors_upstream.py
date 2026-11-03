@@ -376,6 +376,38 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
         self.assertContains(response, reverse("view_test", args=[test.id]))
         self.assertContains(response, "reimport")
 
+    def test_failed_oss_api_import_cleanup_keeps_another_records_empty_test_of_the_same_title(self):
+        for vendor_id in ("dup-1", "dup-2"):
+            services.add_record(self.connector, vendor_id=vendor_id, vendor_name="Same Name", product=self.asset_a)
+        real_import = services.import_scan
+        created = []
+
+        def import_scan(*args, **kwargs):
+            result = real_import(*args, **kwargs)
+            if kwargs.get("test_title") == "Same Name":
+                created.append(result.test.id)
+                if len(created) == 2:
+                    # The second same-named record's import creates its test, then fails
+                    msg = "import broke after creating the test"
+                    raise RuntimeError(msg)
+            return result
+
+        op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
+        with patch.object(CobaltAPI, "get_findings", autospec=True, return_value={"data": []}), \
+                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
+                patch(SSRF_CHECK), patch(DISPATCH), \
+                patch("dojo.pro.connectors.services.import_scan", side_effect=import_scan):
+            op = services.execute_operation(op.id)
+
+        self.assertEqual(2, len(created))
+        self.assertEqual(1, len(op.errors), op.errors)
+        self.assertIn("import broke after creating the test", op.errors[0])
+        first_test = Test.objects.filter(id=created[0]).first()
+        self.assertIsNotNone(first_test, "the first record's empty test was deleted")
+        self.assertEqual("Same Name", first_test.title)
+        self.assertFalse(first_test.finding_set.exists())
+        self.assertFalse(Test.objects.filter(id=created[1]).exists())
+
     def client_as_admin(self):
         self.client.force_login(self.admin)
         return self.client
