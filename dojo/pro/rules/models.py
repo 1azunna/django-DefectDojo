@@ -276,4 +276,6 @@ class PendingFindingEventGate(models.Model):
 @receiver(post_delete, sender=Rule)
 def _clear_listener_cache_on_rule_delete(sender, **kwargs):
     from dojo.pro.rules.events import clear_listener_cache  # noqa: PLC0415
+    from dojo.pro.rules.signals import sync_finding_listener  # noqa: PLC0415
     clear_listener_cache()
+    sync_finding_listener(force=True)

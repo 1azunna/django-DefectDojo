@@ -178,8 +178,9 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
         if changed:
             RuleVersion.objects.create(rule=rule, version=rule.version, name=name, description=description, mode=mode,
                                        graph=clean, schedule=schedule, saved_by=user, note=note[:255])
-        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules import events, signals  # noqa: PLC0415
         events.clear_listener_cache()
+        signals.sync_finding_listener(force=True)
     return rule
 
 
@@ -241,8 +242,9 @@ def set_enabled(rule, enabled):
     rule.enabled = bool(enabled)
     rule.next_run_at = next_run(rule.schedule) if rule.enabled and rule.schedule else None
     rule.save(update_fields=["enabled", "next_run_at", "updated"])
-    from dojo.pro.rules import events  # noqa: PLC0415
+    from dojo.pro.rules import events, signals  # noqa: PLC0415
     events.clear_listener_cache()
+    signals.sync_finding_listener(force=True)
     return rule
 
 

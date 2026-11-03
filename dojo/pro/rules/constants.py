@@ -68,6 +68,8 @@ TRACKED_FIELDS = (
     "mitigation", "impact",
 )
 LISTENER_CACHE_SECONDS = 60
+# Cached "does any enabled On Finding Event rule exist" flag, read by signals.sync_finding_listener.
+FINDING_LISTENER_CACHE_KEY = "pro_rules_finding_listener"
 FINDING_CHANGE_DEBOUNCE_SECONDS = 2
 
 

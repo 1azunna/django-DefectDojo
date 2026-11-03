@@ -13,6 +13,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.rules.constants import (
     FINDING_CHANGE_DEBOUNCE_SECONDS,
     FINDING_EVENTS,
+    FINDING_LISTENER_CACHE_KEY,
     FINDING_TRIGGER,
     LISTENER_CACHE_SECONDS,
 )
@@ -72,6 +73,7 @@ def clear_listener_cache():
     """Clear cached listener flags."""
     for event in (*FINDING_EVENTS, "any"):
         cache.delete(f"pro_rules_listening_{event}")
+    cache.delete(FINDING_LISTENER_CACHE_KEY)
 
 
 def _is_flush_registered(conn):
