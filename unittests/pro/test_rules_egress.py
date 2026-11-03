@@ -1093,10 +1093,15 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(1, node_trace.summary.get("recorded"))
         self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
 
-    def jira_world(self, count):
-        """Make count findings on asset A: two of them in one group, and one with its own Jira issue."""
-        findings = [self.make_finding(self.test_a, severity="High", title=f"N+1 {count} #{i}") for i in range(count)]
-        group = Finding_Group.objects.create(name=f"N+1 group {count}", creator=self.admin, test=self.test_a)
+    def jira_world(self, count, *, distinct_engagements=False):
+        """
+        Make count findings on asset A: two of them in one group, and one with its own Jira issue.
+
+        With distinct_engagements, each finding gets its own engagement and test (the per-engagement worst case).
+        """
+        findings = [self.make_finding(self.make_test(self.asset_a) if distinct_engagements else self.test_a,
+                                      severity="High", title=f"N+1 {count} #{i}") for i in range(count)]
+        group = Finding_Group.objects.create(name=f"N+1 group {count}", creator=self.admin, test=findings[0].test)
         group.findings.add(findings[0], findings[1])
         JIRA_Issue.objects.create(finding_id=findings[2].id, jira_id=f"9{count}", jira_key=f"SEC-{count}",
                                   jira_project=self.jira_project)
@@ -1126,6 +1131,41 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
             self.assertEqual(count - 2, trace.summary["would_record"])
         self.assertEqual(recorded[3], recorded[30])
         self.assertEqual(previewed[3], previewed[30])
+
+    def test_jira_record_and_preview_queries_do_not_grow_with_distinct_engagements(self):
+        from dojo.pro.rules.engine import Executor, NodeTrace, load_findings  # noqa: PLC0415
+        node = {"id": "n2", "type": "ticket.jira", "config": {"skip_existing": True, "update_existing": False}}
+        graph = {"nodes": [node], "edges": []}
+
+        def record(ids):
+            rows, summary = egress.record(node, load_findings(ids), {"rule_name": "Jira N+1"}, rule=None,
+                                          run=None, mode=Mode.SIMULATE)
+            self.assertEqual((len(ids) - 2, 2, 0), (summary["recorded"], summary["skipped_already_ticketed"],
+                                                    summary["skipped_no_project"]))
+            self.assertEqual({"SEC"}, {row.target for row in rows})
+
+        def preview(ids):
+            executor = Executor(graph=graph, owner=self.admin, rule_name="Jira N+1", mode=Mode.SIMULATE,
+                                preview=True)
+            executor._findings(ids)
+            trace = NodeTrace("n2", "ticket.jira", "Jira", 1)
+            return executor, trace
+
+        # Every finding has its own engagement and test, so a per-engagement lookup would grow with the count.
+        small, large = self.jira_world(10, distinct_engagements=True), self.jira_world(30, distinct_engagements=True)
+        with CaptureQueriesContext(connection) as queries:
+            record(small)
+        with self.assertNumQueries(len(queries)):
+            record(large)
+
+        executor, trace = preview(small)
+        with CaptureQueriesContext(connection) as queries:
+            executor.node_egress(node, small, trace)
+        self.assertEqual((8, 0), (trace.summary["would_record"], trace.summary["skipped_no_project"]))
+        executor, trace = preview(large)
+        with self.assertNumQueries(len(queries)):
+            executor.node_egress(node, large, trace)
+        self.assertEqual((28, 0), (trace.summary["would_record"], trace.summary["skipped_no_project"]))
 
     def test_jira_disabled_makes_node_unavailable(self):
         settings = System_Settings.objects.get(no_cache=True)

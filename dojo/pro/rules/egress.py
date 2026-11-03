@@ -244,10 +244,13 @@ def jira_lookups(findings):
     Load the Jira issue of each finding and of its group in bulk, and return get_project memoized per engagement.
 
     Sets each finding's ``finding_group`` (``finding_group_set.all().first()``, so the lowest id) from the prefetch,
-    so the ticket.jira node's has_issue / get_project calls stay at a fixed number of queries per call.
+    so the ticket.jira node's has_issue / get_project calls stay at a fixed number of queries per call. The
+    engagement's and the asset's Jira projects (what get_project reads) are prefetched too, so findings spread over
+    many engagements cost no more than findings in one.
     """
     prefetch_related_objects(findings, "jira_issue",
-                             Prefetch("finding_group_set", queryset=Finding_Group.objects.select_related("jira_issue")))
+                             Prefetch("finding_group_set", queryset=Finding_Group.objects.select_related("jira_issue")),
+                             "test__engagement__jira_project", "test__engagement__product__jira_project_set")
     for finding in findings:
         groups = list(finding.finding_group_set.all())
         finding.__dict__["finding_group"] = min(groups, key=lambda group: group.id) if groups else None
