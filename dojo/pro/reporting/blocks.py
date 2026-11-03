@@ -381,9 +381,16 @@ def render_widget(block, ctx):
     if widget_type == "mttr_mttd":
         series_info = data.get("series") or {}
         periods = series_info.get("periods") or []
-        mttr_vals = [v if v is not None else 0 for v in series_info.get("mttr", [])]
-        series = [charts.Series(name=str(_("MTTR (days)")), color=charts.SINGLE, values=mttr_vals)]
-        chart_data = charts.ChartData(kind="line", categories=periods, series=series, unit=str(_("days")), x_label=str(_("Period")), note=data.get("mttr", {}).get("help", ""))
+        metric = data.get("metric") or "both"
+        # A period with no closures (or no status changes) stays None: no point is drawn and its cell is empty
+        series, notes = [], []
+        if metric in {"mttr", "both"}:
+            series.append(charts.Series(name=str(_("MTTR (days)")), color=charts.SINGLE, values=list(series_info.get("mttr", []))))
+            notes.append(data.get("mttr", {}).get("help", ""))
+        if metric in {"mttd", "both"}:
+            series.append(charts.Series(name=str(_("MTTD (days)")), color=charts.PINK, values=list(series_info.get("mttd", []))))
+            notes.append(data.get("mttd", {}).get("help", ""))
+        chart_data = charts.ChartData(kind="line", categories=periods, series=series, unit=str(_("days")), x_label=str(_("Period")), note=" ".join(n for n in notes if n))
         return RenderedBlock(id=block.id, name=block.name, block_type=block.block_type,
                              header=header, title=title, kind="chart", chart=chart_data, chart_svg=svg.layout(chart_data))
 

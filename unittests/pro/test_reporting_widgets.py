@@ -1,13 +1,19 @@
 """Unit tests for widget report blocks in Universal Reports."""
+import csv
+import io
+import json
+from datetime import timedelta
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from dojo.models import Finding
 from dojo.pro.dashboards import widgets as dash_widgets
 from dojo.pro.dashboards.queries import QueryContext
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority
-from dojo.pro.reporting import blocks, services, writers
+from dojo.pro.reporting import blocks, charts, services, writers
 from dojo.pro.reporting.constants import BlockType, OutputFormat, Variable
 from dojo.pro.reporting.models import ReportBlock
 from dojo.pro.reporting.ui.forms import ReportBlockForm
@@ -73,6 +79,59 @@ class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
                 self.assertIsNotNone(rendered.value)
             elif rendered.kind == "table":
                 self.assertIsInstance(rendered.rows, list)
+
+    def _an8_block(self, **config):
+        """An MTTR / MTTD block over 90 days by week: one closure yesterday (9 days to fix), none earlier."""
+        now = timezone.now()
+        Finding.objects.filter(id=self.fixed.id).update(mitigated=now - timedelta(days=400),
+                                                        last_status_update=now - timedelta(days=400))
+        closed = self.make_finding(self.test_a, "High", title="AN8 Fixed", active=False, is_mitigated=True,
+                                   mitigated=now)
+        Finding.objects.filter(id=closed.id).update(date=timezone.localdate() - timedelta(days=10),
+                                                    mitigated=now - timedelta(days=1),
+                                                    last_status_update=now - timedelta(days=1))
+        block = ReportBlock.objects.create(
+            name="Remediation Speed", block_type=BlockType.WIDGET,
+            config={"widget_type": "mttr_mttd", "config": {"window_days": 90, "bucket": "week", **config}},
+        )
+        return blocks.render_widget(block, self._render_ctx(user=self.admin))
+
+    def _document(self, rendered):
+        return services.Document(name="AN8", template_name="Default", generated_at=timezone.now(),
+                                 requested_by=self.admin.username, scope=services.Scope(), blocks=[rendered])
+
+    def test_an8_mttr_mttd_block_leaves_empty_periods_empty(self):
+        rendered = self._an8_block()
+        self.assertEqual(["MTTR (days)", "MTTD (days)"], [s.name for s in rendered.chart.series])
+        mttr = rendered.chart.series[0]
+        self.assertEqual(1, sum(v is not None for v in mttr.values))
+        self.assertIn(None, mttr.values)
+
+        mttr_lines = [line for line in rendered.chart_svg["lines"] if line["color"] == charts.SINGLE]
+        dots = [dot for line in mttr_lines for dot in line["dots"]]
+        self.assertEqual(1, len(dots))
+        self.assertFalse([dot for line in rendered.chart_svg["lines"] for dot in line["dots"]
+                          if dot["y"] == rendered.chart_svg["bottom"]])
+
+        empty_period = rendered.chart.categories[mttr.values.index(None)]
+        rows = list(csv.reader(io.StringIO(writers.write_csv(self._document(rendered)).decode("utf-8-sig"))))
+        self.assertEqual(["Period", "MTTR (days)", "MTTD (days)"], rows[1])
+        empty_row = next(row for row in rows[2:] if row[0] == empty_period)
+        self.assertEqual("", empty_row[1])
+
+        html = writers.write_html(self._document(rendered))
+        self.assertNotIn('<td class="num">None</td>', html)
+        self.assertNotIn('<td class="num">0</td>', html)
+        self.assertIn(f'<tr><td>{empty_period}</td><td class="num"></td>', html)
+
+        payload = json.loads(writers.write_json(self._document(rendered)))
+        self.assertEqual(["MTTR (days)", "MTTD (days)"], [s["name"] for s in payload["blocks"][0]["series"]])
+
+    def test_an8_mttr_mttd_block_honours_metric(self):
+        only_mttr = self._an8_block(metric="mttr")
+        self.assertEqual(["MTTR (days)"], [s.name for s in only_mttr.chart.series])
+        only_mttd = self._an8_block(metric="mttd")
+        self.assertEqual(["MTTD (days)"], [s.name for s in only_mttd.chart.series])
 
     def test_widget_block_scoped_to_report_asset(self):
         """Widget block with variables=['asset'] only aggregates data for that asset."""

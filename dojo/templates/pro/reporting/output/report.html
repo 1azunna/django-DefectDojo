@@ -182,7 +182,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9em; }
                         <summary>{% trans "View as table" %}</summary>
                         <table>
                             <thead><tr>{% for c in entry.chart_columns %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
-                            <tbody>{% for row in entry.chart_rows %}<tr>{% for v in row %}<td{% if not forloop.first %} class="num"{% endif %}>{{ v }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+                            <tbody>{% for row in entry.chart_rows %}<tr>{% for v in row %}<td{% if not forloop.first %} class="num"{% endif %}>{{ v|default_if_none:"" }}</td>{% endfor %}</tr>{% endfor %}</tbody>
                         </table>
                     </details>
                     {% endif %}

@@ -41,6 +41,26 @@ def _short(text):
     return text if len(text) <= LABEL_CHARS else text[:LABEL_CHARS - 1] + "…"
 
 
+def _line_entries(s, categories, slot, scale):
+    """One polyline per run of non-None values, so a missing value draws no point and no dot."""
+    runs, run = [], []
+    for i in range(len(categories)):
+        value = s.values[i]
+        if value is None:
+            if run:
+                runs.append(run)
+                run = []
+            continue
+        run.append((i, round(LEFT + slot * (i + 0.5), 1), round(scale(value), 1)))
+    if run:
+        runs.append(run)
+    return [{
+        "color": s.color,
+        "points": " ".join(f"{px},{py}" for _i, px, py in run),
+        "dots": [{"x": px, "y": py, "title": f"{categories[i]} · {s.name}: {_fmt(s.values[i])}"} for i, px, py in run],
+    } for run in runs]
+
+
 def layout(chart):
     if chart.unavailable or chart.is_empty:
         return None
@@ -87,13 +107,7 @@ def layout(chart):
                     base += value
     else:
         for s in chart.series:
-            points = [(round(LEFT + slot * (i + 0.5), 1), round(y(s.values[i] or 0), 1)) for i in range(n)]
-            result["lines"].append({
-                "color": s.color,
-                "points": " ".join(f"{px},{py}" for px, py in points),
-                "dots": [{"x": px, "y": py, "title": f"{chart.categories[i]} · {s.name}: {_fmt(s.values[i] or 0)}"}
-                         for i, (px, py) in enumerate(points)],
-            })
+            result["lines"].extend(_line_entries(s, chart.categories, slot, y))
     if secondary:
         sec_totals = [max((s.values[i] or 0) for s in secondary) for i in range(n)]
         sec_top = _nice_max(max(sec_totals) if sec_totals else 0)
@@ -102,13 +116,7 @@ def layout(chart):
             return TOP + plot_h - (value / sec_top) * plot_h
 
         for s in secondary:
-            points = [(round(LEFT + slot * (i + 0.5), 1), round(y_sec(s.values[i] or 0), 1)) for i in range(n)]
-            result["lines"].append({
-                "color": s.color,
-                "points": " ".join(f"{px},{py}" for px, py in points),
-                "dots": [{"x": px, "y": py, "title": f"{chart.categories[i]} · {s.name}: {_fmt(s.values[i] or 0)}"}
-                         for i, (px, py) in enumerate(points)],
-            })
+            result["lines"].extend(_line_entries(s, chart.categories, slot, y_sec))
     legend = []
     if per_category_colors and len(chart.series) == 1:
         legend = [{"label": c, "color": per_category_colors[i]} for i, c in enumerate(chart.categories)]

@@ -551,6 +551,9 @@ def mttr_mttd_data(config, ctx):
     mttd = touched.aggregate(n=Count("id"), avg=Avg(to_touch))
     weekly = {_bucket_start(r["b"], bucket): _days(r["avg"]) for r in closed.annotate(b=TRUNC[bucket]("mitigated"))
               .values("b").annotate(avg=Avg(to_fix)).order_by("b")}
+    weekly_mttd = {_bucket_start(r["b"], bucket): _days(r["avg"])
+                   for r in touched.annotate(b=TRUNC[bucket]("last_status_update"))
+                   .values("b").annotate(avg=Avg(to_touch)).order_by("b")}
     periods = _bucket_range(cutoff.date(), today(), bucket)
     return {
         "mttr": {"days": _days(mttr["avg"]), "count": mttr["n"],
@@ -558,7 +561,8 @@ def mttr_mttd_data(config, ctx):
         "mttd": {"days": _days(mttd["avg"]), "count": mttd["n"],
                  "help": str(_("Mean time from discovery to the latest status change (last status update - "
                                "discovered). DefectDojo does not record when a finding was first triaged."))},
-        "series": {"periods": [p.isoformat() for p in periods], "mttr": [weekly.get(p) for p in periods]},
+        "series": {"periods": [p.isoformat() for p in periods], "mttr": [weekly.get(p) for p in periods],
+                   "mttd": [weekly_mttd.get(p) for p in periods]},
         "window_days": window,
         "time_bucket": bucket,
         "bucket": bucket,
