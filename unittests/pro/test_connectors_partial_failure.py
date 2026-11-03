@@ -395,6 +395,28 @@ class SonarQubeResultCapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(1, len(transport.params("/hotspots/search")))
         find_issues.assert_not_called()
 
+    def test_count_uses_the_branch_the_import_uses(self):
+        connector, record = self._connector_with_record(organization="acme")
+        self._first_sync(connector, record)
+        # A connector sync reimports into the record's test, so its branch is the test's Branch Tag
+        record.refresh_from_db()
+        Test.objects.filter(id=record.test.id).update(branch_tag="release-1")
+
+        transport = CountTransport()
+        op, find_issues, find_hotspots = self._sync(connector, transport)
+
+        self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
+        self.assertEqual("release-1", find_issues.call_args.kwargs["branch"])
+        self.assertEqual("release-1", find_hotspots.call_args.kwargs["branch"])
+        issue_params = transport.params("/issues/search")
+        hotspot_params = transport.params("/hotspots/search")
+        self.assertEqual(1, len(issue_params))
+        self.assertEqual(1, len(hotspot_params))
+        self.assertEqual({"componentKeys": "demo_project", "types": "VULNERABILITY", "p": 1, "ps": 1,
+                          "organization": "acme", "branch": "release-1"}, issue_params[0])
+        self.assertEqual({"projectKey": "demo_project", "p": 1, "ps": 1, "organization": "acme",
+                          "branch": "release-1"}, hotspot_params[0])
+
     def test_count_without_a_total_fails_the_sync(self):
         connector, _record = self._connector_with_record()
         transport = CountTransport()
