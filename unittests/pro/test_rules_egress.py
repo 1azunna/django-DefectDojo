@@ -1,11 +1,14 @@
 """Triage Engine egress: the delivery ledger, SSRF-safe signed webhooks, retries, alerts, email, replay."""
 import hashlib
 import hmac
+import html
 import json
 import re
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+import bleach
+import markdown
 from django.conf import settings as django_settings
 from django.core import mail
 from django.db import connection
@@ -278,6 +281,68 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
                         self.assertEqual(row.title, f"Critical: {f.title} ({f.test.engagement.product.name})")
                     else:
                         self.assertEqual(row.title, f"3 finding(s) from {ctx['rule_name']}")
+
+    def test_teams_payload_neutralises_autolinks_parentheses_and_block_markers(self):
+        # Oracle: Python-Markdown (with CommonMark's escapable "<") followed by bleach.linkify stands in for
+        # Teams' Markdown + autolinker. bleach knows only real TLDs, so .com hosts sit next to evil.example,
+        # and the structural checks below cover every host: no "scheme://" and no dot followed by a letter.
+        titles = [
+            "click](https://evil.example)",
+            "https://evil.example",
+            "see www.evil.com or evil.com (mail a@evil.com)",
+            "<https://evil.com>",
+            "# Heading",
+            "> quoted",
+        ]
+        findings = [self.make_finding(self.test_a, "Critical", title=title) for title in titles]
+        ctx = {"rule_name": "R https://evil.com"}
+        md = markdown.Markdown()
+        md.ESCAPED_CHARS.append("<")
+
+        def render(text):
+            md.reset()
+            return bleach.linkify(md.convert(text))
+
+        def literal(rendered):
+            return html.unescape(re.sub(r"<[^>]+>", "", rendered)).replace("\u200b", "").strip()
+
+        def finding_url(f):
+            return django_settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(f.id,))
+
+        def assert_inert(text, rendered, links=()):
+            self.assertEqual(re.findall(r'href="([^"]*)"', rendered), list(links), text)
+            self.assertIsNone(re.search(r"<(h\d|blockquote|ul|ol|em|strong)\b", rendered), rendered)
+            for link in links:
+                text = text.replace(f"]({link})", "]")
+            # A parser that ignores backslash escapes must not find a "](" either.
+            self.assertNotIn("](", text)
+            # CommonMark autolinks "<scheme:...>" even with "//" broken, so "<" must be escaped.
+            self.assertIsNone(re.search(r"(?<!\\)<", text), text)
+            self.assertIsNone(re.search(r"[A-Za-z][A-Za-z0-9+.-]*://", text), text)
+            self.assertIsNone(re.search(r"\.(?=[^\W\d_])", text), text)
+
+        for per_item in (False, True):
+            with self.subTest(per_item=per_item):
+                node = {"id": "t1", "type": "notify.msteams", "config": {"per_item": per_item, "facts": ["finding.title"]}}
+                rows, _summary = egress.record(node, findings, ctx, rule=None, run=None, mode=Mode.SIMULATE)
+                row_findings = [[f] for f in findings] if per_item else [findings]
+                for row, line_findings in zip(rows, row_findings, strict=True):
+                    body = row.payload["attachments"][0]["content"]["body"]
+                    header = render(body[0]["text"])
+                    assert_inert(body[0]["text"], header)
+                    self.assertEqual(literal(header), f"Triage Engine: {ctx['rule_name']}")
+                    for block, f in zip(body[1:1 + len(line_findings)], line_findings, strict=True):
+                        rendered = render(block["text"])
+                        assert_inert(block["text"], rendered, [finding_url(f)])
+                        self.assertEqual(literal(rendered), f"Critical: {f.title} ({self.test_a.engagement.product.name})")
+                    title_facts = [fact["value"] for block in body if block["type"] == "FactSet"
+                                   for fact in block["facts"] if fact["title"] == "Title"]
+                    self.assertEqual(len(title_facts), 1)
+                    rendered = render(title_facts[0])
+                    assert_inert(title_facts[0], rendered)
+                    self.assertIn(literal(rendered), [f.title for f in findings])
+                    if per_item:
+                        self.assertEqual(literal(rendered), line_findings[0].title)
 
     def test_simulate_records_slack_digest_without_sending(self):
         rule = self.save(

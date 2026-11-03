@@ -81,21 +81,27 @@ def _escape_slack(text: str) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-_TEAMS_MARKUP = re.compile(r"([\\\[\]*_])")
-_TEAMS_LEADING_LIST = re.compile(r"^(\s*)(?:([-+])|(\d+)\.)")
+_TEAMS_MARKUP = re.compile(r"([\\\[\]()<*_])")
+_TEAMS_LEADING_MARKER = re.compile(r"^(\s*)(?:([-+#>])|(\d+)\.)")
+# A zero-width space (U+200B) after "scheme:" and after a dot that precedes a letter: an autolinker then
+# finds no "scheme://", "www." host, domain or e-mail address, while the text reads the same.
+_TEAMS_AUTOLINK = re.compile(r"(?<=:)(?=//)|(?<=\.)(?=[^\W\d_])")
+_ZERO_WIDTH_SPACE = "\u200b"
 
 
 def _escape_teams(text) -> str:
     """
-    Neutralise Teams Markdown (links, bold, italic, lists) in text shown in a TextBlock or Fact.
+    Neutralise Teams Markdown (links, autolinks, bold, italic, lists, headings, quotes) in a TextBlock or Fact.
 
-    One pass over backslash, [ ] * and _ so an escaped backslash can never re-arm a bracket; a leading "-", "+" or
-    "<digits>." is escaped so the line is not rendered as a list.
+    One pass over backslash, [ ] ( ) < * and _ so an escaped backslash can never re-arm a bracket; backslash escapes
+    cannot stop an autolinker, so bare URLs, hosts and e-mail addresses are broken with a zero-width space; a
+    leading "-", "+", "#", ">" or "<digits>." is escaped so the line is not a list, heading or quote.
     """
     if not text:
         return ""
     escaped = _TEAMS_MARKUP.sub(r"\\\1", str(text).replace("\r", " ").replace("\n", " "))
-    return _TEAMS_LEADING_LIST.sub(_escape_teams_list_marker, escaped, count=1)
+    escaped = _TEAMS_AUTOLINK.sub(_ZERO_WIDTH_SPACE, escaped)
+    return _TEAMS_LEADING_MARKER.sub(_escape_teams_list_marker, escaped, count=1)
 
 
 def _escape_teams_list_marker(match) -> str:
