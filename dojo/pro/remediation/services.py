@@ -265,6 +265,19 @@ def _previous_status(action):
     return last if last in MANUAL_STATUSES else ActionStatus.NEW
 
 
+def _lock_actions(*product_ids) -> dict:
+    """
+    Lock the actions of these assets in id order and return them by id.
+
+    Lock order for every service that locks actions and writes memberships (regroup_product, merge, move_finding,
+    release_finding, hand_back): these action rows first, always in id order, then the membership rows. A single
+    order means two of them cannot each hold a row the other waits for.
+    """
+    ids = sorted(set(product_ids))
+    where = Q(product_id=ids[0]) if len(ids) == 1 else Q(product_id__in=ids)
+    return {a.id: a for a in RemediationAction.objects.select_for_update().filter(where).order_by("id")}
+
+
 def regroup_product(product_id, *, now=None) -> dict:
     """
     Regroup one asset's findings into actions. Returns counters, plus ``also_regroup``: the other assets whose
@@ -288,7 +301,7 @@ def regroup_product(product_id, *, now=None) -> dict:
             row["_hosts"] = hosts.get(row["id"], [])
         classified = {row["id"]: (row, grouping.classify(_facts(row, product))) for row in open_rows}
 
-        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        actions = _lock_actions(product_id)
         by_key = {a.grouping_key: a for a in actions.values() if not a.is_manual}
         memberships = {m.finding_id: m for m in RemediationActionFinding.objects.filter(
             Q(action__product_id=product_id) | Q(finding_id__in=open_ids))}
@@ -633,7 +646,7 @@ def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> 
             raise ActionConflictError(msg)
 
     with transaction.atomic():
-        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        actions = _lock_actions(product_id)
         if into.id not in actions:
             msg = "Target action does not exist."
             raise ActionConflictError(msg)
@@ -709,7 +722,7 @@ def move_finding(finding, target: RemediationAction, *, user) -> bool:
         raise ActionConflictError(msg)
 
     with transaction.atomic():
-        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        actions = _lock_actions(product_id)
         if target.id not in actions:
             msg = "Target action does not exist."
             raise ActionConflictError(msg)
@@ -757,24 +770,47 @@ def move_finding(finding, target: RemediationAction, *, user) -> bool:
         return True
 
 
+class _MembershipMovedError(Exception):
+
+    """The membership was filed under another action between release_finding's unlocked read and its lock."""
+
+
+RELEASE_ATTEMPTS = 3
+
+
 def release_finding(finding, *, user) -> bool:
     """
     Release a manually-moved finding back to automatic grouping.
     Sets membership to AUTO, writes REGROUPED activity, and regroups the asset.
     """
     product_id = finding.test.engagement.product_id
+    for _attempt in range(RELEASE_ATTEMPTS):
+        try:
+            return _release_finding(finding, product_id, user=user)
+        except _MembershipMovedError:
+            continue
+    return False
+
+
+def _release_finding(finding, product_id, *, user) -> bool:
     with transaction.atomic():
-        # Lock order as in merge and move: the asset's actions first, then the membership row.
-        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
+        # Lock order as in _lock_actions: the actions, then the membership row. The membership's action can be on
+        # another asset (the finding's engagement moved and no regroup has run since), so read it unlocked first and
+        # lock both assets' actions before the membership.
+        action_id = (RemediationActionFinding.objects.filter(finding_id=finding.id)
+                     .values_list("action_id", flat=True).first())
+        if action_id is None:
+            return False
+        actions = _lock_actions(product_id, *RemediationAction.objects.filter(id=action_id)
+                                .values_list("product_id", flat=True))
         member = RemediationActionFinding.objects.select_for_update().filter(finding_id=finding.id).first()
         if member is None:
             return False
         action = actions.get(member.action_id)
         if action is None:
-            # The finding's engagement moved to another asset and no regroup has run since.
-            action = RemediationAction.objects.select_for_update().filter(id=member.action_id).first()
-        if action is None:
-            return False
+            # Re-filed under an action outside the locked rows since the read. Rolling back this block releases its
+            # locks, so the next attempt takes them in order again rather than adding one after the membership's.
+            raise _MembershipMovedError
 
         member.membership = Membership.AUTO
         member.save(update_fields=["membership"])
@@ -799,7 +835,7 @@ def hand_back(action: RemediationAction, *, user) -> RemediationAction:
     into an existing automatic twin with the same grouping key.
     """
     with transaction.atomic():
-        actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=action.product_id)}
+        actions = _lock_actions(action.product_id)
         if action.id not in actions:
             msg = "Action does not exist."
             raise ActionConflictError(msg)

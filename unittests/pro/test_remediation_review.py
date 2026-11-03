@@ -1,4 +1,5 @@
 """Review regressions for the Remediation Center: what a viewer can learn about users and campaigns outside their scope."""
+import re
 from unittest.mock import patch
 
 from django.contrib.messages import get_messages
@@ -6,6 +7,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
+from dojo.models import Finding
 from dojo.pro.remediation import services, tasks
 from dojo.pro.remediation.constants import ActionStatus
 from dojo.pro.remediation.models import (
@@ -101,6 +103,39 @@ class EngagementMoveReviewTest(RemediationWorldMixin, DojoTestCase):
         self.assertNotIn("Action updated.", texts)
         after = RemediationActionFinding.objects.get(finding_id=self.lodash[0].id)
         self.assertEqual((before.action_id, before.membership), (after.action_id, after.membership))
+
+    def test_rm5_release_after_the_engagement_left_the_asset_locks_actions_before_the_membership(self):
+        self.move_lodash_engagement_to_b()
+        finding = Finding.objects.get(id=self.lodash[0].id)
+        self.assertEqual(self.upgrade_a.id, RemediationActionFinding.objects.get(finding_id=finding.id).action_id)
+        locks = []
+
+        def capture_locks(execute, sql, params, many, context):
+            if "FOR UPDATE" in sql:
+                locks.append((sql, tuple(params or ())))
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(capture_locks):
+            self.assertTrue(services.release_finding(finding, user=self.admin))
+
+        action_lock = re.compile(r'FROM "pro_remediation_remediationaction" WHERE '
+                                 r'"pro_remediation_remediationaction"\."product_id" (=|IN)')
+        membership_lock = re.compile(r'FROM "pro_remediation_remediationactionfinding" WHERE')
+        first_membership = next(i for i, (sql, _params) in enumerate(locks) if membership_lock.search(sql))
+        before, after = locks[:first_membership], locks[first_membership + 1:]
+        # Both assets' actions (the membership's old asset A, the finding's asset B) are locked before the membership,
+        self.assertTrue(before)
+        self.assertTrue(all(action_lock.search(sql) for sql, _params in before), before)
+        locked_assets = {value for _sql, params in before for value in params}
+        self.assertLessEqual({self.asset_a.id, self.asset_b.id}, locked_assets)
+        # and no action lock afterwards reaches beyond them (regroup_product re-locks asset A's rows it holds).
+        later_action_locks = [(sql, params) for sql, params in after if '"pro_remediation_remediationaction" ' in sql]
+        self.assertTrue(all(action_lock.search(sql) and set(params) <= locked_assets
+                            for sql, params in later_action_locks), later_action_locks)
+
+        # The regroup of asset A that release runs then drops the departed finding from A's action.
+        self.assertFalse(RemediationActionFinding.objects.filter(finding_id=finding.id,
+                                                                 action_id=self.upgrade_a.id).exists())
 
     def test_moving_an_engagement_schedules_a_regroup(self):
         with patch("dojo.pro.remediation.tasks.dojo_dispatch_task") as dispatch, \
