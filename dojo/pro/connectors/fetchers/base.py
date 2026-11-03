@@ -371,24 +371,29 @@ class ReportBuffer:
     Raises FetchError past MAX_REPORT_BYTES or MAX_FINDINGS_PER_REPORT.
     """
 
-    def __init__(self, record_label: str = "record", *, max_bytes: int = MAX_REPORT_BYTES,
-                 max_items: int = MAX_FINDINGS_PER_REPORT):
+    def __init__(self, record_label: str = "record", *, max_bytes: int | None = None,
+                 max_items: int | None = None):
         self.record_label = record_label
-        self.max_bytes = max_bytes
-        self.max_items = max_items
+        # Resolved per instance, so the module constants stay patchable in tests.
+        self.max_bytes = MAX_REPORT_BYTES if max_bytes is None else max_bytes
+        self.max_items = MAX_FINDINGS_PER_REPORT if max_items is None else max_items
         self.file = tempfile.SpooledTemporaryFile(max_size=5 * 1024 * 1024, mode="w+b")  # noqa: SIM115
         self.bytes_written = 0
         self.count = 0
         self._is_json_array = False
         self._first_item = True
 
-    def add_json_item(self, item: dict | list) -> None:
+    def _count_item(self) -> None:
         self.count += 1
         if self.count > self.max_items:
-            msg = _("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the connector's import options.") % {
+            msg = _("The report for %(record)s has more than %(max)s findings. Narrow it with Minimum Severity or the connector's import options.") % {
                 "record": self.record_label,
+                "max": self.max_items,
             }
             raise FetchError(msg)
+
+    def add_json_item(self, item: dict | list) -> None:
+        self._count_item()
         if not self._is_json_array:
             self._write(b"[\n")
             self._is_json_array = True
@@ -396,6 +401,11 @@ class ReportBuffer:
             self._write(b",\n")
         self._first_item = False
         chunk = json.dumps(item).encode("utf-8")
+        self._write(chunk)
+
+    def add_row(self, chunk: bytes) -> None:
+        """Write one data row (for example a CSV line), counted against max_items."""
+        self._count_item()
         self._write(chunk)
 
     def write_chunk(self, chunk: bytes) -> None:

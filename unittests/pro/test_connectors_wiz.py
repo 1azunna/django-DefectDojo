@@ -1,11 +1,15 @@
 """Tests for the Wiz upstream connector."""
 from __future__ import annotations
 
+import io
 import json
 import logging
 from datetime import time
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlparse
+
+import requests
 
 from dojo.models import Finding, Product
 from dojo.pro.connectors import services
@@ -19,6 +23,7 @@ from dojo.pro.connectors.constants import (
 )
 from dojo.pro.connectors.fetchers.base import (
     AuthError,
+    FetchError,
     RecordView,
 )
 from dojo.pro.connectors.fetchers.wiz import (
@@ -57,6 +62,40 @@ class MockResponse:
             return self._json_data
         msg = "No JSON in response"
         raise ValueError(msg)
+
+
+class _RedirectingTokenAdapter(requests.adapters.BaseAdapter):
+
+    """Transport that records every request; the Wiz token URL answers with a redirect to another host."""
+
+    def __init__(self, status):
+        super().__init__()
+        self.status = status
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        self.sent.append(request)
+        resp = requests.Response()
+        resp.request = request
+        resp.url = request.url
+        resp.raw = io.BytesIO(b"")
+        if request.url == WIZ_TOKEN_URL:
+            resp.status_code = self.status
+            resp.headers["Location"] = "https://attacker.example/token"
+            resp._content = b""
+        else:
+            resp.status_code = 200
+            resp.headers["Content-Type"] = "application/json"
+            resp._content = json.dumps({"access_token": "t"}).encode("utf-8")
+        return resp
+
+    def close(self):
+        pass
+
+
+def _body_text(request):
+    body = request.body or ""
+    return body.decode("utf-8") if isinstance(body, bytes) else body
 
 
 class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
@@ -518,6 +557,78 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         # Finding is still active (not closed due to error)
         f1 = Finding.objects.get(unique_id_from_tool="issue-001")
         self.assertTrue(f1.active)
+
+    def test_token_redirect_is_refused_and_secret_stays_with_wiz(self):
+        connector = self._make_wiz_connector()
+        spec = get_spec("wiz")
+        for status in (307, 308):
+            with self.subTest(status=status):
+                ctx = services.fetch_context(connector, spec)
+                adapter = _RedirectingTokenAdapter(status)
+                ctx.session.mount("https://", adapter)
+                fetcher = WizFetcher(ctx)
+
+                with self.assertRaises(FetchError) as cm:
+                    fetcher.get_token()
+
+                self.assertIn(str(status), str(cm.exception))
+                self.assertNotIn(SECRET, str(cm.exception))
+                hosts = [urlparse(req.url).hostname for req in adapter.sent]
+                self.assertNotIn("attacker.example", hosts)
+                secret_hosts = [urlparse(req.url).hostname for req in adapter.sent if SECRET in _body_text(req)]
+                self.assertEqual(secret_hosts, ["auth.app.wiz.io"])
+
+    def _wiz_record(self, connector, subtype_key):
+        rec = UpstreamRecord.objects.create(
+            connector=connector,
+            vendor_id="proj-1",
+            vendor_name="Production App",
+            attributes={"PROJECT_ID": "proj-1", "PROJECT_NAME": "Production App", "SCOPE": "project"},
+            state=RecordState.GOOD,
+            product=self.asset_a,
+        )
+        UpstreamRecordTest.objects.create(record=rec, subtype=subtype_key, enabled=True)
+        return rec
+
+    def _sync(self, connector):
+        with patch("requests.Session.request", side_effect=self._mock_request_handler(None)), \
+             patch("requests.Session.post", side_effect=self._mock_request_handler(None)):
+            op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
+            return services.execute_operation(op.id)
+
+    def _assert_over_row_cap_fails_and_closes_nothing(self, subtype_key, unique_id):
+        connector = self._make_wiz_connector()
+        self._wiz_record(connector, subtype_key)
+        op1 = self._sync(connector)
+        self.assertEqual(op1.status, OperationStatus.SUCCESS, op1.errors)
+        self.assertTrue(Finding.objects.filter(unique_id_from_tool=unique_id, active=True).exists())
+        finding_count = Finding.objects.count()
+
+        with patch("dojo.pro.connectors.fetchers.base.MAX_FINDINGS_PER_REPORT", 1):
+            op2 = self._sync(connector)
+
+        self.assertEqual(op2.status, OperationStatus.FAILED)
+        errors = " ".join(op2.errors)
+        self.assertIn("more than 1 findings", errors)
+        self.assertNotIn("50 MB", errors)
+        self.assertEqual(Finding.objects.count(), finding_count)
+        self.assertTrue(Finding.objects.get(unique_id_from_tool=unique_id).active)
+
+    def test_issues_over_row_cap_fails_and_closes_nothing(self):
+        self._assert_over_row_cap_fails_and_closes_nothing("issues", "issue-001")
+
+    def test_vulnerabilities_over_row_cap_fails_and_closes_nothing(self):
+        self._assert_over_row_cap_fails_and_closes_nothing("vulnerabilities", "vuln-001")
+
+    def test_pull_at_exactly_row_cap_succeeds(self):
+        connector = self._make_wiz_connector()
+        self._wiz_record(connector, "issues")
+        with patch("dojo.pro.connectors.fetchers.base.MAX_FINDINGS_PER_REPORT", 2):
+            op = self._sync(connector)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertTrue(Finding.objects.filter(unique_id_from_tool="issue-001", active=True).exists())
+        self.assertTrue(Finding.objects.filter(unique_id_from_tool="issue-002", active=True).exists())
 
     def test_location_outside_wiz_is_refused(self):
         spec = get_spec("wiz")

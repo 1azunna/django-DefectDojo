@@ -181,10 +181,18 @@ class WizFetcher(Fetcher):
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=timeout,
+                allow_redirects=False,
             )
         except Exception:
             msg = _("Failed to connect to Wiz authentication service.")
             raise FetchError(msg) from None
+
+        # A 307/308 would re-send client_secret to the Location host: never follow one.
+        if 300 <= resp.status_code < 400:
+            msg = _("Wiz authentication answered with a redirect (status %(status)s), which is refused.") % {
+                "status": resp.status_code,
+            }
+            raise FetchError(msg, status=resp.status_code)
 
         if resp.status_code in {400, 401}:
             msg = _("Wiz refused the client ID and secret.")
@@ -449,8 +457,7 @@ class WizFetcher(Fetcher):
             csv_row = io.StringIO()
             row_writer = csv.writer(csv_row)
             row_writer.writerow(row)
-            buffer.write_chunk(csv_row.getvalue().encode("utf-8"))
-            buffer.count += 1
+            buffer.add_row(csv_row.getvalue().encode("utf-8"))
 
         return buffer.to_report(subtype.file_name)
 
@@ -573,7 +580,6 @@ class WizFetcher(Fetcher):
             csv_row = io.StringIO()
             row_writer = csv.writer(csv_row)
             row_writer.writerow(row)
-            buffer.write_chunk(csv_row.getvalue().encode("utf-8"))
-            buffer.count += 1
+            buffer.add_row(csv_row.getvalue().encode("utf-8"))
 
         return buffer.to_report(subtype.file_name)
