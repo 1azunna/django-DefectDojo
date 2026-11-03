@@ -13,8 +13,8 @@ from dojo.celery import app
 from dojo.finding.helper import pre_save_finding_status_change
 from dojo.models import Finding
 from dojo.pro.rules import services, signals
-from dojo.pro.rules.constants import FINDING_LISTENER_CACHE_KEY, TRACKED_FIELDS
-from dojo.pro.rules.models import PendingFindingEvent
+from dojo.pro.rules.constants import FINDING_LISTENER_CACHE_KEY, LISTENER_CACHE_SECONDS, TRACKED_FIELDS
+from dojo.pro.rules.models import PendingFindingEvent, Rule
 from dojo.pro.rules.signals import on_finding_fields_changed, sync_finding_listener
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_rules_fixtures import RulesWorldMixin
@@ -66,12 +66,13 @@ class FindingListenerTest(RulesWorldMixin, DojoTestCase):
         # before the rollback, so restoring through sync_finding_listener would still see this test's rules.
         connected_at_start = bool(pro_proxies())
 
-        checked_at_start = (signals._listener_checked_at, getattr(signals, "_startup_checked", False))
+        checked_at_start = (signals._listener_checked_at, getattr(signals, "_startup_checked", False),
+                            getattr(signals, "_rechecks_driven", False))
 
         def restore():
             set_connected(connected_at_start)
             cache.delete(FINDING_LISTENER_CACHE_KEY)
-            signals._listener_checked_at, signals._startup_checked = checked_at_start
+            signals._listener_checked_at, signals._startup_checked, signals._rechecks_driven = checked_at_start
 
         self.addCleanup(restore)
         # Findings made here carry no Pro snapshot and register no on_commit flush before the test's own saves.
@@ -190,6 +191,38 @@ class FindingListenerTest(RulesWorldMixin, DojoTestCase):
         self.assertTrue(result.successful(), result.traceback)
         rows = PendingFindingEvent.objects.filter(finding_id=self.finding.id)
         self.assertEqual([("updated", "severity")], [(row.kind, row.changed_fields) for row in rows])
+
+    def test_long_running_process_connects_on_a_save_after_another_process_enables_a_rule(self):
+        # A management command or shell: it checked once with no enabled rule, and has no request or task since
+        rule = self.save_rule("any")
+        services.set_enabled(rule, enabled=False)
+        self.assertEqual([], pro_proxies())
+        signals._rechecks_driven = False
+        # Another process enables the rule: only the database row changes, this process's sync never runs
+        Rule.objects.filter(pk=rule.pk).update(enabled=True)
+        finding = Finding.objects.get(id=self.finding.id)
+        finding.save()
+        self.assertEqual([], pro_proxies())  # within the throttle window a save runs no check
+        # Past the throttle window; the 60 s cached flag has expired too
+        signals._listener_checked_at -= LISTENER_CACHE_SECONDS + 1
+        cache.delete(FINDING_LISTENER_CACHE_KEY)
+
+        finding = Finding.objects.get(id=self.finding.id)
+        finding.save()
+
+        self.assertEqual(1, len(pro_proxies()))
+        finding = Finding.objects.get(id=self.finding.id)
+        _dispatch, rows = self.edit_and_capture(finding, severity="Critical")
+        self.assertEqual([("updated", "severity")], [(row.kind, row.changed_fields) for row in rows])
+
+    def test_save_recheck_in_a_request_driven_process_runs_no_query(self):
+        sync_finding_listener(force=True)
+        signals.recheck_on_request(sender=None)
+        signals._listener_checked_at -= LISTENER_CACHE_SECONDS + 1
+        cache.delete(FINDING_LISTENER_CACHE_KEY)
+        # Requests and tasks re-check this process; its saves leave that to them
+        with self.assertNumQueries(0):
+            signals.recheck_on_save(sender=Finding, instance=self.finding)
 
     def test_eager_task_in_a_checked_process_runs_no_query(self):
         sync_finding_listener(force=True)
