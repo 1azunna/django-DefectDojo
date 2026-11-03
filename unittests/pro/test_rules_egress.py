@@ -1050,6 +1050,40 @@ class JiraEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertEqual(1, node_trace.summary.get("recorded"))
         self.assertEqual(1, node_trace.summary.get("skipped_already_ticketed"))
 
+    def jira_world(self, count):
+        """Make count findings on asset A: two of them in one group, and one with its own Jira issue."""
+        findings = [self.make_finding(self.test_a, severity="High", title=f"N+1 {count} #{i}") for i in range(count)]
+        group = Finding_Group.objects.create(name=f"N+1 group {count}", creator=self.admin, test=self.test_a)
+        group.findings.add(findings[0], findings[1])
+        JIRA_Issue.objects.create(finding_id=findings[2].id, jira_id=f"9{count}", jira_key=f"SEC-{count}",
+                                  jira_project=self.jira_project)
+        return [f.id for f in findings]
+
+    def test_jira_record_and_preview_queries_do_not_grow_with_findings(self):
+        from dojo.pro.rules.engine import Executor, NodeTrace, load_findings  # noqa: PLC0415
+        node = {"id": "n2", "type": "ticket.jira", "config": {"skip_existing": True, "update_existing": False}}
+        graph = {"nodes": [node], "edges": []}
+        recorded, previewed = {}, {}
+        for count in (3, 30):
+            ids = self.jira_world(count)
+            findings = load_findings(ids)
+            with CaptureQueriesContext(connection) as queries:
+                _rows, summary = egress.record(node, findings, {"rule_name": "Jira N+1"}, rule=None, run=None,
+                                              mode=Mode.SIMULATE)
+            recorded[count] = len(queries)
+            self.assertEqual((count - 2, 2), (summary["recorded"], summary["skipped_already_ticketed"]))
+
+            executor = Executor(graph=graph, owner=self.admin, rule_name="Jira N+1", mode=Mode.SIMULATE,
+                                preview=True)
+            executor._findings(ids)
+            trace = NodeTrace("n2", "ticket.jira", "Jira", 1)
+            with CaptureQueriesContext(connection) as queries:
+                executor.node_egress(node, ids, trace)
+            previewed[count] = len(queries)
+            self.assertEqual(count - 2, trace.summary["would_record"])
+        self.assertEqual(recorded[3], recorded[30])
+        self.assertEqual(previewed[3], previewed[30])
+
     def test_jira_disabled_makes_node_unavailable(self):
         settings = System_Settings.objects.get(no_cache=True)
         settings.enable_jira = False

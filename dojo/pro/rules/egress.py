@@ -24,13 +24,14 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.core.mail import EmailMessage
 from django.db import transaction
+from django.db.models import Prefetch, prefetch_related_objects
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo import __version__ as dd_version
 from dojo.jira import services as jira_services
-from dojo.models import Dojo_User, System_Settings
+from dojo.models import Dojo_User, Finding_Group, System_Settings
 from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.rules import conditions
@@ -238,6 +239,29 @@ def _teams_payload(lines, facts, ctx, *, run=None):
     }
 
 
+def jira_lookups(findings):
+    """
+    Load the Jira issue of each finding and of its group in bulk, and return get_project memoized per engagement.
+
+    Sets each finding's ``finding_group`` (``finding_group_set.all().first()``, so the lowest id) from the prefetch,
+    so the ticket.jira node's has_issue / get_project calls stay at a fixed number of queries per call.
+    """
+    prefetch_related_objects(findings, "jira_issue",
+                             Prefetch("finding_group_set", queryset=Finding_Group.objects.select_related("jira_issue")))
+    for finding in findings:
+        groups = list(finding.finding_group_set.all())
+        finding.__dict__["finding_group"] = min(groups, key=lambda group: group.id) if groups else None
+    projects = {}
+
+    def project_of(finding):
+        engagement_id = finding.test.engagement_id
+        if engagement_id not in projects:
+            projects[engagement_id] = jira_services.get_project(finding)
+        return projects[engagement_id]
+
+    return project_of
+
+
 def record(node, findings, ctx, *, rule, run, mode):
     """
     Write the deliveries one egress node produces for ``findings`` and return (rows, summary).
@@ -325,6 +349,7 @@ def record(node, findings, ctx, *, rule, run, mode):
         skipped_no_project = 0
         skip_existing = config.get("skip_existing", True)
         update_existing = config.get("update_existing", False)
+        project_of = jira_lookups(findings[:MAX_ITEM_DELIVERIES])
         for finding in findings[:MAX_ITEM_DELIVERIES]:
             fg = getattr(finding, "finding_group", None)
             if fg is not None:
@@ -342,7 +367,7 @@ def record(node, findings, ctx, *, rule, run, mode):
             else:
                 operation = "create"
 
-            jira_project = jira_services.get_project(finding)
+            jira_project = project_of(finding)
             if not jira_project:
                 skipped_no_project += 1
                 row_status = DeliveryStatus.SKIPPED

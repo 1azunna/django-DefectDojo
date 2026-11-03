@@ -269,6 +269,7 @@ class Executor:
                 would_record = 0
                 skip_existing = node["config"].get("skip_existing", True)
                 update_existing = node["config"].get("update_existing", False)
+                project_of = egress.jira_lookups(findings[:MAX_ITEM_DELIVERIES])
                 for finding in findings[:MAX_ITEM_DELIVERIES]:
                     fg = getattr(finding, "finding_group", None)
                     if fg is not None:
@@ -283,7 +284,7 @@ class Executor:
                             skipped_already_ticketed += 1
                             continue
 
-                    jira_project = jira_services.get_project(finding)
+                    jira_project = project_of(finding)
                     if not jira_project:
                         skipped_no_project += 1
                         would_record += 1
