@@ -305,10 +305,25 @@ def paginate_token(ctx: FetchContext, url: str, params=None, *, items_field: str
             break
 
 
+def dig(data, path: str):
+    """The value at a dotted path such as ``result.issues``; None when any step is missing or not an object."""
+    for part in path.split("."):
+        if not isinstance(data, dict):
+            return None
+        data = data.get(part)
+    return data
+
+
 def paginate_page(ctx: FetchContext, url: str, params=None, *, items_path: str = "result",
-                  page_param: str = "page", per_page_param: str = "per_page",
-                  max_pages: int = 100, headers=None):
-    """Cloudflare page/per_page pagination."""
+                  total_path: str | None = None, page_param: str = "page", per_page_param: str = "per_page",
+                  max_pages: int = 100, headers=None, on_page=None):
+    """
+    Cloudflare page/per_page pagination.
+
+    Items are read at the dotted ``items_path``. Stops at ``result_info.total_pages`` when the response has it,
+    otherwise once the items seen reach the total (read at the dotted ``total_path``, else
+    ``result_info.total_count``), or when a page comes back short. ``on_page(data)`` sees every page's body first.
+    """
     current_params = dict(params or {})
     current_page = int(current_params.get(page_param, 1))
     items_seen = 0
@@ -320,8 +335,10 @@ def paginate_page(ctx: FetchContext, url: str, params=None, *, items_path: str =
             raise FetchError(msg)
 
         data = get_json(ctx, url, params=current_params, headers=headers)
+        if on_page is not None:
+            on_page(data)
         if isinstance(data, dict):
-            items = data.get(items_path) or []
+            items = dig(data, items_path) or []
             result_info = data.get("result_info") or {}
         elif isinstance(data, list):
             items = data
@@ -329,12 +346,18 @@ def paginate_page(ctx: FetchContext, url: str, params=None, *, items_path: str =
         else:
             items = []
             result_info = {}
+        if not isinstance(items, list):
+            msg = _("Expected a list at %(path)s in the response from %(url)s.") % {"path": items_path, "url": url}
+            raise FetchError(msg)
+        if not isinstance(result_info, dict):
+            result_info = {}
 
         yield from items
         items_seen += len(items)
 
         total_pages = result_info.get("total_pages")
-        total_count = result_info.get("total_count") or result_info.get("count")
+        # result_info.count is the size of this page, not a total
+        total_count = dig(data, total_path) if total_path else result_info.get("total_count")
         per_page = int(current_params.get(per_page_param, 50))
 
         if total_pages is not None and current_page >= total_pages:

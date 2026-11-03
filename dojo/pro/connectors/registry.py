@@ -981,6 +981,27 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                           "organizations are not refreshed."),
     ),
     ConnectorSpec(
+        key="cloudflare",
+        display_name="Cloudflare",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.cloudflare.CloudflareFetcher",
+        location_default="https://api.cloudflare.com/client/v4",
+        location_fixed=True,
+        location_hosts=("api.cloudflare.com",),
+        location_help=_("The Cloudflare connector always connects to https://api.cloudflare.com/client/v4."),
+        secret_help=_("A Cloudflare API token (not the Global API Key) with Zone > Zone > Read on all zones and read "
+                      "access to Security Center, or the Read all resources template."),
+        custom_attribute_keys=("ACCOUNT_ID", "ACCOUNT_NAME", "ZONE_ID", "ZONE_NAME", "SCOPE"),
+        # A zone whose insights are all resolved keeps its record, as for SCC
+        missing_grace=timedelta(days=14),
+        subtypes=(
+            SubtypeSpec("default", _("Cloudflare Insights"), "Cloudflare Insights", empty_report=b"[]",
+                        file_name="cloudflare-insights.json"),
+        ),
+        record_key=KeySpec(_("Zone"), _("A Cloudflare zone, or the account record for insights not tied to a zone.")),
+    ),
+    ConnectorSpec(
         key="wiz",
         display_name="Wiz",
         connector_type=ConnectorType.FINDINGS,

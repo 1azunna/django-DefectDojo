@@ -1,0 +1,51 @@
+{
+  "errors": [],
+  "messages": [],
+  "success": true,
+  "result": {
+    "count": 4,
+    "issues": [
+      {
+        "id": "mock-insight-0003",
+        "dismissed": false,
+        "has_extended_context": false,
+        "issue_class": "dmarc_record_missing",
+        "issue_type": "email_security",
+        "payload": {
+          "detection_method": "We detected this via a configuration scan.",
+          "zone_tag": "0000000000000000000000000000f001"
+        },
+        "resolve_link": "https://dash.cloudflare.example/dmarc_record_missing",
+        "resolve_text": "Add a DMARC record.",
+        "severity": "Low",
+        "since": "2026-10-01T08:00:00.000Z",
+        "source": "cloudflare",
+        "status": "resolved",
+        "subject": "example.com",
+        "timestamp": "2026-11-01T08:00:00.000Z",
+        "user_classification": null
+      },
+      {
+        "id": "mock-insight-0004",
+        "dismissed": false,
+        "has_extended_context": false,
+        "issue_class": "account_two_factor_not_enforced",
+        "issue_type": "weak_authentication",
+        "payload": {
+          "detection_method": "We detected this via a configuration scan."
+        },
+        "resolve_link": "https://dash.cloudflare.example/account_two_factor_not_enforced",
+        "resolve_text": "Enforce two-factor authentication.",
+        "severity": "Low",
+        "since": "2026-10-01T08:00:00.000Z",
+        "source": "cloudflare",
+        "status": "active",
+        "subject": "Example Account",
+        "timestamp": "2026-11-01T08:00:00.000Z",
+        "user_classification": null
+      }
+    ],
+    "page": 2,
+    "per_page": 2
+  }
+}

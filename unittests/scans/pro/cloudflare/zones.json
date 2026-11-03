@@ -1,0 +1,48 @@
+{
+  "errors": [],
+  "messages": [],
+  "success": true,
+  "result": [
+    {
+      "id": "0000000000000000000000000000f001",
+      "name": "example.com",
+      "status": "active",
+      "paused": false,
+      "type": "full",
+      "account": {
+        "id": "00000000000000000000000000acc001",
+        "name": "Example Account"
+      },
+      "name_servers": [
+        "ns1.example.net",
+        "ns2.example.net"
+      ],
+      "created_on": "2024-03-01T12:21:02.0000Z",
+      "modified_on": "2026-10-01T12:21:02.0000Z"
+    },
+    {
+      "id": "0000000000000000000000000000f002",
+      "name": "example.org",
+      "status": "active",
+      "paused": false,
+      "type": "full",
+      "account": {
+        "id": "00000000000000000000000000acc001",
+        "name": "Example Account"
+      },
+      "name_servers": [
+        "ns1.example.net",
+        "ns2.example.net"
+      ],
+      "created_on": "2024-03-01T12:21:02.0000Z",
+      "modified_on": "2026-10-01T12:21:02.0000Z"
+    }
+  ],
+  "result_info": {
+    "count": 2,
+    "page": 1,
+    "per_page": 50,
+    "total_count": 2,
+    "total_pages": 1
+  }
+}

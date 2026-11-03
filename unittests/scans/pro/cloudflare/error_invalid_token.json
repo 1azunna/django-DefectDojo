@@ -1,0 +1,11 @@
+{
+  "errors": [
+    {
+      "code": 1000,
+      "message": "Invalid API Token"
+    }
+  ],
+  "messages": [],
+  "success": false,
+  "result": null
+}

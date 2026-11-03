@@ -1,0 +1,11 @@
+{
+  "errors": [],
+  "messages": [],
+  "success": true,
+  "result": {
+    "id": "0000000000000000000000000000t001",
+    "status": "active",
+    "expires_on": "2027-01-01T00:00:00Z",
+    "not_before": "2026-01-01T00:00:00Z"
+  }
+}

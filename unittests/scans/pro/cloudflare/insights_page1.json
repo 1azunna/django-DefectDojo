@@ -1,0 +1,52 @@
+{
+  "errors": [],
+  "messages": [],
+  "success": true,
+  "result": {
+    "count": 4,
+    "issues": [
+      {
+        "id": "mock-insight-0001",
+        "dismissed": false,
+        "has_extended_context": false,
+        "issue_class": "always_use_https_not_enabled",
+        "issue_type": "compliance_violation",
+        "payload": {
+          "detection_method": "We detected this via a configuration scan.",
+          "zone_tag": "0000000000000000000000000000f001"
+        },
+        "resolve_link": "https://dash.cloudflare.example/always_use_https_not_enabled",
+        "resolve_text": "Turn on Always Use HTTPS.",
+        "severity": "Moderate",
+        "since": "2026-10-01T08:00:00.000Z",
+        "source": "cloudflare",
+        "status": "active",
+        "subject": "example.com",
+        "timestamp": "2026-11-01T08:00:00.000Z",
+        "user_classification": null
+      },
+      {
+        "id": "mock-insight-0002",
+        "dismissed": false,
+        "has_extended_context": false,
+        "issue_class": "dnssec_not_enabled",
+        "issue_type": "insecure_configuration",
+        "payload": {
+          "detection_method": "We detected this via a configuration scan.",
+          "zone_tag": "0000000000000000000000000000f002"
+        },
+        "resolve_link": "https://dash.cloudflare.example/dnssec_not_enabled",
+        "resolve_text": "Enable DNSSEC.",
+        "severity": "Critical",
+        "since": "2026-10-01T08:00:00.000Z",
+        "source": "cloudflare",
+        "status": "active",
+        "subject": "example.org",
+        "timestamp": "2026-11-01T08:00:00.000Z",
+        "user_classification": "accept_risk"
+      }
+    ],
+    "page": 1,
+    "per_page": 2
+  }
+}
