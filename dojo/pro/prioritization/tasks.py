@@ -86,8 +86,9 @@ def recalculate_engine(engine_id, trigger=Trigger.UI, **kwargs):
     if engine is None:
         return None
     started = timezone.now()
+    changed_products: set[int] = set()
     try:
-        stats = services.recalculate_engine(engine)
+        stats = services.recalculate_engine(engine, changed_products=changed_products)
     except Exception as exc:
         PrioritizationEngine.objects.filter(id=engine_id).update(async_updating=False)
         record_event(source=Source.SYSTEM, provider="Prioritization Engine", operation="recalculate", actor=get_current_user(),
@@ -100,9 +101,9 @@ def recalculate_engine(engine_id, trigger=Trigger.UI, **kwargs):
                  summary=(f"Recalculated engine '{engine.name}': {stats['scored']} findings scored, "
                           f"{stats['changed']} changed, {stats['overridden']} overridden"),
                  detail={"counts": stats})
-    product_qs = services.products_for_engine(engine)
-    id_field = "id" if engine.is_default else "product_id"
-    hooks.run_risk_recalculated(list(product_qs.values_list(id_field, flat=True)))
+    # Only the assets whose priorities were rewritten; none when nothing changed.
+    if changed_products:
+        hooks.run_risk_recalculated(changed_products)
     return stats
 
 
@@ -197,10 +198,13 @@ def _run_sync(config, trigger):
     if config.kev_lookup_enabled:
         sources.append(("kev", "CISA KEV", config.kev_url, enrichment.sync_kev))
     outcome = {}
+    # Shared by every source, including one that fails later: its committed batches stay committed. These are the
+    # assets whose findings' EPSS/KEV columns changed, not only those whose priority changed: regroup reads
+    # known_exploited directly, and an overridden finding's KEV flag changes no priority row.
+    product_ids_updated: set[int] = set()
     for key, provider, url, runner in sources:
         started = timezone.now()
         findings_updated: set[int] = set()
-        product_ids_updated: set[int] = set()
         rescored = {"changed": 0}
 
         def on_batch(changed_ids, key=key, findings_updated=findings_updated, rescored=rescored,
@@ -246,6 +250,6 @@ def _run_sync(config, trigger):
         )
         outcome[key] = {"ok": True, "records": result.records, "vulnerabilities_updated": result.vulnerabilities_updated,
                         "findings_updated": result.findings_updated}
-        if product_ids_updated:
-            hooks.run_risk_recalculated(product_ids_updated)
+    if product_ids_updated:
+        hooks.run_risk_recalculated(product_ids_updated)
     return outcome

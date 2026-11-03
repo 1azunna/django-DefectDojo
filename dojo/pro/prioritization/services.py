@@ -436,21 +436,22 @@ def _engines_and_assignments(product_ids):
     return engines, default, assigned
 
 
-def recalculate_finding_ids(finding_ids, *, chunk_size=RECALC_CHUNK_SIZE) -> dict:
+def recalculate_finding_ids(finding_ids, *, chunk_size=RECALC_CHUNK_SIZE, changed_products: set[int] | None = None) -> dict:
     """
     Score active findings by id, in chunks: 4 queries to read a chunk, 1 upsert to write it.
 
     Overridden findings are skipped; rows whose result did not change are not rewritten. Inactive
-    findings keep their last score (frozen when they were closed). Returns counts.
+    findings keep their last score (frozen when they were closed). Returns counts; ``changed_products``, when
+    given, collects the asset of every rewritten row.
     """
     ids = sorted({int(i) for i in finding_ids})
     stats = {"scored": 0, "changed": 0, "overridden": 0, "unscored_no_engine": 0}
     for start in range(0, len(ids), chunk_size):
-        _recalculate_chunk(ids[start:start + chunk_size], stats)
+        _recalculate_chunk(ids[start:start + chunk_size], stats, changed_products=changed_products)
     return stats
 
 
-def _recalculate_chunk(chunk, stats):
+def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None):
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
     from dojo.pro.prioritization.models import FindingPriority  # noqa: PLC0415 -- app registry
 
@@ -481,6 +482,8 @@ def _recalculate_chunk(chunk, stats):
                 and current.factors == result.factors):
             continue
         stats["changed"] += 1
+        if changed_products is not None:
+            changed_products.add(row["test__engagement__product_id"])
         upserts.append(FindingPriority(
             finding_id=row["id"], priority=result.priority, risk=result.risk, risk_score=result.risk_score,
             factors=result.factors, engine_id=engine.id, overridden=False, calculated_at=now,
@@ -514,23 +517,25 @@ def products_for_engine(engine):
     return ProductPrioritization.objects.filter(engine=engine).values("product_id")
 
 
-def recalculate_queryset(queryset) -> dict:
+def recalculate_queryset(queryset, *, changed_products: set[int] | None = None) -> dict:
     stats = {"scored": 0, "changed": 0, "overridden": 0, "unscored_no_engine": 0}
     for ids in iter_id_chunks(queryset.filter(active=True)):
-        _recalculate_chunk(ids, stats)
+        _recalculate_chunk(ids, stats, changed_products=changed_products)
     return stats
 
 
-def recalculate_engine(engine) -> dict:
+def recalculate_engine(engine, *, changed_products: set[int] | None = None) -> dict:
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id__in=products_for_engine(engine)))
+    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id__in=products_for_engine(engine)),
+                                changed_products=changed_products)
 
 
-def recalculate_product(product_id) -> dict:
+def recalculate_product(product_id, *, changed_products: set[int] | None = None) -> dict:
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id=product_id))
+    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id=product_id),
+                                changed_products=changed_products)
 
 
 def recalculate_all() -> dict:

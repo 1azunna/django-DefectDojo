@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
 
+from dojo.pro import hooks
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.prioritization import enrichment, services, tasks
 from dojo.pro.prioritization.models import FindingEnrichmentSettings, FindingPriority, ProductPrioritization
@@ -181,3 +182,74 @@ class PreviewRobustnessTest(ProWorldMixin, DojoTestCase):
             response = self.client.post(reverse("pro_prioritization_engine_preview"), body,
                                         content_type="application/json")
             self.assertEqual(400, response.status_code, body)
+
+
+@patch.object(enrichment, "MIN_EPSS_ROWS", 1)
+@patch.object(enrichment, "MIN_KEV_ENTRIES", 1)
+class RiskRecalculatedHookTest(ProWorldMixin, DojoTestCase):
+
+    """RM8/RM9: the risk-recalculated hook fires after the write, once, for the assets whose risk inputs changed."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.epss_finding = cls.make_finding(cls.test_a, "Low", title="EPSS only", cves=["CVE-2024-0002"])
+        cls.kev_finding = cls.make_finding(cls.test_b, "Low", title="KEV only", cves=["CVE-2023-9999"])
+
+    def setUp(self):
+        super().setUp()
+        self.hook_calls = []
+
+        def handler(product_ids):
+            self.hook_calls.append(sorted(product_ids))
+
+        hooks.register_risk_recalculated(handler)
+        self.addCleanup(hooks._risk_recalculated_handlers.remove, handler)
+
+    def enable(self, *, epss, kev):
+        FindingEnrichmentSettings.objects.update_or_create(pk=1, defaults={"epss_lookup_enabled": epss,
+                                                                            "kev_lookup_enabled": kev})
+
+    def test_rm8_engine_recalculation_fires_only_for_changed_assets(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            tasks.recalculate_engine(self.default_engine.id)
+        self.assertEqual(1, len(self.hook_calls))
+        self.assertIn(self.asset_a.id, self.hook_calls[0])
+        with self.captureOnCommitCallbacks(execute=True):
+            tasks.recalculate_engine(self.default_engine.id)
+        self.assertEqual(1, len(self.hook_calls))
+
+    def test_rm8_epss_and_kev_changes_fire_one_call_for_both_assets(self):
+        self.enable(epss=True, kev=True)
+        with patch.object(enrichment, "download_bytes", side_effect=fake_fetch(epss=epss_gz(), kev=kev_json())), \
+                self.captureOnCommitCallbacks(execute=True):
+            outcome = tasks.sync_enrichment(trigger="ui")
+        self.assertTrue(outcome["epss"]["ok"] and outcome["kev"]["ok"])
+        self.assertEqual([sorted([self.asset_a.id, self.asset_b.id])], self.hook_calls)
+
+    def test_rm8_kev_change_on_an_overridden_finding_fires(self):
+        services.set_override(self.kev_finding, priority=1.0, risk=None, user=self.admin)
+        self.enable(epss=False, kev=True)
+        with patch.object(enrichment, "download_bytes", side_effect=fake_fetch(kev=kev_json())), \
+                self.captureOnCommitCallbacks(execute=True):
+            tasks.sync_enrichment(trigger="ui")
+        self.kev_finding.refresh_from_db()
+        self.assertTrue(self.kev_finding.known_exploited)
+        self.assertEqual([[self.asset_b.id]], self.hook_calls)
+
+    def test_rm8_kev_failure_after_a_committed_batch_fires(self):
+        self.enable(epss=False, kev=True)
+        vuln = Vulnerability.objects.get(vulnerability_id="CVE-2023-9999")
+
+        def kev_fails_after_one_batch(url, registry, on_batch):
+            vuln.known_exploited = True
+            vuln.save()
+            on_batch([vuln.id])
+            msg = "KEV feed broke after one batch"
+            raise RuntimeError(msg)
+
+        with patch.object(enrichment, "sync_kev", side_effect=kev_fails_after_one_batch), \
+                self.captureOnCommitCallbacks(execute=True):
+            outcome = tasks.sync_enrichment(trigger="ui")
+        self.assertFalse(outcome["kev"]["ok"])
+        self.assertEqual([[self.asset_b.id]], self.hook_calls)
