@@ -761,7 +761,7 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         self.assertFalse(form.is_valid())
         self.assertTrue(any("only sends its credentials to" in err for err in form.errors.get("location", [])))
 
-    def test_migration_moves_record_test_to_record_tests(self):
+    def test_record_test_setter_writes_the_default_row(self):
         connector = self._make_fetch_connector()
         record = UpstreamRecord.objects.create(
             connector=connector,
@@ -779,7 +779,7 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         record.test = test_obj
         self.assertEqual(test_obj, record.primary_test)
         self.assertEqual(test_obj, record.test)
-        self.assertTrue(UpstreamRecordTest.objects.filter(record=record, test=test_obj).exists())
+        self.assertTrue(UpstreamRecordTest.objects.filter(record=record, subtype="default", test=test_obj).exists())
 
     def test_subtype_option_and_attribute_rules(self):
         # 1. Option rule: subtype_on

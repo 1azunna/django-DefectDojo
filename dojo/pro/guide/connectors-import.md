@@ -383,7 +383,7 @@ record and subtype, or raises: it never returns part of one.
   `test_budget_defers_remaining_records`, `test_missing_grace_delays_missing`,
   `test_deleted_test_skips_until_remap`, `test_fork_parser_runs_through_connector_importer`,
   `test_options_round_trip_and_secret_never_rendered`, `test_secret_validator_rejects_bad_value`,
-  `test_location_outside_allowed_hosts_is_refused`, `test_migration_moves_record_test_to_record_tests`,
+  `test_location_outside_allowed_hosts_is_refused`, `test_record_test_setter_writes_the_default_row`,
   `test_subtype_option_and_attribute_rules` (`option_value=None` follows a non-empty option; `attribute` limits
   the rows `map_record` creates), `test_field_and_form_validators_run`, `test_tenant_and_project_mapping_warns`
   (only for a spec with `tenant_covers_projects`), `test_cross_host_redirect_is_refused` (a custom auth header

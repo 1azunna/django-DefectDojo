@@ -10,6 +10,8 @@ from django.utils import timezone
 from dojo.models import (
     Product_API_Scan_Configuration,
     Test,
+    Test_Import,
+    Test_Type,
     Tool_Configuration,
     Tool_Type,
 )
@@ -24,6 +26,7 @@ from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
 from dojo.tools.api_sonarqube.api_client import SonarQubeAPI
 from dojo.tools.api_sonarqube.importer import SonarQubeApiImporter
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_connectors_partial_failure import PROJECT_DATA, CountTransport
 from unittests.pro.test_connectors_upstream import SECRET, ConnectorWorldMixin, connector_data
 
 
@@ -463,7 +466,7 @@ class SonarQubeConnectorTest(ConnectorWorldMixin, DojoTestCase):
         engagement = services._connector_engagement(connector, spec, record, self.admin)
         existing_test = Test.objects.create(
             engagement=engagement,
-            test_type=self.test_type,
+            test_type=Test_Type.objects.get_or_create(name="SonarQube API Import")[0],
             target_start=timezone.now(),
             target_end=timezone.now(),
             api_scan_configuration=record.api_scan_configuration,
@@ -473,30 +476,31 @@ class SonarQubeConnectorTest(ConnectorWorldMixin, DojoTestCase):
         default_row.save(update_fields=["test"])
         initial_test_id = existing_test.id
 
-        # Mock the reimport to return the same test without contacting SonarQube
+        # The real OSS reimporter runs; only SonarQube itself is faked (the client methods, and the transport for
+        # VC8's count requests in this strict pull)
+        transport = CountTransport(issues=10, hotspots=10)
         with (
             patch("dojo.pro.connectors.services._preflight"),
-            patch("dojo.pro.connectors.services.reimport_scan") as mock_reimport,
-            patch("dojo.pro.connectors.services.import_scan") as mock_import,
+            patch.object(SonarQubeApiImporter, "import_issues", return_value=[]),
+            patch.object(SonarQubeApiImporter, "import_hotspots", return_value=[]),
+            patch.object(SonarQubeAPI, "get_project", autospec=True, return_value=PROJECT_DATA),
+            patch.object(SonarQubeAPI, "find_project", autospec=True, return_value=PROJECT_DATA),
+            transport.patch(),
         ):
-            mock_result = MagicMock()
-            mock_result.test = existing_test
-            mock_reimport.return_value = mock_result
-
             result = services._import_record(
                 connector,
                 get_spec("sonarqube"),
                 record,
-                connector.tool_configuration,
+                services._runtime_tool_configuration(connector),
                 user=self.admin,
             )
 
-            self.assertEqual(initial_test_id, result.test.id)
-            mock_reimport.assert_called_once()
-            mock_import.assert_not_called()
-
+        self.assertEqual([], transport.unexpected)
+        self.assertEqual(1, Test.objects.filter(engagement=engagement).count())
+        self.assertEqual(initial_test_id, result.test.id)
         default_row.refresh_from_db()
-        self.assertEqual(initial_test_id, default_row.test.id)
+        self.assertEqual(initial_test_id, default_row.test_id)
+        self.assertTrue(Test_Import.objects.filter(test=existing_test, type=Test_Import.REIMPORT_TYPE).exists())
 
     def test_views_show_defaults_and_unchanged_location(self):
         self.client.force_login(self.admin)

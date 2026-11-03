@@ -1,9 +1,11 @@
 """Tests for upstream connector auto-mapping and asset creation."""
 from __future__ import annotations
 
+import importlib
 from unittest.mock import patch
 
 from django.contrib.auth.models import Permission
+from django.db import migrations
 from django.urls import reverse
 
 from dojo.models import Dojo_User, Product, Product_Type
@@ -178,6 +180,12 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
     def test_migration_keeps_existing_connectors_unmapped(self):
         field = UpstreamConnector._meta.get_field("auto_map")
         self.assertFalse(field.default)
+        # The migration that added the field fills rows created before it with False
+        migration = importlib.import_module("dojo.pro.connectors.migrations.0003_auto_mapping").Migration
+        add_field = next(op for op in migration.operations
+                         if isinstance(op, migrations.AddField) and op.name == "auto_map")
+        self.assertIsInstance(add_field.field.default, bool)
+        self.assertFalse(add_field.field.default)
 
         from dojo.models import Tool_Configuration  # noqa: PLC0415
         tool = Tool_Configuration.objects.create(

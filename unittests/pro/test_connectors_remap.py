@@ -1,6 +1,7 @@
 """Tests for upstream record remap (Move / Start Fresh), asset creation, and permissions."""
 from __future__ import annotations
 
+import json
 from datetime import time
 from unittest.mock import patch
 
@@ -36,9 +37,12 @@ from dojo.pro.connectors.models import (
     UpstreamRecord,
 )
 from dojo.pro.connectors.registry import SUPPORTED, ConnectorSpec, get_spec
+from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_connectors_framework import FAKE_SPEC, reset_fakes
 from unittests.pro.test_connectors_upstream import (
+    COBALT_SCAN,
+    DISPATCH,
     SSRF_CHECK,
     ConnectorWorldMixin,
     assert_denied,
@@ -203,6 +207,30 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         record.refresh_from_db()
         self.assertEqual(record.state, RecordState.IGNORED)
         self.assertEqual(record.engagement_id, engagement_id)
+
+    def _sync_reimports_into_moved_tests(self, connector, moved_tests, *, fetch=False):
+        """Run one SYNC and assert it reimported into each moved test, created no test, and left them on asset B."""
+        before = Test.objects.count()
+        if fetch:
+            with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+                op = services.execute_operation(
+                    services.request_operation(connector, OperationType.SYNC, user=self.admin))
+        else:
+            with patch.object(CobaltAPI, "get_findings", autospec=True,
+                              return_value=json.loads(COBALT_SCAN.read_text())), \
+                    patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
+                    patch(DISPATCH):
+                op = services.execute_operation(
+                    services.request_operation(connector, OperationType.SYNC, user=self.admin))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        imports = list(op.imports.all())
+        self.assertEqual(sorted(i.test_id for i in imports), sorted(t.id for t in moved_tests))
+        for outcome in imports:
+            self.assertTrue(outcome.reimport, outcome.subtype)
+        self.assertEqual(Test.objects.count(), before)
+        for moved in moved_tests:
+            moved.refresh_from_db()
+            self.assertEqual(moved.engagement.product_id, self.asset_b.id)
 
     def _cf12_engagement(self, name, **fields):
         return Engagement.objects.create(name=name, product=self.asset_a, target_start=timezone.now().date(),
@@ -385,19 +413,17 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(1, finding.notes.count())
         self.assertEqual(self.asset_b, record.api_scan_configuration.product)
         self.assertEqual(record.api_scan_configuration, test.api_scan_configuration)
+        self._sync_reimports_into_moved_tests(connector, [test])
 
     def test_move_carries_every_subtype_test(self):
         connector = self._make_fetch_connector("Fetch Move Multi")
         spec = FAKE_SPEC
         with patch.dict(SUPPORTED, {"fake_fetch": spec}):
-            record = UpstreamRecord.objects.create(
-                connector=connector,
-                vendor_id="fetch-proj-1",
-                vendor_name="Fetch Project",
-                kind=RecordKind.PROJECT,
-                product=self.asset_a,
-                state=RecordState.GOOD,
-            )
+            # Discovered with tier=premium, so map_record selects both subtypes
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            self.assertEqual({"cf", "fork"}, set(record.tests.values_list("subtype", flat=True)))
             eng = services._connector_engagement(connector, spec, record, self.admin)
             test_cf = Test.objects.create(
                 engagement=eng,
@@ -411,8 +437,8 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
                 target_start=timezone.now(),
                 target_end=timezone.now(),
             )
-            record.tests.create(subtype="cf", test=test_cf, enabled=True)
-            record.tests.create(subtype="fork", test=test_fork, enabled=True)
+            record.tests.update_or_create(subtype="cf", defaults={"test": test_cf, "enabled": True})
+            record.tests.update_or_create(subtype="fork", defaults={"test": test_fork, "enabled": True})
 
             services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin)
 
@@ -422,6 +448,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             self.assertEqual(self.asset_b, test_cf.engagement.product)
             test_fork.refresh_from_db()
             self.assertEqual(self.asset_b, test_fork.engagement.product)
+        self._sync_reimports_into_moved_tests(connector, [test_cf, test_fork], fetch=True)
 
     def test_remap_of_asset_record_only_changes_the_asset(self):
         spec = ConnectorSpec(
@@ -474,6 +501,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         test.refresh_from_db()
         self.assertEqual(eng_b, test.engagement)
         self.assertEqual(self.asset_b, test.engagement.product)
+        self._sync_reimports_into_moved_tests(connector, [test])
 
     def test_move_refuses_mixed_risk_acceptance(self):
         connector = self._make_cobalt_connector("Mixed RA")
