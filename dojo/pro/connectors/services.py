@@ -1058,9 +1058,17 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                         )
                     except SoftTimeLimitExceeded:
                         raise
-                    except Exception:
+                    except Exception as exc:
                         logger.warning("Upstream connector %s: close-old failed for record %s subtype %s",
                                        connector.id, record.id, subtype.key, exc_info=True)
+                        error = _safe_error(exc)
+                        UpstreamOperationImport.objects.create(
+                            operation=op, record=record, record_label=record.display_name[:500],
+                            subtype=subtype.key, test=row.test, test_import=None,
+                            reimport=True, succeeded=False, error=error,
+                        )
+                        op.errors.append(f"{record.display_name} [{subtype.label}]: {error}")
+                        record_failed = True
                 continue
 
             outcome = UpstreamOperationImport(

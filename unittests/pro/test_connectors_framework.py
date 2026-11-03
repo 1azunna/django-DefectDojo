@@ -429,6 +429,41 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         self.assertTrue(close_row.succeeded)
         self.assertEqual(close_row.test_import.import_settings["minimum_severity"], "High")
 
+    def test_failed_close_of_a_deselected_subtype_fails_the_sync(self):
+        connector = self._make_fetch_connector()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+            record.refresh_from_db()
+            synced_at = record.last_synced_at
+            cf_test = record.tests.get(subtype="cf").test
+            record.tests.filter(subtype="cf").update(enabled=False)
+
+            real_reimport = services.reimport_scan
+
+            def reimport(*args, **kwargs):
+                if kwargs.get("test") == cf_test:
+                    msg = "close-old reimport broke"
+                    raise RuntimeError(msg)
+                return real_reimport(*args, **kwargs)
+
+            with patch("dojo.pro.connectors.services.reimport_scan", side_effect=reimport):
+                op = services.execute_operation(
+                    services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(len(op.errors), 1, op.errors)
+        self.assertIn("close-old reimport broke", op.errors[0])
+        close_row = op.imports.get(subtype="cf")
+        self.assertFalse(close_row.succeeded)
+        self.assertIn("close-old reimport broke", close_row.error)
+        self.assertTrue(op.imports.get(subtype="fork").succeeded)
+        record.refresh_from_db()
+        self.assertEqual(record.last_synced_at, synced_at)
+        self.assertTrue(Finding.objects.filter(test=cf_test, active=True).exists())
+
     def test_feature_disabled_skips_and_closes_nothing(self):
         connector = self._make_fetch_connector()
         with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
