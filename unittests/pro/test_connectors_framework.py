@@ -620,6 +620,13 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
                 get_json(ctx, "https://api.fake.example.com/data")
             self.assertIn("Cross-host redirect to https://evil.attacker.com/steal is refused", str(cm.exception))
 
+    def test_fetch_context_repr_hides_secret(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        self.assertEqual(ctx.secret, "valid-secret-123")
+        self.assertNotIn("valid-secret-123", repr(ctx))
+        self.assertNotIn("valid-secret-123", str(ctx))
+        self.assertIn("api.fake.example.com", repr(ctx))
+
     def test_paginate_link_refuses_cross_host_next_link(self):
         ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
         calls = []

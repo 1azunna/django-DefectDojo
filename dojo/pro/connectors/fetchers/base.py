@@ -5,7 +5,7 @@ import json
 import tempfile
 import time
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from django.conf import settings
@@ -30,7 +30,7 @@ class FetchContext:
     connector_id: int
     label: str
     location: str  # normalised Location URL
-    secret: str  # decrypted, in memory only
+    secret: str = field(repr=False)  # decrypted, in memory only; kept out of repr() and logs
     options: dict  # UpstreamConnector.options
     minimum_severity: str
     session: requests.Session  # egress-checked
