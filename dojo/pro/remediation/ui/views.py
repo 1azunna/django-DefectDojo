@@ -630,7 +630,10 @@ def action_update(request, action_id, op):
             errors = form.errors
     elif op == "handback":
         try:
-            services.hand_back(action, user=request.user)
+            surviving = services.hand_back(action, user=request.user)
+            # A hand back can merge the action into its automatic twin and delete it: follow the survivor.
+            if surviving.id != action.id and target == detail:
+                target = reverse("pro_remediation_action", args=[surviving.id])
         except services.ActionConflictError as exc:
             # The action may be gone: return to the queue, not to its page.
             errors = str(exc)

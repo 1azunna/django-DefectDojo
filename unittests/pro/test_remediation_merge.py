@@ -293,3 +293,18 @@ class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
         merged = RemediationActivity.objects.get(action=into, kind=ActivityKind.MERGED).data["merged"][0]
         self.assertEqual((self.reader.id, "https://tickets.example.com/SRC-1"),
                          (merged["assignee_id"], merged["ticket_url"]))
+
+    def test_g7_hand_back_from_the_action_page_goes_to_the_surviving_twin(self):
+        services.merge(self.upgrade_a, [self.generic_a], user=self.admin)
+        self.sla(self.make_finding(
+            self.test_sca_a, "Medium", title="Another lodash finding",
+            component_name="lodash", component_version="4.17.15", fix_version="4.17.21",
+        ), 15)
+        services.regroup_product(self.asset_a.id)
+        twin = RemediationAction.objects.get(product=self.asset_a, grouping_key=self.upgrade_a.grouping_key,
+                                             is_manual=False)
+        own_page = reverse("pro_remediation_action", args=[self.upgrade_a.id])
+        response = self.client.post(reverse("pro_remediation_action_update", args=[self.upgrade_a.id, "handback"]),
+                                    {"next": own_page})
+        self.assertFalse(RemediationAction.objects.filter(id=self.upgrade_a.id).exists())
+        self.assertRedirects(response, reverse("pro_remediation_action", args=[twin.id]))
