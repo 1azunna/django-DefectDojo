@@ -156,6 +156,36 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(record.product, self.asset_a)
         self.assertEqual(record.engagement_id, record_engagement_id)
 
+    def test_cf7_new_asset_with_other_assets_engagement_is_refused_when_ignored(self):
+        connector, record, test = self._cf7_mapped_record("CF7 Ignored", "cf7-ignored")
+        engagement_id = test.engagement_id
+        record_engagement_id = record.engagement_id
+        record_state = record.state
+        self.client.force_login(self.admin)
+
+        resp = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            {
+                "product": "__new__",
+                "asset_name": "CF7 Ignored Asset",
+                "organization": self.prod_type.id,
+                "engagement": self.test_b.engagement.id,
+                "state": RecordState.IGNORED,
+            },
+            follow=True,
+        )
+
+        messages = [str(m) for m in resp.context["messages"]]
+        self.assertIn("The engagement does not belong to the selected asset.", messages)
+        self.assertNotIn("Record Updated", messages)
+        self.assertFalse(Product.objects.filter(name="CF7 Ignored Asset").exists())
+        test.refresh_from_db()
+        self.assertEqual(test.engagement_id, engagement_id)
+        record.refresh_from_db()
+        self.assertEqual(record.state, record_state)
+        self.assertEqual(record.product, self.asset_a)
+        self.assertEqual(record.engagement_id, record_engagement_id)
+
     def test_cf7_ignore_with_own_engagement_still_works(self):
         connector = self._make_cobalt_connector("CF7 Ignore")
         record = services.add_record(connector, vendor_id="cf7-ignore", product=self.asset_a,
