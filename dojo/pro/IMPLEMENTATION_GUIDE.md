@@ -1,7 +1,7 @@
 # Implementation guide: outstanding Pro features
 
 This guide is for the coding agent that builds the **remaining** DefectDojo Pro features in this fork. The
-first wave is already built and reviewed on branch `claude/pro-features`: one Django app per feature under
+first wave is already built and reviewed on branch `dev`: one Django app per feature under
 `dojo/pro/` (shell, prioritization, diagnostics, command_center, dashboards, insights, remediation, explorer,
 rules, connectors, governance, reporting). Read the "Fork: Pro feature apps" section of `AGENTS.md` first;
 this guide builds on it.
@@ -23,8 +23,8 @@ Run these steps for one feature at a time.
    `models.py`, `services.py`/`queries.py`, `ui/views.py`, one existing template of that app, and its tests.
    Done when you can list every file you will create or change, and every existing contract you will call.
 3. **Branch.** Work on the branch your task names; without one, create `pro/<feature-slug>` from the tip of
-   `claude/pro-features`. Commit only to that branch: `claude/pro-features`, `main` and `master` are review
-   baselines.
+   `dev`. Commit only to that branch. `master` mirrors upstream DefectDojo and is never committed to; `dev` and
+   `main` carry the reviewed Pro work and are updated only by the owner after review.
 4. **Build** the feature as a vertical slice, in the order of its Build steps: model and migration, service
    and query functions, views and URLs, templates and JS, the navigation entry, then tests. Done when every
    Build step is implemented.
@@ -173,10 +173,10 @@ feature becomes buildable once its row has an answer; build exactly what the ans
 
 | Feature | Priority | Decision needed | Answer |
 |---|---|---|---|
-| [Partial-failure guard for API pulls](guide/connectors-import.md#partial-failure-guard-for-api-pulls) | P1 | approve two `Pro:` lines in `dojo/tools/api_sonarqube/importer.py`, or take the fork-only fallback | |
-| [Auto-mapping and asset creation](guide/connectors-import.md#auto-mapping-and-asset-creation) | P1 | which organization receives auto-created assets | |
-| [Connector egress policy](guide/connectors-import.md#connector-egress-policy) | P1 | private-network allowlist setting, and how OSS client sessions are pinned | |
-| [Backstage connector](guide/connectors-import.md#backstage-connector) | P1 | may the connector create organizations and groups (global permissions) | |
+| [Partial-failure guard for API pulls](guide/connectors-import.md#partial-failure-guard-for-api-pulls) | P1 | approve two `Pro:` lines in `dojo/tools/api_sonarqube/importer.py`, or take the fork-only fallback | Approved (2026-11-03): keep the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` as built (the `api_pull_is_strict` import and the two `raise` lines). Review VC8: SonarQube's search APIs return at most 10,000 results, so before importing, the Pro SonarQube connector parser reads `paging.total` with one page-size-1 request each for issues and hotspots. In a strict pull it fails the sync above 10,000, with a message telling the user to select fewer issue types. No other OSS edit. |
+| [Auto-mapping and asset creation](guide/connectors-import.md#auto-mapping-and-asset-creation) | P1 | which organization receives auto-created assets | Keep the per-connector "Organization for New Assets" field as built: required when auto-mapping is on, and scoped to organizations the user may add assets to. An organization the vendor names, or the connector's default organization, still comes first. |
+| [Connector egress policy](guide/connectors-import.md#connector-egress-policy) | P1 | private-network allowlist setting, and how OSS client sessions are pinned | A hostname allowlist with optional CIDRs, in one `Pro:` block in `settings.dist.py`. `DD_PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS` takes exact names and `*.suffix` wildcards that match whole labels; `DD_PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS` takes CIDRs for locations given as a bare IP. Both are empty by default. A private address is accepted only when the connection's hostname is listed, or the address is inside a listed network. Loopback, link-local and cloud metadata are always refused. Pinning: option (a), fork-only: `egress.enforce(policy)` patches `HTTPAdapter.init_poolmanager` and `proxy_manager_for` for the duration of each connector Celery task. The form note names the allowed hosts and networks. |
+| [Backstage connector](guide/connectors-import.md#backstage-connector) | P1 | may the connector create organizations and groups (global permissions) | Organization creation is a connector option, "Create organizations from Backstage systems", off by default. Off: every asset goes to the connector's Organization for New Assets, and the system becomes a `backstage:system:<name>` tag. On: saving the form fails unless the user has the global Add Organization permission, and a run whose creator no longer has it fails with that reason instead of leaving records NEW. Ownership as proposed: the owning team becomes a `backstage:owner:<group>` tag, an owner user matched by email is added to the asset's authorized users, and Owner Group Role shows as disabled with its reason. Users and groups are never created. |
 | [GitLab security reports (fork-only)](guide/connectors-import.md#gitlab-security-reports-fork-only) | P2 | build a fork-only GitLab findings connector (Pro's catalog has none) | |
 | [Later connectors](guide/connectors-import.md#later-connectors) | P3 | which catalog entries come next, and in what order | |
 | [Universal Parser](guide/connectors-import.md#universal-parser) | P2 | whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types | |
@@ -185,7 +185,7 @@ feature becomes buildable once its row has an answer; build exactly what the ans
 | [Connector Field Mappings](guide/connectors-import.md#connector-field-mappings) | P3 | apply to connector syncs only, or to every import of the scan type | |
 | [Asynchronous Add Findings](guide/connectors-import.md#asynchronous-add-findings) | P3 | where queued scan files are stored and for how long | |
 | [External Tools page](guide/connectors-import.md#external-tools-page) | P3 | whether to list third-party OSS import clients | |
-| [Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data](guide/platform-settings.md#housekeeping-selenium-sidebar-tests-tagulous-console-error-leftover-dev-data) | P1 | approve deleting the leftover dev records | |
+| [Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data](guide/platform-settings.md#housekeeping-selenium-sidebar-tests-tagulous-console-error-leftover-dev-data) | P1 | approve deleting the leftover dev records | Delete the "SonarCloud Demo" upstream connector with its record `demo_project` and tests 15 and 17, and the leftover in-app alert. Keep the reporting and dashboard objects and the admin's REST API token. The two Triage Engine rules were already gone on 2026-11-03. |
 | [Feature Flags (`/settings/feature-flags`)](guide/platform-settings.md#feature-flags-settingsfeature-flags) | P2 | whether Pro apps get their own on/off flags (the first slice ships without them) | |
 | [Email settings (`/settings/email`)](guide/platform-settings.md#email-settings-settingsemail) | P2 | whether SMTP may be edited in the UI (the first slice is read-only plus a test email) | |
 | [Layout Defaults (`/settings/layout-defaults`)](guide/platform-settings.md#layout-defaults-settingslayout-defaults) | P3 | confirm that restricting layout customization is wanted | |
@@ -196,11 +196,11 @@ feature becomes buildable once its row has an answer; build exactly what the ans
 | [Scheduled reports and Schedule Exec Pack](guide/analytics.md#scheduled-reports-and-schedule-exec-pack) | P3 | email delivery of scheduled files, or generation only | |
 | [Server-rendered PDF](guide/analytics.md#server-rendered-pdf) | P3 | add WeasyPrint (Python package and system libraries) to the image | |
 | [Drill breadcrumbs and risk-acceptance drills](guide/analytics.md#drill-breadcrumbs-and-risk-acceptance-drills) | P3 | one `Pro:` include in the OSS findings list template | |
-| [Finding-change events and cascades](guide/rules-engine.md#finding-change-events-and-cascades) | P2 | whether hand edits wake rules | |
+| [Finding-change events and cascades](guide/rules-engine.md#finding-change-events-and-cascades) | P2 | whether hand edits wake rules | Yes, hand edits wake rules (built). Also fix review G5: connect the field-tracking `pre_save_changed` receiver only while at least one enabled On Finding Event rule exists, so instances without such rules pay nothing. Measure Finding list and API load times before and after. |
 | [Webhook receivers, On an Inbound Webhook, Find Findings by a Value](guide/rules-engine.md#webhook-receivers-on-an-inbound-webhook-find-findings-by-a-value) | P2 | a public token URL and its login exemption | |
 | [Jira receiver (two-way sync)](guide/rules-engine.md#jira-receiver-two-way-sync) | P3 | coexist with or retire OSS `jira_web_hook` | |
 | [Asset nodes and On Asset Event](guide/rules-engine.md#asset-nodes-and-on-asset-event) | P3 | which asset nodes and events to ship | |
-| [Reachability evidence and resolved reachability](guide/prioritization.md#reachability-evidence-and-resolved-reachability) | P1 | how scanner reachability reaches Pro (parser attribute + two `Pro:` importer lines) | |
+| [Reachability evidence and resolved reachability](guide/prioritization.md#reachability-evidence-and-resolved-reachability) | P1 | how scanner reachability reaches Pro (parser attribute + two `Pro:` importer lines) | Option A: one `# Pro:` line per listed parser setting `unsaved_reachability`, plus the two marked `record_parser_extras` lines in `default_importer.py` and `default_reimporter.py`. |
 | [Risk and threat-intelligence settings on the finding](guide/prioritization.md#risk-and-threat-intelligence-settings-on-the-finding) | P2 | embed the panels in OSS Edit Finding, or keep them on the Pro page | |
 | [Risk-based SLA configuration](guide/prioritization.md#risk-based-sla-configuration) | P2 | set `FINDING_SLA_PERIOD_METHOD`, and let Pro rewrite `Finding.sla_expiration_date` after rescoring | |
 | [Custom Fields](guide/prioritization.md#custom-fields) | P3 | which record types get an editor now; whether to convert DojoMeta | |
@@ -209,7 +209,7 @@ feature becomes buildable once its row has an answer; build exactly what the ans
 | [Asset Hierarchy](guide/remediation-explorer.md#asset-hierarchy) | P2 | does the roll-up feed OSS metrics and reports, and which permission edits the tree | |
 | [Team ownership and Work by Team](guide/remediation-explorer.md#team-ownership-and-work-by-team) | P3 | is a team a DefectDojo group, and how is an action's team derived | |
 | [Saved table views](guide/remediation-explorer.md#saved-table-views) | P3 | who may publish Shared views | |
-| [Editable Login Settings](guide/identity.md#editable-login-settings) | P1 | who may use the password form via `?force_login_form` when password login is off | |
+| [Editable Login Settings](guide/identity.md#editable-login-settings) | P1 | who may use the password form via `?force_login_form` when password login is off | Superusers only. With password login off, `/login?force_login_form` shows the form and accepts a superuser's password (break-glass); every other account gets the refusal. Enforced in `LoginSettingsMiddleware`. |
 | [SSO core with OIDC and OAuth 2.0 providers](guide/identity.md#sso-core-with-oidc-and-oauth-20-providers) | P2 | new dependencies; IdPs on private networks; rule for linking existing accounts | |
 | [SAML 2.0 provider](guide/identity.md#saml-20-provider) | P2 | `djangosaml2` dependency; SP key pair source | |
 | [RBAC mode with Roles and Groups pages](guide/identity.md#rbac-mode-with-roles-and-groups-pages) | P3 | whether to change permission semantics at all, and how | |
