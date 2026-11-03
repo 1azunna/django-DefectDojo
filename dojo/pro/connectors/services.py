@@ -596,6 +596,46 @@ def apply_asset_record(
         record.save(update_fields=["attributes"])
 
 
+def _record_tests(record: UpstreamRecord) -> list[Test]:
+    tests = [row.test for row in record.tests.select_related("test").all() if row.test_id]
+    if getattr(record, "test_id", None) and record.test and record.test not in tests:
+        tests.append(record.test)
+    return tests
+
+
+def _move_tests_within_asset(record: UpstreamRecord, spec: ConnectorSpec, product, engagement, user) -> None:
+    """
+    An engagement-only edit (same asset): move the record's tests into the chosen engagement, or into the
+    connector engagement when none is chosen, keeping their row links, so the next sync reimports into them.
+    Always a Move whatever remap_findings says: nothing is closed and no engagement is deleted. A risk
+    acceptance moves with the tests when it covers only their findings; a mixed one refuses the edit.
+    """
+    tests = _record_tests(record)
+    if not tests:
+        return
+    target = engagement or connector_engagement(record.connector, spec, product, user, create=True)
+    moving = [t for t in tests if t.engagement_id != target.id]
+    if moving:
+        test_ids = {t.id for t in moving}
+        risk_acceptances_to_move = []
+        for eng in {t.engagement for t in moving}:
+            for ra in eng.risk_acceptance.all():
+                ra_test_ids = set(ra.accepted_findings.values_list("test_id", flat=True).distinct())
+                if ra_test_ids & test_ids:
+                    if ra_test_ids - test_ids:
+                        raise ConnectorError(_("A risk acceptance covers findings of other records. Split it first, "
+                                               "or use Start Fresh."))
+                    risk_acceptances_to_move.append((eng, ra))
+        for t in moving:
+            t.engagement = target
+            t.save(update_fields=["engagement"])
+        for eng, ra in risk_acceptances_to_move:
+            target.risk_acceptance.add(ra)
+            eng.risk_acceptance.remove(ra)
+    # map_record keeps the row links only while the record's engagement already equals the requested one
+    record.engagement = engagement
+
+
 @transaction.atomic
 def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE, user,
                  engagement=None) -> UpstreamRecord:
@@ -621,16 +661,16 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     from dojo.utils import schedule_product_grade  # noqa: PLC0415
 
     old = record.product
+    spec = spec_for(record.connector) if old is not None else None
+    if old is not None and old.id == product.id and spec.engine != Engine.ASSETS:
+        _move_tests_within_asset(record, spec, product, engagement, user)
     if old is None or old.id == product.id:
         return map_record(record, product=product, engagement=engagement)
 
-    spec = spec_for(record.connector)
     if spec.engine == Engine.ASSETS:
         return map_record(record, product=product, engagement=engagement)
 
-    tests = [row.test for row in record.tests.select_related("test").all() if row.test_id]
-    if getattr(record, "test_id", None) and record.test and record.test not in tests:
-        tests.append(record.test)
+    tests = _record_tests(record)
 
     if not tests:
         if spec.engine == Engine.OSS_API:

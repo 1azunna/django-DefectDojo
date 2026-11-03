@@ -192,8 +192,7 @@ def upstream_records(request, cid):
             "unmapped": unmapped,
             "unmapped_rows": _record_rows(connector, unmapped),
             "products": products,
-            "engagements": Engagement.objects.filter(product__in=products, active=True)
-            .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT],
+            "engagements": _engagement_choices(products, [*mapped.object_list, *unmapped.object_list]),
             "add_form": AddRecordForm(spec=spec, products=products) if (spec and spec.engine == Engine.OSS_API) else None,
             "record_form": RecordForm(products=products, user=request.user),
         })
@@ -204,6 +203,21 @@ def upstream_records(request, cid):
 
 
 ENGAGEMENT_CHOICES_LIMIT = 1000
+
+
+def _engagement_choices(products, records):
+    """
+    Active engagements of the editable assets, plus each listed record's own engagement even when it is closed or
+    past the cap, so the dialog posts it back and a state-only edit does not move the record's tests.
+    """
+    choices = list(Engagement.objects.filter(product__in=products, active=True)
+                   .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT])
+    listed = {e.id for e in choices}
+    current = {r.engagement_id for r in records if r.engagement_id and r.engagement_id not in listed}
+    if current:
+        choices += list(Engagement.objects.filter(id__in=current, product__in=products)
+                        .select_related("product").order_by("product__name", "name"))
+    return choices
 
 
 def _record_rows(connector, page):

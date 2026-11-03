@@ -37,7 +37,7 @@ from dojo.pro.connectors.models import (
 )
 from dojo.pro.connectors.registry import SUPPORTED, ConnectorSpec, get_spec
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.test_connectors_framework import FAKE_SPEC
+from unittests.pro.test_connectors_framework import FAKE_SPEC, reset_fakes
 from unittests.pro.test_connectors_upstream import (
     SSRF_CHECK,
     ConnectorWorldMixin,
@@ -68,6 +68,8 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.ssrf_patcher = patch(SSRF_CHECK)
         self.ssrf_patcher.start()
         self.addCleanup(self.ssrf_patcher.stop)
+        reset_fakes()
+        self.addCleanup(reset_fakes)
 
     def _make_cobalt_connector(self, label="Cobalt Remap"):
         return self.make_connector("cobalt", label=label)
@@ -201,6 +203,136 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         record.refresh_from_db()
         self.assertEqual(record.state, RecordState.IGNORED)
         self.assertEqual(record.engagement_id, engagement_id)
+
+    def _cf12_engagement(self, name, **fields):
+        return Engagement.objects.create(name=name, product=self.asset_a, target_start=timezone.now().date(),
+                                         target_end=timezone.now().date(), **fields)
+
+    def _cf12_synced_record(self, label, *, engagement=None):
+        """A FETCH record on asset A, synced once: its cf and fork tests exist."""
+        connector = self._make_fetch_connector(label)
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a, engagement=engagement)
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        rows = {row.subtype: row for row in record.tests.select_related("test")}
+        self.assertEqual(set(rows), {"cf", "fork"})
+        return connector, record, rows
+
+    def _cf12_edit(self, connector, record, data):
+        self.client.force_login(self.admin)
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            return self.client.post(
+                reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+                data, follow=True)
+
+    def _cf12_assert_next_sync_reuses(self, connector, record, rows):
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        for subtype, row in rows.items():
+            fresh = record.tests.get(subtype=subtype)
+            self.assertEqual(fresh.test_id, row.test_id, subtype)
+            self.assertTrue(op.imports.get(subtype=subtype).reimport, subtype)
+            self.assertEqual(Test.objects.filter(engagement__product=self.asset_a, title=row.test.title).count(), 1,
+                             row.test.title)
+
+    def test_cf12_engagement_only_edit_moves_the_tests_and_the_sync_reuses_them(self):
+        connector, record, rows = self._cf12_synced_record("CF12 Move")
+        active = set(Finding.objects.filter(test__in=[r.test for r in rows.values()], active=True)
+                     .values_list("id", flat=True))
+        self.assertTrue(active)
+        other = self._cf12_engagement("CF12 Other Engagement")
+
+        resp = self._cf12_edit(connector, record, {"product": self.asset_a.id, "engagement": other.id,
+                                                   "state": RecordState.GOOD})
+
+        self.assertIn("Record Updated", [str(m) for m in resp.context["messages"]])
+        record.refresh_from_db()
+        self.assertEqual(record.engagement_id, other.id)
+        for subtype, row in rows.items():
+            fresh = record.tests.select_related("test").get(subtype=subtype)
+            self.assertEqual(fresh.test_id, row.test_id, subtype)
+            self.assertEqual(fresh.test.engagement_id, other.id, subtype)
+            self.assertEqual(fresh.imported_at, row.imported_at, subtype)
+        self.assertEqual(set(Finding.objects.filter(id__in=active, active=True).values_list("id", flat=True)), active)
+        self._cf12_assert_next_sync_reuses(connector, record, rows)
+
+    def test_cf12_clearing_the_engagement_moves_the_tests_into_the_connector_engagement(self):
+        chosen = self._cf12_engagement("CF12 Chosen Engagement")
+        connector, record, rows = self._cf12_synced_record("CF12 Clear", engagement=chosen)
+        self.assertTrue(all(row.test.engagement_id == chosen.id for row in rows.values()))
+        self.assertIsNone(services.connector_engagement(connector, FAKE_SPEC, self.asset_a, self.admin, create=False))
+
+        self._cf12_edit(connector, record, {"product": self.asset_a.id, "engagement": "",
+                                            "state": RecordState.GOOD})
+
+        connector_eng = services.connector_engagement(connector, FAKE_SPEC, self.asset_a, self.admin, create=False)
+        self.assertIsNotNone(connector_eng)
+        record.refresh_from_db()
+        self.assertIsNone(record.engagement_id)
+        for subtype, row in rows.items():
+            fresh = record.tests.select_related("test").get(subtype=subtype)
+            self.assertEqual(fresh.test_id, row.test_id, subtype)
+            self.assertEqual(fresh.test.engagement_id, connector_eng.id, subtype)
+        self.assertTrue(Engagement.objects.filter(id=chosen.id).exists())
+        self._cf12_assert_next_sync_reuses(connector, record, rows)
+
+    def test_cf12_start_fresh_on_the_same_asset_closes_nothing_and_moves_the_tests(self):
+        connector, record, rows = self._cf12_synced_record("CF12 Fresh")
+        active = set(Finding.objects.filter(test__in=[r.test for r in rows.values()], active=True)
+                     .values_list("id", flat=True))
+        other = self._cf12_engagement("CF12 Fresh Engagement")
+
+        with patch("dojo.pro.connectors.services.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            self._cf12_edit(connector, record, {"product": self.asset_a.id, "engagement": other.id,
+                                                "state": RecordState.GOOD, "remap_findings": RemapMode.START_FRESH})
+
+        self.assertNotIn(tasks.close_remapped_findings, [c.args[0] for c in dispatch.call_args_list if c.args])
+        self.assertEqual(set(Finding.objects.filter(id__in=active, active=True).values_list("id", flat=True)), active)
+        for subtype, row in rows.items():
+            fresh = record.tests.select_related("test").get(subtype=subtype)
+            self.assertEqual(fresh.test_id, row.test_id, subtype)
+            self.assertEqual(fresh.test.engagement_id, other.id, subtype)
+
+    def test_cf12_engagement_only_edit_refuses_a_mixed_risk_acceptance(self):
+        _connector, record, rows = self._cf12_synced_record("CF12 Mixed RA")
+        cf_test = rows["cf"].test
+        old_engagement_id = cf_test.engagement_id
+        record.refresh_from_db()
+        record_engagement_id = record.engagement_id
+        self.assertEqual(record_engagement_id, old_engagement_id)
+        other_test = Test.objects.create(engagement=cf_test.engagement, test_type=self.test_type,
+                                         target_start=timezone.now(), target_end=timezone.now())
+        ra = Risk_Acceptance.objects.create(name="CF12 Mixed Acceptance", owner=self.admin)
+        ra.accepted_findings.add(Finding.objects.filter(test=cf_test).first(),
+                                 self.make_finding(test=other_test, title="CF12 Other Finding"))
+        cf_test.engagement.risk_acceptance.add(ra)
+        other = self._cf12_engagement("CF12 RA Engagement")
+
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}), self.assertRaises(services.ConnectorError) as cm:
+            services.remap_record(record, product=self.asset_a, user=self.admin, engagement=other)
+
+        self.assertIn("A risk acceptance covers findings of other records", str(cm.exception))
+        record.refresh_from_db()
+        self.assertEqual(record.engagement_id, record_engagement_id)
+        for subtype, row in rows.items():
+            fresh = record.tests.select_related("test").get(subtype=subtype)
+            self.assertEqual(fresh.test_id, row.test_id, subtype)
+            self.assertEqual(fresh.test.engagement_id, old_engagement_id, subtype)
+        self.assertTrue(cf_test.engagement.risk_acceptance.filter(id=ra.id).exists())
+
+    def test_cf12_record_dialog_offers_the_records_closed_engagement(self):
+        closed = self._cf12_engagement("CF12 Closed Engagement", active=False, status="Completed")
+        connector, _record, _rows = self._cf12_synced_record("CF12 Closed", engagement=closed)
+        self.client.force_login(self.admin)
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            resp = self.client.get(reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}))
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(closed.id, [e.id for e in resp.context["engagements"]])
 
     def test_move_carries_test_findings_notes_and_endpoints(self):
         connector = self._make_cobalt_connector("Move Test 1")

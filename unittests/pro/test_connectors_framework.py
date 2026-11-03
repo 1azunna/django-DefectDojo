@@ -215,6 +215,29 @@ GENERATOR_SPEC = replace(FAKE_SPEC, key="fake_gen",
                          fetcher="unittests.pro.test_connectors_framework.GeneratorFakeFetcher")
 
 
+def reset_fakes():
+    """Reset the class-level state of the test fakes, so one test's setup never leaks into another module."""
+    FakeFetcher.discover_records = [
+        DiscoveredRecord(
+            vendor_id="proj-1",
+            vendor_name="Project 1",
+            kind=RecordKind.PROJECT,
+            attributes={"tier": "premium", "team": "security", "ignore_me": "drop"},
+        ),
+        DiscoveredRecord(
+            vendor_id="ten-1",
+            vendor_name="Tenant 1",
+            kind=RecordKind.TENANT,
+            attributes={"account": "acct-1", "team": "devops"},
+        ),
+    ]
+    FakeFetcher.fetch_reports = {}
+    FakeFetcher.raise_on_check = None
+    FakeFetcher.raise_on_discover = None
+    FakeFetcher.fetch_calls = []
+    FakeForkParser.raise_exc = None
+
+
 class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
@@ -225,25 +248,8 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
         ssrf_patcher = patch("dojo.pro.connectors.services.validate_url_for_ssrf")
         ssrf_patcher.start()
         self.addCleanup(ssrf_patcher.stop)
-        FakeFetcher.discover_records = [
-            DiscoveredRecord(
-                vendor_id="proj-1",
-                vendor_name="Project 1",
-                kind=RecordKind.PROJECT,
-                attributes={"tier": "premium", "team": "security", "ignore_me": "drop"},
-            ),
-            DiscoveredRecord(
-                vendor_id="ten-1",
-                vendor_name="Tenant 1",
-                kind=RecordKind.TENANT,
-                attributes={"account": "acct-1", "team": "devops"},
-            ),
-        ]
-        FakeFetcher.fetch_reports = {}
-        FakeFetcher.raise_on_check = None
-        FakeFetcher.raise_on_discover = None
-        FakeFetcher.fetch_calls = []
-        FakeForkParser.raise_exc = None
+        reset_fakes()
+        self.addCleanup(reset_fakes)
 
     def _make_fetch_connector(self, **options_override) -> UpstreamConnector:
         options = {
