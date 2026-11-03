@@ -1,4 +1,8 @@
 """Shared vocabulary of the prioritization app (no model imports: safe to import from OSS modules)."""
+import json
+import logging
+import os
+
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
@@ -40,6 +44,55 @@ class Reachability(models.TextChoices):
 
 
 CONFIRMED_REACHABLE = (Reachability.REACHABLE_RUNTIME, Reachability.REACHABLE_STATIC)
+
+# A stored verdict is never Unknown: Unknown is the absence of every verdict.
+VERDICT_CHOICES = [choice for choice in Reachability.choices if choice[0] != Reachability.UNKNOWN]
+
+
+class VerdictSourceKind(models.TextChoices):
+    SCANNER = "scanner", _("Scanner")
+    API = "api", _("API")
+    MANUAL = "manual", _("Manual")
+
+
+MANUAL_SOURCE = "Manual"
+# Scanners publish no confidence for an Unreachable verdict. This fork's assumption: 0.9, so the engine's
+# default 0.8 ceiling gate can fire. Shown as "90% (default for scanner verdicts)".
+SCANNER_UNREACHABLE_CONFIDENCE = 0.9
+REACHABILITY_DETAIL_MAX_BYTES = 4096
+DEFAULT_REACHABILITY_STALENESS_DAYS = 30
+
+logger = logging.getLogger(__name__)
+
+
+def reachability_staleness_days() -> int:
+    """DD_REACHABILITY_STALENESS_DAYS (default 30), read at call time. A bad value falls back to the default."""
+    try:
+        days = int(os.environ.get("DD_REACHABILITY_STALENESS_DAYS", DEFAULT_REACHABILITY_STALENESS_DAYS))
+    except ValueError:
+        logger.warning("DD_REACHABILITY_STALENESS_DAYS is not an integer; using %d", DEFAULT_REACHABILITY_STALENESS_DAYS)
+        return DEFAULT_REACHABILITY_STALENESS_DAYS
+    return max(1, days)
+
+
+def reachability_source_staleness_days() -> dict[str, int]:
+    """DD_REACHABILITY_SOURCE_STALENESS_DAYS: JSON {"<source name>": days}. Invalid JSON means no overrides."""
+    raw = os.environ.get("DD_REACHABILITY_SOURCE_STALENESS_DAYS", "")
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        logger.warning("DD_REACHABILITY_SOURCE_STALENESS_DAYS is not valid JSON; no per-source overrides")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for source, days in data.items():
+        if isinstance(days, int) and not isinstance(days, bool) and days >= 1:
+            out[str(source)] = days
+    return out
+
 
 # Severity base: the "Minimum Priority" column of Pro's engine preview table.
 SEVERITY_BASE = {"Critical": 35.0, "High": 25.0, "Medium": 15.0, "Low": 5.0, "Info": 0.0}

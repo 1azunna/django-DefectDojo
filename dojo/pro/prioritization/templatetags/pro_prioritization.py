@@ -26,6 +26,12 @@ TAG_CLASS = {
     RiskBand.LOW: "dd-tag--risk-low",
 }
 FALLBACK_COLOR = {"low": "#62A744", "medium": "#EAB308", "needs-action": "#F97316", "urgent": "#E5484D"}
+REACHABILITY_TAG_CLASS = {
+    Reachability.REACHABLE_RUNTIME: "dd-tag--critical",
+    Reachability.REACHABLE_STATIC: "dd-tag--high",
+    Reachability.POTENTIALLY_REACHABLE: "dd-tag--medium",
+    Reachability.UNREACHABLE: "dd-tag--ok",
+}
 
 
 def priority_of(finding):
@@ -201,6 +207,35 @@ def _threat_intel(finding):
     }
 
 
+def _reachability(finding):
+    """The resolved row (as Celery last wrote it) and the cluster's sources: one query each, never a write."""
+    from dojo.pro.prioritization.constants import SCANNER_UNREACHABLE_CONFIDENCE, VerdictSourceKind  # noqa: PLC0415
+    from dojo.pro.prioritization.models import FindingRiskInputs  # noqa: PLC0415
+    from dojo.pro.prioritization.reachability import cluster_verdicts_query, winner  # noqa: PLC0415
+
+    inputs = FindingRiskInputs.objects.filter(finding_id=finding.id).first()
+    verdicts = list(cluster_verdicts_query(finding).defer("detail"))
+    best = winner(verdicts)
+    resolved = inputs.reachability if inputs is not None else Reachability.UNKNOWN
+    # The check marks the winning source once the background resolution has caught up with it.
+    applied = best if (best is not None and inputs is not None and inputs.reachability == best.verdict
+                       and inputs.reachability_source == best.source) else None
+    labels = dict(Reachability.choices)
+    rows = [{
+        "source": verdict.source, "kind": verdict.source_kind, "verdict": verdict.verdict,
+        "label": labels.get(verdict.verdict, verdict.verdict), "tag": REACHABILITY_TAG_CLASS.get(verdict.verdict, ""),
+        "confidence": verdict.confidence,
+        "default_confidence": (verdict.source_kind == VerdictSourceKind.SCANNER
+                               and verdict.confidence == SCANNER_UNREACHABLE_CONFIDENCE),
+        "observed_at": verdict.observed_at, "analyzed_commit": verdict.analyzed_commit,
+        "other_finding": verdict.finding_id != finding.id, "applies": verdict is applied,
+    } for verdict in verdicts]
+    return {
+        "resolved": resolved, "label": labels.get(resolved, resolved), "tag": REACHABILITY_TAG_CLASS.get(resolved, ""),
+        "unknown": resolved == Reachability.UNKNOWN, "rows": rows, "pending": bool(verdicts) and applied is None,
+    }
+
+
 @register.inclusion_tag("pro/prioritization/_finding_risk_panel.html", takes_context=True)
 def finding_risk_panel(context, finding):
     from dojo.authorization.authorization import (  # noqa: PLC0415
@@ -228,6 +263,7 @@ def finding_risk_panel(context, finding):
         "override": (fp.factors or {}).get("override") if fp and fp.overridden else None,
         "scoring_available": fp is not None or risk_scoring_available(),
         "ti": _threat_intel(finding), "enrichment_enabled": config.any_enabled,
+        "reach": _reachability(finding),
         "raised_by_kev": bool(raised),
         "can_edit": bool(user and user_has_permission(user, finding, Permissions.Finding_Edit)),
         "can_view_engine": bool(user and user_has_configuration_permission(

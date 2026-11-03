@@ -19,7 +19,7 @@ from dojo.models import (
     Test_Import,
 )
 from dojo.notifications.helper import async_create_notification
-from dojo.pro.hooks import run_post_import
+from dojo.pro.hooks import record_parser_extras, run_post_import
 from dojo.tags import inheritance as tag_inheritance
 from dojo.tags.inheritance import apply_inherited_tags_for_findings
 from dojo.tags.utils import bulk_apply_parser_tags
@@ -304,6 +304,7 @@ class DefaultImporter(BaseImporter, DefaultImporterOptions):
                 self.process_files(finding)
                 # Process vulnerability IDs
                 finding = self.store_vulnerability_ids(finding)
+                record_parser_extras(self, finding, finding)  # Pro: scanner reachability
                 # Categorize this finding as a new one
                 new_findings.append(finding)
                 # all data is already saved on the finding, we only need to trigger post processing in batches

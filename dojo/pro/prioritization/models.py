@@ -6,6 +6,9 @@ Prioritization models.
 ``FindingPriority``       side table: the scored result per finding (``Finding.pro_priority``). No column on
                           dojo_finding, so the hot table is never rewritten or locked by this app.
 ``FindingEnrichmentSettings`` singleton: EPSS / CISA KEV lookup switches, feed URLs and last-run status.
+``ReachabilityVerdict``   one source's reachability verdict for one finding (scanner import, API or a person).
+``FindingRiskInputs``     side table: the resolved reachability the engine scores (``Finding.pro_risk_inputs``).
+                          Written by Celery only; pages read it.
 """
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, URLValidator
@@ -18,7 +21,10 @@ from dojo.pro.prioritization.constants import (
     DEFAULT_KEV_URL,
     SCALAR_MAX,
     SCALAR_MIN,
+    VERDICT_CHOICES,
+    Reachability,
     RiskBand,
+    VerdictSourceKind,
 )
 
 https_only = URLValidator(schemes=["https"], message=_("Enter a valid https:// URL."))
@@ -228,3 +234,62 @@ class FindingEnrichmentSettings(models.Model):
     @property
     def any_enabled(self):
         return self.epss_lookup_enabled or self.kev_lookup_enabled
+
+
+class ReachabilityVerdict(models.Model):
+
+    """
+    One source's verdict on whether a finding's vulnerable code is reachable.
+
+    ``source`` is the scan type for scanner rows, "Manual" for a person's verdict, or the name an API caller
+    gives. Scanner rows keep the test that asserted them: a reimport into that test retracts the verdicts it
+    no longer reports. All sources compete in ``reachability.resolve``.
+    """
+
+    finding = models.ForeignKey("dojo.Finding", on_delete=models.CASCADE, related_name="pro_reachability_verdicts")
+    source = models.CharField(max_length=100)
+    source_kind = models.CharField(max_length=16, choices=VerdictSourceKind.choices)
+    test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    verdict = models.CharField(max_length=32, choices=VERDICT_CHOICES)
+    confidence = models.FloatField(null=True, blank=True, validators=[MinValueValidator(0.0), MaxValueValidator(1.0)])
+    detail = models.JSONField(default=dict, blank=True)
+    analyzed_commit = models.CharField(max_length=64, blank=True, default="")
+    observed_at = models.DateTimeField()
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        verbose_name = _("Reachability Verdict")
+        verbose_name_plural = _("Reachability Verdicts")
+        constraints = [
+            models.UniqueConstraint(fields=["finding", "source"], name="pro_prio_reach_finding_source"),
+        ]
+        indexes = [
+            models.Index(fields=["source_kind", "updated"], name="pro_prio_reach_kind_upd"),
+        ]
+
+    def __str__(self):
+        return f"{self.finding_id}: {self.source} -> {self.verdict}"
+
+
+class FindingRiskInputs(models.Model):
+
+    """Resolved scoring inputs per finding. No row means Unknown reachability."""
+
+    finding = models.OneToOneField("dojo.Finding", on_delete=models.CASCADE, primary_key=True,
+                                   related_name="pro_risk_inputs")
+    reachability = models.CharField(max_length=32, choices=Reachability.choices, default=Reachability.UNKNOWN)
+    reachability_confidence = models.FloatField(null=True, blank=True)
+    reachability_source = models.CharField(max_length=100, blank=True, default="")
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Finding Risk Inputs")
+        verbose_name_plural = _("Finding Risk Inputs")
+        indexes = [
+            models.Index(fields=["reachability"], name="pro_prio_fri_reach"),
+        ]
+
+    def __str__(self):
+        return f"{self.finding_id}: {self.reachability}"

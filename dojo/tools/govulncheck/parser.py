@@ -474,6 +474,7 @@ class GovulncheckParserV2:
                 "unique_id_from_tool": f"{osv_id}:{module}",
             }
             finding = Finding(**d)
+            finding.unsaved_reachability = level  # Pro: raw reachability level for dojo.pro.prioritization
             if locations_enabled() and module:
                 finding.unsaved_locations.append(
                     LocationData.dependency(purl_type="golang", name=module, version=version),

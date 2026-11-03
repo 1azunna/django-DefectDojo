@@ -29,7 +29,7 @@ from dojo.models import (
     Test,
     Test_Import,
 )
-from dojo.pro.hooks import run_post_import
+from dojo.pro.hooks import record_parser_extras, run_post_import
 from dojo.tags import inheritance as tag_inheritance
 from dojo.tags.inheritance import apply_inherited_tags_for_findings
 from dojo.tags.utils import bulk_apply_parser_tags
@@ -1466,6 +1466,7 @@ class DefaultReImporter(BaseImporter, DefaultReImporterOptions):
         old_cve = finding.cve
         # legacy cve field has already been processed/set earlier
         finding = self.reconcile_vulnerability_ids(finding)
+        record_parser_extras(self, finding, finding_from_report)  # Pro
         # Save the finding only if the cve field was changed by save_vulnerability_ids
         # This is temporary as the cve field will be phased out
         #

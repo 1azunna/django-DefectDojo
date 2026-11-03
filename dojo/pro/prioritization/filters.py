@@ -1,9 +1,9 @@
 """Filter helpers the OSS finding filters use for Risk and Priority (no model imports at module load)."""
-from django.db.models import F, Min
+from django.db.models import F, Min, Q
 from django_filters import MultipleChoiceFilter, NumberFilter, OrderingFilter
 
 from dojo.filters import MultivaluedOrderingFilter
-from dojo.pro.prioritization.constants import RiskBand
+from dojo.pro.prioritization.constants import Reachability, RiskBand
 
 # Ordering fields whose missing values (unscored findings) must sort last in both directions.
 NULLS_LAST_FIELDS = frozenset({"pro_priority__priority"})
@@ -69,3 +69,18 @@ def risk_band_filter():
 def priority_filter():
     """The Priority filter (Pro's ``priority=<value>``)."""
     return NumberFilter(field_name="pro_priority__priority", label="Priority")
+
+
+def _filter_reachability(queryset, name, value):
+    if not value:
+        return queryset
+    selected = Q(pro_risk_inputs__reachability__in=value)
+    if Reachability.UNKNOWN in value:
+        selected |= Q(pro_risk_inputs__isnull=True)
+    return queryset.filter(selected)
+
+
+def reachability_filter():
+    """The Reachability filter (multiselect). Unknown also matches findings with no resolved row."""
+    return MultipleChoiceFilter(field_name="pro_risk_inputs__reachability", choices=Reachability.choices,
+                                label="Reachability", method=_filter_reachability, distinct=False)

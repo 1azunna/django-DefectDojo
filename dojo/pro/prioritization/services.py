@@ -386,6 +386,8 @@ _FINDING_VALUES = (
     "test__engagement__product__revenue",
     "test__engagement__product__external_audience",
     "test__engagement__product__internet_accessible",
+    "pro_risk_inputs__reachability",
+    "pro_risk_inputs__reachability_confidence",
 )
 
 
@@ -416,6 +418,8 @@ def inputs_from_values(row: dict, endpoint_count: int) -> tuple[FindingInputs, A
         known_exploited=bool(row["known_exploited"]),
         kev_date=row["kev_date"],
         endpoint_count=endpoint_count,
+        reachability=row.get("pro_risk_inputs__reachability") or Reachability.UNKNOWN,
+        reachability_confidence=row.get("pro_risk_inputs__reachability_confidence"),
     )
     asset = AssetInputs(
         business_criticality=row["test__engagement__product__business_criticality"],

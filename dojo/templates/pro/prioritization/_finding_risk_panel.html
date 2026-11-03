@@ -60,6 +60,12 @@
                     <p class="dd-empty__text">{% trans "No finding has been scored yet. An administrator can run the backfill (manage.py pro_recalculate_priority) or recalculate a prioritization engine." %}</p>
                 </div>
             {% endif %}
+            <dl class="border-t border-border mt-2" data-pro-reachability-resolved="{{ reach.resolved }}">
+                <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2 items-center">
+                    <dt class="font-semibold">{% trans "Reachability" %}</dt>
+                    <dd>{% if reach.unknown %}<span class="text-text-muted">{% trans "Unknown" %}</span>{% else %}<span class="dd-tag {{ reach.tag }}">{{ reach.label }}</span>{% endif %}</dd>
+                </div>
+            </dl>
         </div>
     </section>
 
@@ -102,6 +108,35 @@
                 <p class="text-text-muted">{% trans "Enrichment pending: this finding's CVEs have not been looked up yet. They are included in the next sync." %}</p>
             {% endif %}
             {% if ti.cves %}<p class="text-xs text-text-muted mt-2">{% trans "CVEs" %}: {{ ti.cves|join:", " }}</p>{% endif %}
+        </div>
+    </section>
+
+    <section class="dd-card md:col-span-2" aria-labelledby="pro-reach-title-{{ finding.id }}" data-pro-reachability-sources>
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-reach-title-{{ finding.id }}"><i class="fa-solid fa-route" aria-hidden="true"></i> {% trans "Reachability Sources" %}</h2>
+        </div>
+        <div class="dd-card__body text-sm">
+            {% if reach.rows %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead><tr><th scope="col">{% trans "Source" %}</th><th scope="col">{% trans "Verdict" %}</th><th scope="col" class="num">{% trans "Confidence" %}</th><th scope="col">{% trans "Observed" %}</th><th scope="col">{% trans "Applies" %}</th></tr></thead>
+                        <tbody>
+                            {% for row in reach.rows %}
+                                <tr data-pro-reachability-source="{{ row.source }}"{% if row.applies %} data-pro-reachability-applies{% endif %}>
+                                    <td>{{ row.source }}{% if row.analyzed_commit %} <span class="text-xs text-text-muted">{% blocktrans with commit=row.analyzed_commit|truncatechars:12 %}commit {{ commit }}{% endblocktrans %}</span>{% endif %}{% if row.other_finding %} <span class="text-xs text-text-muted">&middot; {% trans "on a duplicate of this finding" %}</span>{% endif %}</td>
+                                    <td><span class="dd-tag {{ row.tag }}">{{ row.label }}</span></td>
+                                    <td class="num">{% if row.confidence is None %}<span class="dd-unavailable text-text-muted" title="{% trans 'The source reported no confidence' %}">&mdash;</span>{% else %}{{ row.confidence|pct:0 }}{% if row.default_confidence %} <span class="text-xs text-text-muted">{% trans "(default for scanner verdicts)" %}</span>{% endif %}{% endif %}</td>
+                                    <td title="{{ row.observed_at|date:'DATETIME_FORMAT' }}">{{ row.observed_at|date:"DATE_FORMAT" }}</td>
+                                    <td>{% if row.applies %}<i class="fa-solid fa-check" aria-hidden="true"></i><span class="sr-only">{% trans "Applies" %}</span>{% endif %}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if reach.pending %}<p class="text-xs text-text-muted mt-2"><i class="fa-regular fa-clock" aria-hidden="true"></i> {% trans "Resolution pending: the resolved reachability is updated in the background." %}</p>{% endif %}
+            {% else %}
+                <p class="text-text-muted">{% trans "No reachability evidence reported by scanners." %}</p>
+            {% endif %}
         </div>
     </section>
 </div>

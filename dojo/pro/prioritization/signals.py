@@ -16,6 +16,7 @@ from django.db import transaction
 
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.hooks import import_in_progress
+from dojo.pro.prioritization.reachability import is_scanner_source
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +29,18 @@ def on_import(event):
     from dojo.pro.prioritization.tasks import process_import  # noqa: PLC0415 -- celery app import order
 
     finding_ids = sorted({*event.new_finding_ids, *event.reactivated_finding_ids, *event.untouched_finding_ids})
+    # Scanner reachability rides along only for the scan types the reachability table maps (the source name).
+    scanner = is_scanner_source(event.scan_type)
     # One task per IMPORT_TASK_CHUNK ids keeps task payloads small on very large scans.
     for start in range(0, len(finding_ids), IMPORT_TASK_CHUNK):
         chunk = finding_ids[start:start + IMPORT_TASK_CHUNK]
-        transaction.on_commit(lambda chunk=chunk: dojo_dispatch_task(process_import, chunk))
+        if not scanner:
+            transaction.on_commit(lambda chunk=chunk: dojo_dispatch_task(process_import, chunk))
+            continue
+        reachability = {fid: event.reachability[fid] for fid in chunk if fid in event.reachability}
+        transaction.on_commit(lambda chunk=chunk, reachability=reachability: dojo_dispatch_task(
+            process_import, chunk, test_id=event.test_id, scan_type=event.scan_type, reimport=event.reimport,
+            reachability=reachability))
 
 
 def _product_id_for_test(test_id):

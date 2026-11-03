@@ -338,6 +338,7 @@ class DeepSourceParser:
             static_finding=True,
             dynamic_finding=False,
         )
+        finding.unsaved_reachability = occurrence.get("reachability") or None  # Pro: raw reachability for dojo.pro.prioritization
         finding.unsaved_tags = ["sca"] + [
             value.strip() for value in (package.get("ecosystem"), occurrence.get("reachability"))
             if (value or "").strip()

@@ -4,6 +4,7 @@ Celery tasks of the prioritization app. All heavy work (recalculation, feed down
 Beat entries this app needs (CELERY_BEAT_SCHEDULE):
   pro-enrichment-sync-nightly      dojo.pro.prioritization.tasks.sync_enrichment       crontab(hour=2, minute=0)
   pro-priority-recalculate-nightly dojo.pro.prioritization.tasks.recalculate_all       crontab(hour=3, minute=30)
+  pro-reachability-staleness-daily dojo.pro.prioritization.tasks.sweep_reachability    crontab(hour=4, minute=45)
 """
 import logging
 import time
@@ -18,6 +19,7 @@ from dojo.pro import hooks
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.prioritization import enrichment, services
+from dojo.pro.prioritization import reachability as reach
 
 logger = logging.getLogger(__name__)
 
@@ -130,18 +132,47 @@ def recalculate_all(trigger=Trigger.SCHEDULED, **kwargs):
 
 
 @app.task
-def process_import(finding_ids, **kwargs):
+def recalculate_reachability(finding_ids, **kwargs):
+    """After an API verdict: resolve the findings' clusters, then rescore every finding whose input changed."""
+    changed = reach.resolve_for(finding_ids)
+    return services.recalculate_finding_ids({*finding_ids, *changed})
+
+
+@app.task
+def sweep_reachability(trigger=Trigger.SCHEDULED, **kwargs):
+    """Daily: remove scanner and API verdicts not re-asserted within the staleness window, then re-resolve."""
+    started = timezone.now()
+    swept = reach.sweep_stale(started)
+    changed = reach.resolve_for(swept) if swept else set()
+    stats = services.recalculate_finding_ids(changed) if changed else {"scored": 0, "changed": 0}
+    record_event(source=Source.SYSTEM, provider="Reachability", operation="sweep", status=Status.SUCCESS,
+                 trigger=trigger, started_at=started, actor=get_current_user(),
+                 summary=(f"Reachability sweep: verdicts removed from {len(swept)} findings, "
+                          f"{len(changed)} resolved values changed, {stats['changed']} priorities changed"),
+                 detail={"findings_swept": len(swept), "resolved_changed": len(changed), "counts": stats})
+    return {"swept": len(swept), "resolved_changed": len(changed)}
+
+
+@app.task
+def process_import(finding_ids, *, test_id=None, scan_type="", reimport=False, reachability=None, **kwargs):
     """
-    After an import: project the registry's EPSS/KEV onto the landed findings (no network), score them,
-    and queue an enrichment sync (at most hourly) when they reference CVEs that were never looked up.
+    After an import: store the scanner's reachability verdicts and resolve them, project the registry's
+    EPSS/KEV onto the landed findings (no network), score them, and queue an enrichment sync (at most hourly)
+    when they reference CVEs that were never looked up.
     """
     from dojo.pro.prioritization.models import FindingEnrichmentSettings  # noqa: PLC0415 -- app registry
     from dojo.vulnerability.models import FindingVulnerabilityReference  # noqa: PLC0415 -- app registry
 
     if not finding_ids:
         return None
+    to_score = set(finding_ids)
+    if scan_type and reachability is not None:
+        evidence = reach.evidence_for(scan_type, reachability)
+        touched = reach.ingest(test_id, scan_type, evidence, finding_ids, reimport=reimport)
+        if touched:
+            to_score |= reach.resolve_for(touched)
     enrichment.project_to_findings(finding_ids)
-    stats = services.recalculate_finding_ids(finding_ids)
+    stats = services.recalculate_finding_ids(to_score)
     config = FindingEnrichmentSettings.load()
     if config.any_enabled:
         unlooked = FindingVulnerabilityReference.objects.filter(

@@ -269,6 +269,7 @@ class SnykIssueApiParser:
             component_version=component_version,
             risk_accepted=False,
         )
+        finding.unsaved_reachability = reachability_values or None  # Pro: raw reachability for dojo.pro.prioritization
 
         if locations_enabled() and issue_type == "code" and file_path:
             finding.unsaved_locations.append(

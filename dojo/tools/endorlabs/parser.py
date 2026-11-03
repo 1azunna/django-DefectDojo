@@ -247,6 +247,7 @@ class EndorLabsParser:
             static_finding=True,
             dynamic_finding=False,
         )
+        finding.unsaved_reachability = next((tag for tag, _ in REACHABILITY_SUMMARY if tag in tags), None)  # Pro: raw tag
 
         if reachability:
             # The connector promotes reachability to impact so triagers see it prominently.

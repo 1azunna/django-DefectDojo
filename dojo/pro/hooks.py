@@ -14,6 +14,9 @@ transaction or the next handler.
 The module also hosts context-scoped controls:
 - ``import_in_progress()``: signals skip per-save work while an importer writes findings.
 - ``strict_api_pull()`` / ``api_pull_is_strict()``: connector syncs raise on partial failures.
+
+``record_parser_extras`` is the importers' second call site: it keeps what a parser reported beyond the Finding's
+own fields (today ``unsaved_reachability``) on the importer, and ``run_post_import`` puts it on the event.
 """
 import contextlib
 import contextvars
@@ -78,6 +81,9 @@ class ImportEvent:
     reactivated_finding_ids: tuple[int, ...] = field(default_factory=tuple)
     untouched_finding_ids: tuple[int, ...] = field(default_factory=tuple)
     started_at: datetime | None = None
+    scan_type: str = ""
+    # {finding_id: the parser's raw reachability value}, for findings whose parser reported one.
+    reachability: dict[int, object] = field(default_factory=dict)
 
 
 _post_import_handlers: list[Callable[[ImportEvent], None]] = []
@@ -86,6 +92,27 @@ _post_import_handlers: list[Callable[[ImportEvent], None]] = []
 def register_post_import(handler: Callable[[ImportEvent], None]) -> None:
     if handler not in _post_import_handlers:
         _post_import_handlers.append(handler)
+
+
+def record_parser_extras(importer, finding, parsed) -> None:
+    """
+    Keep the parser's extra output for the post-import event: called once per saved finding by the importers.
+
+    ``parsed`` is the parser's Finding (the same object as ``finding`` on import, the report's copy on reimport).
+    Findings still unsaved here (an importer that buffers inserts) are resolved to ids when the event is built.
+    Never raises: a parser extra must not break an import.
+    """
+    try:
+        value = getattr(parsed, "unsaved_reachability", None)
+        if value is None:
+            return
+        importer.__dict__.setdefault("_pro_reachability", []).append((finding, value))
+    except Exception:
+        logger.exception("Pro parser extras could not be recorded")
+
+
+def _reachability_of(importer) -> dict[int, object]:
+    return {finding.id: value for finding, value in importer.__dict__.get("_pro_reachability", ()) if finding.id}
 
 
 def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_finding_ids=(),
@@ -106,6 +133,8 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
             reactivated_finding_ids=tuple(_ids(reactivated_finding_ids)),
             untouched_finding_ids=tuple(_ids(untouched_finding_ids)),
             started_at=getattr(importer, "now", None),
+            scan_type=str(getattr(importer, "scan_type", "") or ""),
+            reachability=_reachability_of(importer),
         )
     except Exception:
         logger.exception("Pro post-import event could not be built; handlers skipped")

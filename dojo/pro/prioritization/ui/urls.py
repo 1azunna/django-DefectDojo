@@ -1,5 +1,6 @@
 from django.urls import path
 
+from dojo.pro.prioritization.api.views import ReachabilityVerdictViewSet
 from dojo.pro.prioritization.ui import views
 
 urlpatterns = [
@@ -16,4 +17,8 @@ urlpatterns = [
          name="pro_prioritization_finding_override"),
     path("settings/finding-enrichment", views.finding_enrichment, name="pro_finding_enrichment"),
     path("settings/finding-enrichment/sync", views.finding_enrichment_sync, name="pro_finding_enrichment_sync"),
+    # Token or session authenticated: served under api/v2/, which the login middleware leaves to DRF. Not on the
+    # v2 router, whose endpoint tests require full CRUD and delete_preview for every route.
+    path("api/v2/reachability/verdicts/", ReachabilityVerdictViewSet.as_view({"get": "list", "post": "create"}),
+         name="pro_reachability_verdicts"),
 ]

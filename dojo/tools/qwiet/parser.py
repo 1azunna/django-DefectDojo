@@ -132,6 +132,7 @@ class QwietParser:
             dynamic_finding=False,
             active=True,
         )
+        finding.unsaved_reachability = self.is_reachable(row)  # Pro: raw reachability for dojo.pro.prioritization
         finding.cvssv3_score = self.score(row)
         finding.unsaved_tags = self.tags(row)
 
