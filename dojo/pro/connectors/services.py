@@ -1423,8 +1423,15 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
             matched_count = 0
             created_count = 0
             mapped_kinds = set()
+            # The tenant record imports every project's findings: when discovery found projects, auto-map them and
+            # leave the tenant unmapped, so auto-map never imports the same findings twice. A tenant with no
+            # projects relies on its tenant record alone, so it is still mapped.
+            skip_tenants = spec.tenant_covers_projects and any(
+                getattr(item, "kind", RecordKind.PROJECT) == RecordKind.PROJECT for item in found)
             with crum.impersonate(user):
                 for rec in records_to_automap:
+                    if skip_tenants and rec.kind == RecordKind.TENANT:
+                        continue
                     disc = discovered_map.get((rec.vendor_id, rec.vendor_key_2))
                     outcome = auto_map_record(rec, user=user, discovered=disc, op=op)
                     if outcome == "matched":
@@ -1436,7 +1443,7 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
             op.summary["matched"] = matched_count
             op.summary["created"] = created_count
             if spec.tenant_covers_projects and mapped_kinds & {RecordKind.TENANT, RecordKind.PROJECT}:
-                # Mapping both is allowed (a tenant without projects relies on its tenant record): warn only
+                # Auto-map no longer maps both, but a tenant (or a project) mapped by hand or before still can be
                 mapped = connector.records.filter(product__isnull=False, state=RecordState.GOOD)
                 if ((RecordKind.TENANT in mapped_kinds and mapped.filter(kind=RecordKind.PROJECT).exists())
                         or (RecordKind.PROJECT in mapped_kinds and mapped.filter(kind=RecordKind.TENANT).exists())):

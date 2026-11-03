@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import urlparse
 
 import requests
+from django.utils import timezone
 
 from dojo.models import Finding, Product
 from dojo.pro.connectors import services
@@ -697,7 +698,7 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
             op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
             return services.execute_operation(op.id)
 
-    def test_auto_map_of_tenant_and_projects_warns_once(self):
+    def test_auto_map_maps_projects_and_leaves_the_tenant_unmapped(self):
         connector = self._make_wiz_connector(auto_map=True, auto_map_organization=self.prod_type)
 
         op = self._auto_map_discovery(connector, self._mock_request_handler(None))
@@ -705,16 +706,32 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
         records = {r.vendor_id: r for r in connector.records.all()}
         self.assertEqual(set(records), {"tenant", "proj-1", "proj-2"})
-        for record in records.values():
-            self.assertEqual(record.state, RecordState.GOOD, record.vendor_id)
-            self.assertIsNotNone(record.product_id, record.vendor_id)
+        for vendor_id in ("proj-1", "proj-2"):
+            self.assertEqual(records[vendor_id].state, RecordState.GOOD, vendor_id)
+            self.assertIsNotNone(records[vendor_id].product_id, vendor_id)
         self.assertEqual(records["tenant"].kind, RecordKind.TENANT)
-        self.assertEqual(op.warnings.count(self.TENANT_AND_PROJECTS_WARNING), 1, op.warnings)
+        self.assertEqual(records["tenant"].state, RecordState.NEW)
+        self.assertIsNone(records["tenant"].product_id)
+        self.assertNotIn(self.TENANT_AND_PROJECTS_WARNING, op.warnings)
 
-        # A later discovery that maps nothing stays quiet
+        # A later discovery still leaves the tenant unmapped, and stays quiet
         op = self._auto_map_discovery(connector, self._mock_request_handler(None))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertIsNone(connector.records.get(vendor_id="tenant").product_id)
         self.assertNotIn(self.TENANT_AND_PROJECTS_WARNING, op.warnings)
+
+    def test_auto_map_of_projects_next_to_a_hand_mapped_tenant_warns_once(self):
+        connector = self._make_wiz_connector(auto_map=True, auto_map_organization=self.prod_type)
+        UpstreamRecord.objects.create(connector=connector, vendor_id="tenant", vendor_name="Wiz Tenant abcde",
+                                      kind=RecordKind.TENANT, product=self.asset_a, state=RecordState.GOOD,
+                                      mapped_at=timezone.now())
+
+        op = self._auto_map_discovery(connector, self._mock_request_handler(None))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(self.asset_a.id, connector.records.get(vendor_id="tenant").product_id)
+        self.assertTrue(all(connector.records.get(vendor_id=v).product_id for v in ("proj-1", "proj-2")))
+        self.assertEqual(op.warnings.count(self.TENANT_AND_PROJECTS_WARNING), 1, op.warnings)
 
     def test_auto_map_of_a_tenant_without_projects_does_not_warn(self):
         connector = self._make_wiz_connector(client_id="empty123", auto_map=True,
