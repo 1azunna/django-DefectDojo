@@ -171,6 +171,69 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(finding.severity, "High")
         self.assertIn("clear-text storage of sensitive information", finding.title.lower())
 
+    def _sync_one_subtype(self, subtype_key, transport):
+        """Map repo-1 with only ``subtype_key`` enabled and run one SYNC with only the HTTP transport faked."""
+        connector = self._make_ghas_connector()
+        rec = UpstreamRecord.objects.create(
+            connector=connector,
+            vendor_id="101",
+            vendor_name="repo-1",
+            attributes={"FULL_NAME": "test-org/repo-1"},
+            state=RecordState.GOOD,
+            product=self.asset_a,
+        )
+        UpstreamRecordTest.objects.create(record=rec, subtype=subtype_key, enabled=True)
+        with patch("requests.Session.request", autospec=True, side_effect=transport):
+            op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
+            return services.execute_operation(op.id)
+
+    def test_dependabot_imports_the_fixture_through_github_vulnerability(self):
+        with Path(FIXTURES_DIR / "dependabot.json").open(encoding="utf-8") as f:
+            alerts = json.load(f)
+        calls = []
+
+        def transport(_session, method, url, **kwargs):
+            calls.append((method, url))
+            if method == "POST" and url == "https://api.github.com/graphql":
+                return MockResponse(alerts)
+            return MockResponse({"message": "unexpected"}, status_code=500)
+
+        op = self._sync_one_subtype("dependabot", transport)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        node = alerts["data"]["repository"]["vulnerabilityAlerts"]["nodes"][0]
+        self.assertEqual(op.findings_new, len(alerts["data"]["repository"]["vulnerabilityAlerts"]["nodes"]))
+        finding = Finding.objects.get(test__test_type__name="Github Vulnerability Scan",
+                                      unique_id_from_tool=node["id"])
+        self.assertEqual(finding.severity, "High")
+        self.assertEqual(finding.component_name, node["securityVulnerability"]["package"]["name"])
+        self.assertEqual(finding.file_path, node["vulnerableManifestPath"])
+        self.assertEqual(finding.title.lower(), node["securityVulnerability"]["advisory"]["summary"].lower())
+        self.assertEqual(calls, [("POST", "https://api.github.com/graphql")])
+
+    def test_secret_scanning_imports_the_fixture_with_its_repository(self):
+        with Path(FIXTURES_DIR / "secret_scanning.json").open(encoding="utf-8") as f:
+            alerts = json.load(f)
+        calls = []
+
+        def transport(_session, method, url, **kwargs):
+            calls.append((method, url))
+            if method == "GET" and url == "https://api.github.com/repos/test-org/repo-1/secret-scanning/alerts":
+                return MockResponse(alerts)
+            return MockResponse({"message": "unexpected"}, status_code=500)
+
+        op = self._sync_one_subtype("secret_scanning", transport)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(op.findings_new, len(alerts))
+        alert = alerts[0]
+        finding = Finding.objects.get(test__test_type__name="Github Secrets Detection Report Scan")
+        self.assertEqual(finding.title.lower(), f"exposed secret detected: {alert['secret_type_display_name']}".lower())
+        self.assertEqual(finding.file_path, alert["first_location_detected"]["path"])
+        self.assertEqual(finding.line, alert["first_location_detected"]["start_line"])
+        self.assertIn("**Repository**: test-org/repo-1", finding.description)
+        self.assertEqual(len(calls), 1)
+
     def test_code_scanning_null_security_severity_level_normalized(self):
         import io  # noqa: PLC0415
 
@@ -486,6 +549,14 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         # A 403 WITHOUT rate limit headers does NOT raise RateLimited
         resp_403_forbidden = MockResponse({}, status_code=403, headers={"X-RateLimit-Remaining": "100"})
         api.check_rate_limit(resp_403_forbidden)  # Does not raise RateLimited
+
+        # Through a fetch: an exhausted 403 on code scanning (whose 403 otherwise means "not enabled") is a
+        # rate limit, not FeatureDisabled
+        fetcher = GitHubSecurityFetcher(ctx)
+        exhausted = MockResponse({"message": "API rate limit exceeded"}, status_code=403,
+                                 headers={"X-RateLimit-Remaining": "0"})
+        with patch("requests.Session.request", return_value=exhausted), self.assertRaises(RateLimited):
+            fetcher.fetch(self._repo_view(), self._ghas_subtype("code_scanning"))
 
     def test_issues_need_issue_labels_and_exclude_pull_requests(self):
         spec = get_spec("github-security")
@@ -1044,20 +1115,15 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             state=RecordState.GOOD,
             product=self.asset_a,
         )
+        exhausted = MockResponse({"message": "API rate limit exceeded"}, status_code=403,
+                                 headers={"X-RateLimit-Remaining": "0"})
 
-        def mock_rate_limited(*args, **kwargs):
-            msg = "GitHub rate limit reached; the run resumes at the next schedule."
-            raise RateLimited(msg)
-
-        with (
-            patch.object(GitHubRepositoriesFetcher, "check", return_value=CheckResult(visible=1)),
-            patch.object(GitHubRepositoriesFetcher, "discover", side_effect=mock_rate_limited),
-        ):
+        with patch("requests.Session.request", return_value=exhausted):
             op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
             op = services.execute_operation(op.id)
 
         self.assertEqual(op.status, OperationStatus.FAILED)
-        self.assertTrue(any("GitHub rate limit reached" in err for err in op.errors))
+        self.assertTrue(any("GitHub rate limit reached" in err for err in op.errors), op.errors)
         rec.refresh_from_db()
         # Record remains in GOOD state, NOT marked MISSING
         self.assertEqual(rec.state, RecordState.GOOD)

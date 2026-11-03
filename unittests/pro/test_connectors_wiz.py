@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 from datetime import time
 from pathlib import Path
 from unittest.mock import patch
@@ -239,12 +238,26 @@ class WizConnectorTest(ConnectorWorldMixin, DojoTestCase):
         with patch.object(ctx.session, "post", return_value=MockResponse(None, status_code=401)), self.assertRaises(AuthError):
             fetcher.get_token()
 
-        # Secret is never logged
-        with self.assertLogs("dojo.pro.connectors", level=logging.DEBUG) as cm:
-            logger = logging.getLogger("dojo.pro.connectors")
-            logger.info("Syncing connector %s", connector.label)
-        for log_msg in cm.output:
-            self.assertNotIn(SECRET, log_msg)
+        # Secret is never logged: the token success path, the token refusal path and a DISCOVER whose token
+        # call is refused, with the "dojo" logger lowered to DEBUG for the whole block
+        refused = MockResponse(None, status_code=401)
+        with self.assertLogs("dojo", level="DEBUG") as cm:
+            with patch("requests.Session.request", side_effect=self._mock_request_handler(None)), \
+                 patch("requests.Session.post", side_effect=self._mock_request_handler(None)):
+                self.assertEqual(WizFetcher(services.fetch_context(connector, spec)).get_token(),
+                                 "mock-wiz-access-token-12345")
+            with patch("requests.Session.request", return_value=refused), \
+                 patch("requests.Session.post", return_value=refused):
+                with self.assertRaises(AuthError):
+                    WizFetcher(services.fetch_context(connector, spec)).get_token()
+                op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
+                op = services.execute_operation(op.id)
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertTrue(cm.output)
+        for entry in cm.output:
+            self.assertNotIn(SECRET, entry)
+        for err in op.errors:
+            self.assertNotIn(SECRET, err)
 
     def test_discovery_lists_projects_and_tenant(self):
         connector = self._make_wiz_connector(client_id="abcde12345")
