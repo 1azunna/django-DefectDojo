@@ -1,13 +1,16 @@
 /*
- * Explorer pages (Vulnerability Explorer, Root Causes, Needs Attention): small progressive enhancements over
+ * Explorer pages (Vulnerability Explorer, Root Causes, Needs Attention, Tests): small progressive enhancements over
  * server-rendered pages. Everything works without this file except the per-viewer conveniences.
  *
  *  - [popover] menus (column filters, Columns chooser) open anchored under their invoker.
  *  - Multi-select filters: "select all" and option search.
  *  - [data-pro-autosubmit] selects submit their form on change (rows per page).
- *  - Columns chooser and row density per table, remembered in this browser (localStorage, optional).
+ *  - Columns chooser and row density per table, remembered in this browser (localStorage, optional); a table's
+ *    data-pro-default-hidden columns start hidden.
  *  - [data-pro-rc-open] opens a root cause in the right drawer (DDPro.drawer, HTML fragment).
  *  - Needs Attention: row selection, the bulk "Set priority data" dialog.
+ *  - [data-pro-picker-open] opens an engagement picker dialog (New Test): options come from the dialog's
+ *    data-pro-picker JSON URL, and Continue goes to the chosen option's server-built url.
  * DOM is built with textContent only.
  */
 (function () {
@@ -87,11 +90,15 @@
         });
     }
 
+    function defaultHidden(wrap) {
+        return (wrap.getAttribute("data-pro-default-hidden") || "").split(" ").filter(Boolean);
+    }
+
     function buildColumnsMenu(menu) {
         var table = menu.getAttribute("data-pro-columns-menu");
         var wrap = document.querySelector('[data-pro-table="' + table + '"]');
         if (!wrap) { return; }
-        var hidden = load("cols." + table, []);
+        var hidden = load("cols." + table, defaultHidden(wrap));
         applyColumns(table, hidden);
         menu.replaceChildren();
         wrap.querySelectorAll("thead th[data-col]").forEach(function (th, index) {
@@ -104,7 +111,7 @@
             cb.checked = hidden.indexOf(key) === -1;
             cb.disabled = index === 0; // the identifying column always stays
             cb.addEventListener("change", function () {
-                var now = load("cols." + table, []).filter(function (k) { return k !== key; });
+                var now = load("cols." + table, defaultHidden(wrap)).filter(function (k) { return k !== key; });
                 if (!cb.checked) { now.push(key); }
                 save("cols." + table, now);
                 applyColumns(table, now);
@@ -229,6 +236,77 @@
             var d = close.closest("dialog");
             if (d) { d.close(); }
         }
+    });
+
+    /* ---------- engagement picker (New Test, New Risk Acceptance) ---------- */
+
+    // A server-built path on this site ("/..."), never "//host" or a scheme.
+    function isLocalPath(url) {
+        return typeof url === "string" && url.charAt(0) === "/" && url.charAt(1) !== "/" && url.charAt(1) !== "\\";
+    }
+
+    function pickerLoad(dialog, query) {
+        var select = dialog.querySelector("[data-pro-picker-select]");
+        var status = dialog.querySelector("[data-pro-picker-status]");
+        var cont = dialog.querySelector("[data-pro-picker-continue]");
+        var seq = (dialog._proPickerSeq || 0) + 1;
+        dialog._proPickerSeq = seq;
+        dialog._proPickerUrls = [];
+        select.replaceChildren();
+        cont.disabled = true;
+        status.textContent = "Loading…";
+        var url = dialog.getAttribute("data-pro-picker") + "?q=" + encodeURIComponent(query || "");
+        window.DDPro.fetchJSON(url).then(function (data) {
+            if (dialog._proPickerSeq !== seq) { return; } // a newer search has replaced this one
+            var results = (data && data.results) || [];
+            results.forEach(function (row, index) {
+                var option = document.createElement("option");
+                option.value = String(index);
+                option.textContent = (row.name || ("#" + row.id)) + (row.asset ? " (" + row.asset + ")" : "");
+                select.appendChild(option);
+                dialog._proPickerUrls.push(row.url);
+            });
+            status.textContent = results.length ? "" : "No engagements found.";
+        }).catch(function () {
+            if (dialog._proPickerSeq === seq) { status.textContent = "The engagements could not be loaded."; }
+        });
+    }
+
+    function pickerContinue(dialog) {
+        var select = dialog.querySelector("[data-pro-picker-select]");
+        var url = (dialog._proPickerUrls || [])[parseInt(select.value, 10)];
+        if (isLocalPath(url)) { window.location.assign(url); }
+    }
+
+    document.addEventListener("click", function (e) {
+        var open = e.target.closest("[data-pro-picker-open]");
+        if (open) {
+            var dialog = document.getElementById(open.getAttribute("data-pro-picker-open"));
+            if (!dialog || !dialog.showModal || !window.DDPro) { return; }
+            var search = dialog.querySelector("[data-pro-picker-search]");
+            search.value = "";
+            pickerLoad(dialog, "");
+            dialog.showModal();
+            search.focus();
+            return;
+        }
+        var cont = e.target.closest("[data-pro-picker-continue]");
+        if (cont) { pickerContinue(cont.closest("dialog")); }
+    });
+    document.addEventListener("input", function (e) {
+        var search = e.target.closest && e.target.closest("[data-pro-picker-search]");
+        if (!search) { return; }
+        var dialog = search.closest("dialog");
+        window.clearTimeout(dialog._proPickerTimer);
+        dialog._proPickerTimer = window.setTimeout(function () { pickerLoad(dialog, search.value.trim()); }, 250);
+    });
+    document.addEventListener("change", function (e) {
+        var select = e.target.closest && e.target.closest("[data-pro-picker-select]");
+        if (select) { select.closest("dialog").querySelector("[data-pro-picker-continue]").disabled = select.value === ""; }
+    });
+    document.addEventListener("dblclick", function (e) {
+        var option = e.target.closest && e.target.closest("[data-pro-picker-select] option");
+        if (option) { pickerContinue(option.closest("dialog")); }
     });
 
     function init() {

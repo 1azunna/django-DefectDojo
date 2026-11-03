@@ -246,6 +246,8 @@ def _explore() -> NavSection:
             NavItem("engagements.all", _("All"), "fa-list", ("all_engagements",)),
             NavItem("engagements.by_asset", _labels("ASSET_ENGAGEMENTS_BY_LABEL"), "fa-boxes-stacked", ("engagements_all",)),
         )),
+        # The list is scoped to the viewer's tests, so every signed-in user may open it.
+        NavItem("tests", _("Tests"), "fa-vial-virus", ("pro_tests",)),
         NavItem("findings", _("Findings"), "fa-flag", children=(
             NavItem("findings.active", _("Active"), "fa-circle-dot", ("open_findings",), keywords=("open",)),
             NavItem("findings.mitigated", _("Mitigated"), "fa-circle-xmark", ("closed_findings",), keywords=("closed",)),

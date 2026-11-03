@@ -1,5 +1,6 @@
 """
-Authorized aggregations for the Vulnerability Explorer and Assets Needs Attention (root causes: ``rootcauses``).
+Authorized aggregations for the Vulnerability Explorer, Assets Needs Attention and the Tests list (root causes:
+``rootcauses``).
 
 Every function takes the requesting user and starts from an authorization-scoped queryset
 (``get_authorized_finding_vulnerability_references`` / ``get_authorized_findings`` /
@@ -19,10 +20,13 @@ from __future__ import annotations
 
 from operator import itemgetter
 
-from django.db.models import Count, F, Max, Min, Q
+from crum import impersonate
+from django.db.models import Count, F, Max, Min, Q, Value
+from django.db.models.functions import Coalesce, NullIf
 
 from dojo.authorization.roles_permissions import Permissions
-from dojo.models import Finding
+from dojo.engagement.queries import get_authorized_engagements
+from dojo.models import Development_Environment, Dojo_User, Finding, Test, Test_Type
 from dojo.pro.explorer.constants import (
     BREAKDOWN_CAP,
     ID_URL_TEMPLATES,
@@ -33,6 +37,7 @@ from dojo.pro.explorer.constants import (
 )
 from dojo.pro.explorer.filtering import apply_conditions
 from dojo.product.queries import get_authorized_products
+from dojo.test.queries import get_authorized_tests
 from dojo.vulnerability.models import Vulnerability
 from dojo.vulnerability.queries import get_authorized_finding_vulnerability_references
 
@@ -411,3 +416,100 @@ def asset_and_organization_options(user):
                     .values_list("id", "name", "prod_type_id", "prod_type__name"))
     organizations = sorted({(org_id, org_name) for _pid, _name, org_id, org_name in products}, key=itemgetter(1))
     return [(pid, name) for pid, name, _org, _org_name in products], organizations
+
+
+# --------------------------------------------------------------------------------------------------
+# Tests list
+# --------------------------------------------------------------------------------------------------
+
+# Public column key -> ORM lookup on the annotated test queryset. Only these can be filtered; ``tags`` is matched
+# through a subquery (a join on the tag table would repeat rows and inflate the counts).
+TEST_FIELDS = {
+    "test_type": "test_type_id",
+    "asset": "engagement__product_id",
+    "environment": "environment_id",
+    "lead": "lead_id",
+    "engagement": "engagement__name",
+    "target_start": "target_start__date",
+    "target_end": "target_end__date",
+    "active_findings": "active_findings",
+    "tags": "tags__name",
+}
+# Public sort key -> (ORM field, nullable). Every column but TAGS sorts.
+TEST_ORDERING = {
+    "id": ("id", False),
+    "title": ("display_title", False),
+    "test_type": ("test_type__name", False),
+    "engagement": ("engagement__name", True),
+    "asset": ("engagement__product__name", False),
+    "environment": ("environment__name", True),
+    "lead": ("lead__username", True),
+    "target_start": ("target_start", False),
+    "target_end": ("target_end", False),
+    "active_findings": ("active_findings", False),
+    "created": ("created", True),
+    "updated": ("updated", True),
+}
+DEFAULT_TEST_ORDER = "-target_start"
+
+
+def _authorized_tests(user, permission):
+    """``get_authorized_tests`` for ``user``: it reads the user from crum, so impersonate outside a request too."""
+    with impersonate(user):
+        return get_authorized_tests(permission)
+
+
+def all_test_rows(user, *, search="", conditions=(), order=None):
+    """The Tests list: the user's tests with their related rows and the exact active-finding count."""
+    tests = (_authorized_tests(user, Permissions.Test_View).order_by()
+             .select_related("engagement__product", "test_type", "lead", "environment")
+             .prefetch_related("tags")
+             .annotate(active_findings=Count("finding", filter=Q(finding__active=True), distinct=True),
+                       display_title=Coalesce(NullIf("title", Value("")), "test_type__name")))
+    if search:
+        tests = tests.filter(Q(title__icontains=search) | Q(test_type__name__icontains=search)
+                             | Q(engagement__name__icontains=search)
+                             | Q(engagement__product__name__icontains=search))
+    tags = next((c for c in conditions if c.field == "tags"), None)
+    if tags is not None:
+        tests = tests.filter(id__in=Test.objects.filter(tags__name__icontains=tags.value).values("id"))
+    tests = apply_conditions(tests, [c for c in conditions if c.field != "tags"], TEST_FIELDS)
+    order, expressions = order_expressions(order, TEST_ORDERING, DEFAULT_TEST_ORDER, F("id").desc())
+    return tests.order_by(*expressions), order
+
+
+def permitted_test_ids(user, permission, test_ids):
+    """The subset of ``test_ids`` the user holds ``permission`` on (one query, none for staff-only actions)."""
+    return set(_authorized_tests(user, permission).filter(id__in=test_ids).values_list("id", flat=True))
+
+
+def all_test_filter_options(user):
+    """Filter choices: test types, assets, environments and leads that occur in the user's tests (one query each)."""
+    tests = _authorized_tests(user, Permissions.Test_View).order_by()
+    test_types = (Test_Type.objects.filter(id__in=tests.values("test_type_id")).order_by("name")
+                  .values_list("id", "name"))
+    assets = get_authorized_products(Permissions.Product_View, user).order_by("name").values_list("id", "name")
+    environments = (Development_Environment.objects.filter(id__in=tests.values("environment_id")).order_by("name")
+                    .values_list("id", "name"))
+    leads = (Dojo_User.objects.filter(id__in=tests.values("lead_id")).order_by("username")
+             .values_list("id", "username"))
+    return {"test_type": list(test_types), "asset": list(assets), "environment": list(environments),
+            "lead": list(leads)}
+
+
+def _new_test_engagement_queryset(user):
+    with impersonate(user):
+        return get_authorized_engagements(Permissions.Test_Add)
+
+
+def new_test_engagements(user, search="", limit=50):
+    """Engagements the user may add tests to (the New Test dialog): active first, then by name."""
+    engagements = _new_test_engagement_queryset(user).order_by("-active", "name", "id").select_related("product")
+    if search:
+        engagements = engagements.filter(Q(name__icontains=search) | Q(product__name__icontains=search))
+    return list(engagements[:limit])
+
+
+def can_add_tests(user):
+    """Whether the user may add a test to any engagement (the New Test button)."""
+    return _new_test_engagement_queryset(user).exists()

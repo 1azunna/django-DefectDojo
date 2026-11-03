@@ -81,6 +81,7 @@ class Column:
     filter_label: str = ""           # optional caption inside the popover
     placeholder: str = ""
     css: str = ""
+    default_hidden: bool = False     # off until the viewer turns it on in the Columns chooser
     # Filled by parse_columns() for the template:
     state: dict = field(default_factory=dict)
 

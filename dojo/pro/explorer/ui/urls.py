@@ -26,3 +26,8 @@ urlpatterns += [
     path("root-cause/mute", views.root_cause_mute, name="pro_root_cause_mute"),
     path("root-cause/feedback", views.root_cause_feedback, name="pro_root_cause_feedback"),
 ]
+urlpatterns += [
+    # Tests list. Literal paths: Pro URLs are included before OSS ones, so nothing here may swallow test/<id>.
+    path("test/all", views.tests_list, name="pro_tests"),
+    path("test/all/engagements", views.tests_engagement_options, name="pro_tests_engagement_options"),
+]

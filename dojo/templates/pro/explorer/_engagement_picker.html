@@ -1,0 +1,15 @@
+{% load i18n %}{% comment %}
+Engagement picker dialog (New Test, New Risk Acceptance): explorer.js loads the options from options_url (JSON
+{results: [{id, name, asset, url}]}) and Continue goes to the chosen option's server-built url.
+  picker_id, picker_title, options_url   required
+{% endcomment %}
+<dialog class="dd-dialog m-auto" id="{{ picker_id }}" aria-labelledby="{{ picker_id }}-title" data-pro-picker="{{ options_url }}">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="{{ picker_id }}-title">{{ picker_title }}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body flex flex-col gap-2">
+        <label class="font-semibold" for="{{ picker_id }}-select">{% trans "Engagement" %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span></label>
+        <input type="search" class="dd-input" placeholder="{% trans 'Search engagements' %}" aria-label="{% trans 'Search engagements' %}" maxlength="200" data-pro-picker-search>
+        <select id="{{ picker_id }}-select" class="dd-select" size="8" required data-pro-picker-select></select>
+        <p class="m-0 text-sm text-text-muted" data-pro-picker-status aria-live="polite"></p>
+    </div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--primary" data-pro-picker-continue disabled>{% trans "Continue" %}</button></div>
+</dialog>

@@ -28,6 +28,25 @@ def vulnerability_columns(type_options):
     ]
 
 
+def test_columns(options):
+    """The Tests list. ``options``: ``queries.all_test_filter_options`` (choices from the user's own tests)."""
+    return [
+        Column("id", _("ID"), sort="id"),
+        Column("title", _("Test"), sort="title", css="min-w-[12rem]"),
+        Column("test_type", _("Test Type"), sort="test_type", kind="multi", options=tuple(options["test_type"])),
+        Column("engagement", _("Engagement"), sort="engagement", kind="text", placeholder=_("Engagement name contains")),
+        Column("asset", _("Asset"), sort="asset", kind="multi", options=tuple(options["asset"])),
+        Column("environment", _("Environment"), sort="environment", kind="multi", options=tuple(options["environment"])),
+        Column("lead", _("Lead"), sort="lead", kind="multi", options=tuple(options["lead"])),
+        Column("target_start", _("Target Start"), sort="target_start", kind="date"),
+        Column("target_end", _("Target End"), sort="target_end", kind="date"),
+        Column("active_findings", _("Active Findings"), sort="active_findings", kind="number"),
+        Column("tags", _("Tags"), kind="text", placeholder=_("Tag contains")),
+        Column("created", _("Created"), sort="created", default_hidden=True),
+        Column("updated", _("Updated"), sort="updated", default_hidden=True),
+    ]
+
+
 def root_cause_columns(asset_options, organization_options):
     return [
         Column("name", _("Root Cause"), sort="display_name", kind="text", placeholder=_("Search by root cause"),

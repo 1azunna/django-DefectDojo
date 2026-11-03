@@ -1,20 +1,22 @@
 """
-Explorer pages: Vulnerability Explorer (list + detail), Root Causes and Assets Needs Attention.
+Explorer pages: Vulnerability Explorer (list + detail), Root Causes, Assets Needs Attention and the Tests list.
 
 Views are thin: they parse and validate GET parameters, call ``dojo.pro.explorer.queries`` /
 ``rootcauses`` / ``services`` with the requesting user (every query is authorization-scoped there) and render.
 GET handlers never write. Mutations are POST-only, CSRF-protected and check the Edit permission per object.
 """
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme, urlencode
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_POST
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.explorer import queries, rootcauses, services
 from dojo.pro.explorer.constants import (
     PAGE_SIZES,
@@ -25,7 +27,7 @@ from dojo.pro.explorer.constants import (
     REASON_MISSING,
 )
 from dojo.pro.explorer.filtering import filter_widget_context, parse_columns, query_without
-from dojo.pro.explorer.ui.filters import root_cause_columns, vulnerability_columns
+from dojo.pro.explorer.ui.filters import root_cause_columns, test_columns, vulnerability_columns
 from dojo.pro.explorer.ui.forms import PriorityDataForm
 from dojo.utils import add_breadcrumb
 
@@ -70,7 +72,9 @@ def _sort_links(columns, order, default):
             # Pro sorts counts and dates descending first, names ascending first.
             column.state["next_order"] = column.sort if column.sort in {"vulnerability_id", "type", "display_name",
                                                                          "cause_type", "fixed_version", "name",
-                                                                         "organization"} else f"-{column.sort}"
+                                                                         "organization", "title", "test_type",
+                                                                         "engagement", "asset", "environment",
+                                                                         "lead"} else f"-{column.sort}"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -402,3 +406,51 @@ def root_cause_feedback(request):
         if value:
             params[name] = value
     return redirect(f"{reverse('pro_root_cause_findings')}?{urlencode(params)}")
+
+
+# --------------------------------------------------------------------------------------------------
+# Tests list
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_GET
+def tests_list(request):
+    columns = test_columns(queries.all_test_filter_options(request.user))
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _int(request.GET.get("page_size"), PAGE_SIZES[0], PAGE_SIZES)
+    tests, order = queries.all_test_rows(request.user, search=search, conditions=conditions, order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_TEST_ORDER)
+    page = Paginator(tests, page_size).get_page(request.GET.get("page"))
+    ids = [test.id for test in page.object_list]
+    editable = queries.permitted_test_ids(request.user, Permissions.Test_Edit, ids)
+    deletable = queries.permitted_test_ids(request.user, Permissions.Test_Delete, ids)
+    rows = [{"test": test, "can_edit": test.id in editable, "can_delete": test.id in deletable}
+            for test in page.object_list]
+
+    add_breadcrumb(title=_("All Tests"), top_level=True, request=request)
+    return render(request, "pro/explorer/tests_list.html", {
+        "columns": columns,
+        "rows": rows,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        "can_add": queries.can_add_tests(request.user),
+        **filter_widget_context(),
+    })
+
+
+@login_required
+@require_GET
+def tests_engagement_options(request):
+    """New Test dialog: the engagements the user may add tests to, each with the OSS add-tests URL."""
+    engagements = queries.new_test_engagements(request.user, search=_search(request, "q"))
+    return JsonResponse({"results": [
+        {"id": engagement.id, "name": engagement.name or "", "asset": engagement.product.name,
+         "url": reverse("add_tests", args=[engagement.id])}
+        for engagement in engagements
+    ]})

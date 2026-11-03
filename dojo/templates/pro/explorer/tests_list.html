@@ -1,0 +1,87 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize %}
+{% block pro_page_key %}tests{% endblock %}
+{% block pro_icon %}fa-solid fa-vial-virus{% endblock %}
+{% block pro_title %}{% trans "All Tests" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every test you can see, across all assets." %}{% endblock %}
+{% block pro_actions %}
+    {% if can_add %}<button type="button" class="dd-btn dd-btn--primary" data-pro-picker-open="pro-new-test"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Test" %}</button>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Tests' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-tests-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-tests-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="tests" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="tests-top" %}
+        <div class="dd-table-wrap" data-pro-table="tests" data-pro-default-hidden="created updated">
+            <table class="dd-table">
+                <thead>
+                    <tr><th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with test=row.test %}
+                        <tr data-test-id="{{ test.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with id=test.id %}Actions for test {{ id }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'view_test' test.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Test" %}</a>
+                                        {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'edit_test' test.id %}"><i class="fa-solid fa-pen-to-square fa-fw" aria-hidden="true"></i> {% trans "Edit Test" %}</a>{% endif %}
+                                        {% if row.can_delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'delete_test' test.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Test" %}</a>{% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="id" class="tabular-nums">{{ test.id }}</td>
+                            <td data-col="title"><a href="{% url 'view_test' test.id %}" style="color: var(--dd-link);">{{ test.display_title }}</a></td>
+                            <td data-col="test_type">{{ test.test_type.name }}</td>
+                            <td data-col="engagement"><a href="{% url 'view_engagement' test.engagement_id %}">{{ test.engagement.name|default:test.engagement_id }}</a></td>
+                            <td data-col="asset"><a href="{% url 'view_product' test.engagement.product_id %}">{{ test.engagement.product.name }}</a></td>
+                            <td data-col="environment">{{ test.environment.name|default:"" }}</td>
+                            <td data-col="lead">{% if test.lead %}{{ test.lead.get_full_name|default:test.lead.username }}{% endif %}</td>
+                            <td data-col="target_start" class="whitespace-nowrap">{{ test.target_start|date:"M. d, Y" }}</td>
+                            <td data-col="target_end" class="whitespace-nowrap">{{ test.target_end|date:"M. d, Y" }}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if test.active_findings %}<a href="{% url 'view_test' test.id %}">{{ test.active_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="tags">{% for tag in test.tags.all %}<span class="dd-tag dd-tag--neutral">{{ tag.name }}</span> {% endfor %}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{{ test.created|date:"M. d, Y"|default:"" }}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{{ test.updated|date:"M. d, Y"|default:"" }}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-vial-virus dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% trans "No tests match these filters." %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                                {% else %}
+                                    <p class="dd-empty__title">{% trans "No tests found." %}</p>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="tests-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% if can_add %}
+    {% url 'pro_tests_engagement_options' as options_url %}
+    {% trans "New Test" as picker_title %}
+    {% include "pro/explorer/_engagement_picker.html" with picker_id="pro-new-test" picker_title=picker_title options_url=options_url %}
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}
