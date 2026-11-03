@@ -137,7 +137,11 @@ def widget_preview(request, layout_id):
     widget_type = body.get("type")
     config = body.get("config") or {}
     try:
-        widgets.validate_config(widget_type, config)
+        # the same type, size and settings checks as a layout save
+        services.clean_widget_config(widget_type, config)
+    except services.LayoutError as error:
+        return JsonResponse({"error": str(error)}, status=400)
+    try:
         data = widgets.widget_data({"type": widget_type, "config": config}, request.user)
     except (WidgetConfigError, ValueError) as error:
         return JsonResponse({"error": str(error)}, status=400)

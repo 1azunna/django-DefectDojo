@@ -113,6 +113,20 @@ def _int(value, lo, hi, field):
     return number
 
 
+def clean_widget_config(widget_type, config):
+    """Check one widget's type and settings (layout save and preview). Raises LayoutError."""
+    # Type first: a crafted non-string (a list) is unhashable, so a membership test alone raises TypeError
+    if not isinstance(widget_type, str) or widget_type not in WIDGET_TYPES:
+        raise LayoutError(_("Unknown widget type."))
+    if not isinstance(config, dict) or len(json.dumps(config)) > MAX_CONFIG_BYTES:
+        raise LayoutError(_("A widget's settings are malformed or too large."))
+    from dojo.pro.dashboards.widgets import validate_config  # noqa: PLC0415
+    try:
+        validate_config(widget_type, config)
+    except Exception as err:
+        raise LayoutError(str(err)) from err
+
+
 def clean_layout(widgets, positions):
     """Validate an edited layout and return normalized (widgets, positions). Raises LayoutError."""
     if not isinstance(widgets, list) or not isinstance(positions, dict):
@@ -128,17 +142,9 @@ def clean_layout(widgets, positions):
             raise LayoutError(_("Every widget needs a unique id."))
         seen.add(widget_id)
         widget_type = widget.get("type")
-        if widget_type not in WIDGET_TYPES:
-            raise LayoutError(_("Unknown widget type."))
         title = " ".join(str(widget.get("title") or "").split())[:MAX_TITLE_LENGTH]
         config = widget.get("config") or {}
-        if not isinstance(config, dict) or len(json.dumps(config)) > MAX_CONFIG_BYTES:
-            raise LayoutError(_("A widget's settings are malformed or too large."))
-        from dojo.pro.dashboards.widgets import validate_config  # noqa: PLC0415
-        try:
-            validate_config(widget_type, config)
-        except Exception as err:
-            raise LayoutError(str(err)) from err
+        clean_widget_config(widget_type, config)
         refresh = _int(widget.get("refresh_interval") or 0, 0, 3600, _("Refresh interval"))
         clean_widgets.append({"id": widget_id, "type": widget_type, "title": title, "config": config,
                               "refresh_interval": refresh})

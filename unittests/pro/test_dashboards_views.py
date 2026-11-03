@@ -356,6 +356,37 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(200, response.status_code)
         self.assertEqual(1, response.json()["count"])
 
+    def _preview(self, payload):
+        return self.client.post(reverse("pro_dashboard_widget_preview", args=[self.mine.pk]),
+                                data=json.dumps(payload), content_type="application/json")
+
+    def test_an15_preview_with_a_list_type_is_a_400(self):
+        response = self._preview({"type": []})
+        self.assertEqual(400, response.status_code)
+        self.assertTrue(response.json()["error"])
+
+    def test_an15_preview_with_a_list_measure_is_a_400(self):
+        response = self._preview({"type": "count", "config": {"measure": [1]}})
+        self.assertEqual(400, response.status_code)
+        self.assertTrue(response.json()["error"])
+
+    def test_an15_preview_applies_the_config_size_cap(self):
+        response = self._preview({"type": "count", "config": {"model": "finding", "pad": "x" * 9000}})
+        self.assertEqual(400, response.status_code)
+        self.assertTrue(response.json()["error"])
+        # The same config without the padding is accepted: the size cap is what refused it
+        self.assertEqual(200, self._preview({"type": "count", "config": {"model": "finding"}}).status_code)
+
+    def test_an15_save_with_a_list_type_is_a_400(self):
+        before = list(self.mine.widgets)
+        body = {"widgets": [{"id": "n1", "type": [], "title": "Bad", "config": {}}],
+                "layout": {"n1": {"x": 0, "y": 0, "w": 3, "h": 2}}, "updated": self.mine.updated.isoformat()}
+        response = self.client.post(reverse("pro_dashboard_save", args=[self.mine.pk]), data=json.dumps(body),
+                                    content_type="application/json")
+        self.assertEqual(400, response.status_code)
+        self.mine.refresh_from_db()
+        self.assertEqual(before, self.mine.widgets)
+
     def test_preview_has_no_writes(self):
         url = reverse("pro_dashboard_widget_preview", args=[self.mine.pk])
         payload = {"type": "count", "config": {"model": "finding"}}
