@@ -159,7 +159,7 @@ def aggregate_data(config, ctx):
         raise WidgetConfigError(_("Measure is only supported for the finding model."))
 
     if measure == "unique_cwes":
-        count_agg = Count("cwe", distinct=True)
+        count_agg = Count("cwe", distinct=True, filter=Q(cwe__gt=0))  # as the count widget: CWE 0 means none
     elif measure == "unique_vulnerability_ids":
         count_agg = Count("vulnerability_references__vulnerability", distinct=True)
     else:

@@ -344,6 +344,15 @@ class ChartWidgetsTest(DashboardWorldMixin, DojoTestCase):
         cwe_res2 = data(self.reader, "count", model="finding", measure="unique_cwes", filters={"active": "true"})
         self.assertEqual(2, cwe_res2["count"])
 
+    def test_an12_graph_unique_cwes_ignores_cwe_0(self):
+        # The world has no active Medium finding: this group holds exactly CWEs 0, 79 and 79
+        for cwe in (0, 79, 79):
+            self.make_finding(self.test_a, "Medium", title=f"AN12 CWE {cwe}", cwe=cwe)
+        result = data(self.admin, "graph", model="finding", group_by="severity", measure="unique_cwes",
+                      filters={"active": "true"})
+        by_severity = dict(zip(result["labels"], result["series"][0]["data"], strict=True))
+        self.assertEqual(1, by_severity["Medium"])
+
     def test_measure_unique_vulnerability_ids(self):
         from dojo.vulnerability.models import FindingVulnerabilityReference, Vulnerability  # noqa: PLC0415
         FindingVulnerabilityReference.objects.filter(finding__in=[self.a_crit, self.a_high]).delete()
