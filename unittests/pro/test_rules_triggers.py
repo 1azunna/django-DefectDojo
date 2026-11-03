@@ -6,7 +6,8 @@ from django.utils import timezone
 
 from dojo.pro.hooks import ImportEvent
 from dojo.pro.rules import signals, tasks
-from dojo.pro.rules.models import Rule, RuleRun
+from dojo.pro.rules.constants import DeliveryStatus
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond, manual
 
@@ -250,6 +251,30 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         self.assertIsNotNone(run2)
         self.assertEqual(1, run2.depth)
         self.assertEqual(run1.id, run2.source_run_id)
+
+    def test_delivery_dispatch_failure_keeps_run_and_cascade(self):
+        rule = self.save(
+            manual(cond("finding.title", "eq", "Dispatch Refused")),
+            ("finding.set_severity", {"severity": "Low"}),
+            ("notify.alert", {"title": "t", "description": "d", "recipients": []}),
+            name="Dispatch refused",
+        )
+        self.make_finding(self.test_a, "High", title="Dispatch Refused")
+
+        def refuse_delivery(task, *args, **kwargs):
+            if task is tasks.dispatch_delivery:
+                msg = "broker down"
+                raise RuntimeError(msg)
+
+        with patch("dojo.celery_dispatch.dojo_dispatch_task", side_effect=refuse_delivery), \
+                patch("dojo.pro.rules.events.dojo_dispatch_task") as cascade_dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            run = self.run_rule(rule)
+        cascade_dispatch.assert_called_once()
+        self.assertIs(tasks.run_rules_for_changes, cascade_dispatch.call_args.args[0])
+        self.assertEqual(run.id, cascade_dispatch.call_args.args[1]["source_run_id"])
+        delivery = RuleDelivery.objects.get(run=run)
+        self.assertEqual(DeliveryStatus.PENDING, delivery.status)
 
     def test_cascade_stops_at_depth_3(self):
         from dojo.pro.rules import events, services  # noqa: PLC0415

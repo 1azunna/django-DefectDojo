@@ -225,6 +225,49 @@ class DeliverySweepTest(RulesWorldMixin, DojoTestCase):
         stalled.refresh_from_db()
         self.assertEqual((DeliveryStatus.PENDING, 0, self.admin), (stalled.status, stalled.attempts, stalled.replayed_by))
 
+    def aged(self, delivery, minutes, field="created_at"):
+        RuleDelivery.objects.filter(id=delivery.id).update(**{field: timezone.now() - timedelta(minutes=minutes)})
+        return delivery
+
+    def test_tick_redispatches_stuck_pending_live(self):
+        stuck = self.aged(self.webhook(status=DeliveryStatus.PENDING, attempts=0), 11)
+        with patch(TASKS_DISPATCH) as dispatch:
+            tasks.schedule_tick()
+        calls = [c for c in dispatch.call_args_list if c.args[0] is tasks.dispatch_delivery]
+        self.assertEqual(1, len(calls))
+        self.assertEqual((tasks.dispatch_delivery, stuck.id), calls[0].args)
+        self.assertTrue(calls[0].kwargs.get("force_async"))
+
+    def test_pending_redispatch_skips_young_simulated_dispatched_and_replayed(self):
+        self.aged(self.webhook(status=DeliveryStatus.PENDING, attempts=0), 5)
+        self.aged(self.webhook(mode=Mode.SIMULATE, status=DeliveryStatus.SIMULATED, attempts=0), 11)
+        self.aged(self.webhook(status=DeliveryStatus.DISPATCHED), 11)
+        replayed = self.aged(self.webhook(status=DeliveryStatus.PENDING, attempts=0), 120)
+        self.aged(replayed, 1, field="replayed_at")
+        with patch(TASKS_DISPATCH) as dispatch:
+            tasks.schedule_tick()
+        self.assertEqual([], [c for c in dispatch.call_args_list if c.args[0] is tasks.dispatch_delivery])
+
+    def test_replay_dispatch_failure_is_redispatched(self):
+        dead = self.webhook(status=DeliveryStatus.DEAD, attempts=6, last_error="down")
+
+        def refuse_delivery(task, *args, **kwargs):
+            if task is tasks.dispatch_delivery:
+                msg = "broker down"
+                raise RuntimeError(msg)
+
+        with patch("dojo.celery_dispatch.dojo_dispatch_task", side_effect=refuse_delivery) as failing, \
+                self.captureOnCommitCallbacks(execute=True):
+            services.replay_delivery(dead, self.admin)
+        self.assertEqual(1, failing.call_count)
+        dead.refresh_from_db()
+        self.assertEqual(DeliveryStatus.PENDING, dead.status)
+        self.aged(dead, 11, field="replayed_at")
+        with patch(TASKS_DISPATCH) as dispatch:
+            tasks.schedule_tick()
+        calls = [c for c in dispatch.call_args_list if c.args[0] is tasks.dispatch_delivery]
+        self.assertEqual([(tasks.dispatch_delivery, dead.id)], [c.args for c in calls])
+
 
 class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
     @classmethod

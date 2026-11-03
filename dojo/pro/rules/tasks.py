@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -26,6 +27,7 @@ from dojo.pro.rules.constants import (
     FINDING_TRIGGER,
     IMPORT_TRIGGER,
     MAX_CASCADE_DEPTH,
+    PENDING_REDISPATCH_MINUTES,
     QUEUE_MAX_WAITS,
     QUEUE_RETRY_SECONDS,
     RETENTION_DAYS,
@@ -253,6 +255,22 @@ def sweep_pending_rule_events(**kwargs):
     return dispatched
 
 
+def redispatch_pending_deliveries():
+    """Dispatch live deliveries left PENDING for 10 minutes, since their last replay if any (a refused dispatch)."""
+    cutoff = timezone.now() - timedelta(minutes=PENDING_REDISPATCH_MINUTES)
+    stuck = list(RuleDelivery.objects.annotate(pending_since=Coalesce("replayed_at", "created_at"))
+                 .filter(mode=Mode.LIVE, status=DeliveryStatus.PENDING, pending_since__lt=cutoff)
+                 .values_list("id", flat=True))
+    dispatched = 0
+    for delivery_id in stuck:
+        try:
+            dojo_dispatch_task(dispatch_delivery, delivery_id, force_async=True)
+            dispatched += 1
+        except Exception:
+            logger.exception("Failed to redispatch Triage Engine delivery %s", delivery_id)
+    return dispatched
+
+
 @app.task
 def schedule_tick(**kwargs):
     """Every 15 minutes: start each enabled scheduled rule whose slot has come, and book its next slot."""
@@ -260,6 +278,10 @@ def schedule_tick(**kwargs):
         sweep_pending_rule_events()
     except Exception:
         logger.exception("Failed to sweep pending rule events")
+    try:
+        redispatch_pending_deliveries()
+    except Exception:
+        logger.exception("Failed to redispatch pending deliveries")
 
     now = timezone.now()
     due = list(Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER, next_run_at__lte=now)

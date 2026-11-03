@@ -78,6 +78,8 @@ MAX_ATTEMPTS = 6
 STALL_MINUTES = 30
 OVERDUE_MINUTES = 15
 DISPATCH_STALL_HOURS = 6
+# A live delivery still PENDING this long after it was created or replayed had its dispatch refused.
+PENDING_REDISPATCH_MINUTES = 10
 SCHEDULE_MINUTES = (0, 15, 30, 45)
 
 PREVIEW_DEFAULT_LIMIT = 25

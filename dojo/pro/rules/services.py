@@ -345,7 +345,7 @@ def execute_run(rule, run):
             result = executor.execute()
             pending = list(RuleDelivery.objects.filter(run=run, status=DeliveryStatus.PENDING).values_list("id", flat=True))
             if pending:
-                transaction.on_commit(lambda: _dispatch_deliveries(pending))
+                transaction.on_commit(lambda: _dispatch_deliveries(pending), robust=True)
 
             current_depth = run.depth
             if current_depth + 1 <= MAX_CASCADE_DEPTH and result.changed_fields:
@@ -412,8 +412,13 @@ def _dispatch_deliveries(delivery_ids):
     from dojo.celery_dispatch import dojo_dispatch_task  # noqa: PLC0415 -- celery app import order
     from dojo.pro.rules.tasks import dispatch_delivery  # noqa: PLC0415
 
+    # One try per id: a refused dispatch leaves its row PENDING for redispatch_pending_deliveries, and must not
+    # stop the other deliveries or the on_commit callbacks registered after this one (the cascade flush).
     for delivery_id in delivery_ids:
-        dojo_dispatch_task(dispatch_delivery, delivery_id, force_async=True)
+        try:
+            dojo_dispatch_task(dispatch_delivery, delivery_id, force_async=True)
+        except Exception:
+            logger.exception("Failed to dispatch Triage Engine delivery %s", delivery_id)
 
 
 def replay_delivery(delivery, user):
@@ -422,4 +427,4 @@ def replay_delivery(delivery, user):
         raise ValueError(msg)
     RuleDelivery.objects.filter(id=delivery.id).update(status=DeliveryStatus.PENDING, attempts=0, last_error="",
                                                        replayed_by=user, replayed_at=timezone.now())
-    transaction.on_commit(lambda: _dispatch_deliveries([delivery.id]))
+    transaction.on_commit(lambda: _dispatch_deliveries([delivery.id]), robust=True)
