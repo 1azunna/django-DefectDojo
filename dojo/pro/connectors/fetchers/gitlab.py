@@ -30,11 +30,29 @@ MAX_PAGES = 100
 
 
 def gitlab_api_base(location: str) -> str:
-    """The REST base ``<location>/api/v4``; FetchError unless the location is an https URL with a host."""
+    """
+    The REST base ``<location>/api/v4``.
+
+    FetchError unless the location is an https URL with a host and nothing that could move the token elsewhere or
+    change the request: no user info (even an empty ``@``), query string, fragment or backslash.
+    """
     cleaned = (location or "").strip().rstrip("/").removesuffix(API_SUFFIX)
-    parsed = urllib.parse.urlsplit(cleaned)
-    if parsed.scheme != "https" or not parsed.hostname:
+    if "\\" in cleaned:
+        msg = _("The Location URL must not contain a backslash.")
+        raise FetchError(msg)
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        hostname = parsed.hostname
+    except ValueError:  # for example an unclosed IPv6 bracket
+        hostname = None
+    if not hostname or parsed.scheme != "https":
         msg = _("The Location URL must use https: the token would otherwise be sent in cleartext.")
+        raise FetchError(msg)
+    if "@" in parsed.netloc:
+        msg = _("The Location URL must not contain a user name or password; put the token in the Secret field.")
+        raise FetchError(msg)
+    if "?" in cleaned or "#" in cleaned:
+        msg = _("The Location URL must not contain a query string or fragment.")
         raise FetchError(msg)
     return f"{cleaned}{API_SUFFIX}"
 

@@ -36,6 +36,9 @@ NEXT_URL_UNARCHIVED = (f"{API}/projects?archived=false&id_after=103&membership=t
                        "&per_page=100&sort=asc")
 
 HTTPS_REFUSED = "The Location URL must use https: the token would otherwise be sent in cleartext."
+USERINFO_REFUSED = "The Location URL must not contain a user name or password; put the token in the Secret field."
+QUERY_REFUSED = "The Location URL must not contain a query string or fragment."
+BACKSLASH_REFUSED = "The Location URL must not contain a backslash."
 FOREIGN_LINK_ERROR = "GitLab returned links for https://gitlab.corp.example; set the Location URL to that address."
 
 
@@ -401,6 +404,35 @@ class GitLabConnectorTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertEqual(op.errors, [HTTPS_REFUSED])
         self.assertEqual((fake.made, fake.unexpected), ([], []))
+
+    def test_location_with_credentials_query_or_backslash_is_refused(self):
+        spec = get_spec("gitlab")
+        generic = "Do not put credentials in the URL; use the Secret field."
+        cases = {
+            # location: (the form's error, the fetcher's error)
+            "https://user@gitlab.example.com": (generic, USERINFO_REFUSED),
+            "https://user:pass@gitlab.example.com": (generic, USERINFO_REFUSED),
+            "https://@gitlab.example.com": (USERINFO_REFUSED, USERINFO_REFUSED),
+            "https://:@gitlab.example.com/api/v4": (USERINFO_REFUSED, USERINFO_REFUSED),
+            "https://gitlab.example.com?private_token=x": (QUERY_REFUSED, QUERY_REFUSED),
+            "https://gitlab.example.com/?": (QUERY_REFUSED, QUERY_REFUSED),
+            "https://gitlab.example.com#api": (QUERY_REFUSED, QUERY_REFUSED),
+            "https://gitlab.example.com\\path": (BACKSLASH_REFUSED, BACKSLASH_REFUSED),
+            "https://gitlab.example.com\\@evil.example": (generic, BACKSLASH_REFUSED),
+        }
+        for location, (form_error, fetch_error) in cases.items():
+            with self.subTest(location):
+                form = UpstreamConnectorForm(self.form_data(location=location), spec=spec, user=self.admin)
+                self.assertFalse(form.is_valid())
+                self.assertEqual(form.errors["location"], [form_error])
+
+                # A stored location of that shape fails the run before any request carries the token
+                connector = self.make_gitlab(location=location)
+                fake = GitLabFake([])
+                op = self.run_operation(connector, OperationType.DISCOVER, fake)
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertEqual(op.errors, [fetch_error])
+                self.assertEqual((fake.made, fake.unexpected), ([], []))
 
     def test_self_managed_private_host_needs_the_allowlist(self):
         self.ssrf_patcher.stop()  # the real egress check, with name resolution faked
