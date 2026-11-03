@@ -245,7 +245,7 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
 
     def setUp(self):
         super().setUp()
-        ssrf_patcher = patch("dojo.pro.connectors.services.validate_url_for_ssrf")
+        ssrf_patcher = patch("dojo.pro.connectors.egress.check_url")
         ssrf_patcher.start()
         self.addCleanup(ssrf_patcher.stop)
         reset_fakes()

@@ -35,6 +35,11 @@
             <fieldset class="flex flex-col gap-4">
                 <legend class="text-lg font-bold mb-2">{% trans "Access Configuration" %}</legend>
                 {% with field=form.location %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% if egress_note.error %}
+                    <p class="text-sm m-0" style="color: var(--dd-danger);" data-egress-note>{% blocktrans with error=egress_note.error %}The private-network allowlist is invalid, so connector runs fail until it is fixed: {{ error }}{% endblocktrans %}</p>
+                {% elif egress_note %}
+                    <p class="text-sm text-text-muted m-0" data-egress-note>{% trans "Private addresses are allowed by this instance's configuration" %}{% if egress_note.hosts %}; {% trans "hosts" %}: {{ egress_note.hosts|join:", " }}{% endif %}{% if egress_note.networks %}; {% trans "networks" %}: {{ egress_note.networks|join:", " }}{% endif %}.</p>
+                {% endif %}
                 {% with field=form.label %}{% include "pro/connectors/_field.html" %}{% endwith %}
             </fieldset>
 

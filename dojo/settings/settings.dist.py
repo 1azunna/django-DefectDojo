@@ -1192,6 +1192,11 @@ CELERY_BEAT_SCHEDULE.update({
     },
 })
 
+# Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,
+# and CIDRs for locations given as a bare IP. Parsed by dojo/pro/connectors/egress.py; empty refuses them all.
+PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS = env.list("DD_PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS", default=[])
+PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS = env.list("DD_PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS", default=[])
+
 # ------------------------------------
 # Monitoring Metrics
 # ------------------------------------

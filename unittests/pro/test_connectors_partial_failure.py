@@ -17,7 +17,7 @@ from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 SECRET = "sonarqube-secret-token"
-SSRF_CHECK = "dojo.pro.connectors.services.validate_url_for_ssrf"
+SSRF_CHECK = "dojo.pro.connectors.egress.check_url"
 
 PROJECT_DATA = {"key": "demo_project", "name": "Demo Project"}
 ISSUES_DATA = [

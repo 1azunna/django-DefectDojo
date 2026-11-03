@@ -28,7 +28,7 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.models import Development_Environment, Engagement
-from dojo.pro.connectors import downstream, imports, services
+from dojo.pro.connectors import downstream, egress, imports, services
 from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
     CHANGE_PERMISSION,
@@ -91,6 +91,17 @@ def upstream(request):
     })
 
 
+def _egress_note() -> dict | None:
+    """The private hosts and networks this instance allows connectors to reach, for the note under Location URL."""
+    try:
+        policy = egress.EgressPolicy.from_settings()
+    except egress.EgressConfigError as exc:
+        return {"error": str(exc)}
+    if not policy.host_entries and not policy.network_entries:
+        return None
+    return {"hosts": policy.host_entries, "networks": policy.network_entries}
+
+
 def _connector_form_view(request, spec, connector=None):
     form = UpstreamConnectorForm(request.POST or None, spec=spec, connector=connector, user=request.user)
     if request.method == "POST" and form.is_valid():
@@ -107,7 +118,7 @@ def _connector_form_view(request, spec, connector=None):
     add_breadcrumb(title=_("New Upstream Connector") if connector is None else _("Edit Upstream Connector"),
                    request=request)
     return render(request, "pro/connectors/upstream_form.html", {
-        "form": form, "spec": spec, "connector": connector, "title": title,
+        "form": form, "spec": spec, "connector": connector, "title": title, "egress_note": _egress_note(),
     })
 
 

@@ -30,7 +30,6 @@ from django.utils import timezone
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
 
-import dojo.utils_ssrf
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
@@ -46,6 +45,7 @@ from dojo.models import (
     Tool_Type,
 )
 from dojo.pro import hooks
+from dojo.pro.connectors import egress
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
     ATTRIBUTES_MAX_BYTES,
@@ -83,7 +83,7 @@ from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event, redact_text
 from dojo.tool_config.factory import create_API
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
-from dojo.utils_ssrf import SSRFError, validate_url_for_ssrf
+from dojo.utils_ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ class ConnectorError(Exception):
 
 def fetch_context(connector: UpstreamConnector, spec: ConnectorSpec) -> FetchContext:
     secret = prepare_for_view(connector.secret) if connector.secret else ""
-    session = dojo.utils_ssrf.make_ssrf_safe_session()
+    session = egress.session(egress.EgressPolicy.from_settings())
     deadline = time.monotonic() + OPERATION_BUDGET.total_seconds()
     return FetchContext(
         connector_id=connector.id,
@@ -886,12 +886,16 @@ def request_operation(connector: UpstreamConnector, operation: str, *, user=None
     return op
 
 
-def check_location(connector: UpstreamConnector) -> None:
-    """Refuse to contact a location that resolves to a private, loopback or link-local address (SSRF)."""
+def check_location(connector: UpstreamConnector, policy: egress.EgressPolicy | None = None) -> None:
+    """Refuse to contact a location the egress policy does not allow (SSRF)."""
     try:
-        validate_url_for_ssrf(connector.location)
+        egress.check_url(connector.location, policy or egress.EgressPolicy.from_settings())
     except SSRFError as exc:
-        raise ConnectorError(_("The location was refused: %(reason)s") % {"reason": exc}) from exc
+        raise ConnectorError(_refused(exc)) from exc
+
+
+def _refused(exc: SSRFError) -> str:
+    return _("The location was refused: %(reason)s") % {"reason": exc}
 
 
 def _runtime_tool_configuration(connector: UpstreamConnector) -> Tool_Configuration:
@@ -1013,7 +1017,9 @@ def _minimum_severity(row: UpstreamRecordTest, connector: UpstreamConnector) -> 
 
 
 def _safe_error(exc: BaseException) -> str:
-    text, _was_redacted = redact_text(str(exc) or exc.__class__.__name__)
+    # A connection the egress policy refused mid-run (a redirect, an OSS client's own request)
+    message = _refused(exc) if isinstance(exc, SSRFError) else str(exc) or exc.__class__.__name__
+    text, _was_redacted = redact_text(message)
     return text[:MAX_ERROR_LENGTH]
 
 
@@ -1465,11 +1471,14 @@ def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOpera
     connector = op.connector
     try:
         spec = spec_for(connector)
-        check_location(connector)
-        if op.operation == OperationType.DISCOVER:
-            _run_discovery(op, connector, spec)
-        else:
-            _run_sync(op, connector, spec)
+        policy = egress.EgressPolicy.from_settings()
+        check_location(connector, policy)
+        # Every session created in the block, the OSS clients' included, is pinned to an address the policy allows
+        with egress.enforce(policy):
+            if op.operation == OperationType.DISCOVER:
+                _run_discovery(op, connector, spec)
+            else:
+                _run_sync(op, connector, spec)
         op.status = OperationStatus.FAILED if op.errors else OperationStatus.SUCCESS
     except SoftTimeLimitExceeded:
         op.status = OperationStatus.TIMEOUT

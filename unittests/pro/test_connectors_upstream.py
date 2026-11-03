@@ -24,7 +24,7 @@ from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 SECRET = "cobalt-test-secret-value"
 DISPATCH = "dojo.pro.connectors.services.dojo_dispatch_task"
-SSRF_CHECK = "dojo.pro.connectors.services.validate_url_for_ssrf"
+SSRF_CHECK = "dojo.pro.connectors.egress.check_url"
 COBALT_SCAN = Path(__file__).resolve().parent.parent / "scans" / "api_cobalt" / "cobalt_api_many_vul.json"
 
 
