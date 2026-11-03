@@ -603,6 +603,11 @@ def ticket_description(action, findings) -> str:
     return "\n".join(lines)
 
 
+class ActionConflictError(ValueError):
+
+    """A merge, move or hand back the current state refuses (for example a concurrent change); shown to the user."""
+
+
 def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> int:
     """
     Merge one or more actions on the same asset into ``into``.
@@ -611,7 +616,7 @@ def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> 
     """
     if into.status == ActionStatus.COMPLETE:
         msg = "Cannot merge into a complete action."
-        raise ValueError(msg)
+        raise ActionConflictError(msg)
     if not others:
         return 0
 
@@ -619,25 +624,32 @@ def merge(into: RemediationAction, others: list[RemediationAction], *, user) -> 
     for other in others:
         if other.product_id != product_id:
             msg = "All actions to merge must belong to the same asset."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
         if other.id == into.id:
             msg = "Cannot merge an action into itself."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
         if other.status == ActionStatus.COMPLETE:
             msg = "Cannot merge a complete action."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
 
     with transaction.atomic():
         actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
         if into.id not in actions:
             msg = "Target action does not exist."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
         into = actions[into.id]
 
         other_ids = [o.id for o in others if o.id in actions]
         if len(other_ids) != len(others):
             msg = "Some actions to merge do not exist."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
+        # Re-check from the locked rows: the caller's objects may be stale.
+        if into.status == ActionStatus.COMPLETE:
+            msg = "Cannot merge into a complete action."
+            raise ActionConflictError(msg)
+        if any(actions[other_id].status == ActionStatus.COMPLETE for other_id in other_ids):
+            msg = "Cannot merge a complete action."
+            raise ActionConflictError(msg)
 
         RemediationActionFinding.objects.filter(action_id=into.id).update(membership=Membership.MANUAL)
         moved_count = RemediationActionFinding.objects.filter(action_id__in=other_ids).update(
@@ -675,17 +687,20 @@ def move_finding(finding, target: RemediationAction, *, user) -> bool:
     product_id = finding.test.engagement.product_id
     if target.product_id != product_id:
         msg = "Target action must belong to the finding's asset."
-        raise ValueError(msg)
+        raise ActionConflictError(msg)
     if not target.is_open:
         msg = "Target action must be open."
-        raise ValueError(msg)
+        raise ActionConflictError(msg)
 
     with transaction.atomic():
         actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=product_id)}
         if target.id not in actions:
             msg = "Target action does not exist."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
         target = actions[target.id]
+        if not target.is_open:
+            msg = "Target action must be open."
+            raise ActionConflictError(msg)
 
         target.is_manual = True
         target.save(update_fields=["is_manual", "updated_at"])
@@ -765,7 +780,7 @@ def hand_back(action: RemediationAction, *, user) -> RemediationAction:
         actions = {a.id: a for a in RemediationAction.objects.select_for_update().filter(product_id=action.product_id)}
         if action.id not in actions:
             msg = "Action does not exist."
-            raise ValueError(msg)
+            raise ActionConflictError(msg)
         action = actions[action.id]
 
         twin = RemediationAction.objects.filter(

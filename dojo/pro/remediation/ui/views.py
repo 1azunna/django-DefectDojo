@@ -622,11 +622,19 @@ def action_update(request, action_id, op):
             if any(c.id == action.id or c.status == ActionStatus.COMPLETE for c in candidate_actions):
                 errors = _("Cannot merge complete actions or an action into itself.")
             else:
-                services.merge(action, candidate_actions, user=request.user)
+                try:
+                    services.merge(action, candidate_actions, user=request.user)
+                except services.ActionConflictError as exc:
+                    errors = str(exc)
         else:
             errors = form.errors
     elif op == "handback":
-        services.hand_back(action, user=request.user)
+        try:
+            services.hand_back(action, user=request.user)
+        except services.ActionConflictError as exc:
+            # The action may be gone: return to the queue, not to its page.
+            errors = str(exc)
+            target = reverse("pro_remediation_actions")
     if errors:
         text = errors if isinstance(errors, str) else " ".join(str(e) for errs in errors.values() for e in errs)
         messages.add_message(request, messages.ERROR, text, extra_tags="alert-danger")
@@ -666,7 +674,11 @@ def action_membership(request, action_id, finding_id, op):
         if not target_action.is_open:
             messages.add_message(request, messages.ERROR, _("Target action is not open."), extra_tags="alert-danger")
             return redirect(target_url)
-        services.move_finding(finding, target_action, user=request.user)
+        try:
+            services.move_finding(finding, target_action, user=request.user)
+        except services.ActionConflictError as exc:
+            messages.add_message(request, messages.ERROR, str(exc), extra_tags="alert-danger")
+            return redirect(target_url)
     elif op == "release":
         services.release_finding(finding, user=request.user)
 

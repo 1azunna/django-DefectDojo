@@ -1,6 +1,7 @@
 """Review regressions for the Remediation Center: what a viewer can learn about users and campaigns outside their scope."""
 from unittest.mock import patch
 
+from django.contrib.messages import get_messages
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -86,6 +87,20 @@ class EngagementMoveReviewTest(RemediationWorldMixin, DojoTestCase):
         engagement = self.test_sca_a.engagement
         engagement.product = self.asset_b
         engagement.save()
+
+    def test_rm3_move_after_the_engagement_left_the_asset_shows_the_error(self):
+        target = self.action_of(self.sast[0])
+        self.move_lodash_engagement_to_b()
+        before = RemediationActionFinding.objects.get(finding_id=self.lodash[0].id)
+        self.client.force_login(self.admin)
+        url = reverse("pro_remediation_membership", args=[self.upgrade_a.id, self.lodash[0].id, "move"])
+        response = self.client.post(url, {"target": str(target.id)})
+        self.assertEqual(302, response.status_code)
+        texts = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertIn("Target action must belong to the finding's asset.", texts)
+        self.assertNotIn("Action updated.", texts)
+        after = RemediationActionFinding.objects.get(finding_id=self.lodash[0].id)
+        self.assertEqual((before.action_id, before.membership), (after.action_id, after.membership))
 
     def test_moving_an_engagement_schedules_a_regroup(self):
         with patch("dojo.pro.remediation.tasks.dojo_dispatch_task") as dispatch, \

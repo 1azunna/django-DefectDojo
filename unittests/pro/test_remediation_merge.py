@@ -1,10 +1,11 @@
 """Tests for merge actions, manual membership, and hand back in Remediation Center."""
 from unittest.mock import patch
 
+from django.contrib.messages import get_messages
 from django.urls import reverse
 
 from dojo.pro.remediation import services
-from dojo.pro.remediation.constants import ActivityKind, Membership
+from dojo.pro.remediation.constants import ActionStatus, ActivityKind, Membership
 from dojo.pro.remediation.models import (
     RemediationAction,
     RemediationActionFinding,
@@ -206,3 +207,43 @@ class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
 
         after = RemediationActivity.objects.count()
         self.assertEqual(before, after)
+
+    @staticmethod
+    def messages_of(response):
+        return [str(m) for m in get_messages(response.wsgi_request)]
+
+    @staticmethod
+    def remediation_state():
+        return (
+            sorted(RemediationActionFinding.objects.values_list("finding_id", "action_id", "membership")),
+            sorted(RemediationActivity.objects.values_list("id", "action_id")),
+            sorted(RemediationAction.objects.values_list("id", "status", "is_manual", "overridden_fields")),
+        )
+
+    def test_rm3_merge_into_a_complete_action_shows_the_error(self):
+        RemediationAction.objects.filter(id=self.upgrade_a.id).update(status=ActionStatus.COMPLETE)
+        before = self.remediation_state()
+        url = reverse("pro_remediation_action_update", args=[self.upgrade_a.id, "merge"])
+        response = self.client.post(url, {"ids": str(self.generic_a.id)})
+        self.assertEqual(302, response.status_code)
+        texts = self.messages_of(response)
+        self.assertIn("Cannot merge into a complete action.", texts)
+        self.assertNotIn("Action updated.", texts)
+        self.assertTrue(RemediationAction.objects.filter(id=self.generic_a.id).exists())
+        self.assertEqual(before, self.remediation_state())
+
+    def test_rm3_merge_with_a_stale_complete_source_changes_nothing(self):
+        source = RemediationAction.objects.get(id=self.generic_a.id)
+        RemediationAction.objects.filter(id=source.id).update(status=ActionStatus.COMPLETE)
+        before = self.remediation_state()
+        with self.assertRaises(services.ActionConflictError):
+            services.merge(self.upgrade_a, [source], user=self.admin)
+        self.assertEqual(before, self.remediation_state())
+
+    def test_rm3_hand_back_of_a_deleted_action_changes_nothing(self):
+        stale = RemediationAction.objects.get(id=self.generic_a.id)
+        RemediationAction.objects.filter(id=stale.id).delete()
+        before = self.remediation_state()
+        with self.assertRaises(services.ActionConflictError):
+            services.hand_back(stale, user=self.admin)
+        self.assertEqual(before, self.remediation_state())
