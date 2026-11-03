@@ -1,0 +1,14 @@
+{
+  "projects": [
+    {
+      "name": "projects/000000001003",
+      "parent": "folders/000000000100",
+      "projectId": "example-tools",
+      "state": "ACTIVE",
+      "displayName": "Example Tools",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "W/\"mock-etag\""
+    }
+  ]
+}

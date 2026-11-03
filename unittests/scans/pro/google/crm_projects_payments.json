@@ -1,0 +1,14 @@
+{
+  "projects": [
+    {
+      "name": "projects/000000001004",
+      "parent": "folders/000000000110",
+      "projectId": "example-payments",
+      "state": "ACTIVE",
+      "displayName": "Example Payments",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "W/\"mock-etag\""
+    }
+  ]
+}

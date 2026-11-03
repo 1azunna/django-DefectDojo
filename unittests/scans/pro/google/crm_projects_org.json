@@ -1,0 +1,18 @@
+{
+  "projects": [
+    {
+      "name": "projects/000000001001",
+      "parent": "organizations/000000000001",
+      "projectId": "example-shared",
+      "state": "ACTIVE",
+      "displayName": "Shared Services",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "W/\"mock-etag\"",
+      "labels": {
+        "env": "prod",
+        "team": "platform"
+      }
+    }
+  ]
+}

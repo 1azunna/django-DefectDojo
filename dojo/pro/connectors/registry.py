@@ -437,6 +437,21 @@ def normalize_backstage_location(url: str) -> str:
     return cleaned.removesuffix("/api/catalog")
 
 
+GOOGLE_KEY_VALIDATOR = "dojo.pro.connectors.fetchers.google.validate_service_account_key"
+GOOGLE_PARENT_VALIDATOR = "dojo.pro.connectors.fetchers.google.validate_parent"
+GOOGLE_LOCATION_HELP = _("Leave the default unless you use a non-standard endpoint.")
+SCC_GROUPING_REASON = _("This edition has no parent assets; findings are grouped by project.")
+
+
+def google_secret(role_help) -> SecretSpec:
+    return SecretSpec(label=_("Service Account Key"), widget="textarea", max_length=16384,
+                      validate=GOOGLE_KEY_VALIDATOR, help_text=role_help)
+
+
+def normalize_google_location(url: str) -> str:
+    return (url or "").strip().rstrip("/")
+
+
 def _sonarqube_extras(cleaned: dict) -> str | None:
     # dojo/tools/api_sonarqube/api_client.py: "<TYPES>|OrgID=<org>", "OrgID=<org>" or "<TYPES>"
     # HOTSPOT is handled via UpstreamConnector.options and must never be written to Tool_Configuration.extras.
@@ -830,6 +845,95 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                       validate="dojo.pro.connectors.registry.validate_annotation_mappings"),
         ),
         asset_sync_help=_("Update the mapped assets, their tags, lifecycle and owners from %(tool)s."),
+    ),
+    ConnectorSpec(
+        key="google-scc",
+        display_name="Google Cloud SCC",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.google.SccFetcher",
+        location_default="https://securitycenter.googleapis.com",
+        location_hosts=("securitycenter.googleapis.com", ".rep.googleapis.com"),
+        location_help=GOOGLE_LOCATION_HELP,
+        normalize_location=normalize_google_location,
+        secret=google_secret(_("Paste the entire contents of the service account's JSON key file. The account needs "
+                               "Security Center Findings Viewer at the parent's scope.")),
+        custom_attribute_keys=("PROJECT_RESOURCE", "PROJECT_ID", "FOLDER_NAMES", "ORGANIZATION", "SCOPE"),
+        missing_grace=timedelta(days=14),
+        import_fields=(
+            FieldSpec("parent", _("Parent Resource"),
+                      _("The organization, folder or project whose findings are imported: organizations/<id>, "
+                        "folders/<id> or projects/<id>."),
+                      required=True, placeholder="organizations/123456789012", validate=GOOGLE_PARENT_VALIDATOR),
+            FieldSpec("asset_grouping", _("Asset Grouping"), _("How findings are grouped into records."),
+                      kind="choice", default="project",
+                      choices=(("project", _("Project")), ("resource_type", _("Resource Type")),
+                               ("resource", _("Resource"))),
+                      disabled_choices={"resource_type": SCC_GROUPING_REASON, "resource": SCC_GROUPING_REASON}),
+            FieldSpec("organization_placement", _("Organization Placement"),
+                      _("The organization of assets created by auto-mapping; applies to assets created afterwards."),
+                      kind="choice", default="default",
+                      choices=(("default", _("Connector Default Organization")), ("per_project", _("One per Project")),
+                               ("per_folder", _("One per Folder")))),
+        ),
+        subtypes=(
+            SubtypeSpec("default", _("Google Cloud SCC"), "Google Cloud SCC - Connectors Import",
+                        empty_report=b'{"listFindingsResults": []}', file_name="scc-findings.json"),
+        ),
+        record_key=KeySpec(_("Project"), _("A Google Cloud project, or the record for findings outside projects.")),
+    ),
+    ConnectorSpec(
+        key="gcp-artifact-analysis",
+        display_name="Google Artifact Analysis",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.google.ArtifactAnalysisFetcher",
+        location_default="https://containeranalysis.googleapis.com",
+        location_hosts=("containeranalysis.googleapis.com",),
+        location_help=GOOGLE_LOCATION_HELP,
+        normalize_location=normalize_google_location,
+        secret=google_secret(_("Paste the entire contents of the service account's JSON key file. The account needs "
+                               "Container Analysis Occurrences Viewer, and Browser to list the projects.")),
+        custom_attribute_keys=("PROJECT_ID", "PROJECT_NUMBER", "PROJECT_NAME"),
+        import_fields=(
+            FieldSpec("parent", _("Parent"),
+                      _("Optional: narrows the projects to organizations/<id>, folders/<id> or projects/<id>. Blank "
+                        "covers every project the account can list."),
+                      placeholder="organizations/123456789012", validate=GOOGLE_PARENT_VALIDATOR),
+        ),
+        subtypes=(
+            SubtypeSpec("default", _("Google Artifact Analysis"), "Google Cloud Artifact Vulnerability Scan",
+                        empty_report=b'{"package_vulnerability_summary": {"vulnerabilities": {}}}',
+                        file_name="artifact-analysis.json"),
+        ),
+        record_key=KeySpec(_("Project"), _("The Google Cloud project ID.")),
+    ),
+    ConnectorSpec(
+        key="google-cloud",
+        display_name="Google Cloud",
+        connector_type=ConnectorType.ASSETS,
+        engine=Engine.ASSETS,
+        fetcher="dojo.pro.connectors.fetchers.google.GoogleCloudFetcher",
+        location_default="https://cloudresourcemanager.googleapis.com",
+        location_hosts=("cloudresourcemanager.googleapis.com",),
+        location_help=GOOGLE_LOCATION_HELP,
+        normalize_location=normalize_google_location,
+        secret=google_secret(_("Paste the entire contents of the service account's JSON key file. The account needs "
+                               "Browser (roles/browser) at the top of the scope.")),
+        default_organization="Google Cloud",
+        refresh_assets=False,
+        custom_attribute_keys=("PROJECT_ID", "PROJECT_NUMBER", "DISPLAY_NAME", "PARENT", "FOLDER_NAME", "STATE",
+                               "LABELS"),
+        import_fields=(
+            FieldSpec("parent", _("Parent Resource"),
+                      _("organizations/<id> or folders/<id>. Blank, when there is no organization, imports every "
+                        "readable project."),
+                      placeholder="organizations/123456789012",
+                      validate="dojo.pro.connectors.fetchers.google.validate_folder_parent"),
+        ),
+        record_key=KeySpec(_("Project"), _("The Google Cloud project.")),
+        asset_sync_help=_("Mark mapped projects that no longer exist in %(tool)s as missing. Asset names and "
+                          "organizations are not refreshed."),
     ),
     ConnectorSpec(
         key="wiz",

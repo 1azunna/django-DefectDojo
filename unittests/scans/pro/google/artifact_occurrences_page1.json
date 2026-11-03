@@ -1,0 +1,97 @@
+{
+  "occurrences": [
+    {
+      "name": "projects/example-app/occurrences/mock-occ-0001",
+      "resourceUri": "https://us-docker.pkg.dev/example-app/images/api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "noteName": "projects/goog-vulnz/notes/CVE-2099-10001",
+      "kind": "VULNERABILITY",
+      "createTime": "2026-10-01T09:00:00Z",
+      "updateTime": "2026-10-02T09:00:00Z",
+      "vulnerability": {
+        "severity": "HIGH",
+        "cvssScore": 9.8,
+        "shortDescription": "CVE-2099-10001",
+        "longDescription": "Mock long description of CVE-2099-10001.",
+        "relatedUrls": [
+          {
+            "url": "https://security-tracker.example.com/tracker/CVE-2099-10001",
+            "label": "More Info"
+          }
+        ],
+        "fixAvailable": true,
+        "cvssVersion": "CVSS_VERSION_3",
+        "effectiveSeverity": "CRITICAL",
+        "packageIssue": [
+          {
+            "affectedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "affectedPackage": "openssl",
+            "affectedVersion": {
+              "name": "3.0.11",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "3.0.11-1"
+            },
+            "fixedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "fixedPackage": "openssl",
+            "fixedVersion": {
+              "name": "3.0.11a",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "3.0.11a-1"
+            },
+            "fixAvailable": true,
+            "packageType": "OS",
+            "effectiveSeverity": "CRITICAL"
+          }
+        ]
+      }
+    },
+    {
+      "name": "projects/example-app/occurrences/mock-occ-0002",
+      "resourceUri": "https://us-docker.pkg.dev/example-app/images/api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "noteName": "projects/goog-vulnz/notes/CVE-2099-10002",
+      "kind": "VULNERABILITY",
+      "createTime": "2026-10-01T09:00:00Z",
+      "updateTime": "2026-10-02T09:00:00Z",
+      "vulnerability": {
+        "severity": "MEDIUM",
+        "cvssScore": 5.3,
+        "shortDescription": "CVE-2099-10002",
+        "longDescription": "Mock long description of CVE-2099-10002.",
+        "relatedUrls": [
+          {
+            "url": "https://security-tracker.example.com/tracker/CVE-2099-10002",
+            "label": "More Info"
+          }
+        ],
+        "fixAvailable": false,
+        "cvssVersion": "CVSS_VERSION_3",
+        "effectiveSeverity": "MEDIUM",
+        "packageIssue": [
+          {
+            "affectedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "affectedPackage": "zlib",
+            "affectedVersion": {
+              "name": "1.2.13",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "1.2.13-1"
+            },
+            "fixedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "fixedPackage": "zlib",
+            "fixedVersion": {
+              "name": "1.2.13a",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "1.2.13a-1"
+            },
+            "fixAvailable": false,
+            "packageType": "OS",
+            "effectiveSeverity": "MEDIUM"
+          }
+        ]
+      }
+    }
+  ],
+  "nextPageToken": "mock-occ-page-2"
+}

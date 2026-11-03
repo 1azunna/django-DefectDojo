@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from django import forms
+from django.core.validators import MaxLengthValidator
 from django.utils.translation import gettext_lazy as _
 
 from dojo.forms import ImportScanForm
@@ -103,6 +104,14 @@ class DisabledCheckboxSelectMultiple(forms.CheckboxSelectMultiple):
         return option
 
 
+class SecretTextarea(forms.Textarea):
+
+    """A textarea for a multi-line secret (a JSON key file) that, like PasswordInput, never renders its value."""
+
+    def format_value(self, value):
+        return None
+
+
 class UpstreamConnectorForm(forms.Form):
 
     """The New / Edit Connector form, built from the catalog spec of the tool."""
@@ -145,9 +154,14 @@ class UpstreamConnectorForm(forms.Form):
 
         sec_spec = spec.secret_spec
         self.fields["secret"].label = sec_spec.label
-        self.fields["secret"].max_length = sec_spec.max_length
+        secret_field = self.fields["secret"]
+        secret_field.max_length = sec_spec.max_length
+        # CharField builds its MaxLengthValidator from the class default (900): replace it with the spec's
+        secret_field.validators = [v for v in secret_field.validators if not isinstance(v, MaxLengthValidator)]
+        secret_field.validators.append(MaxLengthValidator(sec_spec.max_length))
         if sec_spec.widget == "textarea":
-            self.fields["secret"].widget = forms.Textarea(attrs={"rows": 4, "autocomplete": "new-password"})
+            secret_field.widget = SecretTextarea(attrs={"rows": 4, "autocomplete": "new-password"})
+        secret_field.widget.attrs["maxlength"] = str(sec_spec.max_length)
 
         if connector is not None:
             self.fields["secret"].required = False

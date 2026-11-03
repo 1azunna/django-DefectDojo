@@ -1,0 +1,72 @@
+{
+  "occurrences": [
+    {
+      "name": "projects/example-app/occurrences/mock-occ-0003",
+      "resourceUri": "https://us-docker.pkg.dev/example-app/images/api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "noteName": "projects/goog-vulnz/notes/CVE-2099-10003",
+      "kind": "VULNERABILITY",
+      "createTime": "2026-10-01T09:00:00Z",
+      "updateTime": "2026-10-02T09:00:00Z",
+      "vulnerability": {
+        "severity": "HIGH",
+        "cvssScore": 7.5,
+        "shortDescription": "CVE-2099-10003",
+        "longDescription": "Mock long description of CVE-2099-10003.",
+        "relatedUrls": [
+          {
+            "url": "https://security-tracker.example.com/tracker/CVE-2099-10003",
+            "label": "More Info"
+          }
+        ],
+        "fixAvailable": true,
+        "cvssVersion": "CVSS_VERSION_3",
+        "effectiveSeverity": "HIGH"
+      }
+    },
+    {
+      "name": "projects/example-app/occurrences/mock-occ-0004",
+      "resourceUri": "https://us-docker.pkg.dev/example-app/images/api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "noteName": "projects/goog-vulnz/notes/CVE-2099-10004",
+      "kind": "VULNERABILITY",
+      "createTime": "2026-10-01T09:00:00Z",
+      "updateTime": "2026-10-02T09:00:00Z",
+      "vulnerability": {
+        "severity": "LOW",
+        "cvssScore": 3.3,
+        "shortDescription": "CVE-2099-10004",
+        "longDescription": "Mock long description of CVE-2099-10004.",
+        "relatedUrls": [
+          {
+            "url": "https://security-tracker.example.com/tracker/CVE-2099-10004",
+            "label": "More Info"
+          }
+        ],
+        "fixAvailable": true,
+        "cvssVersion": "CVSS_VERSION_3",
+        "packageIssue": [
+          {
+            "affectedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "affectedPackage": "tar",
+            "affectedVersion": {
+              "name": "1.34",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "1.34-1"
+            },
+            "fixedCpeUri": "cpe:/o:debian:debian_linux:12",
+            "fixedPackage": "tar",
+            "fixedVersion": {
+              "name": "1.34a",
+              "revision": "1",
+              "kind": "NORMAL",
+              "fullName": "1.34a-1"
+            },
+            "fixAvailable": true,
+            "packageType": "OS",
+            "effectiveSeverity": "LOW"
+          }
+        ]
+      }
+    }
+  ]
+}

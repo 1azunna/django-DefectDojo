@@ -1,0 +1,22 @@
+{
+  "folders": [
+    {
+      "name": "folders/000000000100",
+      "parent": "organizations/000000000001",
+      "displayName": "Engineering",
+      "state": "ACTIVE",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "mock-etag"
+    },
+    {
+      "name": "folders/000000000200",
+      "parent": "organizations/000000000001",
+      "displayName": "Retired",
+      "state": "DELETE_REQUESTED",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "mock-etag"
+    }
+  ]
+}

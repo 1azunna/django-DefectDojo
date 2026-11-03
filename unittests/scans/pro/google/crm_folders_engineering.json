@@ -1,0 +1,13 @@
+{
+  "folders": [
+    {
+      "name": "folders/000000000110",
+      "parent": "folders/000000000100",
+      "displayName": "Payments",
+      "state": "ACTIVE",
+      "createTime": "2025-01-01T00:00:00Z",
+      "updateTime": "2025-01-01T00:00:00Z",
+      "etag": "mock-etag"
+    }
+  ]
+}

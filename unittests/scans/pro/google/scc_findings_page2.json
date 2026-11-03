@@ -1,0 +1,105 @@
+{
+  "listFindingsResults": [
+    {
+      "finding": {
+        "name": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0003",
+        "canonicalName": "projects/000000001002/sources/000000000002/locations/global/findings/mockfinding0003",
+        "parent": "organizations/000000000001/sources/000000000002/locations/global",
+        "resourceName": "//compute.googleapis.com/projects/example-app/global/firewalls/mock-allow-all",
+        "state": "ACTIVE",
+        "category": "OPEN_FIREWALL",
+        "externalUri": "https://console.example.com/security/findings/mockfinding0003",
+        "severity": "MEDIUM",
+        "mute": "UNMUTED",
+        "findingClass": "MISCONFIGURATION",
+        "description": "Mock description of OPEN_FIREWALL.",
+        "eventTime": "2026-10-01T09:00:00Z",
+        "createTime": "2026-10-01T09:00:00Z"
+      },
+      "resource": {
+        "name": "//compute.googleapis.com/projects/example-app/global/firewalls/mock-allow-all",
+        "displayName": "mock-allow-all",
+        "type": "google.compute.Firewall",
+        "cloudProvider": "GOOGLE_CLOUD_PLATFORM",
+        "service": "compute.googleapis.com",
+        "location": "global",
+        "gcpMetadata": {
+          "organization": "organizations/000000000001",
+          "project": "//cloudresourcemanager.googleapis.com/projects/000000001002",
+          "projectDisplayName": "example-app",
+          "parent": "//cloudresourcemanager.googleapis.com/projects/000000001002",
+          "parentDisplayName": "example-app",
+          "folders": [
+            {
+              "resourceFolder": "//cloudresourcemanager.googleapis.com/folders/000000000100",
+              "resourceFolderDisplayName": "Engineering"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "finding": {
+        "name": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0004",
+        "canonicalName": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0004",
+        "parent": "organizations/000000000001/sources/000000000002/locations/global",
+        "resourceName": "//cloudresourcemanager.googleapis.com/organizations/000000000001",
+        "state": "ACTIVE",
+        "category": "MFA_NOT_ENFORCED",
+        "externalUri": "https://console.example.com/security/findings/mockfinding0004",
+        "severity": "HIGH",
+        "mute": "UNMUTED",
+        "findingClass": "MISCONFIGURATION",
+        "description": "Mock description of MFA_NOT_ENFORCED.",
+        "eventTime": "2026-10-01T09:00:00Z",
+        "createTime": "2026-10-01T09:00:00Z"
+      },
+      "resource": {
+        "name": "//cloudresourcemanager.googleapis.com/organizations/000000000001",
+        "displayName": "example.com",
+        "type": "google.cloud.resourcemanager.Organization",
+        "cloudProvider": "GOOGLE_CLOUD_PLATFORM",
+        "service": "cloudresourcemanager.googleapis.com",
+        "location": "global",
+        "gcpMetadata": {
+          "organization": "organizations/000000000001"
+        }
+      }
+    },
+    {
+      "finding": {
+        "name": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0005",
+        "canonicalName": "projects/000000001001/sources/000000000002/locations/global/findings/mockfinding0005",
+        "parent": "organizations/000000000001/sources/000000000002/locations/global",
+        "resourceName": "//storage.googleapis.com/example-shared-logs",
+        "state": "ACTIVE",
+        "category": "BUCKET_LOGGING_DISABLED",
+        "externalUri": "https://console.example.com/security/findings/mockfinding0005",
+        "severity": "LOW",
+        "mute": "UNMUTED",
+        "findingClass": "MISCONFIGURATION",
+        "description": "Mock description of BUCKET_LOGGING_DISABLED.",
+        "eventTime": "2026-10-01T09:00:00Z",
+        "createTime": "2026-10-01T09:00:00Z"
+      },
+      "resource": {
+        "name": "//storage.googleapis.com/example-shared-logs",
+        "displayName": "example-shared-logs",
+        "type": "google.cloud.storage.Bucket",
+        "cloudProvider": "GOOGLE_CLOUD_PLATFORM",
+        "service": "storage.googleapis.com",
+        "location": "global",
+        "gcpMetadata": {
+          "organization": "organizations/000000000001",
+          "project": "//cloudresourcemanager.googleapis.com/projects/000000001001",
+          "projectDisplayName": "example-shared",
+          "parent": "//cloudresourcemanager.googleapis.com/projects/000000001001",
+          "parentDisplayName": "example-shared",
+          "folders": []
+        }
+      }
+    }
+  ],
+  "totalSize": 5,
+  "readTime": "2026-11-01T10:00:00Z"
+}

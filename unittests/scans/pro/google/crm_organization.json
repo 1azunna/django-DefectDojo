@@ -1,0 +1,9 @@
+{
+  "name": "organizations/000000000001",
+  "displayName": "example.com",
+  "directoryCustomerId": "C0mock000",
+  "state": "ACTIVE",
+  "createTime": "2024-01-01T00:00:00Z",
+  "updateTime": "2024-01-01T00:00:00Z",
+  "etag": "mock-etag"
+}

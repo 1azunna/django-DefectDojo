@@ -1,0 +1,95 @@
+{
+  "listFindingsResults": [
+    {
+      "finding": {
+        "name": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0001",
+        "canonicalName": "projects/000000001002/sources/000000000002/locations/global/findings/mockfinding0001",
+        "parent": "organizations/000000000001/sources/000000000002/locations/global",
+        "resourceName": "//storage.googleapis.com/example-app-assets",
+        "state": "ACTIVE",
+        "category": "PUBLIC_BUCKET_ACL",
+        "externalUri": "https://console.example.com/security/findings/mockfinding0001",
+        "severity": "HIGH",
+        "mute": "UNMUTED",
+        "findingClass": "MISCONFIGURATION",
+        "description": "Mock description of PUBLIC_BUCKET_ACL.",
+        "eventTime": "2026-10-01T09:00:00Z",
+        "createTime": "2026-10-01T09:00:00Z"
+      },
+      "resource": {
+        "name": "//storage.googleapis.com/example-app-assets",
+        "displayName": "example-app-assets",
+        "type": "google.cloud.storage.Bucket",
+        "cloudProvider": "GOOGLE_CLOUD_PLATFORM",
+        "service": "storage.googleapis.com",
+        "location": "global",
+        "gcpMetadata": {
+          "organization": "organizations/000000000001",
+          "project": "//cloudresourcemanager.googleapis.com/projects/000000001002",
+          "projectDisplayName": "example-app",
+          "parent": "//cloudresourcemanager.googleapis.com/projects/000000001002",
+          "parentDisplayName": "example-app",
+          "folders": [
+            {
+              "resourceFolder": "//cloudresourcemanager.googleapis.com/folders/000000000100",
+              "resourceFolderDisplayName": "Engineering"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "finding": {
+        "name": "organizations/000000000001/sources/000000000002/locations/global/findings/mockfinding0002",
+        "canonicalName": "projects/000000001004/sources/000000000002/locations/global/findings/mockfinding0002",
+        "parent": "organizations/000000000001/sources/000000000002/locations/global",
+        "resourceName": "//compute.googleapis.com/projects/example-payments/zones/us-central1-a/instances/mock-vm-1",
+        "state": "ACTIVE",
+        "category": "OS_VULNERABILITY",
+        "externalUri": "https://console.example.com/security/findings/mockfinding0002",
+        "severity": "CRITICAL",
+        "mute": "UNMUTED",
+        "findingClass": "VULNERABILITY",
+        "description": "Mock description of OS_VULNERABILITY.",
+        "eventTime": "2026-10-01T09:00:00Z",
+        "createTime": "2026-10-01T09:00:00Z",
+        "vulnerability": {
+          "cve": {
+            "id": "CVE-2099-00001",
+            "cvssv3": {
+              "baseScore": 9.8
+            }
+          }
+        }
+      },
+      "resource": {
+        "name": "//compute.googleapis.com/projects/example-payments/zones/us-central1-a/instances/mock-vm-1",
+        "displayName": "mock-vm-1",
+        "type": "google.compute.Instance",
+        "cloudProvider": "GOOGLE_CLOUD_PLATFORM",
+        "service": "compute.googleapis.com",
+        "location": "global",
+        "gcpMetadata": {
+          "organization": "organizations/000000000001",
+          "project": "//cloudresourcemanager.googleapis.com/projects/000000001004",
+          "projectDisplayName": "example-payments",
+          "parent": "//cloudresourcemanager.googleapis.com/projects/000000001004",
+          "parentDisplayName": "example-payments",
+          "folders": [
+            {
+              "resourceFolder": "//cloudresourcemanager.googleapis.com/folders/000000000110",
+              "resourceFolderDisplayName": "Payments"
+            },
+            {
+              "resourceFolder": "//cloudresourcemanager.googleapis.com/folders/000000000100",
+              "resourceFolderDisplayName": "Engineering"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "nextPageToken": "mock-scc-page-2",
+  "totalSize": 5,
+  "readTime": "2026-11-01T10:00:00Z"
+}
