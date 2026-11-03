@@ -195,8 +195,49 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
     return data
 
 
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def url_origin(url: str) -> tuple[str, str, int | None]:
+    """(scheme, hostname, port) of an absolute URL, default ports filled in; FetchError for user:pass@ or a bad port."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = -1
+    if port == -1 or parts.username is not None or parts.password is not None:
+        msg = _("A link that carries credentials or an invalid port is refused.")
+        raise FetchError(msg)
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), port or DEFAULT_PORTS.get(scheme)
+
+
+def require_same_origin(url: str, base_url: str) -> None:
+    """Raise FetchError unless url has base_url's scheme, host and port, so credentials never go to another host."""
+    if url_origin(url) != url_origin(base_url):
+        msg = _("The link to %(host)s is refused: it is not on the connector's host.") % {
+            "host": urllib.parse.urlsplit(url).hostname or url,
+        }
+        raise FetchError(msg)
+
+
+def report_too_large_error(record_label: str) -> FetchError:
+    msg = _("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the connector's import options.") % {
+        "record": record_label,
+    }
+    return FetchError(msg)
+
+
+def too_many_findings_error(record_label: str, max_items: int) -> FetchError:
+    msg = _("The report for %(record)s has more than %(max)s findings. Narrow it with Minimum Severity or the connector's import options.") % {
+        "record": record_label,
+        "max": max_items,
+    }
+    return FetchError(msg)
+
+
 def paginate_link(ctx: FetchContext, url: str, params=None, *, max_pages: int = 100, headers=None):
-    """RFC 8288 Link: <...>; rel="next" pagination."""
+    """RFC 8288 Link: <...>; rel="next" pagination; a next link to another origin raises FetchError."""
     current_url = url
     current_params = params
     page_count = 0
@@ -221,6 +262,8 @@ def paginate_link(ctx: FetchContext, url: str, params=None, *, max_pages: int = 
             msg = _("Pagination exceeded maximum pages (%(max)s).") % {"max": max_pages}
             raise FetchError(msg)
 
+        next_url = urllib.parse.urljoin(current_url, next_url)
+        require_same_origin(next_url, url)
         current_url = next_url
         current_params = None
 
@@ -386,11 +429,7 @@ class ReportBuffer:
     def _count_item(self) -> None:
         self.count += 1
         if self.count > self.max_items:
-            msg = _("The report for %(record)s has more than %(max)s findings. Narrow it with Minimum Severity or the connector's import options.") % {
-                "record": self.record_label,
-                "max": self.max_items,
-            }
-            raise FetchError(msg)
+            raise too_many_findings_error(self.record_label, self.max_items)
 
     def add_json_item(self, item: dict | list) -> None:
         self._count_item()
@@ -417,10 +456,7 @@ class ReportBuffer:
     def _write(self, chunk: bytes) -> None:
         self.bytes_written += len(chunk)
         if self.bytes_written > self.max_bytes:
-            msg = _("The report for %(record)s is larger than 50 MB. Narrow it with Minimum Severity or the connector's import options.") % {
-                "record": self.record_label,
-            }
-            raise FetchError(msg)
+            raise report_too_large_error(self.record_label)
         self.file.write(chunk)
 
     def to_report(self, file_name: str = "report.json") -> Report:

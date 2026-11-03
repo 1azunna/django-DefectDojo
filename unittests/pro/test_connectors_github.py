@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 from datetime import time
 from pathlib import Path
@@ -631,6 +632,151 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertFalse(form.is_valid())
         self.assertIn("location", form.errors)
         self.assertIn("ghe.com", form.errors["location"][0])
+
+    @staticmethod
+    def _repo_view():
+        return RecordView(
+            vendor_id="101",
+            vendor_name="repo-1",
+            vendor_key_2="",
+            kind=RecordKind.PROJECT,
+            attributes={"FULL_NAME": "test-org/repo-1"},
+        )
+
+    @staticmethod
+    def _ghas_subtype(key):
+        return next(st for st in get_spec("github-security").effective_subtypes if st.key == key)
+
+    @staticmethod
+    def _paged_transport(pages, calls):
+        """Fake ctx.session.request: serve (items, next_url) pages in order and record every requested URL."""
+        remaining = iter(pages)
+
+        def transport(method, url, **kwargs):
+            calls.append(url)
+            items, next_url = next(remaining)
+            return MockResponse(items, links={"next": {"url": next_url}} if next_url else None)
+
+        return transport
+
+    def _assert_cross_host_next_link_refused(self, run, page_1_items):
+        calls = []
+        pages = [(page_1_items, "https://attacker.example/x?page=2"), (page_1_items, None)]
+        with self.assertRaises(FetchError):
+            run(self._paged_transport(pages, calls))
+        self.assertNotIn("attacker.example", [urlparse(url).hostname for url in calls])
+
+    def test_discover_refuses_cross_host_next_link(self):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+
+        def run(transport):
+            with patch.object(fetcher.ctx.session, "request", side_effect=transport):
+                fetcher.discover()
+
+        self._assert_cross_host_next_link_refused(run, [{"id": 1, "name": "r1", "full_name": "test-org/r1"}])
+
+    def _assert_fetch_refuses_cross_host_next_link(self, subtype_key, page_1_items):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+
+        def run(transport):
+            with patch.object(fetcher.ctx.session, "request", side_effect=transport):
+                fetcher.fetch(self._repo_view(), self._ghas_subtype(subtype_key))
+
+        self._assert_cross_host_next_link_refused(run, page_1_items)
+
+    def test_code_scanning_refuses_cross_host_next_link(self):
+        self._assert_fetch_refuses_cross_host_next_link("code_scanning", [{"number": 1, "rule": {"severity": "error"}}])
+
+    def test_secret_scanning_refuses_cross_host_next_link(self):
+        self._assert_fetch_refuses_cross_host_next_link("secret_scanning", [{"number": 1, "secret_type": "api_key"}])
+
+    def test_issues_refuses_cross_host_next_link(self):
+        self._assert_fetch_refuses_cross_host_next_link("issues", [{"number": 1, "title": "Issue 1"}])
+
+    def test_same_host_next_link_with_default_port_is_followed(self):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+        calls = []
+        pages = [
+            ([{"number": 1, "rule": {"security_severity_level": "high"}}],
+             "https://api.github.com:443/repos/test-org/repo-1/code-scanning/alerts?page=2"),
+            ([{"number": 2, "rule": {"security_severity_level": "low"}}], None),
+        ]
+        with patch.object(fetcher.ctx.session, "request", side_effect=self._paged_transport(pages, calls)):
+            report = fetcher.fetch(self._repo_view(), self._ghas_subtype("code_scanning"))
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(report.count, 2)
+        self.assertEqual([alert["number"] for alert in json.loads(report.content)], [1, 2])
+
+    def test_ghes_same_host_next_link_is_followed(self):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://ghes.corp.example.com/api/v3"))
+        calls = []
+        pages = [
+            ([{"id": 1, "name": "r1", "full_name": "test-org/r1"}],
+             "https://ghes.corp.example.com/api/v3/organizations/1/repos?page=2"),
+            ([{"id": 2, "name": "r2", "full_name": "test-org/r2"}], None),
+        ]
+        with patch.object(fetcher.ctx.session, "request", side_effect=self._paged_transport(pages, calls)):
+            records = fetcher.discover()
+
+        self.assertEqual(calls[1], "https://ghes.corp.example.com/api/v3/organizations/1/repos?page=2")
+        self.assertEqual({r.vendor_name for r in records}, {"r1", "r2"})
+
+    def test_code_scanning_over_row_cap_raises(self):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+        alert = {"rule": {"security_severity_level": "high"}}
+        pages = [
+            ([{**alert, "number": 1}, {**alert, "number": 2}],
+             "https://api.github.com/repos/test-org/repo-1/code-scanning/alerts?page=2"),
+            ([{**alert, "number": 3}, {**alert, "number": 4}], None),
+        ]
+        with patch("dojo.pro.connectors.fetchers.base.MAX_FINDINGS_PER_REPORT", 3), \
+             patch.object(fetcher.ctx.session, "request", side_effect=self._paged_transport(pages, [])), \
+             self.assertRaises(FetchError) as cm:
+            fetcher.fetch(self._repo_view(), self._ghas_subtype("code_scanning"))
+        self.assertIn("more than 3 findings", str(cm.exception))
+
+    def test_dependabot_over_row_cap_raises(self):
+        fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+
+        def page(node_ids, has_next):
+            return {
+                "data": {
+                    "repository": {
+                        "url": "https://github.com/test-org/repo-1",
+                        "vulnerabilityAlerts": {
+                            "pageInfo": {"hasNextPage": has_next, "endCursor": "c1" if has_next else None},
+                            "nodes": [{"id": node_id} for node_id in node_ids],
+                        },
+                    },
+                },
+            }
+
+        pages = [(page(["n1", "n2"], has_next=True), None), (page(["n3"], has_next=False), None)]
+        calls = []
+        with patch("dojo.pro.connectors.fetchers.base.MAX_FINDINGS_PER_REPORT", 2), \
+             patch.object(fetcher.ctx.session, "request", side_effect=self._paged_transport(pages, calls)), \
+             self.assertRaises(FetchError) as cm:
+            fetcher.fetch(self._repo_view(), self._ghas_subtype("dependabot"))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("more than 2 findings", str(cm.exception))
+
+    def test_repository_without_alerts_returns_empty_report(self):
+        from dojo.tools.github_sast.parser import GithubSASTParser  # noqa: PLC0415
+        from dojo.tools.github_secrets_detection_report.parser import (  # noqa: PLC0415
+            GithubSecretsDetectionReportParser,
+        )
+
+        for key, parser in (("code_scanning", GithubSASTParser()), ("secret_scanning", GithubSecretsDetectionReportParser())):
+            with self.subTest(subtype=key):
+                fetcher = GitHubSecurityFetcher(self._ghas_ctx("https://api.github.com"))
+                subtype = self._ghas_subtype(key)
+                with patch.object(fetcher.ctx.session, "request", side_effect=self._paged_transport([([], None)], [])):
+                    report = fetcher.fetch(self._repo_view(), subtype)
+
+                self.assertEqual(report.content, subtype.empty_report)
+                self.assertEqual(report.count, 0)
+                self.assertEqual(parser.get_findings(io.BytesIO(report.content), None), [])
 
     def test_asset_discovery_follows_link_pagination(self):
         connector = self._make_github_asset_connector()

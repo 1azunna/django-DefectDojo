@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.utils.translation import gettext as _
 
+from dojo.pro.connectors.fetchers import base
 from dojo.pro.connectors.fetchers.base import (
     AuthError,
     CheckResult,
@@ -18,6 +19,8 @@ from dojo.pro.connectors.fetchers.base import (
     FetchError,
     RateLimited,
     Report,
+    ReportBuffer,
+    require_same_origin,
 )
 from dojo.pro.connectors.registry import DiscoveredRecord
 from dojo.pro.diagnostics.services import redact_text
@@ -151,6 +154,8 @@ class GitHubApi:
             raise FetchError(msg)
 
         if path_or_url.startswith(("http://", "https://")):
+            # Link: next and GraphQL URLs are absolute: the Bearer token goes only to the connector's own origin.
+            require_same_origin(path_or_url, self.rest_base)
             url = path_or_url
         else:
             url = f"{self.rest_base}/{path_or_url.lstrip('/')}"
@@ -229,6 +234,32 @@ class GitHubApi:
             current_params = None
 
 
+def _normalize_code_scanning_alert(alert):
+    """Fill rule.security_severity_level from rule.severity when GitHub leaves it empty (the OSS parser reads it)."""
+    if isinstance(alert, dict):
+        rule = alert.get("rule")
+        if isinstance(rule, dict) and not rule.get("security_severity_level"):
+            rule_sev = (rule.get("severity") or "").lower()
+            mapped = {
+                "error": "high",
+                "warning": "medium",
+                "note": "low",
+                "none": "info",
+            }.get(rule_sev, rule_sev or "info")
+            rule["security_severity_level"] = mapped
+        elif rule is None:
+            alert["rule"] = {"security_severity_level": "info"}
+    return alert
+
+
+def _buffered_report(buffer: ReportBuffer, subtype: SubtypeSpec) -> Report:
+    # ReportBuffer gives b"" when nothing was added, which the OSS GitHub parsers cannot read.
+    if buffer.count == 0:
+        buffer.close()
+        return Report(content=subtype.empty_report, file_name=subtype.file_name, count=0)
+    return buffer.to_report(subtype.file_name)
+
+
 class GitHubSecurityFetcher(Fetcher):
 
     def __init__(self, ctx: FetchContext):
@@ -290,8 +321,8 @@ class GitHubSecurityFetcher(Fetcher):
         full_name = record.attributes.get("FULL_NAME") or record.vendor_name
 
         if subtype.key == "code_scanning":
-            alerts = []
-            page_1, resp = self.api.request(
+            buffer = ReportBuffer(full_name)
+            page_data, resp = self.api.request(
                 "GET",
                 f"/repos/{full_name}/code-scanning/alerts",
                 params={"state": "open", "per_page": 100},
@@ -300,34 +331,20 @@ class GitHubSecurityFetcher(Fetcher):
             if resp.status_code in {403, 404}:
                 msg = _("Code scanning is not enabled for %(repo)s.") % {"repo": full_name}
                 raise FeatureDisabled(msg)
-            if isinstance(page_1, list):
-                alerts.extend(page_1)
-            while resp and resp.links.get("next"):
-                next_url = resp.links["next"]["url"]
-                page_data, resp = self.api.request("GET", next_url)
-                if isinstance(page_data, list):
-                    alerts.extend(page_data)
-
-            for alert in alerts:
-                if isinstance(alert, dict):
-                    rule = alert.get("rule")
-                    if isinstance(rule, dict) and not rule.get("security_severity_level"):
-                        rule_sev = (rule.get("severity") or "").lower()
-                        mapped = {
-                            "error": "high",
-                            "warning": "medium",
-                            "note": "low",
-                            "none": "info",
-                        }.get(rule_sev, rule_sev or "info")
-                        rule["security_severity_level"] = mapped
-                    elif rule is None:
-                        alert["rule"] = {"security_severity_level": "info"}
-
-            content = json.dumps(alerts).encode("utf-8")
-            return Report(content=content, file_name="code_scanning.json", count=len(alerts))
+            while True:
+                for alert in page_data if isinstance(page_data, list) else []:
+                    buffer.add_json_item(_normalize_code_scanning_alert(alert))
+                if not (resp and resp.links.get("next")):
+                    break
+                page_data, resp = self.api.request("GET", resp.links["next"]["url"])
+            return _buffered_report(buffer, subtype)
 
         if subtype.key == "dependabot":
             owner, repo_name = full_name.split("/", 1) if "/" in full_name else (self.org, full_name)
+            # Read at fetch time through the module, so the caps stay patchable.
+            max_items = base.MAX_FINDINGS_PER_REPORT
+            max_bytes = base.MAX_REPORT_BYTES
+            nodes_bytes = 0
             all_nodes = []
             repo_url = f"https://github.com/{full_name}"
             after = None
@@ -386,6 +403,11 @@ class GitHubSecurityFetcher(Fetcher):
                     msg = _("Nodes missing from vulnerability alerts for %(repo)s.") % {"repo": full_name}
                     raise FetchError(msg, status=resp.status_code, payload=data)
                 all_nodes.extend(nodes)
+                if len(all_nodes) > max_items:
+                    raise base.too_many_findings_error(full_name, max_items)
+                nodes_bytes += len(json.dumps(nodes).encode("utf-8"))
+                if nodes_bytes > max_bytes:
+                    raise base.report_too_large_error(full_name)
                 page_info = vuln_alerts.get("pageInfo") or {}
                 if page_info.get("hasNextPage") and page_info.get("endCursor"):
                     after = page_info["endCursor"]
@@ -393,11 +415,13 @@ class GitHubSecurityFetcher(Fetcher):
                     break
             payload = {"data": {"repository": {"url": repo_url, "vulnerabilityAlerts": {"nodes": all_nodes}}}}
             content = json.dumps(payload).encode("utf-8")
+            if len(content) > max_bytes:
+                raise base.report_too_large_error(full_name)
             return Report(content=content, file_name="dependabot.json", count=len(all_nodes))
 
         if subtype.key == "secret_scanning":
-            alerts = []
-            page_1, resp = self.api.request(
+            buffer = ReportBuffer(full_name)
+            page_data, resp = self.api.request(
                 "GET",
                 f"/repos/{full_name}/secret-scanning/alerts",
                 params={"state": "open", "hide_secret": "true", "per_page": 100},
@@ -406,21 +430,15 @@ class GitHubSecurityFetcher(Fetcher):
             if resp.status_code in {403, 404}:
                 msg = _("Secret scanning is not enabled for %(repo)s.") % {"repo": full_name}
                 raise FeatureDisabled(msg)
-            if isinstance(page_1, list):
-                for item in page_1:
+            while True:
+                for item in page_data if isinstance(page_data, list) else []:
                     if isinstance(item, dict):
                         item["repository"] = {"full_name": full_name}
-                        alerts.append(item)
-            while resp and resp.links.get("next"):
-                next_url = resp.links["next"]["url"]
-                page_data, resp = self.api.request("GET", next_url)
-                if isinstance(page_data, list):
-                    for item in page_data:
-                        if isinstance(item, dict):
-                            item["repository"] = {"full_name": full_name}
-                            alerts.append(item)
-            content = json.dumps(alerts).encode("utf-8")
-            return Report(content=content, file_name="secret_scanning.json", count=len(alerts))
+                        buffer.add_json_item(item)
+                if not (resp and resp.links.get("next")):
+                    break
+                page_data, resp = self.api.request("GET", resp.links["next"]["url"])
+            return _buffered_report(buffer, subtype)
 
         if subtype.key == "issues":
             if record.attributes.get("HAS_ISSUES") is False:
@@ -430,8 +448,8 @@ class GitHubSecurityFetcher(Fetcher):
             if not issue_labels:
                 return Report(content=b"[]", file_name="issues.json", count=0)
 
-            issues = []
-            page_1, resp = self.api.request(
+            buffer = ReportBuffer(full_name)
+            page_data, resp = self.api.request(
                 "GET",
                 f"/repos/{full_name}/issues",
                 params={"state": "open", "labels": issue_labels, "per_page": 100},
@@ -440,21 +458,15 @@ class GitHubSecurityFetcher(Fetcher):
             if resp.status_code in {403, 404, 410}:
                 msg = _("Issues are not enabled for %(repo)s.") % {"repo": full_name}
                 raise FeatureDisabled(msg)
-            if isinstance(page_1, list):
-                for item in page_1:
+            while True:
+                for item in page_data if isinstance(page_data, list) else []:
                     if isinstance(item, dict) and not item.get("pull_request"):
                         item["repository"] = {"full_name": full_name}
-                        issues.append(item)
-            while resp and resp.links.get("next"):
-                next_url = resp.links["next"]["url"]
-                page_data, resp = self.api.request("GET", next_url)
-                if isinstance(page_data, list):
-                    for item in page_data:
-                        if isinstance(item, dict) and not item.get("pull_request"):
-                            item["repository"] = {"full_name": full_name}
-                            issues.append(item)
-            content = json.dumps(issues).encode("utf-8")
-            return Report(content=content, file_name="issues.json", count=len(issues))
+                        buffer.add_json_item(item)
+                if not (resp and resp.links.get("next")):
+                    break
+                page_data, resp = self.api.request("GET", resp.links["next"]["url"])
+            return _buffered_report(buffer, subtype)
 
         msg = _("Unknown subtype %(subtype)s.") % {"subtype": subtype.key}
         raise FetchError(msg)

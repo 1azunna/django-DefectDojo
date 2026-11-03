@@ -29,6 +29,7 @@ from dojo.pro.connectors.fetchers.base import (
     ReportBuffer,
     get_json,
     graphql_pages,
+    paginate_link,
 )
 from dojo.pro.connectors.models import (
     UpstreamConnector,
@@ -618,6 +619,24 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
             with self.assertRaises(FetchError) as cm:
                 get_json(ctx, "https://api.fake.example.com/data")
             self.assertIn("Cross-host redirect to https://evil.attacker.com/steal is refused", str(cm.exception))
+
+    def test_paginate_link_refuses_cross_host_next_link(self):
+        ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
+        calls = []
+
+        def transport(method, url, **kwargs):
+            calls.append(url)
+            resp = requests.Response()
+            resp.status_code = 200
+            resp.url = url
+            resp.headers["Content-Type"] = "application/json"
+            resp.headers["Link"] = '<https://evil.attacker.com/data?page=2>; rel="next"'
+            resp._content = b'[{"id": 1}]'
+            return resp
+
+        with patch.object(ctx.session, "request", side_effect=transport), self.assertRaises(FetchError):
+            list(paginate_link(ctx, "https://api.fake.example.com/data"))
+        self.assertEqual(calls, ["https://api.fake.example.com/data"])
 
     def test_get_json_raises_on_html_200(self):
         ctx = services.fetch_context(self._make_fetch_connector(), FAKE_SPEC)
