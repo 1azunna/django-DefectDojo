@@ -432,6 +432,23 @@ def validate_annotation_mappings(value) -> None:
                                     'underscores (at most 64), or "tag".') % {"name": target})
 
 
+def validate_gitlab_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError  # noqa: PLC0415 -- keeps registry import-light
+    from dojo.pro.connectors.fetchers.gitlab import gitlab_api_base  # noqa: PLC0415
+
+    try:
+        gitlab_api_base(cleaned.get("location") or "")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+
+
+def normalize_gitlab_location(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    return cleaned.removesuffix("/api/v4").rstrip("/")
+
+
 def normalize_backstage_location(url: str) -> str:
     cleaned = (url or "").strip().rstrip("/")
     return cleaned.removesuffix("/api/catalog")
@@ -789,6 +806,34 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             "VISIBILITY",
             "ARCHIVED",
         ),
+    ),
+    ConnectorSpec(
+        key="gitlab",
+        display_name="GitLab",
+        connector_type=ConnectorType.ASSETS,
+        engine=Engine.ASSETS,
+        fetcher="dojo.pro.connectors.fetchers.gitlab.GitLabProjectsFetcher",
+        location_default="https://gitlab.com",
+        location_help=_("https://gitlab.com or the base URL of a self-managed instance, such as "
+                        "https://gitlab.example.com. /api/v4 is appended."),
+        normalize_location=normalize_gitlab_location,
+        validate_form="dojo.pro.connectors.registry.validate_gitlab_form",
+        secret_help=_("A personal access token with the read_api scope. The connector lists the projects this "
+                      "account is a member of."),
+        refresh_assets=True,
+        prune_vanished_new=True,
+        record_key=KeySpec(_("Project"), _("The GitLab project.")),
+        custom_attribute_keys=(
+            "PROJECT_ID", "PATH_WITH_NAMESPACE", "NAMESPACE", "NAMESPACE_KIND", "WEB_URL", "DESCRIPTION",
+            "DEFAULT_BRANCH", "ARCHIVED", "TOPICS",
+        ),
+        import_fields=(
+            FieldSpec("exclude_archived", _("Exclude Archived Projects"),
+                      _("Leave archived projects out of Discover and Sync: a mapped archived project becomes "
+                        "missing (its mapping and data are kept), and an unmapped one is removed from the records."),
+                      kind="bool", default=False),
+        ),
+        asset_sync_help=_("Update the mapped assets' names, descriptions and topic tags from %(tool)s."),
     ),
     ConnectorSpec(
         key="backstage",

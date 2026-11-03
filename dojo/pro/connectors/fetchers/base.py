@@ -89,6 +89,15 @@ class RecordGone(FetchError):  # noqa: N818
     """The record's container no longer exists: record MISSING, nothing closed."""
 
 
+class CrossOriginLink(FetchError):  # noqa: N818
+
+    """A link (Link: next) that points off the connector's origin; ``url`` is the refused link."""
+
+    def __init__(self, message: str, *, url: str):
+        super().__init__(message)
+        self.url = url
+
+
 class Fetcher:
 
     def __init__(self, ctx: FetchContext):
@@ -213,12 +222,12 @@ def url_origin(url: str) -> tuple[str, str, int | None]:
 
 
 def require_same_origin(url: str, base_url: str) -> None:
-    """Raise FetchError unless url has base_url's scheme, host and port, so credentials never go to another host."""
+    """Raise CrossOriginLink unless url has base_url's scheme, host and port, so credentials never go to another host."""
     if url_origin(url) != url_origin(base_url):
         msg = _("The link to %(host)s is refused: it is not on the connector's host.") % {
             "host": urllib.parse.urlsplit(url).hostname or url,
         }
-        raise FetchError(msg)
+        raise CrossOriginLink(msg, url=url)
 
 
 def report_too_large_error(record_label: str) -> FetchError:
