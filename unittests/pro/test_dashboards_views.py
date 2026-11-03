@@ -1,5 +1,6 @@
 """Dashboard pages and endpoints: render with data, read-only GETs, ownership checks, CSRF and scoping."""
 import json
+import re
 
 from django.db import connection
 from django.test import Client
@@ -19,6 +20,13 @@ def table_counts():
 def denied(response):
     # OSS renders PermissionDenied as the 403 page (status 400 or 403, dojo.views.custom_unauthorized_view).
     return response.status_code in {400, 403}
+
+
+def rendered_json(response, element_id):
+    """The JSON a page renders with json_script under element_id, parsed from the response body."""
+    match = re.search(rf'<script id="{element_id}" type="application/json">(.*?)</script>',
+                      response.content.decode(), re.DOTALL)
+    return json.loads(match.group(1)) if match else None
 
 
 class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
@@ -177,6 +185,20 @@ class DashboardViewsTest(DashboardWorldMixin, DojoTestCase):
         self.assertEqual(400, response.status_code)
         self.assertEqual(400, self.client.post(reverse("pro_dashboard_create"), {"name": ""},
                                                HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code)
+
+    def test_an2_wall_scene_is_kiosk_and_wall_managed(self):
+        response = self.client.get(reverse("pro_dashboard_kiosk") + "?scene=command-center")
+        self.assertEqual(200, response.status_code)
+        wall = rendered_json(response, "cc-config")
+        self.assertIsNotNone(wall)
+        self.assertEqual({"kiosk": True, "wallManaged": True}, {key: wall.get(key) for key in ("kiosk", "wallManaged")})
+
+        response = self.client.get(reverse("pro_home"))
+        self.assertEqual(200, response.status_code)
+        home = rendered_json(response, "cc-config")
+        self.assertIsNotNone(home)
+        self.assertNotIn("kiosk", home)
+        self.assertNotIn("wallManaged", home)
 
     def test_kiosk_shows_only_visible_layouts(self):
         self.client.force_login(self.reader)

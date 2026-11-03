@@ -262,6 +262,9 @@ def kiosk(request):
         from dojo.pro.command_center import services as cc_services  # noqa: PLC0415
         scene = cc_services.build_scene(request.user, cc_services.DEFAULT_WINDOW, today)
         scene_context = cc_services.scene_page_context(request, scene, cc_services.DEFAULT_WINDOW, today, today)
+        # The wall is a kiosk (no drills, doors or history) and wall.js owns its refresh. In place: the slide and the
+        # rendered cc-config share this dict, and scene_page_context returns a fresh one per call, so Home is untouched.
+        scene_context["config"].update({"kiosk": True, "wallManaged": True})
         slides.append({
             "kind": "scene",
             "id": "scene-command-center",
