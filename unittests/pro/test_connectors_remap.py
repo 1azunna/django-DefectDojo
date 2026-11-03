@@ -15,6 +15,7 @@ from dojo.models import (
     Engagement,
     Finding,
     Notes,
+    Product,
     Product_API_Scan_Configuration,
     Risk_Acceptance,
     Test,
@@ -85,6 +86,91 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         }
         with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
             return services.save_connector(FAKE_SPEC, data, user=self.admin)
+
+    def _cf7_mapped_record(self, label, vendor_id, *, with_test=True):
+        connector = self._make_cobalt_connector(label)
+        record = services.add_record(connector, vendor_id=vendor_id, product=self.asset_a)
+        test = None
+        if with_test:
+            eng = services._connector_engagement(connector, get_spec("cobalt"), record, self.admin)
+            test = Test.objects.create(
+                engagement=eng,
+                test_type=self.test_type,
+                target_start=timezone.now(),
+                target_end=timezone.now(),
+                api_scan_configuration=record.api_scan_configuration,
+            )
+            record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
+        return connector, record, test
+
+    def test_cf7_new_asset_with_other_assets_engagement_is_refused(self):
+        connector, record, test = self._cf7_mapped_record("CF7 View", "cf7-view")
+        engagement_id = test.engagement_id
+        self.client.force_login(self.admin)
+
+        resp = self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            {
+                "product": "__new__",
+                "asset_name": "CF7 New Asset",
+                "organization": self.prod_type.id,
+                "engagement": self.test_b.engagement.id,
+                "state": RecordState.GOOD,
+                "remap_findings": RemapMode.MOVE,
+            },
+            follow=True,
+        )
+
+        messages = [str(m) for m in resp.context["messages"]]
+        self.assertIn("The engagement does not belong to the selected asset.", messages)
+        self.assertFalse(Product.objects.filter(name="CF7 New Asset").exists())
+        test.refresh_from_db()
+        self.assertEqual(test.engagement_id, engagement_id)
+        record.refresh_from_db()
+        self.assertEqual(record.product, self.asset_a)
+
+    def test_cf7_remap_refuses_engagement_of_another_asset(self):
+        _connector, record, test = self._cf7_mapped_record("CF7 Service", "cf7-service")
+        engagement_id = test.engagement_id
+        record_engagement_id = record.engagement_id
+
+        with self.assertRaises(services.ConnectorError):
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin,
+                                  engagement=self.test_a.engagement)
+
+        test.refresh_from_db()
+        record.refresh_from_db()
+        self.assertEqual(test.engagement_id, engagement_id)
+        self.assertEqual(record.product, self.asset_a)
+        self.assertEqual(record.engagement_id, record_engagement_id)
+
+    def test_cf7_remap_without_tests_refuses_engagement_of_another_asset(self):
+        _connector, record, _test = self._cf7_mapped_record("CF7 No Tests", "cf7-no-tests", with_test=False)
+        record_engagement_id = record.engagement_id
+
+        with self.assertRaises(services.ConnectorError):
+            services.remap_record(record, product=self.asset_b, mode=RemapMode.MOVE, user=self.admin,
+                                  engagement=self.test_a.engagement)
+
+        record.refresh_from_db()
+        self.assertEqual(record.product, self.asset_a)
+        self.assertEqual(record.engagement_id, record_engagement_id)
+
+    def test_cf7_ignore_with_own_engagement_still_works(self):
+        connector = self._make_cobalt_connector("CF7 Ignore")
+        record = services.add_record(connector, vendor_id="cf7-ignore", product=self.asset_a,
+                                     engagement=self.test_a.engagement)
+        engagement_id = record.engagement_id
+        self.client.force_login(self.admin)
+
+        self.client.post(
+            reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id}),
+            {"product": self.asset_a.id, "engagement": self.test_a.engagement.id, "state": RecordState.IGNORED},
+        )
+
+        record.refresh_from_db()
+        self.assertEqual(record.state, RecordState.IGNORED)
+        self.assertEqual(record.engagement_id, engagement_id)
 
     def test_move_carries_test_findings_notes_and_endpoints(self):
         connector = self._make_cobalt_connector("Move Test 1")

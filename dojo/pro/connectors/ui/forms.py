@@ -493,6 +493,10 @@ class RecordForm(forms.Form):
                 self.add_error("asset_name", _("Choose either an existing asset or a new asset name, not both."))
             if has_asset_name and organization is None:
                 self.add_error("organization", _("Select the organization for the new asset."))
+            # A new asset has no engagements yet: an engagement can only come with an existing asset
+            # (the product mismatch case is reported above).
+            if engagement is not None and product is None:
+                self.add_error("engagement", _("The engagement does not belong to the selected asset."))
 
             if self.record is not None and self.record.product_id:
                 asset_changed = (has_product and product.id != self.record.product_id) or has_asset_name

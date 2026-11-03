@@ -602,6 +602,8 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     Remap a record to another asset: Move findings and tests to the new asset, or Start Fresh
     by closing active findings on the old asset and clearing tests for fresh import.
     """
+    if engagement is not None and engagement.product_id != product.id:
+        raise ConnectorError(_("The engagement does not belong to the selected asset."))
     if record.connector_id and UpstreamOperation.objects.filter(
         connector_id=record.connector_id,
         operation=OperationType.SYNC,
