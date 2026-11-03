@@ -364,6 +364,42 @@ class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
         run = RuleRun.objects.get(rule=rule)
         self.assertEqual(sorted([f.id for f in findings]), sorted(run.event["finding_ids"]))
 
+    def test_failed_hand_save_notes_no_event(self):
+        from django.db.models.signals import pre_save  # noqa: PLC0415
+
+        from dojo.models import Finding  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["g3"]}), name="G3 Listener")
+        events.clear_listener_cache()
+        finding = Finding.objects.get(id=self.new.id)
+
+        def refuse(sender, instance, **kwargs):
+            msg = "save refused"
+            raise RuntimeError(msg)
+
+        pre_save.connect(refuse, sender=Finding, weak=False, dispatch_uid="g3_refuse_save")
+        self.addCleanup(pre_save.disconnect, sender=Finding, dispatch_uid="g3_refuse_save")
+        with patch("dojo.pro.rules.events.dojo_dispatch_task"), self.captureOnCommitCallbacks(execute=True):
+            finding.title = "G3 never saved"
+            with self.assertRaises(RuntimeError):
+                finding.save()
+        self.assertFalse(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
+
+    def test_hand_created_finding_notes_no_event(self):
+        from dojo.models import Finding  # noqa: PLC0415
+        from dojo.pro.rules import events  # noqa: PLC0415
+        from dojo.pro.rules.models import PendingFindingEvent  # noqa: PLC0415
+        self.save(finding_trigger("updated"), ("finding.add_tags", {"tags": ["g3"]}), name="G3 Listener")
+        events.clear_listener_cache()
+        finding = Finding(test=self.test_a, title="G3 created by hand", severity="High", reporter=self.admin,
+                          active=True, verified=True, description="d", mitigation="m", impact="i")
+        finding.severity = "Low"
+        with patch("dojo.pro.rules.events.dojo_dispatch_task") as dispatch, self.captureOnCommitCallbacks(execute=True):
+            finding.save()
+        self.assertFalse(PendingFindingEvent.objects.filter(finding_id=finding.id).exists())
+        dispatch.assert_not_called()
+
     def test_run_rules_for_changes_skips_out_of_scope_rules(self):
         rule_in_scope = self.save(
             finding_trigger("closed", products=[self.asset_a.id]),

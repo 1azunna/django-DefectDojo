@@ -58,7 +58,8 @@ def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
             return
         if events.rule_run_active.get():
             return
-        if instance.pk is None:
+        # post_save: hand-created findings do not wake rules (rules-engine.md step 3).
+        if kwargs.get("created"):
             return
         if not changed_fields:
             return
@@ -88,15 +89,15 @@ def on_finding_fields_changed(sender, instance, changed_fields=None, **kwargs):
 
 
 def _finding_listener_connected() -> bool:
-    from fieldsignals import pre_save_changed  # noqa: PLC0415
+    from fieldsignals import post_save_changed  # noqa: PLC0415
 
     return any(getattr(entry[1], "_original_receiver", None) is on_finding_fields_changed
-               for entry in pre_save_changed.receivers)
+               for entry in post_save_changed.receivers)
 
 
 def _connect_finding_listener(*, wanted: bool) -> None:
     from django.db.models.signals import post_init  # noqa: PLC0415
-    from fieldsignals import pre_save_changed  # noqa: PLC0415
+    from fieldsignals import post_save_changed  # noqa: PLC0415
 
     from dojo.models import Finding  # noqa: PLC0415
     from dojo.pro.rules.constants import TRACKED_FIELDS  # noqa: PLC0415
@@ -104,14 +105,14 @@ def _connect_finding_listener(*, wanted: bool) -> None:
     with _listener_lock:
         connected = _finding_listener_connected()
         if wanted and not connected:
-            pre_save_changed.connect(on_finding_fields_changed, sender=Finding, fields=TRACKED_FIELDS,
-                                     dispatch_uid=FINDING_LISTENER_UID)
+            post_save_changed.connect(on_finding_fields_changed, sender=Finding, fields=TRACKED_FIELDS,
+                                      dispatch_uid=FINDING_LISTENER_UID)
         elif connected and not wanted:
             # The registered receiver is fieldsignals' proxy, so disconnect by dispatch_uid, plus the post_init
-            # snapshot closure. Never touch pre_save: fieldsignals' hook there also drives OSS's receiver.
-            proxy_removed = pre_save_changed.disconnect(sender=Finding, dispatch_uid=FINDING_LISTENER_UID)
+            # snapshot closure. Never touch pre_save or post_save: fieldsignals' hooks there also drive OSS receivers.
+            proxy_removed = post_save_changed.disconnect(sender=Finding, dispatch_uid=FINDING_LISTENER_UID)
             closure_removed = post_init.disconnect(sender=Finding,
-                                                   dispatch_uid=(pre_save_changed, on_finding_fields_changed))
+                                                   dispatch_uid=(post_save_changed, on_finding_fields_changed))
             if not (proxy_removed and closure_removed):
                 logger.error("Finding change listener: disconnect incomplete (proxy %s, snapshot %s)",
                              proxy_removed, closure_removed)

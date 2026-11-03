@@ -7,7 +7,7 @@ from django.db import connection
 from django.db.backends.signals import connection_created
 from django.db.models.signals import post_init
 from django.utils import timezone
-from fieldsignals import pre_save_changed
+from fieldsignals import post_save_changed, pre_save_changed
 
 from dojo.celery import app
 from dojo.finding.helper import pre_save_finding_status_change
@@ -21,7 +21,7 @@ from unittests.pro.test_rules_fixtures import RulesWorldMixin
 
 EVENTS_DISPATCH = "dojo.pro.rules.events.dojo_dispatch_task"
 OSS_KEY = (id(pre_save_changed), id(pre_save_finding_status_change))
-PRO_KEY = (id(pre_save_changed), id(on_finding_fields_changed))
+PRO_KEY = (id(post_save_changed), id(on_finding_fields_changed))
 
 
 @app.task(name="unittests.pro.test_rules_listener.edit_severity")
@@ -37,22 +37,22 @@ def finding_trigger(on="any"):
 
 
 def pro_proxies():
-    return [entry[1] for entry in pre_save_changed.receivers
+    return [entry[1] for entry in post_save_changed.receivers
             if getattr(entry[1], "_original_receiver", None) is on_finding_fields_changed]
 
 
 def set_connected(connected):
     """Connect or disconnect the Pro receiver directly, bypassing sync_finding_listener and the Rule table."""
     if connected and not pro_proxies():
-        pre_save_changed.connect(on_finding_fields_changed, sender=Finding, fields=TRACKED_FIELDS,
-                                 dispatch_uid=signals.FINDING_LISTENER_UID)
+        post_save_changed.connect(on_finding_fields_changed, sender=Finding, fields=TRACKED_FIELDS,
+                                  dispatch_uid=signals.FINDING_LISTENER_UID)
     elif not connected:
         # A receiver connected with a dispatch_uid is keyed by it; one connected without (an older startup connect)
         # by the proxy itself.
-        pre_save_changed.disconnect(sender=Finding, dispatch_uid=signals.FINDING_LISTENER_UID)
+        post_save_changed.disconnect(sender=Finding, dispatch_uid=signals.FINDING_LISTENER_UID)
         for proxy in pro_proxies():
-            pre_save_changed.disconnect(proxy, sender=Finding)
-        post_init.disconnect(sender=Finding, dispatch_uid=(pre_save_changed, on_finding_fields_changed))
+            post_save_changed.disconnect(proxy, sender=Finding)
+        post_init.disconnect(sender=Finding, dispatch_uid=(post_save_changed, on_finding_fields_changed))
 
 
 class FindingListenerTest(RulesWorldMixin, DojoTestCase):
@@ -87,7 +87,7 @@ class FindingListenerTest(RulesWorldMixin, DojoTestCase):
         finding = Finding.objects.get(id=self.finding.id)
         self.assertIn(OSS_KEY, finding._fieldsignals_originals)
         self.assertNotIn(PRO_KEY, finding._fieldsignals_originals)
-        # Saving runs every pre_save_changed proxy: no Pro key afterwards proves the proxy is gone too
+        # Saving runs every post_save_changed proxy: no Pro key afterwards proves the proxy is gone too
         finding.severity = "Low" if finding.severity != "Low" else "Medium"
         finding.save()
         self.assertNotIn(PRO_KEY, finding._fieldsignals_originals)
