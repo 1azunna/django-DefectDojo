@@ -69,6 +69,9 @@ class ChartData:
 
     @property
     def is_empty(self):
+        # A line draws a point at 0 (a same-day fix is 0.0 days); a bar of 0 draws nothing. None is a missing value
+        if self.kind == "line":
+            return not self.categories or not any(any(v is not None for v in s.values) for s in self.series)
         return not self.categories or not any(any(v for v in s.values) for s in self.series)
 
     def table(self):

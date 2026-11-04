@@ -2,7 +2,7 @@
 import csv
 import io
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -132,6 +132,44 @@ class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
         self.assertEqual(["MTTR (days)"], [s.name for s in only_mttr.chart.series])
         only_mttd = self._an8_block(metric="mttd")
         self.assertEqual(["MTTD (days)"], [s.name for s in only_mttd.chart.series])
+
+    def test_mttr_block_draws_a_same_day_fix(self):
+        # Discovered yesterday and mitigated one minute after that midnight: MTTR rounds to 0.0 days at any clock time
+        yesterday = timezone.localdate() - timedelta(days=1)
+        mitigated = timezone.make_aware(datetime.combine(yesterday, time(0, 1)))
+        Finding.objects.filter(id=self.fixed.id).update(date=yesterday, mitigated=mitigated,
+                                                        last_status_update=mitigated)
+        block = ReportBlock.objects.create(
+            name="Remediation Speed", block_type=BlockType.WIDGET,
+            config={"widget_type": "mttr_mttd", "config": {"window_days": 90, "bucket": "week", "metric": "mttr"}},
+        )
+        rendered = blocks.render_widget(block, self._render_ctx(user=self.admin))
+        self.assertEqual([0.0], [v for v in rendered.chart.series[0].values if v is not None])
+        self.assertIsNotNone(rendered.chart_svg)
+        dots = [dot for line in rendered.chart_svg["lines"] for dot in line["dots"]]
+        self.assertEqual([rendered.chart_svg["bottom"]], [dot["y"] for dot in dots])
+
+    def test_mttr_block_without_closures_renders_the_empty_state(self):
+        Finding.objects.filter(id=self.fixed.id).update(mitigated=timezone.now() - timedelta(days=400))
+        block = ReportBlock.objects.create(
+            name="Remediation Speed", block_type=BlockType.WIDGET,
+            config={"widget_type": "mttr_mttd", "config": {"window_days": 90, "bucket": "week", "metric": "mttr"}},
+        )
+        rendered = blocks.render_widget(block, self._render_ctx(user=self.admin))
+        self.assertTrue(rendered.chart.series[0].values)
+        self.assertEqual({None}, set(rendered.chart.series[0].values))
+        self.assertIsNone(rendered.chart_svg)
+        self.assertIn("No data to display.", writers.write_html(self._document(rendered)))
+
+    def test_chart_is_empty_counts_a_zero_line_point_as_data(self):
+        def chart(kind, values):
+            return charts.ChartData(kind, ["a", "b"], [charts.Series("s", charts.SINGLE, values)])
+
+        self.assertFalse(chart("line", [None, 0.0]).is_empty)
+        self.assertTrue(chart("line", [None, None]).is_empty)
+        self.assertTrue(chart("bar", [0, 0]).is_empty)
+        self.assertTrue(chart("stacked", [0, None]).is_empty)
+        self.assertFalse(chart("bar", [0, 3]).is_empty)
 
     def test_an14_treemap_block_is_in_csv_xlsx_and_json(self):
         from openpyxl import load_workbook  # noqa: PLC0415 -- only this test reads Excel
