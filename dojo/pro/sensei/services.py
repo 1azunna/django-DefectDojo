@@ -300,7 +300,7 @@ def _check_can_fix(action, *, repository, user, ai_settings):
 
 
 def _consume_quota(ai_settings):
-    """Inside the caller's transaction, with the settings row locked: refuse when the day's quota is used up."""
+    """Inside start_fix's or retry_fix's own transaction: lock the settings row, then refuse when the quota is used up."""
     locked = AIModelSettings.objects.select_for_update().filter(pk=ai_settings.pk).first() if ai_settings.pk else None
     if locked is None or not locked.daily_fix_quota:
         raise SenseiError(_(NO_QUOTA))
@@ -326,28 +326,32 @@ def _dispatch_fix(fix):
 
 
 def start_fix(action, *, repository, base_branch, user, origin=FixOrigin.ACTION) -> FixCandidate:
-    """Start one fix (consumes one from the daily quota). Call inside transaction.atomic()."""
-    # Decide on the current rows, not on the caller's copies (consent, suppression and status may have changed)
-    action = RemediationAction.objects.select_related("product").get(pk=action.pk)
-    repository = SenseiRepository.objects.filter(pk=repository.pk).first() if repository is not None else None
-    ai_settings = AIModelSettings.load()
-    _check_can_fix(action, repository=repository, user=user, ai_settings=ai_settings)
-    default_branch = _default_base_branch(repository)
-    if (base_branch or "").strip() not in {"", default_branch}:
-        raise SenseiError(_("Sensei opens pull requests against the repository's default branch (%(branch)s) only.")
-                          % {"branch": default_branch})
-    base_branch = default_branch
-    _consume_quota(ai_settings)
-    if FixCandidate.objects.filter(action=action, status__in=OPEN_FIX_STATUSES).exists():
-        raise SenseiError(_("A fix is already in progress for this action."))
-    try:
-        with transaction.atomic():
-            fix = FixCandidate.objects.create(action=action, product=action.product, repository=repository,
-                                              origin=origin, base_branch=base_branch, requested_by=user,
-                                              run=_new_fix_run(action, user, origin))
-    except IntegrityError as exc:
-        raise SenseiError(_("A fix is already in progress for this action.")) from exc
-    _dispatch_fix(fix)
+    """
+    Start one fix (consumes one from the daily quota). Atomic by itself, whatever the caller does: the settings row is
+    locked (FOR UPDATE) before the day's fixes are counted, and the run and candidate are inserted under that lock.
+    """
+    with transaction.atomic():
+        # Decide on the current rows, not on the caller's copies (consent, suppression and status may have changed)
+        action = RemediationAction.objects.select_related("product").get(pk=action.pk)
+        repository = SenseiRepository.objects.filter(pk=repository.pk).first() if repository is not None else None
+        ai_settings = AIModelSettings.load()
+        _check_can_fix(action, repository=repository, user=user, ai_settings=ai_settings)
+        default_branch = _default_base_branch(repository)
+        if (base_branch or "").strip() not in {"", default_branch}:
+            raise SenseiError(_("Sensei opens pull requests against the repository's default branch (%(branch)s) "
+                                "only.") % {"branch": default_branch})
+        base_branch = default_branch
+        _consume_quota(ai_settings)
+        if FixCandidate.objects.filter(action=action, status__in=OPEN_FIX_STATUSES).exists():
+            raise SenseiError(_("A fix is already in progress for this action."))
+        try:
+            with transaction.atomic():
+                fix = FixCandidate.objects.create(action=action, product=action.product, repository=repository,
+                                                  origin=origin, base_branch=base_branch, requested_by=user,
+                                                  run=_new_fix_run(action, user, origin))
+        except IntegrityError as exc:
+            raise SenseiError(_("A fix is already in progress for this action.")) from exc
+        _dispatch_fix(fix)
     return fix
 
 
@@ -358,26 +362,34 @@ def _new_fix_run(action, user, origin):
 
 
 def retry_fix(fix, *, user) -> FixCandidate:
-    """Run a failed fix again (consumes one from the daily quota). Call inside transaction.atomic()."""
+    """
+    Run a failed fix again (consumes one from the daily quota). Atomic by itself, with start_fix's lock order: the
+    settings row first (before the count and the run insert), then the fix row, re-read so a stale copy cannot retry
+    twice.
+    """
     if fix.status != FixStatus.FAILED:
         raise SenseiError(_("Only a failed fix can be retried."))
-    ai_settings = AIModelSettings.load()
-    action = RemediationAction.objects.select_related("product").get(pk=fix.action_id)
-    repository = SenseiRepository.objects.filter(pk=fix.repository_id).first()
-    _check_can_fix(action, repository=repository, user=user, ai_settings=ai_settings)
-    _consume_quota(ai_settings)
-    if FixCandidate.objects.filter(action=fix.action, status__in=OPEN_FIX_STATUSES).exclude(pk=fix.pk).exists():
-        raise SenseiError(_("A fix is already in progress for this action."))
-    fix.status = FixStatus.IN_PROGRESS
-    fix.attempts += 1
-    fix.requested_by = user
-    fix.failure_reason = ""
-    fix.base_sha = ""
-    fix.run = _new_fix_run(fix.action, user, fix.origin)
-    fix.reviewed_by = fix.reviewed_at = None
-    fix.save(update_fields=["status", "attempts", "requested_by", "failure_reason", "base_sha", "run", "reviewed_by",
-                            "reviewed_at", "updated_at"])
-    _dispatch_fix(fix)
+    with transaction.atomic():
+        ai_settings = AIModelSettings.load()
+        action = RemediationAction.objects.select_related("product").get(pk=fix.action_id)
+        repository = SenseiRepository.objects.filter(pk=fix.repository_id).first()
+        _check_can_fix(action, repository=repository, user=user, ai_settings=ai_settings)
+        _consume_quota(ai_settings)
+        fix = FixCandidate.objects.select_for_update().select_related("action").get(pk=fix.pk)
+        if fix.status != FixStatus.FAILED:
+            raise SenseiError(_("Only a failed fix can be retried."))
+        if FixCandidate.objects.filter(action=fix.action, status__in=OPEN_FIX_STATUSES).exclude(pk=fix.pk).exists():
+            raise SenseiError(_("A fix is already in progress for this action."))
+        fix.status = FixStatus.IN_PROGRESS
+        fix.attempts += 1
+        fix.requested_by = user
+        fix.failure_reason = ""
+        fix.base_sha = ""
+        fix.run = _new_fix_run(fix.action, user, fix.origin)
+        fix.reviewed_by = fix.reviewed_at = None
+        fix.save(update_fields=["status", "attempts", "requested_by", "failure_reason", "base_sha", "run",
+                                "reviewed_by", "reviewed_at", "updated_at"])
+        _dispatch_fix(fix)
     return fix
 
 

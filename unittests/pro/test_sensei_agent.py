@@ -595,6 +595,70 @@ class SenseiAgentTest(SenseiAgentWorld, DojoTestCase):
             services.start_fix(second, repository=self.repo_a, base_branch="main", user=self.writer)
         self.assertEqual(1, FixCandidate.objects.count())
 
+    def statements_of(self, call):
+        """Run ``call`` and return (result, [(sql, savepoint stack when it ran)], the stack before the call)."""
+        statements = []
+
+        def record(execute, sql, params, many, context):
+            statements.append((sql, tuple(connection.savepoint_ids)))
+            return execute(sql, params, many, context)
+
+        before = tuple(connection.savepoint_ids)
+        with patch(DISPATCH), self.captureOnCommitCallbacks(execute=True), connection.execute_wrapper(record):
+            result = call()
+        return result, statements, before
+
+    def assert_one_locked_transaction(self, statements, before, *, writes):
+        """The settings lock, the day's count and each write run inside one savepoint the service opened itself."""
+        def index(predicate, what):
+            found = next((i for i, (sql, _stack) in enumerate(statements) if predicate(sql)), None)
+            self.assertIsNotNone(found, what)
+            return found
+
+        lock = index(lambda sql: "pro_sensei_aimodelsettings" in sql and "FOR UPDATE" in sql, "no settings lock")
+        own = statements[lock][1]
+        self.assertGreater(len(own), len(before), "the lock is not inside a transaction the service opened")
+        self.assertEqual(before, own[:len(before)])
+        count = index(lambda sql: "COUNT(*)" in sql and "pro_sensei_senseirun" in sql, "no quota count")
+        positions = [index(lambda sql, table=table, verb=verb: sql.lstrip().upper().startswith(verb)
+                           and f'"{table}"' in sql, f"no {verb} on {table}") for verb, table in writes]
+        released = index(lambda sql: sql.startswith(f'RELEASE SAVEPOINT "{own[len(before)]}"'),
+                         "the service's savepoint is never released")
+        self.assertLess(lock, count)
+        for position in positions:
+            self.assertLess(count, position)
+            self.assertLess(position, released)
+            self.assertEqual(own[:len(before) + 1], statements[position][1][:len(before) + 1],
+                             "a write ran outside the service's transaction")
+
+    def test_quota_lock_count_and_insert_are_one_transaction_inside_the_service(self):
+        AIModelSettings.objects.filter(pk=self.ai.pk).update(daily_fix_quota=2)
+        # start_fix called directly (no view, no caller transaction)
+        fix, statements, before = self.statements_of(
+            lambda: services.start_fix(self.action, repository=self.repo_a, base_branch="main", user=self.writer))
+        self.assert_one_locked_transaction(statements, before, writes=(("INSERT", "pro_sensei_senseirun"),
+                                                                       ("INSERT", "pro_sensei_fixcandidate")))
+        # retry_fix consumes quota under the same lock, also called directly
+        FixCandidate.objects.filter(pk=fix.pk).update(status="failed")
+        stale = FixCandidate.objects.get(pk=fix.pk)
+        retried, statements, before = self.statements_of(
+            lambda: services.retry_fix(FixCandidate.objects.get(pk=fix.pk), user=self.writer))
+        self.assertEqual(("in_progress", "failed"), (retried.status, stale.status))
+        self.assert_one_locked_transaction(statements, before, writes=(("INSERT", "pro_sensei_senseirun"),
+                                                                       ("UPDATE", "pro_sensei_fixcandidate")))
+        self.assertEqual(2, SenseiRun.objects.filter(kind="fix").count())
+        # A second retry from the same (now stale) copy is refused under the lock and uses no quota
+        AIModelSettings.objects.filter(pk=self.ai.pk).update(daily_fix_quota=5)
+        with patch(DISPATCH), self.assertRaisesMessage(services.SenseiError, "Only a failed fix can be retried."):
+            services.retry_fix(stale, user=self.writer)
+        self.assertEqual(2, SenseiRun.objects.filter(kind="fix").count())
+        # The quota counts the retry: at quota 2 a further retry is refused
+        AIModelSettings.objects.filter(pk=self.ai.pk).update(daily_fix_quota=2)
+        FixCandidate.objects.filter(pk=fix.pk).update(status="failed")
+        with patch(DISPATCH), self.assertRaisesMessage(services.SenseiError, "Your fix quota is exhausted."):
+            services.retry_fix(FixCandidate.objects.get(pk=fix.pk), user=self.writer)
+        self.assertEqual("failed", FixCandidate.objects.get(pk=fix.pk).status)
+
     def test_approve_selected_is_capped_by_quota(self):
         AIModelSettings.objects.filter(pk=self.ai.pk).update(daily_fix_quota=1)
         second = self.make_action(self.asset_a, "minimist")
