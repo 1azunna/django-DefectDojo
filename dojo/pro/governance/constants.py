@@ -14,8 +14,12 @@ DEFAULT_PAGE_SIZE = 10
 AUDIT_DEFAULT_WINDOW_DAYS = 31
 AUDIT_EXPORT_MAX_ROWS = 10_000
 AUDIT_CELL_MAX_CHANGES = 6
-# Django's update_last_login is the only writer of this field: an unattributed change of it is a sign-in.
+# A sign-in is an update that changes this field and nothing else: Django's update_last_login saves with
+# update_fields=["last_login"]. An edit that also changes another field is an edit, whoever made it.
 AUDIT_SIGN_IN_FIELD = "last_login"
+# URL names of the views that sign a user in. pghistory records request.path as the context "url"; an event whose
+# context has a url is a sign-in only on one of these paths (this fork has no SSO or MFA completion view yet).
+AUDIT_SIGN_IN_URL_NAMES = ("login",)
 
 # Pro's action vocabulary -> the pghistory labels upstream writes.
 AUDIT_ACTIONS = {

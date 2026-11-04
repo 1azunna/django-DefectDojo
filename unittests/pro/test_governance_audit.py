@@ -5,6 +5,7 @@ from datetime import timedelta
 from unittest import TestCase
 
 import pghistory
+from django.contrib.auth.models import Permission
 from django.db import connection
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
@@ -13,6 +14,7 @@ from django.utils import timezone
 
 from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.governance import audit
+from dojo.pro.governance.constants import AUDIT_SIGN_IN_FIELD
 from unittests.dojo_test_case import DojoTestCase
 
 
@@ -159,6 +161,28 @@ class AuditViewTest(AuditWorldMixin, DojoTestCase):
         for name, args in (("pro_audit_log", []), ("pro_audit_log_export", []), ("pro_audit_log_model_names", []),
                            ("pro_audit_log_event", ["product", 1])):
             assert_denied(self, self.client.get(reverse(name, args=args)), name)
+
+    def test_explicit_audit_permission_lets_a_non_staff_user_view(self):
+        # identity.md ("Deliberately not planned"): Audit Logs keep their configuration-permission check, which
+        # grants staff, superusers and an explicit pro_governance.view_audit_log grant
+        granted = Dojo_User.objects.create(username="gov-granted")
+        granted.user_permissions.add(Permission.objects.get(content_type__app_label="pro_governance",
+                                                            codename="view_audit_log"))
+        self.client.force_login(granted)
+        for name, args in (("pro_audit_log", []), ("pro_audit_log_export", []), ("pro_audit_log_model_names", [])):
+            self.assertEqual(200, self.client.get(reverse(name, args=args)).status_code, name)
+
+    def test_export_cells_cannot_start_a_formula(self):
+        author = Dojo_User.objects.create(username="gov-formula", first_name="+Plus", last_name="Author")
+        with pghistory.context(user=author.id, url="-gov/formula", remote_addr="@10.9.9.9"):
+            asset = Product.objects.create(name='=HYPERLINK("http://x","y")', prod_type=self.prod_type,
+                                           description="d")
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_audit_log_export"), {"model": "product", "action": "Create"})
+        rows = list(csv.reader(io.StringIO(b"".join(response.streaming_content).decode())))
+        row = next(r for r in rows[1:] if r[4] == str(asset.id))
+        self.assertEqual(("'+Plus Author (gov-formula)", '\'=HYPERLINK("http://x","y")', "'-gov/formula", "'@10.9.9.9"),
+                         (row[1], row[5], row[9], row[10]))
 
     def test_anonymous_is_sent_to_login(self):
         response = self.client.get(reverse("pro_audit_log"))
@@ -324,6 +348,42 @@ class AuditSignInTest(DojoTestCase):
             self.member.save()
         row = audit.hydrate([self.key_of(self.user_events(self.member.id).first())])[0]
         self.assertEqual((self.admin.id, False, "Gov Admin (gov-admin)"), (row.user_id, row.sign_in, row.user_display))
+
+    def test_self_attributed_edit_with_other_fields_is_not_a_sign_in(self):
+        # Attributed to the member on the login URL, but first_name changed too: update_last_login saves last_login only
+        with pghistory.context(user=self.member.id, url=reverse("login")):
+            self.member.last_login = timezone.now()
+            self.member.first_name = "Mira"
+            self.member.save()
+        row = audit.hydrate([self.key_of(self.user_events(self.member.id).first())])[0]
+        self.assertEqual({"last_login", "first_name"}, {name for name, _old, _new in row.changes})
+        self.assertEqual((self.member.id, False), (row.user_id, row.sign_in))
+
+    def test_unattributed_edit_with_other_fields_is_not_a_sign_in(self):
+        self.member.last_login = timezone.now()
+        self.member.first_name = "Mira"
+        self.member.save()
+        edit = self.user_events(self.member.id).first()
+        row = audit.hydrate([self.key_of(edit)])[0]
+        self.assertEqual((None, False, ""), (row.user_id, row.sign_in, row.user_display))
+        self.assertNotIn(edit.pgh_id, {k["pgh_id"] for k in audit.event_keys(self.params("user=gov-member&model=dojo_user"))})
+
+    def test_last_login_edit_from_another_url_is_not_a_sign_in(self):
+        with pghistory.context(user=self.member.id, url="/user/profile"):
+            self.member.last_login = timezone.now()
+            self.member.save(update_fields=["last_login"])
+        row = audit.hydrate([self.key_of(self.user_events(self.member.id).first())])[0]
+        self.assertEqual([AUDIT_SIGN_IN_FIELD], [name for name, _old, _new in row.changes])
+        self.assertEqual((self.member.id, False), (row.user_id, row.sign_in))
+
+    def test_anonymous_last_login_edit_from_another_url_is_not_a_sign_in(self):
+        with pghistory.context(user=None, url="/user/profile"):
+            self.member.last_login = timezone.now()
+            self.member.save(update_fields=["last_login"])
+        edit = self.user_events(self.member.id).first()
+        row = audit.hydrate([self.key_of(edit)])[0]
+        self.assertEqual((None, False), (row.user_id, row.sign_in))
+        self.assertNotIn(edit.pgh_id, {k["pgh_id"] for k in audit.event_keys(self.params("user=gov-member&model=dojo_user"))})
 
     def test_deleted_user_lookup_costs_one_query_only_when_referenced(self):
         gone = Dojo_User.objects.create(username="gov-gone-2", first_name="G", last_name="Two")

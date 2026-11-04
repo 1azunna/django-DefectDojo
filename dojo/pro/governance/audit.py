@@ -34,6 +34,7 @@ from dojo.pro.governance.constants import (
     AUDIT_ACTIONS,
     AUDIT_DEFAULT_WINDOW_DAYS,
     AUDIT_SIGN_IN_FIELD,
+    AUDIT_SIGN_IN_URL_NAMES,
     AUDIT_SORTS,
     REDACTED,
     SENSITIVE_KEY,
@@ -223,6 +224,29 @@ def _no_context_user():
             | Q(pgh_context__metadata__user=None))
 
 
+def _sign_in_paths():
+    return {reverse(name) for name in AUDIT_SIGN_IN_URL_NAMES}
+
+
+def _on_sign_in_path():
+    """No context row, no ``url`` key or ``url: null`` (a sign-in outside a request), or a sign-in view's path."""
+    return (Q(pgh_context__isnull=True) | Q(pgh_context__metadata__url__isnull=True)
+            | Q(pgh_context__metadata__url=None) | Q(pgh_context__metadata__url__in=sorted(_sign_in_paths())))
+
+
+def _is_sign_in(model_key, event, changes, uid, context):
+    """
+    A ``dojo_user`` update that changes last_login and no other field, made by no one or by the user themself, from
+    no request or from a sign-in view (see AUDIT_SIGN_IN_URL_NAMES).
+    """
+    if model_key != "dojo_user" or event.pgh_label != "update" or uid not in {None, event.pgh_obj_id}:
+        return False
+    if [name for name, _old, _new in changes] != [AUDIT_SIGN_IN_FIELD]:
+        return False
+    url = context.get("url")
+    return url is None or url in _sign_in_paths()
+
+
 def _table_queryset(model, filters, user_ids, keyword_user_ids):
     qs = model.event_model.objects.filter(pgh_created_at__gte=filters.start, pgh_created_at__lt=filters.end)
     if filters.actions:
@@ -230,12 +254,18 @@ def _table_queryset(model, filters, user_ids, keyword_user_ids):
     if user_ids is not None:
         by_user = Q(pgh_context__metadata__user__in=user_ids)
         if model.key == "dojo_user" and model.has_field(AUDIT_SIGN_IN_FIELD):
-            # Sign-ins carry no context user (the request is still anonymous when update_last_login saves).
-            previous_login = (model.event_model.objects
-                              .filter(pgh_obj_id=OuterRef("pgh_obj_id"), pgh_id__lt=OuterRef("pgh_id"))
-                              .order_by("-pgh_id").values(AUDIT_SIGN_IN_FIELD)[:1])
-            qs = qs.annotate(_signed_in=_IsDistinctFrom(F(AUDIT_SIGN_IN_FIELD), Subquery(previous_login)))
-            by_user |= Q(pgh_obj_id__in=user_ids, pgh_label="update", _signed_in=True) & _no_context_user()
+            # Unattributed sign-ins (no context user), by the same rule as _is_sign_in: last_login is the only
+            # tracked field that differs from the previous snapshot, and the event came from a sign-in path
+            previous = (model.event_model.objects
+                        .filter(pgh_obj_id=OuterRef("pgh_obj_id"), pgh_id__lt=OuterRef("pgh_id"))
+                        .order_by("-pgh_id"))
+            changed = {f"_changed_{name}": _IsDistinctFrom(F(name), Subquery(previous.values(name)[:1]))
+                       for name in model.fields if name != "id"}
+            qs = qs.annotate(**changed)
+            only_last_login = Q(**{f"_changed_{AUDIT_SIGN_IN_FIELD}": True}) & Q(
+                **{key: False for key in changed if key != f"_changed_{AUDIT_SIGN_IN_FIELD}"})
+            by_user |= (Q(pgh_obj_id__in=user_ids, pgh_label="update") & only_last_login & _no_context_user()
+                        & _on_sign_in_path())
         qs = qs.filter(by_user)
     if filters.object_id is not None:
         qs = qs.filter(pgh_obj_id=filters.object_id)
@@ -432,10 +462,8 @@ def hydrate(keys):
             uid = context.get("user")
             uid = uid if isinstance(uid, int) else None
             changes = _redact_changes(_changes(event.pgh_label, raw, _snapshot(model, prior) if prior else None))
-            # A sign-in: the user's last_login changed with no context user, or with the user themself as the
-            # context user (pghistory attributes it once django.contrib.auth.login sets request.user).
-            sign_in = (uid in {None, event.pgh_obj_id} and model_key == "dojo_user" and event.pgh_label == "update"
-                       and any(name == AUDIT_SIGN_IN_FIELD for name, _old, _new in changes))
+            # pghistory attributes a /login sign-in to the user once django.contrib.auth.login sets request.user
+            sign_in = _is_sign_in(model_key, event, changes, uid, context)
             if sign_in:
                 uid = event.pgh_obj_id
             if uid:
