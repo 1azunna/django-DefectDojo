@@ -248,6 +248,9 @@ class RepositoryForm(forms.Form):
         token = cleaned.get("access_token")
         if not token and not self.token_saved:
             self.add_error("access_token", _("Enter an access token."))
+        elif not token and provider and provider != self.repository.token_provider:
+            # A token is bound to its provider: a GitHub token must not go to GitLab (services repeats the check)
+            self.add_error("access_token", _(scm.TOKEN_FOR_OTHER_PROVIDER))
         elif not token and (cleaned.get("api_base_url") or "") != self.repository.token_base_url:
             # Stricter than AI Model Settings: clearing the URL would send the token to the public provider
             self.add_error("access_token", _(scm.TOKEN_FOR_OTHER_BASE_URL))

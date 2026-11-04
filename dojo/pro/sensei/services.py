@@ -34,7 +34,7 @@ from dojo.pro.sensei.constants import (
     RunTrigger,
 )
 from dojo.pro.sensei.models import AIModelSettings, FixCandidate, SenseiAssetSettings, SenseiRepository, SenseiRun
-from dojo.utils import dojo_crypto_encrypt
+from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from dojo.utils_ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ def link_repository(product, *, provider, full_name, api_base_url, token, user) 
         raise SenseiError(_("Enter an access token."))
     repo = SenseiRepository.objects.create(
         product=product, provider=provider, full_name=full_name, api_base_url=api_base_url,
-        access_token=dojo_crypto_encrypt(token), token_base_url=api_base_url,
+        access_token=dojo_crypto_encrypt(token), token_base_url=api_base_url, token_provider=provider,
         status=RepositoryStatus.NOT_CONFIGURED, created_by=user)
     _dispatch_check(repo)
     _event("repo.link", _("Linked %(repo)s") % {"repo": full_name}, user=user, product=product, related_object=repo)
@@ -165,12 +165,20 @@ def link_repository(product, *, provider, full_name, api_base_url, token, user) 
 
 
 def update_repository(repo, *, product, provider, full_name, api_base_url, token, user) -> SenseiRepository:
+    """
+    A saved token stays bound to the provider and API Base URL it was saved for: changing either needs a new token in
+    the same submit, and re-entering the saved one is refused, so the old token is never sent to the new host.
+    """
     api_base_url = _checked_base_url(api_base_url)
+    rebinding = bool(repo.access_token) and (provider, api_base_url) != (repo.token_provider, repo.token_base_url)
+    if rebinding and not token:
+        raise SenseiError(_(scm.TOKEN_FOR_OTHER_BASE_URL) if provider == repo.token_provider
+                          else _(scm.TOKEN_FOR_OTHER_PROVIDER))
+    if rebinding and token == prepare_for_view(repo.access_token):
+        raise SenseiError(_(scm.SAME_TOKEN_FOR_NEW_BINDING))
     if token:
         repo.access_token = dojo_crypto_encrypt(token)
-        repo.token_base_url = api_base_url
-    elif repo.access_token and api_base_url != repo.token_base_url:
-        raise SenseiError(_(scm.TOKEN_FOR_OTHER_BASE_URL))
+        repo.token_base_url, repo.token_provider = api_base_url, provider
     repo.product, repo.provider, repo.full_name, repo.api_base_url = product, provider, full_name, api_base_url
     repo.status = RepositoryStatus.NOT_CONFIGURED
     repo.last_error = ""
@@ -184,10 +192,11 @@ def update_repository(repo, *, product, provider, full_name, api_base_url, token
 
 def replace_token(repo, token, *, user) -> SenseiRepository:
     repo.access_token = dojo_crypto_encrypt(token)
-    repo.token_base_url = repo.api_base_url
+    repo.token_base_url, repo.token_provider = repo.api_base_url, repo.provider
     repo.status = RepositoryStatus.NOT_CONFIGURED
     repo.last_error = ""
-    repo.save(update_fields=["access_token", "token_base_url", "status", "last_error", "updated_at"])
+    repo.save(update_fields=["access_token", "token_base_url", "token_provider", "status", "last_error",
+                             "updated_at"])
     _dispatch_check(repo)
     _event("repo.token_replace", _("Replaced the access token of %(repo)s") % {"repo": repo.full_name}, user=user,
            product=repo.product, related_object=repo)
@@ -196,9 +205,9 @@ def replace_token(repo, token, *, user) -> SenseiRepository:
 
 def remove_token(repo, *, user) -> SenseiRepository:
     repo.access_token = ""
-    repo.token_base_url = ""
+    repo.token_base_url = repo.token_provider = ""
     repo.status = RepositoryStatus.NOT_CONFIGURED
-    repo.save(update_fields=["access_token", "token_base_url", "status", "updated_at"])
+    repo.save(update_fields=["access_token", "token_base_url", "token_provider", "status", "updated_at"])
     _event("repo.token_remove", _("Removed the access token of %(repo)s") % {"repo": repo.full_name}, user=user,
            product=repo.product, related_object=repo)
     return repo

@@ -97,6 +97,7 @@ class SenseiAgentWorld(ProWorldMixin):
     def make_repo(cls, product, full_name="acme/shop"):
         return SenseiRepository.objects.create(product=product, provider="github", full_name=full_name,
                                                access_token=dojo_crypto_encrypt(TOKEN), status="active",
+                                               token_provider="github",  # noqa: S106 -- a provider name
                                                default_branch="main")
 
     @classmethod

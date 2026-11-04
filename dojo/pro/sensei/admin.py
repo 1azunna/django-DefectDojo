@@ -31,7 +31,7 @@ class SenseiRepositoryAdmin(admin.ModelAdmin):
     # The encrypted token is never listed or edited here; it is set through the Sensei repository form only.
     list_display = ("id", "full_name", "provider", "product", "status", "last_checked_at")
     list_filter = ("provider", "status")
-    exclude = ("access_token", "token_base_url")
+    exclude = ("access_token", "token_base_url", "token_provider")
     raw_id_fields = ("product", "created_by")
 
 

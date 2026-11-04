@@ -31,6 +31,9 @@ DEFAULT_API_BASE_URLS = {
 }
 TOKEN_REJECTED = "The access token was rejected."  # noqa: S105 -- a message, not a secret
 TOKEN_FOR_OTHER_BASE_URL = "Re-enter the access token: the saved token belongs to a different API Base URL."  # noqa: S105 -- a message
+TOKEN_FOR_OTHER_PROVIDER = "Enter a new access token: the saved token belongs to a different provider."  # noqa: S105 -- a message
+SAME_TOKEN_FOR_NEW_BINDING = ("Enter a different access token: the saved token cannot be moved to another provider or "  # noqa: S105 -- a message
+                              "API Base URL.")
 NOT_FOUND = "The repository or branch was not found, or the token cannot see it."
 
 
@@ -271,5 +274,7 @@ def client_for(repository, *, session=None):
         raise ScmError(_("No access token is saved for this repository."))
     if (repository.api_base_url or "") != (repository.token_base_url or ""):
         raise ScmError(_(TOKEN_FOR_OTHER_BASE_URL))
+    if repository.provider != repository.token_provider:
+        raise ScmError(_(TOKEN_FOR_OTHER_PROVIDER))
     return cls(api_base_url=repository.api_base_url, full_name=repository.full_name,
                token=prepare_for_view(repository.access_token), session=session)

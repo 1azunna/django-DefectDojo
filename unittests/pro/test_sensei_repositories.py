@@ -56,6 +56,7 @@ class SenseiRepositoryWorld(DojoTestCase):
                   "access_token": dojo_crypto_encrypt(TOKEN), "token_base_url": "", "status": "active",
                   "default_branch": "main"}
         values.update(fields)
+        values.setdefault("token_provider", values["provider"] if values["access_token"] else "")
         return SenseiRepository.objects.create(**values)
 
     def configure_ai(self, **fields):
@@ -224,6 +225,66 @@ class SenseiRepositoryWritesTest(SenseiRepositoryWorld):
         with self.assertRaises(scm.ScmError) as raised:
             scm.client_for(repo)
         self.assertEqual(scm.TOKEN_FOR_OTHER_BASE_URL, raised.exception.message)
+
+    def edit_and_run_checks(self, repo, transport, **overrides):
+        """POST the edit form, then run any dispatched check_repository under ``transport``."""
+        with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("pro_sensei_repository_edit", args=[repo.id]),
+                                        repo_form(self.asset_a, **overrides))
+        with transport.installed():
+            self.run_dispatched(dispatch, tasks.check_repository)
+        repo.refresh_from_db()
+        return response
+
+    def assert_old_token_never_left_github(self, transport):
+        for request in transport.requests:
+            if request["headers"].get("Authorization") == f"Bearer {TOKEN}":
+                self.assertTrue(request["url"].startswith(f"{GH}/"), f"the GitHub token went to {request['url']}")
+
+    def test_provider_or_base_url_change_requires_a_fresh_token(self):
+        repo = self.repo()
+        self.client.force_login(self.admin)
+        gitlab = "https://gitlab.com/api/v4/projects/g%2Fp"
+        transport = ScmTransport([])
+        with fake_dns({"ghes.example.com": PUBLIC, "gitlab.example.com": PUBLIC}):
+            # The provider changes, the API Base URL stays blank (so the default host changes): a token is required
+            for overrides in ({"provider": "gitlab", "full_name": "g/p"},
+                              {"provider": "gitlab", "full_name": "g/p", "api_base_url": "https://gitlab.example.com/api/v4"},
+                              {"api_base_url": "https://ghes.example.com/api/v3"}):
+                for token in ("", TOKEN):
+                    with self.subTest(overrides=overrides, token=bool(token)):
+                        page = self.edit_and_run_checks(repo, transport, access_token=token, **overrides)
+                        self.assertEqual(200, page.status_code)
+                        self.assertTrue(page.context["form"].errors)
+                        self.assertEqual(("github", "", TOKEN), (repo.provider, repo.api_base_url,
+                                                                 prepare_for_view(repo.access_token)))
+            self.assertEqual([], transport.requests, "no request carries the old token to the new host")
+            # The service applies the same rule to any caller
+            for provider, base_url, token in (("gitlab", "", ""), ("gitlab", "", TOKEN),
+                                              ("github", "https://ghes.example.com/api/v3", TOKEN)):
+                with self.subTest(service=(provider, base_url, bool(token))), \
+                        self.assertRaises(services.SenseiError):
+                    services.update_repository(repo, product=self.asset_a, provider=provider, full_name="g/p",
+                                               api_base_url=base_url, token=token, user=self.admin)
+            repo.refresh_from_db()
+            self.assertEqual(("github", "", TOKEN), (repo.provider, repo.api_base_url,
+                                                     prepare_for_view(repo.access_token)))
+            # A fresh token rebinds; only the new token goes to the new host
+            transport = ScmTransport([{"method": "GET", "url": gitlab, "auth": f"Bearer {NEW_TOKEN}",
+                                       "body": {"default_branch": "main", "web_url": "https://gitlab.com/g/p"}}])
+            self.assertEqual(302, self.edit_and_run_checks(repo, transport, provider="gitlab", full_name="g/p",
+                                                           access_token=NEW_TOKEN).status_code)
+        transport.assert_complete(self)
+        self.assert_old_token_never_left_github(transport)
+        self.assertEqual(("gitlab", NEW_TOKEN, "active"), (repo.provider, prepare_for_view(repo.access_token),
+                                                           repo.status))
+        # The client refuses a token whose provider was changed outside the form (the admin can edit provider)
+        SenseiRepository.objects.filter(pk=repo.pk).update(provider="github", full_name="acme/shop")
+        repo.refresh_from_db()
+        transport = ScmTransport([])
+        with transport.installed(), self.assertRaises(scm.ScmError):
+            scm.client_for(repo).get_repo()
+        self.assertEqual([], transport.requests)
 
     def test_private_api_base_url_rejected(self):
         self.client.force_login(self.admin)

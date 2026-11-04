@@ -131,7 +131,8 @@ class SenseiRepository(models.Model):
     A repository Sensei may read and open pull requests on, linked to an asset.
 
     ``access_token`` is stored encrypted, decrypted only by ``scm.client_for`` inside Celery tasks, never rendered and
-    kept out of the audit trail. ``token_base_url`` is the API Base URL the token was saved for.
+    kept out of the audit trail. ``token_provider`` and ``token_base_url`` are the provider and API Base URL the token
+    was saved for: the token is sent only while both still match (``scm.client_for``).
     """
 
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_sensei_repositories")
@@ -142,6 +143,7 @@ class SenseiRepository(models.Model):
     default_branch = models.CharField(max_length=255, blank=True)
     access_token = models.TextField(blank=True, editable=False)
     token_base_url = models.CharField(max_length=500, blank=True, editable=False)
+    token_provider = models.CharField(max_length=16, blank=True, editable=False)
     status = models.CharField(max_length=16, choices=RepositoryStatus.choices, default=RepositoryStatus.NOT_CONFIGURED)
     last_error = models.TextField(blank=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
