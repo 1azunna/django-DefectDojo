@@ -547,14 +547,95 @@ class ProviderEgressTest(SenseiWorld):
         self.assertEqual([], recorder.addresses)
 
     def test_bedrock_custom_endpoint_and_bad_region_refused_before_any_socket(self):
-        for fields in ({"base_url": "https://bedrock.example.com", "aws_secret_base_url": "https://bedrock.example.com"},
-                       {"aws_region": "x.attacker.example/#"}, {"aws_region": "169.254.169.254"}):
+        # A custom API Base URL is used since the owner's decision (see test_bedrock_custom_base_url_is_used)
+        for fields in ({"aws_region": "x.attacker.example/#"}, {"aws_region": "169.254.169.254"}):
             with self.subTest(fields=fields):
                 AIModelSettings.objects.all().delete()
                 self.bedrock(**fields)
                 exc, recorder = self.call({"bedrock.example.com": AWS_IP, MANTLE_HOST: AWS_IP})
                 self.assertIsInstance(exc, llm.LlmError)
                 self.assertEqual([], recorder.addresses)
+
+    def test_bedrock_custom_base_url_is_used(self):
+        custom = "https://bedrock-proxy.example.com/anthropic"
+        for platform in (False, True):
+            with self.subTest(platform_credentials=platform):
+                AIModelSettings.objects.all().delete()
+                fields = {"base_url": custom, "aws_secret_base_url": custom}
+                if platform:
+                    fields.update(aws_access_key_id="", aws_secret_access_key="", use_platform_credentials=True)
+                self.bedrock(**fields)
+                transport = LlmTransport([{"method": "POST", "url": f"{custom}/v1/messages", "body": message()}])
+                env = {"ANTHROPIC_BEDROCK_MANTLE_BASE_URL": "https://10.0.0.5/anthropic",
+                       "AWS_ACCESS_KEY_ID": "AKIAPLATFORMENV00001", "AWS_SECRET_ACCESS_KEY": "platform-env-secret"}
+                with patch.dict("os.environ", env), fake_dns({"bedrock-proxy.example.com": AWS_IP}), \
+                        transport.installed(), ConnectRecorder().installed() as recorder:
+                    client = llm.build_client(AIModelSettings.load())
+                    client.client.messages.create(model=client.model, max_tokens=16,
+                                                  messages=[{"role": "user", "content": "Reply with OK."}])
+                transport.assert_complete(self)
+                key_id = "AKIAPLATFORMENV00001" if platform else AWS_ID
+                self.assertTrue(transport.requests[0]["headers"]["authorization"].startswith(
+                    f"AWS4-HMAC-SHA256 Credential={key_id}/"))
+                self.assertEqual([], recorder.addresses)
+        # Without the transport fake, the socket opens to the checked address of the custom host only
+        AIModelSettings.objects.all().delete()
+        self.bedrock(base_url=custom, aws_secret_base_url=custom)
+        exc, recorder = self.call({"bedrock-proxy.example.com": AWS_IP, MANTLE_HOST: "52.94.0.99"})
+        self.assertIsNotNone(exc)
+        self.assertTrue(recorder.addresses)
+        self.assertEqual({AWS_IP}, set(recorder.addresses))
+
+    def test_bedrock_custom_base_url_must_be_https_and_public(self):
+        cases = {
+            "http": ("http://bedrock.example.com", {"bedrock.example.com": AWS_IP}),
+            "private": ("https://bedrock.internal.example", {"bedrock.internal.example": "10.0.0.5"}),
+            "metadata literal": ("https://169.254.169.254", {"169.254.169.254": "169.254.169.254"}),
+            "metadata by name": ("https://metadata.example", {"metadata.example": "169.254.169.254"}),
+            "flips after the check": ("https://bedrock.example.com",
+                                      {"bedrock.example.com": [AWS_IP, "169.254.169.254"]}),
+        }
+        for platform in (False, True):
+            for name, (url, dns) in cases.items():
+                with self.subTest(case=name, platform_credentials=platform):
+                    AIModelSettings.objects.all().delete()
+                    fields = {"base_url": url, "aws_secret_base_url": url}
+                    if platform:
+                        fields.update(aws_access_key_id="", aws_secret_access_key="", use_platform_credentials=True)
+                    self.bedrock(**fields)
+                    with patch.dict("os.environ", {"AWS_ACCESS_KEY_ID": "AKIAPLATFORMENV00001",
+                                                   "AWS_SECRET_ACCESS_KEY": "platform-env-secret"}):
+                        exc, recorder = self.call(dns)
+                    self.assertIsNotNone(exc)
+                    self.assertIn("must use https", llm.error_message(exc))
+                    self.assertEqual([], recorder.addresses, "a refused base URL never reaches a socket")
+
+    def test_bedrock_keys_not_sent_after_base_url_change(self):
+        custom = "https://bedrock-proxy.example.com"
+        row = self.bedrock(base_url=custom, aws_secret_base_url=custom)
+        AIModelSettings.objects.filter(pk=row.pk).update(base_url="https://other.example.com")
+        transport = LlmTransport([])
+        with fake_dns({"other.example.com": AWS_IP, "bedrock-proxy.example.com": AWS_IP}), transport.installed(), \
+                ConnectRecorder().installed() as recorder, self.assertRaises(llm.LlmError) as raised:
+            llm.build_client(AIModelSettings.load())
+        self.assertEqual(llm.AWS_SECRET_FOR_OTHER_BASE_URL, raised.exception.message)
+        self.assertEqual([], transport.requests)
+        self.assertEqual([], recorder.addresses)
+        # Through the form the secret must be re-entered; once it is, the keys go to the new base URL
+        self.client.force_login(self.admin)
+        with fake_dns({"other.example.com": AWS_IP}):
+            response = self.post_settings(provider="bedrock", aws_region="us-east-1",
+                                          base_url="https://other.example.com")
+            self.assertIn(llm.AWS_SECRET_FOR_OTHER_BASE_URL, response.context["form"].errors["aws_secret_access_key"])
+            self.assertEqual(302, self.post_settings(provider="bedrock", aws_region="us-east-1",
+                                                     base_url="https://other.example.com",
+                                                     aws_secret_access_key=AWS_SECRET).status_code)
+        transport = LlmTransport([{"method": "POST", "url": "https://other.example.com/v1/messages", "body": message()}])
+        with fake_dns({"other.example.com": AWS_IP}), transport.installed(), ConnectRecorder().installed():
+            client = llm.build_client(AIModelSettings.load())
+            client.client.messages.create(model=client.model, max_tokens=16,
+                                          messages=[{"role": "user", "content": "Reply with OK."}])
+        transport.assert_complete(self)
 
     def test_redirects_are_not_followed(self):
         save_settings()

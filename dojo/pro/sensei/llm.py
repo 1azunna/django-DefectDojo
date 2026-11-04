@@ -21,9 +21,9 @@ Provider-owned HTTP. Two providers make requests of their own, outside httpx2, a
   the platform's credentials" the Application Default Credentials) refresh through ``credentials.google_request``.
 - Bedrock: botocore signs here (the call itself goes over the guarded client). The stored keys are used, or with
   "Use the platform's credentials" the guarded chain in ``credentials.aws_platform_credentials``; the SDK's own
-  default chain never runs. The region must be an AWS region name and the endpoint is always
-  ``https://bedrock-mantle.<region>.api.aws``; a custom API Base URL (or the SDK's endpoint environment variable) is
-  never used.
+  default chain never runs. The region must be an AWS region name. The endpoint is the stored API Base URL, which
+  the request hook and the pinned backend check like any other (stored keys go only to the base URL they were saved
+  for), else ``https://bedrock-mantle.<region>.api.aws``; the SDK's endpoint environment variable is never used.
 
 The link-local credential endpoints are reachable from that module only: the request hook and the pinned backend
 below still refuse every non-public address for the AI provider call.
@@ -63,7 +63,6 @@ KEY_FOR_OTHER_BASE_URL = "Re-enter the API key: the saved key belongs to a diffe
 AWS_SECRET_FOR_OTHER_BASE_URL = "Re-enter the AWS Secret Access Key: the saved key belongs to a different API Base URL."  # noqa: S105 -- a message, not a secret
 BEDROCK_KEYS_REQUIRED = ("Enter an AWS access key ID and secret access key, or select Use the platform's "
                          "credentials.")
-BEDROCK_BASE_URL_REFUSED = "Clear the API Base URL: Bedrock is reached at its AWS regional endpoint only."
 BAD_AWS_REGION = "Enter an AWS region name, for example us-east-1."
 VERTEX_KEY_REQUIRED = "Enter the service account key (JSON), or select Use the platform's credentials."
 CREDENTIAL_ENDPOINT_REFUSED = ("A credential lookup was refused: it may reach only the documented cloud credential "
@@ -207,22 +206,22 @@ def build_client(ai_settings) -> LlmClient:
         # The stored keys, or the platform's credentials when selected; never the SDK's default credential chain
         if not ai_settings.use_platform_credentials and not ai_settings.has_static_aws_keys:
             raise LlmError(_(BEDROCK_KEYS_REQUIRED))
-        if ai_settings.base_url:
-            raise LlmError(_(BEDROCK_BASE_URL_REFUSED))
         if not AWS_REGION.match(ai_settings.aws_region or ""):
             raise LlmError(_(BAD_AWS_REGION))
+        # Always explicit, so the SDK's endpoint environment variable is never read
+        common["base_url"] = base_url or f"https://bedrock-mantle.{ai_settings.aws_region}.api.aws/anthropic"
         if ai_settings.use_platform_credentials:
             aws_credentials, source = _platform_credentials(credentials.aws_platform_credentials,
                                                             ai_settings.aws_region)
-            common["base_url"] = f"https://bedrock-mantle.{ai_settings.aws_region}.api.aws/anthropic"
             client = _PlatformBedrockMantle(aws_region=ai_settings.aws_region, skip_auth=True, **common)
             client.pro_aws_credentials = aws_credentials
             return LlmClient(client, ai_settings.model or BEDROCK_MODEL_DEFAULT, Provider.BEDROCK,
                              server_fallbacks=False, credential_source=source)
+        if not _tied_to_base_url(ai_settings.aws_secret_base_url, ai_settings.base_url):
+            raise LlmError(_(AWS_SECRET_FOR_OTHER_BASE_URL))
         keys = {"aws_access_key": _secret(ai_settings.aws_access_key_id),
                 "aws_secret_key": _secret(ai_settings.aws_secret_access_key),
                 "aws_session_token": _secret(ai_settings.aws_session_token) or None}
-        common["base_url"] = f"https://bedrock-mantle.{ai_settings.aws_region}.api.aws/anthropic"
         client = anthropic.AnthropicBedrockMantle(aws_region=ai_settings.aws_region, **keys, **common)
         return LlmClient(client, ai_settings.model or BEDROCK_MODEL_DEFAULT, Provider.BEDROCK, server_fallbacks=False)
     # The stored key file, or the platform's Application Default Credentials when selected (never google-auth's own
