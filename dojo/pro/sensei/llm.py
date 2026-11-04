@@ -56,7 +56,7 @@ MAX_TOKENS = 64000
 TASK_BUDGET_BETA = "task-budgets-2026-03-13"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TIMEOUT = httpx2.Timeout(600.0, connect=10.0)
-VERTEX_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
+VERTEX_SCOPES = (credentials.CLOUD_PLATFORM_SCOPE,)
 
 NOT_CONFIGURED = "No AI provider is configured."
 KEY_FOR_OTHER_BASE_URL = "Re-enter the API key: the saved key belongs to a different API Base URL."

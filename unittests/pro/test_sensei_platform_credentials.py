@@ -14,6 +14,7 @@ import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from django.urls import reverse
 
@@ -348,7 +349,8 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
         (credentials.AWS_ENDPOINTS, "GET", "http://[fd00:ec2::23]/v1/credentials", {}),
         (credentials.AWS_ENDPOINTS, "POST", "https://sts.amazonaws.com/", {}),
         (credentials.AWS_ENDPOINTS, "POST", "https://sts.eu-west-1.amazonaws.com/", {}),
-        (credentials.GOOGLE_ENDPOINTS, "GET", f"{GCE_TOKEN}?scopes=x", {"metadata-flavor": "Google"}),
+        (credentials.GOOGLE_ENDPOINTS, "GET", f"{GCE_TOKEN}?scopes={quote(SCOPE, safe='')}",
+         {"metadata-flavor": "Google"}),
         (credentials.GOOGLE_ENDPOINTS, "GET", ("http://metadata.google.internal/computeMetadata/v1/instance/"
                                                 "service-accounts/default/?recursive=true"), {"Metadata-Flavor": "Google"}),
         (credentials.GOOGLE_ENDPOINTS, "POST", "https://oauth2.googleapis.com/token", {}),
@@ -473,6 +475,75 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
                 run, lookups, transport, recorder = self.run_connection(
                     [], [], env={"GOOGLE_APPLICATION_CREDENTIALS": self.write("refused.json", config)},
                     dns={"10.0.0.5": "10.0.0.5", "attacker.example": AWS_IP})
+                self.assertEqual(("failed", credentials.GOOGLE_FILE_REFUSED), (run.status, run.message))
+                self.assertEqual([], lookups.requests)
+                self.assertEqual([], recorder.addresses)
+                self.assertEqual([], transport.requests)
+
+    def test_query_or_fragment_on_any_listed_endpoint_is_refused(self):
+        scope = quote(SCOPE, safe="")
+        for endpoints, method, url, headers in self.ALLOWED:
+            bare = urlunsplit(urlsplit(url)._replace(query="", fragment=""))
+            listed = urlsplit(url).query
+            variants = [f"{bare}?x=1", f"{bare}?", f"{bare}#f", f"{bare}%3Fx=1", f"{bare}%3F"]
+            if listed:
+                # The two metadata requests that carry a query: only that exact query is accepted
+                variants += [f"{url}&x=1", f"{url}#f", f"{url}&{listed}", bare]
+            for variant in variants:
+                with self.subTest(url=variant, method=method), self.assertRaises(credentials.CredentialEndpointError):
+                    credentials.check(endpoints, method, variant, headers)
+        for url in (f"{GCE_TOKEN}?scopes=x", f"{GCE_TOKEN}?scopes={scope}%2Cx", f"{GCE_TOKEN}?SCOPES={scope}",
+                    f"{GCE_SA}?recursive=false", f"{GCE_SA}?recursive=true&recursive=true", f"{GCE_TOKEN}?recursive=true",
+                    f"{GCE_SA}?scopes={scope}"):
+            with self.subTest(url=url), self.assertRaises(credentials.CredentialEndpointError):
+                credentials.check(credentials.GOOGLE_ENDPOINTS, "GET", url, {"metadata-flavor": "Google"})
+
+    def test_container_url_with_query_or_fragment_is_refused_before_any_socket(self):
+        self.bedrock()
+        for env in ({"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/abc?x=1"},
+                    {"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/abc?"},
+                    {"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/abc#f"},
+                    {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/credentials?x=1"},
+                    {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/credentials%3Fx=1"}):
+            with self.subTest(env=env):
+                run, lookups, transport, recorder = self.run_connection(
+                    [], [], env=env, dns={"169.254.170.2": "169.254.170.2", "169.254.170.23": "169.254.170.23"})
+                self.assertEqual(("failed", llm.CREDENTIAL_ENDPOINT_REFUSED), (run.status, run.message))
+                self.assertEqual([], lookups.requests)
+                self.assertEqual([], recorder.addresses)
+                self.assertEqual([], transport.requests)
+
+    def test_credentials_file_url_with_query_or_extra_header_is_refused(self):
+        token_url = f"{GCE_TOKEN}?scopes={quote(SCOPE, safe='')}"
+        ext = {"type": "external_account", "audience": "//iam.googleapis.com/x",
+               "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+               "token_url": "https://sts.googleapis.com/v1/token",
+               "credential_source": {"url": token_url, "headers": {"Metadata-Flavor": "Google"}}}
+        # The documented metadata URL with its exact query and only the Metadata-Flavor header is accepted
+        credentials.check_google_info(ext)
+        credentials.check_google_info({**ext, "service_account_impersonation_url": IAM_URL})
+        refused = {
+            "url source with an extra query": {**ext, "credential_source": {
+                "url": f"{token_url}&x=1", "headers": {"Metadata-Flavor": "Google"}}},
+            "url source with a fragment": {**ext, "credential_source": {
+                "url": f"{token_url}#f", "headers": {"Metadata-Flavor": "Google"}}},
+            "url source with an extra header": {**ext, "credential_source": {
+                "url": token_url, "headers": {"Metadata-Flavor": "Google", "X-Forwarded-For": "10.0.0.5"}}},
+            "url source with headers not a mapping": {**ext, "credential_source": {"url": token_url, "headers": "x"}},
+            "impersonation url with a query": {**ext, "service_account_impersonation_url": f"{IAM_URL}?x=1"},
+            "impersonation url with an empty query": {**ext, "service_account_impersonation_url": f"{IAM_URL}?"},
+            "impersonated type, url with a fragment": {
+                "type": "impersonated_service_account", "service_account_impersonation_url": f"{IAM_URL}#f",
+                "source_credentials": {"type": "authorized_user", "client_id": "c", "client_secret": "s",
+                                       "refresh_token": REFRESH_TOKEN}},
+        }
+        self.vertex()
+        for name, config in refused.items():
+            with self.subTest(name=name):
+                with self.assertRaises(credentials.PlatformCredentialsError):
+                    credentials.check_google_info(config)
+                run, lookups, transport, recorder = self.run_connection(
+                    [], [], env={"GOOGLE_APPLICATION_CREDENTIALS": self.write("query.json", config)})
                 self.assertEqual(("failed", credentials.GOOGLE_FILE_REFUSED), (run.status, run.message))
                 self.assertEqual([], lookups.requests)
                 self.assertEqual([], recorder.addresses)

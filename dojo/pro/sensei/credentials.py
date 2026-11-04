@@ -8,6 +8,8 @@ here only: ``send`` is the one transport the botocore credential providers (``_B
 (``google_request``) are given, and it accepts a request only when it matches an entry of ``AWS_ENDPOINTS`` or
 ``GOOGLE_ENDPOINTS`` by scheme, exact host, port, method, path and, where listed, a required header:
 
+- a URL with a fragment, or with a query an entry does not list exactly (names and values), is refused: only the two
+  metadata-server requests google-auth makes carry one (``recursive=true`` and ``scopes=<the Vertex scope>``);
 - a link-local endpoint is reached at its fixed address (``metadata.google.internal`` at 169.254.169.254 without a
   DNS lookup), over a session pinned to that one address;
 - a public endpoint (STS, Google's token, STS and IAM credentials endpoints) goes through the connector egress
@@ -28,7 +30,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import requests
 
@@ -40,6 +42,8 @@ METADATA_TIMEOUT = (2, 5)
 PUBLIC_TIMEOUT = (10, 30)
 GOOGLE_UNIVERSE = "googleapis.com"
 GOOGLE_STS_URL = "https://sts.googleapis.com/v1/token"
+# The only scope Sensei requests (llm.VERTEX_SCOPES); the metadata token request carries exactly this
+CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 # The service botocore signs Bedrock Mantle requests for (anthropic.lib.bedrock._mantle.DEFAULT_SERVICE_NAME)
 BEDROCK_SIGNING_NAME = "bedrock-mantle"
 
@@ -81,6 +85,7 @@ class Endpoint:
     """
     One credential endpoint. ``path`` is matched in full. A link-local endpoint lists ``addresses`` (host -> the
     fixed address it is reached at); a public one gives ``public_host`` (matched in full) and passes the egress check.
+    ``query`` is the exact set of query parameters the request must carry; empty means no query at all.
     """
 
     source: str
@@ -92,6 +97,7 @@ class Endpoint:
     public_host: str = ""
     header: str = ""
     header_value: str = ""
+    query: tuple[tuple[str, str], ...] = ()
 
 
 _NAME = r"[A-Za-z0-9_+=,@-][A-Za-z0-9_+=,.@-]*"
@@ -112,8 +118,13 @@ AWS_ENDPOINTS = (
     Endpoint("AWS STS", "https", 443, r"/", ("POST",), public_host=rf"sts(?:\.{_AWS_REGION})?\.amazonaws\.com"),
 )
 GOOGLE_ENDPOINTS = (
-    Endpoint(GOOGLE_METADATA, "http", 80, rf"/computeMetadata/v1/instance/service-accounts/{_NAME}/(?:token)?",
-             ("GET",), addresses=_GCE, header="metadata-flavor", header_value="Google"),
+    # google-auth's compute_engine refresh: the account info (``get_service_account_info``, recursive=True), then the
+    # token (``get_service_account_token``, scopes joined by commas; Sensei asks for the one scope)
+    Endpoint(GOOGLE_METADATA, "http", 80, rf"/computeMetadata/v1/instance/service-accounts/{_NAME}/", ("GET",),
+             addresses=_GCE, header="metadata-flavor", header_value="Google", query=(("recursive", "true"),)),
+    Endpoint(GOOGLE_METADATA, "http", 80, rf"/computeMetadata/v1/instance/service-accounts/{_NAME}/token", ("GET",),
+             addresses=_GCE, header="metadata-flavor", header_value="Google",
+             query=(("scopes", CLOUD_PLATFORM_SCOPE),)),
     Endpoint("Google OAuth token endpoint", "https", 443, r"/token", ("POST",), public_host=r"oauth2\.googleapis\.com"),
     Endpoint("Google STS", "https", 443, r"/v1/token", ("POST",), public_host=r"sts\.googleapis\.com"),
     Endpoint("Google IAM credentials", "https", 443, rf"/v1/projects/-/serviceAccounts/{_NAME}:generateAccessToken",
@@ -135,10 +146,13 @@ def check(endpoints, method: str, url: str, headers=None) -> tuple[Endpoint, str
         raise CredentialEndpointError(msg) from exc
     host = _host(parsed)
     names = {str(name).lower(): value for name, value in (headers or {}).items()}
-    if not (parsed.username or parsed.password):
+    # "?" and "#" are tested on the raw URL, so an empty query or fragment counts too
+    query = sorted(parse_qsl(parsed.query, keep_blank_values=True)) if "?" in url else None
+    if not (parsed.username or parsed.password or "#" in url):
         for endpoint in endpoints:
             if (parsed.scheme, port) != (endpoint.scheme, endpoint.port) or str(method).upper() not in endpoint.methods \
-                    or not re.fullmatch(endpoint.path, parsed.path):
+                    or not re.fullmatch(endpoint.path, parsed.path) \
+                    or query != (sorted(endpoint.query) if endpoint.query else None):
                 continue
             if endpoint.addresses:
                 address = dict(endpoint.addresses).get(host)
@@ -366,13 +380,18 @@ def _refuse_file():
     raise PlatformCredentialsError(GOOGLE_FILE_REFUSED)
 
 
-def _require_endpoint(method: str, url, headers=None):
-    if not isinstance(url, str):
+def _require_endpoint(method: str, url, headers=None) -> Endpoint:
+    if not isinstance(url, str) or not isinstance(headers or {}, dict):
         _refuse_file()
     try:
-        check(GOOGLE_ENDPOINTS, method, url, headers)
+        endpoint, _address = check(GOOGLE_ENDPOINTS, method, url, headers)
     except CredentialEndpointError as exc:
         raise PlatformCredentialsError(GOOGLE_FILE_REFUSED) from exc
+    # Only the header the endpoint requires, with its value: a file adds no other header to the lookup
+    for name, value in (headers or {}).items():
+        if str(name).lower() != endpoint.header or (endpoint.header_value and value != endpoint.header_value):
+            _refuse_file()
+    return endpoint
 
 
 def check_google_info(info, *, source=False) -> None:
