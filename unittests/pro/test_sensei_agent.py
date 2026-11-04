@@ -12,7 +12,7 @@ from django.urls import reverse
 from dojo.models import Finding, Product, UserContactInfo
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.remediation.models import RemediationAction, RemediationActionFinding
-from dojo.pro.sensei import agent, queries, services, tasks
+from dojo.pro.sensei import agent, queries, scm, services, tasks
 from dojo.pro.sensei.models import AIModelSettings, FixCandidate, SenseiAssetSettings, SenseiRepository, SenseiRun
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
@@ -441,6 +441,41 @@ class SenseiAgentTest(SenseiAgentWorld, DojoTestCase):
         self.assertEqual(("failed", "The base branch changed since the proposal; run the fix again."),
                          (fix.status, fix.failure_reason))
         self.assertEqual(["GET", "GET"], [r["method"] for r in scm.requests])
+
+    def test_pr_base_is_only_the_recorded_default_branch(self):
+        # The clients refuse a base that is not a plain branch name, a sensei/ branch or the head itself
+        gitlab = SenseiRepository.objects.create(product=self.asset_a, provider="gitlab", full_name="acme/lab",
+                                                 access_token=dojo_crypto_encrypt(TOKEN), status="active",
+                                                 token_provider="gitlab",  # noqa: S106 -- a provider name
+                                                 default_branch="main")
+        head = "sensei/fix-1-1"
+        bad = (head, "sensei/other", "-main", "main..evil", "main@{1}", "ma\x00in", f"main\n{INJECTION}", "main ",
+               "", ".main", "main.lock", "a//b", "main/", "refs/heads/../main", "HEAD")
+        for repo in (self.repo_a, gitlab):
+            client = scm.client_for(repo)
+            transport = ScmTransport([])
+            with transport.installed():
+                for base in bad:
+                    with self.subTest(provider=repo.provider, base=base), self.assertRaises(scm.ScmError):
+                        client.open_pull_request("t", "b", head, base)
+            self.assertEqual([], transport.requests)
+        # Starting a fix: only the default branch recorded on the connection may be the base
+        second = self.make_action(self.asset_a, "minimist")
+        for base in ("production", f"main {INJECTION}", "sensei/fix-1-1", "main..x"):
+            with self.subTest(start=base), patch(DISPATCH), transaction.atomic(), \
+                    self.assertRaises(services.SenseiError):
+                services.start_fix(second, repository=self.repo_a, base_branch=base, user=self.writer)
+        self.assertFalse(FixCandidate.objects.filter(action=second).exists())
+        # A stored base that is not the recorded default branch (finding, model or repository text) opens nothing
+        fix = self.proposed_fix()
+        FixCandidate.objects.filter(pk=fix.pk).update(base_branch="production")
+        requests = self.pr_requests(fix)
+        requests[0] = scm_get("/branches/production", {"commit": {"sha": SHA}})
+        requests[-1] = {**requests[-1], "json": lambda b: None if b["base"] == "main" else f"base {b['base']!r}"}
+        _response, transport = self.open_pr(fix, self.writer, requests)
+        self.assertEqual("failed", fix.status)
+        self.assertEqual([], [r for r in transport.requests if r["method"] != "GET"], "nothing written, no pull request")
+        self.assertIsNone(fix.pr_number)
 
     def test_pr_never_merges_and_findings_untouched(self):
         fields = [f.attname for f in Finding._meta.concrete_fields if f.attname not in {"last_reviewed", "updated"}]

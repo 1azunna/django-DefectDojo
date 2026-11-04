@@ -8,10 +8,13 @@ it). URLs are always built from the API base URL and quoted path segments: a URL
 requested. Only Celery tasks create a client.
 
 Writes are limited to branches named ``sensei/...``: the client never writes to any other branch, so it never pushes
-to a default branch, and it never merges. Failures raise ``ScmError`` with a fixed message.
+to a default branch, and it never merges. A pull request's base must be a plain branch name (``check_base_branch``),
+never a ``sensei/`` branch or the head; services passes only the default branch recorded on the connection. Failures
+raise ``ScmError`` with a fixed message.
 """
 import base64
 import logging
+import re
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -35,6 +38,12 @@ TOKEN_FOR_OTHER_PROVIDER = "Enter a new access token: the saved token belongs to
 SAME_TOKEN_FOR_NEW_BINDING = ("Enter a different access token: the saved token cannot be moved to another provider or "  # noqa: S105 -- a message
                               "API Base URL.")
 NOT_FOUND = "The repository or branch was not found, or the token cannot see it."
+
+
+# A strict subset of git's ref-name rules: letters, digits and . _ / + - only (so no "@{", spaces, control characters
+# or backslash); no "..", "//", component starting with "." or "-", or ending in "/", "." or ".lock"
+BRANCH_NAME = re.compile(r"^(?!.*\.\.)(?!.*//)(?!.*\.lock(?:/|$))(?!(?:.*/)?[.-])[A-Za-z0-9._/+-]{1,255}(?<![./])$")
+BAD_BASE_BRANCH = "The pull request base must be the repository's default branch."
 
 
 class ScmError(Exception):
@@ -75,6 +84,17 @@ def check_branch_name(name: str) -> str:
             c in name for c in " ~^:?*[\\\x7f") or any(ord(c) < 32 for c in name):
         raise ScmError(_("Sensei writes only to branches named sensei/..."))
     return name
+
+
+def valid_branch_name(name) -> bool:
+    return isinstance(name, str) and name != "HEAD" and bool(BRANCH_NAME.match(name))
+
+
+def check_base_branch(base, *, head=None) -> str:
+    """A pull request base: a plain branch name, never a sensei/ branch and never the head branch."""
+    if not valid_branch_name(base) or base.startswith(BRANCH_PREFIX) or base == head:
+        raise ScmError(_(BAD_BASE_BRANCH))
+    return base
 
 
 class _BaseClient:
@@ -187,7 +207,7 @@ class GitHubClient(_BaseClient):
 
     def open_pull_request(self, title: str, body: str, head: str, base: str) -> tuple[int, str]:
         data = self._request("POST", f"{self._repo}/pulls", json={
-            "title": title, "body": body, "head": check_branch_name(head), "base": base,
+            "title": title, "body": body, "head": check_branch_name(head), "base": check_base_branch(base, head=head),
             "maintainer_can_modify": False})
         return int(self._field(data, "number")), str(self._field(data, "html_url"))
 
@@ -252,7 +272,8 @@ class GitLabClient(_BaseClient):
 
     def open_pull_request(self, title: str, body: str, head: str, base: str) -> tuple[int, str]:
         data = self._request("POST", f"{self._project}/merge_requests", json={
-            "title": title, "description": body, "source_branch": check_branch_name(head), "target_branch": base})
+            "title": title, "description": body, "source_branch": check_branch_name(head),
+            "target_branch": check_base_branch(base, head=head)})
         return int(self._field(data, "iid")), str(self._field(data, "web_url"))
 
     def get_pull_request(self, number: int) -> str:

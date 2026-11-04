@@ -309,6 +309,15 @@ def _consume_quota(ai_settings):
     return locked
 
 
+def _default_base_branch(repository) -> str:
+    """The pull request base: the default branch recorded on the connection, never text from a request or the model."""
+    try:
+        return scm.check_base_branch(repository.default_branch)
+    except scm.ScmError as exc:
+        raise SenseiError(_("The repository's default branch is not known or not valid. Check the repository.")) \
+            from exc
+
+
 def _dispatch_fix(fix):
     from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
 
@@ -323,9 +332,11 @@ def start_fix(action, *, repository, base_branch, user, origin=FixOrigin.ACTION)
     repository = SenseiRepository.objects.filter(pk=repository.pk).first() if repository is not None else None
     ai_settings = AIModelSettings.load()
     _check_can_fix(action, repository=repository, user=user, ai_settings=ai_settings)
-    base_branch = (base_branch or repository.default_branch or "").strip()
-    if not base_branch or len(base_branch) > 255:
-        raise SenseiError(_("Enter the base branch."))
+    default_branch = _default_base_branch(repository)
+    if (base_branch or "").strip() not in {"", default_branch}:
+        raise SenseiError(_("Sensei opens pull requests against the repository's default branch (%(branch)s) only.")
+                          % {"branch": default_branch})
+    base_branch = default_branch
     _consume_quota(ai_settings)
     if FixCandidate.objects.filter(action=action, status__in=OPEN_FIX_STATUSES).exists():
         raise SenseiError(_("A fix is already in progress for this action."))
@@ -522,8 +533,11 @@ def open_pull_request(fix_id, user_id) -> FixCandidate | None:
             raise SenseiError(_("The reviewer can no longer edit this asset."))
         if fix.repository is None:
             raise SenseiError(_("The repository is no longer linked to this asset."))
+        base_branch = _default_base_branch(fix.repository)
+        if fix.base_branch != base_branch:
+            raise SenseiError(_("The repository's default branch changed since the proposal; run the fix again."))
         client = scm.client_for(fix.repository)
-        head = client.get_branch(fix.base_branch)
+        head = client.get_branch(base_branch)
         for item in fix.files:
             content = client.read_file(item["path"], head)
             if hashlib.sha256(content).hexdigest() != item["before_sha256"]:
@@ -533,7 +547,7 @@ def open_pull_request(fix_id, user_id) -> FixCandidate | None:
         client.create_branch(branch, fix.base_sha)
         client.commit_files(branch, fix.base_sha, [{"path": f["path"], "content": f["after"]} for f in fix.files],
                             title)
-        number, url = client.open_pull_request(title, _pr_body(fix, reviewer), branch, fix.base_branch)
+        number, url = client.open_pull_request(title, _pr_body(fix, reviewer), branch, base_branch)
     except (SenseiError, scm.ScmError) as exc:
         _fail_fix(fix, exc.message)
         _event("fix.open_pr", exc.message, user=reviewer, product=fix.product, related_object=fix,
