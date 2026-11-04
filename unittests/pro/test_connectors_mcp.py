@@ -646,3 +646,69 @@ class McpArgumentTypesTest(ProWorldMixin, DojoTestCase):
             with self.subTest(tool=name):
                 response = self.rpc(name, arguments)
                 self.assertFalse(response["result"]["isError"], response)
+
+
+class McpNumericBoundsTest(ProWorldMixin, DojoTestCase):
+
+    """Every integer argument has a lower and an upper bound, checked before the handler touches the database."""
+
+    MAX_ID = 2_147_483_647  # the id columns are 32-bit (AutoField)
+    # (low, high) of every integer argument of every tool, written out by hand
+    BOUNDS = {
+        "list_organizations": {"limit": (1, 100), "offset": (0, 10_000)},
+        "list_assets": {"organization_id": (1, MAX_ID), "limit": (1, 100), "offset": (0, 10_000)},
+        "search_findings": {"asset_id": (1, MAX_ID), "limit": (1, 100), "offset": (0, 10_000)},
+        "get_finding": {"finding_id": (1, MAX_ID)},
+        "count_active_findings": {"asset_id": (1, MAX_ID), "organization_id": (1, MAX_ID)},
+        "finding_trend": {"periods": (1, 12), "asset_id": (1, MAX_ID), "organization_id": (1, MAX_ID)},
+        "sla_summary": {"asset_id": (1, MAX_ID), "organization_id": (1, MAX_ID), "window_days": (1, 3650)},
+        "scanner_summary": {"asset_id": (1, MAX_ID), "organization_id": (1, MAX_ID), "window_days": (1, 3650),
+                            "limit": (1, 100), "offset": (0, 10_000)},
+        "list_remediation_actions": {"asset_id": (1, MAX_ID), "limit": (1, 100), "offset": (0, 10_000)},
+        "get_remediation_action": {"action_id": (1, MAX_ID)},
+        "list_root_causes": {"limit": (1, 100)},
+    }
+    REQUIRED = {"get_finding": "finding_id", "get_remediation_action": "action_id"}
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def rpc(self, name, arguments):
+        message = {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        return mcp.handle_message(self.reader, message, build_url)
+
+    def test_every_integer_argument_is_bounded(self):
+        for name, tool in mcp.TOOLS_BY_NAME.items():
+            integers = {key: spec for key, spec in tool.input_schema["properties"].items() if spec["type"] == "integer"}
+            self.assertEqual(set(self.BOUNDS[name]), set(integers), name)
+            for key, spec in integers.items():
+                self.assertEqual(self.BOUNDS[name][key], (spec.get("minimum"), spec.get("maximum")), (name, key))
+
+    def test_out_of_range_integers_are_tool_errors(self):
+        with self.assertNoLogs("dojo.pro.connectors.mcp", "ERROR"):
+            for name, bounds in self.BOUNDS.items():
+                for argument, (low, high) in bounds.items():
+                    for value in (low - 1, -1, -(10 ** 12), high + 1, 2 ** 31, 2 ** 63, 10 ** 30):
+                        if low <= value <= high:
+                            continue
+                        arguments = {self.REQUIRED[name]: 1} if name in self.REQUIRED else {}
+                        arguments[argument] = value
+                        with self.subTest(tool=name, argument=argument, value=value):
+                            with self.assertRaisesMessage(mcp.ToolError, f"{argument} must be between {low} and {high}"):
+                                mcp.run_tool(self.reader, name, arguments, build_url=build_url)
+                            response = self.rpc(name, arguments)
+                            self.assertNotIn("error", response)  # never a JSON-RPC internal error
+                            self.assertTrue(response["result"]["isError"])
+
+    def test_bounds_themselves_are_accepted(self):
+        for name, bounds in self.BOUNDS.items():
+            for argument, (low, high) in bounds.items():
+                for value in (low, high):
+                    arguments = {self.REQUIRED[name]: 1} if name in self.REQUIRED else {}
+                    arguments[argument] = value
+                    with self.subTest(tool=name, argument=argument, value=value):
+                        response = self.rpc(name, arguments)
+                        self.assertNotIn("error", response)
+                        # the get_* tools answer "does not exist" for an unknown id; never a bounds error
+                        self.assertNotIn("must be between", response["result"]["content"][0]["text"])

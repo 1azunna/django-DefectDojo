@@ -67,6 +67,8 @@ ACTION_FINDINGS_LIMIT = 100
 MAX_WINDOW_DAYS = 3650
 TREND_PERIODS = {"week": TruncWeek, "month": TruncMonth, "quarter": TruncQuarter}
 MAX_TREND_PERIODS = 12
+MAX_OFFSET = 10_000
+MAX_ID = 2_147_483_647  # the id columns are 32-bit (DEFAULT_AUTO_FIELD is AutoField)
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -89,20 +91,11 @@ class ToolError(Exception):
 
 
 def _limit(args: dict) -> int:
-    try:
-        value = int(args.get("limit", DEFAULT_LIMIT))
-    except (TypeError, ValueError) as exc:
-        msg = "limit must be an integer"
-        raise ToolError(msg) from exc
-    return max(1, min(value, MAX_LIMIT))
+    return _bounded_int(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
 
 
 def _offset(args: dict) -> int:
-    try:
-        return max(0, int(args.get("offset", 0)))
-    except (TypeError, ValueError) as exc:
-        msg = "offset must be an integer"
-        raise ToolError(msg) from exc
+    return _bounded_int(args, "offset", 0, 0, MAX_OFFSET)
 
 
 def _int_arg(args: dict, name: str, *, required: bool = False) -> int | None:
@@ -467,8 +460,9 @@ class Tool:
 
 _PAGING = {
     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT},
-    "offset": {"type": "integer", "minimum": 0, "default": 0},
+    "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET, "default": 0},
 }
+_ID = {"type": "integer", "minimum": 1, "maximum": MAX_ID}
 
 TOOLS: tuple[Tool, ...] = (
     Tool("list_organizations", "List organizations",
@@ -476,24 +470,24 @@ TOOLS: tuple[Tool, ...] = (
          {"type": "object", "properties": {"name_contains": {"type": "string"}, **_PAGING}}, _list_organizations),
     Tool("list_assets", "List assets",
          "Assets (products) visible to you, with their organization and their number of active findings.",
-         {"type": "object", "properties": {"organization_id": {"type": "integer"},
+         {"type": "object", "properties": {"organization_id": _ID,
                                            "name_contains": {"type": "string"}, **_PAGING}}, _list_assets),
     Tool("search_findings", "Search findings",
          "Findings visible to you, newest first. Active findings only unless active is false or null.",
          {"type": "object", "properties": {
              "severity": {"type": "array", "items": {"type": "string", "enum": list(SEVERITIES)}},
              "active": {"type": ["boolean", "null"], "default": True},
-             "asset_id": {"type": "integer"}, "title_contains": {"type": "string"},
+             "asset_id": _ID, "title_contains": {"type": "string"},
              "vulnerability_id": {"type": "string", "description": "A CVE or other vulnerability id."},
              "known_exploited": {"type": "boolean", "description": "Only findings in the CISA KEV catalog."},
              **_PAGING}}, _search_findings),
     Tool("get_finding", "Get a finding",
          "One finding visible to you, with its description, mitigation and references.",
-         {"type": "object", "properties": {"finding_id": {"type": "integer"}}, "required": ["finding_id"]},
+         {"type": "object", "properties": {"finding_id": _ID}, "required": ["finding_id"]},
          _get_finding),
     Tool("count_active_findings", "Count active findings",
          "Active findings visible to you, by severity, optionally for one asset or organization.",
-         {"type": "object", "properties": {"asset_id": {"type": "integer"}, "organization_id": {"type": "integer"}}},
+         {"type": "object", "properties": {"asset_id": _ID, "organization_id": _ID}},
          _finding_counts),
     Tool("finding_trend", "Finding trend",
          "Findings opened (non-duplicate, by finding date) and closed (mitigated, by mitigation date) in each of "
@@ -502,7 +496,7 @@ TOOLS: tuple[Tool, ...] = (
          {"type": "object", "properties": {
              "period": {"type": "string", "enum": list(TREND_PERIODS), "default": "month"},
              "periods": {"type": "integer", "minimum": 1, "maximum": MAX_TREND_PERIODS, "default": 4},
-             "asset_id": {"type": "integer"}, "organization_id": {"type": "integer"},
+             "asset_id": _ID, "organization_id": _ID,
              "severity": {"type": "array", "items": {"type": "string", "enum": list(SEVERITIES)}}}},
          _finding_trend),
     Tool("sla_summary", "SLA summary",
@@ -510,7 +504,7 @@ TOOLS: tuple[Tool, ...] = (
          "severity, and the findings closed in the last window_days with how many closed by their SLA date. "
          "closed_within_sla_pct is over closed findings that had an SLA date, and null when there were none.",
          {"type": "object", "properties": {
-             "asset_id": {"type": "integer"}, "organization_id": {"type": "integer"},
+             "asset_id": _ID, "organization_id": _ID,
              "window_days": {"type": "integer", "minimum": 1, "maximum": MAX_WINDOW_DAYS, "default": 90}}},
          _sla_summary),
     Tool("scanner_summary", "Scanner summary",
@@ -519,7 +513,7 @@ TOOLS: tuple[Tool, ...] = (
          "mitigation over that window (null when nothing was mitigated). DefectDojo holds no licence or "
          "running-cost data.",
          {"type": "object", "properties": {
-             "asset_id": {"type": "integer"}, "organization_id": {"type": "integer"},
+             "asset_id": _ID, "organization_id": _ID,
              "window_days": {"type": "integer", "minimum": 1, "maximum": MAX_WINDOW_DAYS, "default": 90},
              "name_contains": {"type": "string"}, **_PAGING}},
          _scanner_summary),
@@ -527,14 +521,14 @@ TOOLS: tuple[Tool, ...] = (
          "Remediation Center actions (one fix that resolves a group of findings) on assets visible to you, most "
          "severe first. Complete actions are left out unless include_complete is true or status asks for them.",
          {"type": "object", "properties": {
-             "asset_id": {"type": "integer"}, "status": {"type": "string", "enum": list(ActionStatus.values)},
+             "asset_id": _ID, "status": {"type": "string", "enum": list(ActionStatus.values)},
              "action_type": {"type": "string", "enum": list(ActionType.values)},
              "include_complete": {"type": "boolean", "default": False}, **_PAGING}},
          _list_remediation_actions),
     Tool("get_remediation_action", "Get a remediation action",
          f"One remediation action visible to you, with its rationale, solution, versions and scope, and up to "
          f"{ACTION_FINDINGS_LIMIT} of its open findings.",
-         {"type": "object", "properties": {"action_id": {"type": "integer"}}, "required": ["action_id"]},
+         {"type": "object", "properties": {"action_id": _ID}, "required": ["action_id"]},
          _get_remediation_action),
     Tool("list_root_causes", "List root causes",
          "Root causes (a vulnerable component version, or a CVE no single component covers) across the active "
@@ -559,6 +553,10 @@ def _is_json_type(value, type_name: str) -> bool:
     return isinstance(value, _JSON_TYPES[type_name])
 
 
+def _within(value, low, high) -> bool:
+    return (low is None or value >= low) and (high is None or value <= high)
+
+
 def _check_type(path: str, value, schema: dict) -> None:
     declared = schema.get("type")
     if declared is not None:
@@ -566,6 +564,12 @@ def _check_type(path: str, value, schema: dict) -> None:
         if not any(_is_json_type(value, name) for name in names):
             msg = f"{path} must be {' or '.join(_TYPE_WORDS[name] for name in names)}"
             raise ToolError(msg)
+    if _is_json_type(value, "integer") and not _within(value, schema.get("minimum"), schema.get("maximum")):
+        low, high = schema.get("minimum"), schema.get("maximum")
+        bounds = (f"between {low} and {high}" if low is not None and high is not None
+                  else f"at least {low}" if low is not None else f"at most {high}")
+        msg = f"{path} must be {bounds}"
+        raise ToolError(msg)
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             _check_type(f"{path}[{index}]", item, schema["items"])
@@ -573,9 +577,9 @@ def _check_type(path: str, value, schema: dict) -> None:
 
 def validate_arguments(schema: dict, arguments: dict) -> None:
     """
-    Check arguments against a tool's inputSchema: required names, JSON types (array items included) and, when
-    the schema sets additionalProperties to false, unknown names. Enums and bounds stay with the handlers, which
-    normalise them (severity case) or clamp them (limit).
+    Check arguments against a tool's inputSchema: required names, JSON types (array items included), the minimum and
+    maximum of integers (so no out-of-range id or offset reaches the database) and, when the schema sets
+    additionalProperties to false, unknown names. Enums stay with the handlers, which normalise them (severity case).
     """
     properties = schema.get("properties", {})
     for name in schema.get("required", ()):
