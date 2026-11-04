@@ -1,8 +1,10 @@
 """AI Model Settings (#34): the settings page, write-only secrets, the LLM contract and Test Connection."""
+import json
 import logging
 import re
 from unittest.mock import patch
 
+import requests
 from django.apps import apps
 from django.db import connection
 from django.test import Client
@@ -284,7 +286,9 @@ class LlmContractTest(SenseiWorld):
             if budget:
                 self.assertEqual({"type": "tokens", "total": 150_000}, params["output_config"]["task_budget"])
                 self.assertIn(llm.TASK_BUDGET_BETA, params["betas"])
-        bedrock = llm.build_client(save_settings(provider="bedrock", aws_region="us-east-1"))
+        bedrock = llm.build_client(save_settings(provider="bedrock", aws_region="us-east-1",
+                                                 aws_access_key_id=dojo_crypto_encrypt(AWS_ID),
+                                                 aws_secret_access_key=dojo_crypto_encrypt(AWS_SECRET)))
         params = llm.request_params(bedrock)
         self.assertEqual(llm.BEDROCK_MODEL_DEFAULT, params["model"])
         self.assertNotIn("fallbacks", params)
@@ -321,8 +325,9 @@ class LlmContractTest(SenseiWorld):
         with transport.installed():
             run = self.run_test_connection()
         transport.assert_complete(self)
-        self.assertEqual(("success", llm.IAM_ROLE_MESSAGE), (run.status, run.message))
-        self.assertTrue(DiagnosticEvent.objects.filter(operation="ai.test_connection", status="success").exists())
+        # The IAM role is never used (instance and container credentials bypass the egress guard): no request
+        self.assertEqual(("failed", llm.BEDROCK_KEYS_REQUIRED), (run.status, run.message))
+        self.assertTrue(DiagnosticEvent.objects.filter(operation="ai.test_connection", status="failed").exists())
 
     def test_errors_and_refusal_map_to_fixed_messages(self):
         save_settings()
@@ -397,4 +402,187 @@ class LlmEgressTest(SenseiWorld):
         run, recorder = self.run_against("http://llm.example.com", {"llm.example.com": PUBLIC})
         self.assertEqual("failed", run.status)
         self.assertIn("must use https", run.message)
+        self.assertEqual([], recorder.addresses)
+
+
+def service_account_json():
+    """A key file with a real RSA key (google-auth signs the assertion before any request); the key is throwaway."""
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415 -- only these tests need it
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    return json.dumps({"type": "service_account", "project_id": "p", "private_key_id": "k1", "private_key": pem,
+                       "client_email": "sa@p.iam.gserviceaccount.com", "client_id": "1",
+                       "token_uri": "https://oauth2.googleapis.com/token"})
+
+
+GOOGLE_TOKEN_HOST = "oauth2.googleapis.com"
+VERTEX_HOST = "us-east5-aiplatform.googleapis.com"
+VERTEX_URL = (f"https://{VERTEX_HOST}/v1/projects/p/locations/us-east5/publishers/anthropic/models/"
+              "claude-opus-5-5:rawPredict")
+MANTLE_HOST = "bedrock-mantle.us-east-1.api.aws"
+MANTLE_URL = f"https://{MANTLE_HOST}/anthropic/v1/messages"
+GOOGLE_IP = "142.250.80.10"
+AWS_IP = "52.94.0.10"
+METADATA = ("169.254.169.254", "169.254.170.2", "fd00:ec2::254")
+
+
+class ProviderEgressTest(SenseiWorld):
+
+    """
+    Provider-owned HTTP (#34 egress follow-up): the Vertex token refresh and Bedrock's credentials never leave the
+    guarded paths. Every test runs under a socket.create_connection recorder, so no real connection is opened.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.key_file = service_account_json()
+
+    def vertex(self, **fields):
+        values = {"provider": "vertex", "api_key": "", "vertex_project_id": "p", "vertex_region": "us-east5",
+                  "vertex_service_account_json": dojo_crypto_encrypt(self.key_file)}
+        values.update(fields)
+        return save_settings(**values)
+
+    def bedrock(self, **fields):
+        values = {"provider": "bedrock", "api_key": "", "aws_region": "us-east-1",
+                  "aws_access_key_id": dojo_crypto_encrypt(AWS_ID),
+                  "aws_secret_access_key": dojo_crypto_encrypt(AWS_SECRET)}
+        values.update(fields)
+        return save_settings(**values)
+
+    def call(self, dns):
+        """Build the client and make one call, as the tasks do; returns (exception, recorder)."""
+        recorder = ConnectRecorder()
+        with fake_dns(dns), recorder.installed(), patch("anthropic._base_client.time.sleep"):
+            try:
+                client = llm.build_client(AIModelSettings.load())
+                client.client.messages.create(model=client.model, max_tokens=16,
+                                              messages=[{"role": "user", "content": "Reply with OK."}])
+            except Exception as exc:
+                return exc, recorder
+        return None, recorder
+
+    def test_vertex_token_refresh_to_private_or_metadata_host_refused_before_any_socket(self):
+        self.vertex()
+        for address in ("169.254.169.254", "10.0.0.5", "127.0.0.1"):
+            with self.subTest(address=address):
+                exc, recorder = self.call({GOOGLE_TOKEN_HOST: address, VERTEX_HOST: GOOGLE_IP})
+                self.assertIsNotNone(exc)
+                self.assertEqual([], recorder.addresses, "the token request never reaches a socket")
+                self.assertIn("public address", llm.error_message(exc))
+
+    def test_vertex_token_refresh_connects_only_to_the_checked_public_address(self):
+        self.vertex()
+        exc, recorder = self.call({GOOGLE_TOKEN_HOST: GOOGLE_IP, VERTEX_HOST: GOOGLE_IP})
+        self.assertIsNotNone(exc)
+        # The pinned session connects to the checked IP, never by name (a plain session would pass the name)
+        self.assertTrue(recorder.addresses)
+        self.assertEqual({GOOGLE_IP}, set(recorder.addresses))
+
+    def test_vertex_without_key_file_never_probes_metadata(self):
+        self.vertex(vertex_service_account_json="")
+        exc, recorder = self.call({VERTEX_HOST: GOOGLE_IP, "metadata.google.internal": "169.254.169.254"})
+        self.assertIsInstance(exc, llm.LlmError)
+        self.assertEqual(llm.VERTEX_KEY_REQUIRED, exc.message)
+        self.assertEqual([], recorder.addresses)
+
+    def test_vertex_refresh_and_call_work_against_fakes(self):
+        self.vertex()
+        token_requests = []
+
+        def token_endpoint(session, method, url, **kwargs):
+            adapter = session.get_adapter(url)
+            token_requests.append((method, url, kwargs.get("allow_redirects"), type(adapter).__name__,
+                                   session.trust_env))
+            response = requests.Response()
+            response.status_code = 200
+            response._content = json.dumps({"access_token": "ya29.fake-token", "expires_in": 3600,
+                                            "token_type": "Bearer"}).encode()
+            response.headers["Content-Type"] = "application/json"
+            return response
+
+        transport = LlmTransport([{"method": "POST", "url": VERTEX_URL,
+                                   "headers": {"authorization": "Bearer ya29.fake-token"},
+                                   "body": message()}])
+        recorder = ConnectRecorder()
+        with fake_dns({VERTEX_HOST: GOOGLE_IP}), recorder.installed(), transport.installed(), \
+                patch("requests.Session.request", autospec=True, side_effect=token_endpoint):
+            client = llm.build_client(AIModelSettings.load())
+            reply = client.client.messages.create(model=client.model, max_tokens=16,
+                                                  messages=[{"role": "user", "content": "Reply with OK."}])
+        transport.assert_complete(self)
+        self.assertEqual("OK", reply.content[0].text)
+        self.assertEqual([("POST", "https://oauth2.googleapis.com/token", False, "_PinnedAdapter", False)],
+                         token_requests)
+        self.assertEqual([], recorder.addresses)
+
+    def test_bedrock_never_uses_instance_or_container_credentials(self):
+        self.bedrock(aws_access_key_id="", aws_secret_access_key="")
+        with patch.dict("os.environ", {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.2/creds"}):
+            exc, recorder = self.call({MANTLE_HOST: AWS_IP})
+        self.assertIsInstance(exc, llm.LlmError)
+        self.assertEqual(llm.BEDROCK_KEYS_REQUIRED, exc.message)
+        for address in METADATA:
+            self.assertNotIn(address, recorder.addresses)
+        self.assertEqual([], recorder.addresses)
+
+    def test_bedrock_reaches_only_the_aws_regional_endpoint(self):
+        self.bedrock()
+        with patch.dict("os.environ", {"ANTHROPIC_BEDROCK_MANTLE_BASE_URL": "https://10.0.0.5/anthropic"}):
+            exc, recorder = self.call({MANTLE_HOST: AWS_IP, "10.0.0.5": "10.0.0.5"})
+        self.assertIsNotNone(exc)
+        self.assertTrue(recorder.addresses)
+        self.assertEqual({AWS_IP}, set(recorder.addresses), "only the public regional endpoint, by its checked IP")
+        transport = LlmTransport([{"method": "POST", "url": MANTLE_URL, "body": message()}])
+        with fake_dns({MANTLE_HOST: AWS_IP}), transport.installed(), ConnectRecorder().installed() as recorder:
+            client = llm.build_client(AIModelSettings.load())
+            client.client.messages.create(model=client.model, max_tokens=16,
+                                          messages=[{"role": "user", "content": "Reply with OK."}])
+        transport.assert_complete(self)
+        self.assertTrue(transport.requests[0]["headers"]["authorization"].startswith(
+            f"AWS4-HMAC-SHA256 Credential={AWS_ID}/"))
+        self.assertEqual([], recorder.addresses)
+
+    def test_bedrock_custom_endpoint_and_bad_region_refused_before_any_socket(self):
+        for fields in ({"base_url": "https://bedrock.example.com", "aws_secret_base_url": "https://bedrock.example.com"},
+                       {"aws_region": "x.attacker.example/#"}, {"aws_region": "169.254.169.254"}):
+            with self.subTest(fields=fields):
+                AIModelSettings.objects.all().delete()
+                self.bedrock(**fields)
+                exc, recorder = self.call({"bedrock.example.com": AWS_IP, MANTLE_HOST: AWS_IP})
+                self.assertIsInstance(exc, llm.LlmError)
+                self.assertEqual([], recorder.addresses)
+
+    def test_redirects_are_not_followed(self):
+        save_settings()
+        transport = LlmTransport([{"method": "POST", "url": MESSAGES_URL, "status": 307,
+                                   "response_headers": {"location": "https://elsewhere.example/v1/messages"},
+                                   "body": {}}])
+        with fake_dns({"api.anthropic.com": ANTHROPIC_IP, "elsewhere.example": PUBLIC}), transport.installed(), \
+                patch("anthropic._base_client.time.sleep"):
+            client = llm.build_client(AIModelSettings.load())
+            with self.assertRaises(Exception):  # noqa: B017 -- any SDK error; the request list is the assertion
+                client.client.messages.create(model=client.model, max_tokens=16,
+                                              messages=[{"role": "user", "content": "x"}])
+        self.assertEqual([MESSAGES_URL], [r["url"] for r in transport.requests])
+        self.assertEqual([], transport.unexpected)
+
+    def test_retries_rerun_the_address_check(self):
+        save_settings()
+        # The first attempt resolves publicly and gets a retryable 529; the retry resolves to the metadata address
+        transport = LlmTransport([{"method": "POST", "url": MESSAGES_URL, "status": 529,
+                                   "response_headers": {"x-should-retry": "true"},
+                                   "body": {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}}])
+        recorder = ConnectRecorder()
+        with fake_dns({"api.anthropic.com": [ANTHROPIC_IP, "169.254.169.254"]}), transport.installed(), \
+                recorder.installed(), patch("anthropic._base_client.time.sleep"):
+            client = llm.build_client(AIModelSettings.load())
+            with self.assertRaises(Exception) as caught:
+                client.client.messages.create(model=client.model, max_tokens=16,
+                                              messages=[{"role": "user", "content": "x"}])
+        self.assertIn("public address", llm.error_message(caught.exception))
+        self.assertEqual(1, len(transport.requests), "the retry was refused by the check before the transport")
         self.assertEqual([], recorder.addresses)

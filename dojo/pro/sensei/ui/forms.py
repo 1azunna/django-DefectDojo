@@ -150,7 +150,7 @@ class AIModelSettingsForm(forms.ModelForm):
                 self.add_error("aws_region", _("Enter the AWS region."))
             if self._has("aws_access_key_id") != self._has("aws_secret_access_key"):
                 self.add_error("aws_secret_access_key", _("Enter both the access key ID and the secret access "
-                                                          "key, or neither to use the engine's IAM role."))
+                                                          "key."))
             elif self.saved["aws_secret_access_key"] and base_url and base_url != instance.aws_secret_base_url \
                     and not cleaned.get("aws_secret_access_key"):
                 self.add_error("aws_secret_access_key", _(llm.AWS_SECRET_FOR_OTHER_BASE_URL))

@@ -80,8 +80,6 @@ def run_test_connection(run_id: int) -> SenseiRun | None:
     run.save(update_fields=["status", "started_at", "provider"])
     if not ai_settings.is_configured:
         return finish_run(run, RunStatus.FAILED, _(llm.NOT_CONFIGURED), operation="ai.test_connection")
-    if ai_settings.provider == Provider.BEDROCK and not ai_settings.has_static_aws_keys:
-        return finish_run(run, RunStatus.SUCCESS, _(llm.IAM_ROLE_MESSAGE), operation="ai.test_connection")
     try:
         client = llm.build_client(ai_settings)
         run.model = client.model
