@@ -1,13 +1,44 @@
 """MCP service: off by default, token-only auth, authorized read-only tools, Streamable HTTP behaviour, page."""
+import datetime
 import json
+import re
 
+from dateutil.relativedelta import relativedelta
+from django.db import connection
+from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
+from dojo.models import Finding, Test_Type
+from dojo.pro.connectors import mcp
 from dojo.pro.connectors.models import McpServiceSettings
+from dojo.pro.prioritization.services import risk_scoring_available
+from dojo.pro.remediation import services as remediation_services
+from dojo.pro.remediation.constants import ActionStatus
+from dojo.pro.remediation.models import RemediationAction, RemediationActionFinding
+from dojo.vulnerability.models import Vulnerability
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
+from unittests.pro.test_remediation_engine import RemediationWorldMixin
+
+NEW_TOOLS = ("finding_trend", "sla_summary", "scanner_summary", "list_remediation_actions", "get_remediation_action",
+             "list_root_causes")
+
+
+def local_today():
+    return timezone.localdate()
+
+
+def build_url(path):
+    return f"http://testserver{path}"
+
+
+def stamp_cve_types():
+    """The importer stamps vulnerability_id_type when it creates the entity; make_finding does not."""
+    Vulnerability.objects.filter(vulnerability_id__startswith="CVE-").update(vulnerability_id_type="CVE")
 
 
 class McpTest(ProWorldMixin, DojoTestCase):
@@ -52,7 +83,10 @@ class McpTest(ProWorldMixin, DojoTestCase):
         self.assertEqual(202, self.rpc("notifications/initialized", msg_id=None).status_code)
         tools = self.rpc("tools/list").json()["result"]["tools"]
         self.assertEqual({"list_organizations", "list_assets", "search_findings", "get_finding",
-                          "count_active_findings"}, {t["name"] for t in tools})
+                          "count_active_findings", "finding_trend", "sla_summary", "scanner_summary",
+                          "list_remediation_actions", "get_remediation_action", "list_root_causes"},
+                         {t["name"] for t in tools})
+        self.assertEqual(11, len(tools))
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
         self.assertEqual(-32601, self.rpc("resources/list").json()["error"]["code"])
         self.assertEqual({}, self.rpc("ping").json()["result"])
@@ -143,3 +177,387 @@ class McpPageTest(ProWorldMixin, DojoTestCase):
         self.client.post(reverse("pro_mcp_service"), {"enabled": "false"})
         self.assertFalse(McpServiceSettings.load().enabled)
         self.assertEqual(1, McpServiceSettings.objects.count())
+
+
+class McpToolsMixin:
+    def rpc_call(self, name, arguments=None, *, token):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}
+        response = APIClient().post(reverse("pro_mcp_endpoint"), data=json.dumps(body),
+                                    content_type="application/json", HTTP_AUTHORIZATION=f"Token {token.key}")
+        self.assertEqual(200, response.status_code, response.content)
+        return response.json()["result"]
+
+    def data(self, name, arguments=None, *, token):
+        result = self.rpc_call(name, arguments, token=token)
+        self.assertFalse(result["isError"], result)
+        return result["structuredContent"]
+
+    @staticmethod
+    def set_fields(finding, **fields):
+        Finding.objects.filter(id=finding.id).update(**fields)
+        for key, value in fields.items():
+            setattr(finding, key, value)
+        return finding
+
+
+class McpReportToolsTest(McpToolsMixin, ProWorldMixin, DojoTestCase):
+
+    """finding_trend, sla_summary and scanner_summary over two assets, the reader seeing asset A only."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.reader_token = Token.objects.create(user=cls.reader)
+        cls.admin_token = Token.objects.create(user=cls.admin)
+        cls.outsider_token = Token.objects.create(user=cls.outsider)
+
+    def setUp(self):
+        super().setUp()
+        McpServiceSettings.objects.create(enabled=True)
+        self.today = local_today()
+
+    def test_trend_counts_are_scoped(self):
+        current = self.today.replace(day=1)
+        previous = current - relativedelta(months=1)
+        now = timezone.now()
+        self.make_finding(self.test_a, "High", title="opened now", date=self.today)
+        self.make_finding(self.test_a, "Low", title="opened last month", date=previous)
+        self.set_fields(self.make_finding(self.test_a, "High", title="dup", date=self.today), duplicate=True)
+        self.set_fields(self.make_finding(self.test_a, "Medium", title="fixed now", date=previous, active=False),
+                        is_mitigated=True, mitigated=now)
+        self.make_finding(self.test_b, "High", title="other asset", date=self.today)
+        self.set_fields(self.make_finding(self.test_b, "High", title="other fixed", date=self.today, active=False),
+                        is_mitigated=True, mitigated=now)
+
+        reader = self.data("finding_trend", {"period": "month", "periods": 2}, token=self.reader_token)
+        self.assertEqual("month", reader["period"])
+        self.assertEqual([previous.isoformat(), current.isoformat()], [r["start"] for r in reader["results"]])
+        self.assertEqual((current - datetime.timedelta(days=1)).isoformat(), reader["results"][0]["end"])
+        self.assertEqual([(2, 0), (1, 1)], [(r["opened"], r["closed"]) for r in reader["results"]])
+
+        admin = self.data("finding_trend", {"period": "month", "periods": 2}, token=self.admin_token)
+        self.assertEqual([(2, 0), (3, 2)], [(r["opened"], r["closed"]) for r in admin["results"]])
+        only_b = self.data("finding_trend", {"periods": 2, "asset_id": self.asset_b.id}, token=self.reader_token)
+        self.assertEqual([(0, 0), (0, 0)], [(r["opened"], r["closed"]) for r in only_b["results"]])
+        high = self.data("finding_trend", {"periods": 2, "severity": ["High"]}, token=self.reader_token)
+        self.assertEqual([(0, 0), (1, 0)], [(r["opened"], r["closed"]) for r in high["results"]])
+        weekly = self.data("finding_trend", {"period": "week", "periods": 3}, token=self.reader_token)
+        monday = self.today - datetime.timedelta(days=self.today.weekday())
+        self.assertEqual((monday - datetime.timedelta(weeks=2)).isoformat(), weekly["results"][0]["start"])
+        quarterly = self.data("finding_trend", {"period": "quarter", "periods": 1}, token=self.reader_token)
+        self.assertEqual(self.today.replace(month=3 * ((self.today.month - 1) // 3) + 1, day=1).isoformat(),
+                         quarterly["results"][0]["start"])
+
+    def test_sla_summary_buckets(self):
+        now = timezone.now()
+        for offset, severity in ((-1, "Critical"), (0, "High"), (7, "High"), (8, "Medium"), (30, "Medium"),
+                                 (31, "Low"), (None, "Low")):
+            sla = None if offset is None else self.today + datetime.timedelta(days=offset)
+            self.set_fields(self.make_finding(self.test_a, severity), sla_expiration_date=sla)
+        self.set_fields(self.make_finding(self.test_b, "Critical"), sla_expiration_date=self.today - datetime.timedelta(days=5))
+
+        empty = self.data("sla_summary", {}, token=self.reader_token)
+        self.assertEqual({"breached": 1, "due_7_days": 2, "due_30_days": 2, "on_track": 1, "no_sla": 1}, empty["active"])
+        self.assertEqual({"breached": 1, "due_7_days": 0, "due_30_days": 0, "on_track": 0, "no_sla": 0},
+                         empty["by_severity"]["Critical"])
+        self.assertEqual(1, empty["by_severity"]["Low"]["no_sla"])
+        self.assertEqual(0, empty["closed_in_window"])
+        self.assertIsNone(empty["closed_within_sla_pct"])  # null, not 0, when nothing closed
+
+        within = self.make_finding(self.test_a, "High", active=False)
+        self.set_fields(within, is_mitigated=True, mitigated=now, sla_expiration_date=self.today)
+        late = self.make_finding(self.test_a, "High", active=False)
+        self.set_fields(late, is_mitigated=True, mitigated=now, sla_expiration_date=self.today - datetime.timedelta(days=1))
+        old = self.make_finding(self.test_a, "High", active=False)
+        self.set_fields(old, is_mitigated=True, mitigated=now - datetime.timedelta(days=100),
+                        sla_expiration_date=self.today)
+        no_sla = self.make_finding(self.test_a, "High", active=False)
+        self.set_fields(no_sla, is_mitigated=True, mitigated=now, sla_expiration_date=None)
+        hidden = self.make_finding(self.test_b, "High", active=False)
+        self.set_fields(hidden, is_mitigated=True, mitigated=now, sla_expiration_date=self.today)
+
+        summary = self.data("sla_summary", {"window_days": 90}, token=self.reader_token)
+        self.assertEqual(3, summary["closed_in_window"])
+        self.assertEqual(2, summary["closed_with_sla"])
+        self.assertEqual(1, summary["closed_within_sla"])
+        self.assertEqual(50.0, summary["closed_within_sla_pct"])
+        admin = self.data("sla_summary", {"window_days": 90}, token=self.admin_token)
+        self.assertEqual(2, admin["active"]["breached"])
+        self.assertEqual(2, admin["closed_within_sla"])
+        wide = self.data("sla_summary", {"window_days": 365}, token=self.reader_token)
+        self.assertEqual(4, wide["closed_in_window"])
+
+    def test_scanner_summary_mean_days_to_fix(self):
+        now = timezone.now()
+        zap = Test_Type.objects.get_or_create(name="ZAP Scan")[0]
+        test_zap = self.make_test(self.asset_a)
+        test_zap.test_type = zap
+        test_zap.save()
+        for age in (10, 4):
+            finding = self.make_finding(self.test_a, "High", active=False,
+                                        date=self.today - datetime.timedelta(days=age))
+            self.set_fields(finding, is_mitigated=True, mitigated=now)
+        stale = self.make_finding(self.test_a, "High", active=False, date=self.today - datetime.timedelta(days=400))
+        self.set_fields(stale, is_mitigated=True, mitigated=now - datetime.timedelta(days=200))
+        self.make_finding(self.test_a, "Critical")
+        self.set_fields(self.make_finding(self.test_a, "Low", active=False), false_p=True)
+        self.make_finding(test_zap, "Medium")
+        hidden_b = self.make_finding(self.test_b, "High", active=False, date=self.today - datetime.timedelta(days=30))
+        self.set_fields(hidden_b, is_mitigated=True, mitigated=now)
+
+        rows = {r["scanner"]: r for r in self.data("scanner_summary", {}, token=self.reader_token)["results"]}
+        self.assertEqual({self.test_type.name, "ZAP Scan"}, set(rows))
+        main = rows[self.test_type.name]
+        self.assertEqual(1, main["active"])
+        self.assertEqual(1, main["active_critical_high"])
+        self.assertEqual(1, main["false_positive"])
+        self.assertEqual(2, main["mitigated_in_window"])
+        self.assertEqual(7.0, main["mean_days_to_fix"])  # (10 + 4) / 2, the 200-day-old fix is outside the window
+        self.assertIsNone(rows["ZAP Scan"]["mean_days_to_fix"])  # null, not 0, when nothing was mitigated
+        self.assertEqual(0, rows["ZAP Scan"]["mitigated_in_window"])
+        admin = {r["scanner"]: r for r in self.data("scanner_summary", {}, token=self.admin_token)["results"]}
+        self.assertEqual(3, admin[self.test_type.name]["mitigated_in_window"])
+        self.assertEqual(round((10 + 4 + 30) / 3, 1), admin[self.test_type.name]["mean_days_to_fix"])
+        only_zap = self.data("scanner_summary", {"name_contains": "zap"}, token=self.reader_token)
+        self.assertEqual(["ZAP Scan"], [r["scanner"] for r in only_zap["results"]])
+        self.assertIn("no licence or running-cost data", mcp.TOOLS_BY_NAME["scanner_summary"].description)
+
+    def test_new_tools_give_an_outsider_nothing(self):
+        finding = self.make_finding(self.test_a, "Critical", date=self.today)
+        self.set_fields(finding, sla_expiration_date=self.today - datetime.timedelta(days=1))
+        trend = self.data("finding_trend", {"periods": 1}, token=self.outsider_token)
+        self.assertEqual([(0, 0)], [(r["opened"], r["closed"]) for r in trend["results"]])
+        sla = self.data("sla_summary", {}, token=self.outsider_token)
+        self.assertEqual(0, sum(sla["active"].values()))
+        self.assertEqual([], self.data("scanner_summary", {}, token=self.outsider_token)["results"])
+        self.assertEqual([], self.data("list_remediation_actions", {}, token=self.outsider_token)["results"])
+        self.assertEqual([], self.data("list_root_causes", {}, token=self.outsider_token)["results"])
+        reader = self.data("finding_trend", {"periods": 1}, token=self.reader_token)
+        self.assertEqual(1, reader["results"][0]["opened"])  # the same call sees it with access
+
+    def test_new_tools_validate_and_bound_arguments(self):
+        for name, arguments in (
+            ("finding_trend", {"period": "year"}), ("finding_trend", {"periods": 13}),
+            ("finding_trend", {"periods": 0}), ("finding_trend", {"periods": "four"}),
+            ("finding_trend", {"severity": ["Severe"]}), ("sla_summary", {"window_days": 0}),
+            ("sla_summary", {"window_days": 3651}), ("scanner_summary", {"window_days": -1}),
+            ("list_remediation_actions", {"status": "done"}), ("list_remediation_actions", {"action_type": "nuke"}),
+            ("list_remediation_actions", {"include_complete": "yes"}), ("get_remediation_action", {}),
+            ("get_remediation_action", {"action_id": "x"}), ("list_root_causes", {"limit": "many"}),
+        ):
+            result = self.rpc_call(name, arguments, token=self.reader_token)
+            self.assertTrue(result["isError"], (name, arguments, result))
+        self.make_finding(self.test_a, "High")
+        self.assertEqual(12, len(self.data("finding_trend", {"periods": 12}, token=self.reader_token)["results"]))
+
+    def test_run_tool_matches_http_call(self):
+        self.set_fields(self.make_finding(self.test_a, "High"), sla_expiration_date=self.today)
+        for name, arguments in (("sla_summary", {}), ("finding_trend", {"periods": 3}), ("scanner_summary", {}),
+                                ("count_active_findings", {})):
+            http = self.data(name, arguments, token=self.reader_token)
+            direct = mcp.run_tool(self.reader, name, arguments, build_url=build_url)
+            self.assertEqual(json.loads(json.dumps(direct, default=str)), http, name)
+        organizations = mcp.run_tool(self.admin, "list_organizations", {}, build_url=build_url)
+        self.assertEqual([self.prod_type.name], [o["name"] for o in organizations["results"]])  # crum-scoped helper
+        self.assertEqual([], mcp.run_tool(self.outsider, "list_organizations", {}, build_url=build_url)["results"])
+        with self.assertRaisesMessage(mcp.ToolError, "Unknown tool: drop_tables"):
+            mcp.run_tool(self.reader, "drop_tables", {}, build_url=build_url)
+        with self.assertRaises(mcp.ToolError):
+            mcp.run_tool(self.reader, "sla_summary", ["not", "an", "object"], build_url=build_url)
+        with self.assertRaisesMessage(mcp.ToolError, "window_days"):
+            mcp.run_tool(self.reader, "sla_summary", {"window_days": 0}, build_url=build_url)
+        with override_settings(SITE_URL="https://dojo.example/"):
+            self.assertEqual("https://dojo.example/finding/1", mcp.site_url_builder()("/finding/1"))
+
+
+class McpRemediationToolsTest(McpToolsMixin, RemediationWorldMixin, DojoTestCase):
+
+    """list_remediation_actions, get_remediation_action and list_root_causes over the remediation world."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+        remediation_services.regroup([cls.asset_a.id, cls.asset_b.id])
+        stamp_cve_types()
+        cls.upgrade_a = cls.action_of(cls.lodash[0])
+        cls.upgrade_b = cls.action_of(cls.lodash_b)
+        cls.reader_token = Token.objects.create(user=cls.reader)
+        cls.admin_token = Token.objects.create(user=cls.admin)
+        cls.outsider_token = Token.objects.create(user=cls.outsider)
+
+    def setUp(self):
+        super().setUp()
+        McpServiceSettings.objects.create(enabled=True)
+
+    def test_remediation_action_tools_are_scoped(self):
+        self.assertEqual([], self.data("list_remediation_actions", {"include_complete": True},
+                                       token=self.outsider_token)["results"])
+        self.assertTrue(self.rpc_call("get_remediation_action", {"action_id": self.upgrade_a.id},
+                                      token=self.outsider_token)["isError"])
+        self.assertEqual([], self.data("list_root_causes", {}, token=self.outsider_token)["results"])
+        listed = self.data("list_remediation_actions", {}, token=self.reader_token)
+        ids = {row["id"] for row in listed["results"]}
+        self.assertIn(self.upgrade_a.id, ids)
+        self.assertNotIn(self.upgrade_b.id, ids)
+        self.assertEqual({self.asset_a.id}, {row["asset_id"] for row in listed["results"]})
+        self.assertEqual(listed["count"], len(listed["results"]))
+        row = next(r for r in listed["results"] if r["id"] == self.upgrade_a.id)
+        self.assertEqual("lodash", row["component"])
+        self.assertEqual("4.17.21", row["target_version"])
+        self.assertEqual(f"http://testserver{reverse('pro_remediation_action', args=[self.upgrade_a.id])}", row["url"])
+        expected_risk = self.upgrade_a.max_risk if risk_scoring_available() else None
+        self.assertEqual(expected_risk, row["max_risk"])
+
+        denied = self.rpc_call("get_remediation_action", {"action_id": self.upgrade_b.id}, token=self.reader_token)
+        self.assertTrue(denied["isError"])
+        self.assertIn("does not exist or is not visible", denied["content"][0]["text"])
+        missing = self.rpc_call("get_remediation_action", {"action_id": 10 ** 9}, token=self.reader_token)
+        self.assertEqual(denied["content"][0]["text"].replace(str(self.upgrade_b.id), "N"),
+                         missing["content"][0]["text"].replace(str(10 ** 9), "N"))  # no existence oracle
+
+        detail = self.data("get_remediation_action", {"action_id": self.upgrade_a.id}, token=self.reader_token)
+        self.assertEqual({f.id for f in self.lodash}, {f["id"] for f in detail["findings"]})
+        by_id = {f["id"]: f for f in detail["findings"]}
+        self.assertEqual(["CVE-2021-23337"], by_id[self.lodash[1].id]["vulnerability_ids"])
+        self.assertEqual("4.17.19", by_id[self.lodash[1].id]["component_version"])
+        self.assertIn("4.17.15", detail["current_versions"])
+
+        admin = self.data("list_remediation_actions", {"asset_id": self.asset_b.id}, token=self.admin_token)
+        self.assertEqual([self.upgrade_b.id], [r["id"] for r in admin["results"]])
+        self.assertFalse(self.data("get_remediation_action", {"action_id": self.upgrade_b.id},
+                                   token=self.admin_token) is None)
+
+    def test_remediation_action_filters_and_open_members(self):
+        RemediationAction.objects.filter(id=self.upgrade_a.id).update(status=ActionStatus.COMPLETE)
+        default = self.data("list_remediation_actions", {}, token=self.reader_token)
+        self.assertNotIn(self.upgrade_a.id, {r["id"] for r in default["results"]})
+        complete = self.data("list_remediation_actions", {"include_complete": True}, token=self.reader_token)
+        self.assertIn(self.upgrade_a.id, {r["id"] for r in complete["results"]})
+        only = self.data("list_remediation_actions", {"status": "complete"}, token=self.reader_token)
+        self.assertEqual([self.upgrade_a.id], [r["id"] for r in only["results"]])
+        upgrades = self.data("list_remediation_actions", {"action_type": "upgrade", "include_complete": True},
+                             token=self.reader_token)
+        self.assertEqual({"upgrade"}, {r["action_type"] for r in upgrades["results"]})
+        # A closed member is not listed with the action's open findings
+        self.set_fields(self.lodash[2], active=False, is_mitigated=True, mitigated=timezone.now())
+        detail = self.data("get_remediation_action", {"action_id": self.upgrade_a.id}, token=self.reader_token)
+        self.assertNotIn(self.lodash[2].id, {f["id"] for f in detail["findings"]})
+
+    def test_root_causes_tool_scoped(self):
+        reader = self.data("list_root_causes", {}, token=self.reader_token)
+        admin = self.data("list_root_causes", {}, token=self.admin_token)
+        reader_rows = {r["label"]: r for r in reader["results"]}
+        admin_rows = {r["label"]: r for r in admin["results"]}
+        self.assertEqual(1, reader_rows["lodash@4.17.15"]["assets"])
+        self.assertEqual(1, reader_rows["lodash@4.17.15"]["active"])
+        self.assertEqual(2, admin_rows["lodash@4.17.15"]["assets"])
+        self.assertEqual(2, admin_rows["lodash@4.17.15"]["active"])
+        self.assertEqual("severity", reader_rows["lodash@4.17.15"]["score_basis"])
+        self.assertEqual({"identity_key", "kind", "label", "active", "assets", "organizations", "cves", "score",
+                          "score_basis"}, set(reader_rows["lodash@4.17.15"]))
+        searched = self.data("list_root_causes", {"search": "4.17.19"}, token=self.reader_token)
+        self.assertEqual(["lodash@4.17.19"], [r["label"] for r in searched["results"]])
+        self.assertEqual(2, searched["results"][0]["cves"])
+        self.assertEqual(1, len(self.data("list_root_causes", {"limit": 1}, token=self.admin_token)["results"]))
+
+    def test_get_remediation_action_caps_findings(self):
+        action = self.upgrade_a
+        RemediationActionFinding.objects.filter(action=action).delete()
+        findings = Finding.objects.bulk_create([
+            Finding(test=self.test_sca_a, title=f"bulk {i}", severity="High", reporter=self.admin, active=True,
+                    verified=True, component_name="lodash", component_version="4.17.15", numerical_severity="S1")
+            for i in range(mcp.ACTION_FINDINGS_LIMIT + 1)])
+        RemediationActionFinding.objects.bulk_create([RemediationActionFinding(action=action, finding=f) for f in findings])
+        with CaptureQueriesContext(connection) as ctx:
+            detail = mcp.run_tool(self.reader, "get_remediation_action", {"action_id": action.id}, build_url=build_url)
+        self.assertEqual(mcp.ACTION_FINDINGS_LIMIT, len(detail["findings"]))
+        self.assertTrue(detail["findings_truncated"])
+        # The database returns at most one row more than the cap, however many members the action has
+        member_queries = [q["sql"] for q in ctx.captured_queries if "pro_remediation_remediationactionfinding" in q["sql"]
+                          and "dojo_finding" in q["sql"]]
+        self.assertEqual(1, len(member_queries), member_queries)
+        self.assertIn(f"LIMIT {mcp.ACTION_FINDINGS_LIMIT + 1}", member_queries[0])
+
+    def test_new_tools_return_no_secrets(self):
+        secret_key = re.compile(r"(secret|password|token|api_key|credential)", re.IGNORECASE)
+        outputs = {name: mcp.run_tool(self.admin, name, args, build_url=build_url) for name, args in (
+            ("finding_trend", {}), ("sla_summary", {}), ("scanner_summary", {}), ("list_remediation_actions", {}),
+            ("get_remediation_action", {"action_id": self.upgrade_a.id}), ("list_root_causes", {}))}
+
+        def keys(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    yield key
+                    yield from keys(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from keys(item)
+
+        for name, output in outputs.items():
+            text = json.dumps(output, default=str)
+            for token in (self.admin_token, self.reader_token):
+                self.assertNotIn(token.key, text, name)
+            self.assertNotIn(self.admin.password or "<no password>", text, name)
+            self.assertEqual([], [k for k in keys(output) if secret_key.search(k)], name)
+
+
+class McpToolsQueryBoundTest(McpToolsMixin, ProWorldMixin, DojoTestCase):
+
+    """Each new tool runs the same number of queries for 1 row and for 20 rows."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.action = RemediationAction.objects.create(product=cls.asset_a, grouping_key="k0", rule="component",
+                                                      title="Upgrade comp-0", component_name="comp-0")
+        cls.made = 0
+
+    def populate(self, n):
+        now = timezone.now()
+        today = local_today()
+        for i in range(self.made, n):
+            test_type = Test_Type.objects.get_or_create(name=f"Scanner {i}")[0]
+            test = self.make_test(self.asset_a)
+            test.test_type = test_type
+            test.save()
+            finding = self.make_finding(test, "High", title=f"f{i}", component_name=f"comp-{i}",
+                                        component_version="1.0", cves=[f"CVE-2026-{1000 + i}"],
+                                        date=today - datetime.timedelta(days=3 + i))
+            self.set_fields(finding, sla_expiration_date=today + datetime.timedelta(days=i))
+            fixed = self.make_finding(test, "Low", title=f"fixed {i}", active=False,
+                                      date=today - datetime.timedelta(days=5))
+            self.set_fields(fixed, is_mitigated=True, mitigated=now)
+            RemediationActionFinding.objects.create(action=self.action, finding=finding)
+            stamp_cve_types()
+            if i:
+                RemediationAction.objects.create(product=self.asset_a, grouping_key=f"k{i}", rule="component",
+                                                 title=f"Upgrade comp-{i}", component_name=f"comp-{i}")
+        self.made = n
+
+    CALLS = (("finding_trend", "periods"), ("sla_summary", None), ("scanner_summary", None),
+             ("list_remediation_actions", None), ("get_remediation_action", None), ("list_root_causes", None))
+
+    def measure(self, rows):
+        counts = {}
+        for name, period_arg in self.CALLS:
+            arguments = {"limit": 100}
+            if period_arg:
+                arguments = {"periods": min(rows, 12)}
+            if name == "get_remediation_action":
+                arguments = {"action_id": self.action.id}
+            mcp.run_tool(self.reader, name, arguments, build_url=build_url)  # warm caches
+            with CaptureQueriesContext(connection) as ctx:
+                result = mcp.run_tool(self.reader, name, arguments, build_url=build_url)
+            counts[name] = len(ctx.captured_queries)
+            size = len(result.get("results", result.get("findings", [])))
+            if name != "sla_summary":
+                self.assertEqual(min(rows, 12) if period_arg else rows, size, name)
+        return counts
+
+    def test_new_tools_query_bound(self):
+        self.populate(1)
+        one = self.measure(1)
+        self.populate(20)
+        twenty = self.measure(20)
+        self.assertEqual(one, twenty)
+        self.assertEqual(set(NEW_TOOLS), set(one))
