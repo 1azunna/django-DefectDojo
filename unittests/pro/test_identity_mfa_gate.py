@@ -305,3 +305,20 @@ class MFAGateTest(MFAWorld):
             # A session that passed the second factor with its still-enrolled device stays signed in
             self.assertEqual(200, verified.get("/").status_code)
             self.assertEqual(OK, verified.session.get(SESSION_STATE))
+
+    def test_sign_in_starts_a_fresh_stamp_interval(self):
+        """
+        A sign-in reads the stamp even while this process's copy is fresh, so the requests that follow it get a whole
+        interval: a query-count measure right after signing in never pays for the stamp's expiry.
+        """
+        start = mfa.monotonic()
+        mfa.forget_settings_stamp()
+        with patch("dojo.pro.identity.mfa.monotonic", return_value=start):
+            mfa.settings_stamp()
+        with patch("dojo.pro.identity.mfa.monotonic", return_value=start + mfa.STAMP_TTL_SECONDS - 1):
+            self.assertEqual(302, self.sign_in("mfa-other").status_code)
+        # The read before the sign-in has expired; the sign-in's has not
+        with patch("dojo.pro.identity.mfa.monotonic", return_value=start + mfa.STAMP_TTL_SECONDS + 1), \
+                CaptureQueriesContext(connection) as ctx:
+            self.assertEqual(200, self.client.get(PROFILE_URL).status_code)
+        self.assertEqual([], [q["sql"] for q in ctx.captured_queries if "pro_identity_" in q["sql"]])

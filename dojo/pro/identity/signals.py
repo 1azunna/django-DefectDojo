@@ -16,7 +16,7 @@ def start_mfa_session(sender, request, user, **kwargs):
     ("challenge") when the user has MFA, set-up ("setup") when it is required globally and they have none.
     """
     if request is not None and hasattr(request, "session"):
-        mfa.start_session(request, user)
+        mfa.start_session(request, user, sign_in=True)
 
 
 @receiver(post_save, sender=MFASettings, dispatch_uid="pro_identity_mfa_settings_saved")

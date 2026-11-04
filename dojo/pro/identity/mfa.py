@@ -88,10 +88,13 @@ def _read_stamp():
     return f"{updated_at.isoformat() if updated_at else ''}|{device_events}"
 
 
-def settings_stamp():
-    """Changes whenever the settings row is saved or any MFA device is added or removed."""
+def settings_stamp(*, fresh=False):
+    """
+    Changes whenever the settings row is saved or any MFA device is added or removed. ``fresh`` reads it even
+    inside the interval and starts a new one (sign-in does, see start_session).
+    """
     now = monotonic()
-    if _stamp["value"] is not None and now - _stamp["read_at"] < STAMP_TTL_SECONDS:
+    if not fresh and _stamp["value"] is not None and now - _stamp["read_at"] < STAMP_TTL_SECONDS:
         return _stamp["value"]
     value = _read_stamp()
     _stamp.update(value=value, read_at=now)
@@ -309,8 +312,14 @@ def current_device_id(user):
     return MFADevice.objects.filter(user=user).values_list("pk", flat=True).first()
 
 
-def start_session(request, user):
-    """At sign-in (and for a session that has no state yet): decide what this session still owes."""
+def start_session(request, user, *, sign_in=False):
+    """
+    At sign-in (and for a session that has no state yet): decide what this session still owes. A sign-in reads the
+    stamp afresh, so the requests that follow it start a whole interval (their query count does not depend on when
+    this process last read it).
+    """
+    if sign_in:
+        settings_stamp(fresh=True)
     state = evaluate(user)
     session = request.session
     session[SESSION_STATE] = state
