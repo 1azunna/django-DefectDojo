@@ -25,7 +25,10 @@ REFUSAL = "Username and password sign-in is turned off on this instance."
 NO_PROVIDER = "Enable a sign-in provider before turning off password login, or no one can sign in."
 LOGIN_BUTTON = 'class="btn btn-primary login-btn"'
 TABLE = "pro_governance_loginsettings"
-CSRF_TOKEN = re.compile(r'(name="csrfmiddlewaretoken" value=|name="csrf-token" content=|"X-CSRFToken": )"[^"]*"')
+# Per-render values: the CSRF mask (form field, meta tag, htmx header) and, for a signed-in session, the session
+# expiry warning time (base.html), which is computed from the clock
+CSRF_TOKEN = re.compile(r'(name="csrfmiddlewaretoken" value=|name="csrf-token" content=|"X-CSRFToken": |'
+                        r'var warningTime = )"[^"]*"')
 
 
 def one_provider_enabled():
@@ -311,3 +314,78 @@ class LoginPageTest(LoginSettingsWorld):
         with override_settings(SESSION_EXPIRE_AT_BROWSER_CLOSE=True, SESSION_COOKIE_AGE=1209600):
             self.post_login("ls-reader", PASSWORD, force=False)
             self.assertEqual(1209600, self.client.session.get_expiry_age())  # browser close wins
+
+
+@override_settings(ROOT_URLCONF="unittests.pro.admin_login_urls", RATE_LIMITER_BLOCK=True, RATE_LIMITER_RATE="2/m")
+class OtherPasswordLoginViewsTest(LoginSettingsWorld):
+
+    """
+    Django admin's login (/admin/login/, mounted when DD_DJANGO_ADMIN_ENABLED) is the only other password sign-in view
+    in this fork. LoginRequiredMiddleware already redirects an anonymous POST there, so the reachable case is a
+    signed-in session posting another account's password to switch to it.
+    """
+
+    def admin_login(self, username, password, *, force=False):
+        url = reverse("admin:login") + ("?force_login_form" if force else "")
+        return self.client.post(url, {"username": username, "password": password, "next": "/admin/"})
+
+    def test_admin_login_refused_identically_when_password_login_off(self):
+        self.save_row(classic_auth_enabled=False)
+        self.client.force_login(self.reader)
+        bodies = {}
+        for case, username in (("superuser", "ls-admin"), ("staff", "ls-staff")):
+            response = self.admin_login(username, PASSWORD)
+            self.assertEqual(403, response.status_code, case)
+            self.assertContains(response, REFUSAL, status_code=403)
+            self.assertEqual(str(self.reader.pk), self.signed_in_as(), case)  # the session did not switch
+            bodies[case] = CSRF_TOKEN.sub(r'\1""', response.content.decode())
+        self.assertEqual(bodies["superuser"], bodies["staff"])
+
+    def test_admin_login_break_glass_is_superuser_only(self):
+        self.save_row(classic_auth_enabled=False)
+        self.client.force_login(self.reader)
+        self.assertEqual(403, self.admin_login("ls-staff", PASSWORD, force=True).status_code)
+        self.assertEqual(str(self.reader.pk), self.signed_in_as())
+        response = self.admin_login("ls-admin", PASSWORD, force=True)
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(str(self.admin.pk), self.signed_in_as())
+
+    def test_admin_login_unchanged_when_password_login_on(self):
+        self.client.force_login(self.reader)
+        response = self.admin_login("ls-admin", PASSWORD)
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(str(self.admin.pk), self.signed_in_as())
+        self.assertFalse(LoginSettings.objects.exists())
+
+    def test_anonymous_admin_login_post_is_redirected_to_login(self):
+        self.save_row(classic_auth_enabled=False)
+        response = self.admin_login("ls-admin", PASSWORD)
+        self.assertEqual(302, response.status_code)
+        self.assertTrue(response["Location"].startswith(reverse("login")))
+        self.assertIsNone(self.signed_in_as())
+
+    def test_break_glass_refusal_is_identical_on_every_login_view(self):
+        """Every failed break-glass case gets the same status and body on each password sign-in view (not timing)."""
+        self.save_row(classic_auth_enabled=False)
+        cases = {
+            "unknown user": ("ls-nobody", "wrong-password-1"),
+            "non-superuser, right password": ("ls-staff", PASSWORD),
+            "non-superuser, wrong password": ("ls-staff", "wrong-password-2"),
+            "superuser, wrong password": ("ls-admin", "wrong-password-3"),
+            "inactive superuser, right password": ("ls-inactive-admin", PASSWORD),
+        }
+        for view, signed_in in (("login", None), ("admin:login", self.reader)):
+            cache.clear()  # the break-glass rate-limit counters are shared by both views
+            self.client.logout()
+            if signed_in:
+                self.client.force_login(signed_in)
+            responses = {}
+            for case, (username, password) in cases.items():
+                response = self.client.post(reverse(view) + "?force_login_form",
+                                            {"username": username, "password": password})
+                self.assertEqual(signed_in and str(signed_in.pk), self.signed_in_as(), (view, case))
+                responses[case] = (response.status_code, tuple(t.name for t in response.templates)[:1],
+                                   CSRF_TOKEN.sub(r'\1""', response.content.decode()))
+            self.assertEqual({(403, ("dojo/login.html",))}, {r[:2] for r in responses.values()}, view)
+            self.assertEqual(1, len({r[2] for r in responses.values()}), view)
+            self.assertIn(REFUSAL, next(iter(responses.values()))[2])

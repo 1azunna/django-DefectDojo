@@ -2,13 +2,15 @@
 LoginSettingsMiddleware: enforces the saved Login Settings on the login and password reset views.
 
 Listed right after "dojo.middleware.LoginRequiredMiddleware" (one Pro: line in settings.dist.py). It acts in
-process_view, where the URL is resolved, and only on the login and password reset views, so every other request
-costs nothing. Hiding the fields on the login page is not enforcement: the refusal is here, server-side.
+process_view, where the URL is resolved, and only on the password sign-in views (is_password_login) and the password
+reset views, so every other request costs nothing. Hiding the fields on the login page is not enforcement: the
+refusal is here, server-side.
 """
 import logging
 
 from django.contrib.auth import authenticate
 from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.views import LoginView
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.http import Http404
 from django.shortcuts import render
@@ -46,6 +48,20 @@ def refusal(request):
     return render(request, "dojo/login.html", {"form": form, "PRO_SHOW_LOGIN_FORM": True}, status=403)
 
 
+def is_password_login(match, view_func):
+    """
+    A view that signs a user in with a username and password: upstream's ``login``, Django admin's ``admin:login``
+    (mounted when DD_DJANGO_ADMIN_ENABLED), or any other LoginView. The API token endpoint and HTTP Basic are left to
+    their DD_API_* settings, as the spec says.
+    """
+    if match is None:
+        return False
+    if match.url_name == "login" and (not match.namespace or match.app_name == "admin"):
+        return True
+    view_class = getattr(view_func, "view_class", None)
+    return isinstance(view_class, type) and issubclass(view_class, LoginView)
+
+
 class LoginSettingsMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -56,7 +72,7 @@ class LoginSettingsMiddleware:
     def process_view(self, request, view_func, view_args, view_kwargs):
         match = request.resolver_match
         name = match.url_name if match is not None and not match.namespace else None
-        if name == "login" and request.method == "POST":
+        if request.method == "POST" and is_password_login(match, view_func):
             if services.effective_login_settings().classic_auth_enabled:
                 return None
             if FORCE_LOGIN_FORM in request.GET:
