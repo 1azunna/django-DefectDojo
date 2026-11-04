@@ -14,6 +14,8 @@ DEFAULT_PAGE_SIZE = 10
 AUDIT_DEFAULT_WINDOW_DAYS = 31
 AUDIT_EXPORT_MAX_ROWS = 10_000
 AUDIT_CELL_MAX_CHANGES = 6
+# Django's update_last_login is the only writer of this field: an unattributed change of it is a sign-in.
+AUDIT_SIGN_IN_FIELD = "last_login"
 
 # Pro's action vocabulary -> the pghistory labels upstream writes.
 AUDIT_ACTIONS = {

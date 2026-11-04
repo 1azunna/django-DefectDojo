@@ -206,3 +206,145 @@ class AuditViewTest(AuditWorldMixin, DojoTestCase):
         self.client.force_login(self.admin)
         payload = self.client.get(reverse("pro_audit_log_model_names")).json()
         self.assertIn("product", payload["model_names"])
+
+
+class AuditSignInTest(DojoTestCase):
+
+    """
+    #31: sign-ins attributed to the user who signed in, and deleted users shown by their last known name.
+
+    No pghistory.context in setUpTestData: pghistory sets its context with transaction-local set_config, so a
+    context entered there would stay on every later statement of the class transaction, unlike in production.
+    """
+
+    PASSWORD = "Sign-In-Passw0rd!"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = Dojo_User.objects.create(username="gov-admin", first_name="Gov", last_name="Admin",
+                                             is_superuser=True, is_staff=True)
+        cls.member = Dojo_User.objects.create(username="gov-member", first_name="Mia", last_name="Member")
+        cls.member.set_password(cls.PASSWORD)
+        cls.member.save()
+        cls.asset = Product.objects.create(name="Gov Asset", prod_type=Product_Type.objects.create(name="Gov PT"),
+                                           description="before")
+
+    def params(self, query=""):
+        return audit.parse_filters(QueryDict(query))
+
+    def user_events(self, user_id):
+        return audit._registry()["dojo_user"].event_model.objects.filter(pgh_obj_id=user_id).order_by("-pgh_id")
+
+    def key_of(self, event):
+        return {"model_key": "dojo_user", "pgh_id": event.pgh_id}
+
+    def asset_updates(self):
+        return [k for k in audit.event_keys(self.params("model=product&action=Update"))
+                if k["pgh_obj_id"] == self.asset.id]
+
+    def test_sign_in_is_attributed_to_the_user(self):
+        self.client.post(reverse("login"), {"username": "gov-member", "password": self.PASSWORD})
+        self.assertEqual(str(self.member.id), self.client.session.get("_auth_user_id"), "the sign-in itself must succeed")
+        newest = self.user_events(self.member.id).first()
+        self.assertEqual("update", newest.pgh_label)
+        row = audit.hydrate([self.key_of(newest)])[0]
+        self.assertIn("last_login", [name for name, _old, _new in row.changes])
+        self.assertEqual((self.member.id, True, "Mia Member (gov-member)", reverse("view_user", args=[self.member.id])),
+                         (row.user_id, row.sign_in, row.user_display, row.user_url))
+        self.assertNotIn(Dojo_User.objects.get(id=self.member.id).password, row.data_json + str(row.changes))
+        self.client.force_login(self.admin)
+        content = self.client.get(reverse("pro_audit_log_event", args=["dojo_user", newest.pgh_id])).content.decode()
+        self.assertIn('title="Recorded when this user signed in">Mia Member (gov-member)</a>', content)
+
+    def test_unattributed_sign_in_is_attributed_to_the_user(self):
+        # A sign-in outside the request middleware (no pghistory context), as the dev database holds.
+        self.assertTrue(self.client.login(username="gov-member", password=self.PASSWORD))
+        newest = self.user_events(self.member.id).first()
+        self.assertIsNone(newest.pgh_context_id)
+        row = audit.hydrate([self.key_of(newest)])[0]
+        self.assertEqual((self.member.id, True, "Mia Member (gov-member)"), (row.user_id, row.sign_in, row.user_display))
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_audit_log_export"), {"model": "dojo_user", "user": "gov-member"})
+        body = b"".join(response.streaming_content).decode()
+        exported = [r for r in csv.reader(io.StringIO(body)) if r[4] == str(self.member.id) and "last_login" in r[6]]
+        self.assertEqual(["Mia Member (gov-member)"], [r[1] for r in exported])
+        self.assertNotIn(Dojo_User.objects.get(id=self.member.id).password, body)
+
+    def test_user_filter_finds_sign_ins(self):
+        self.assertTrue(self.client.login(username="gov-member", password=self.PASSWORD))
+        sign_in = self.user_events(self.member.id).first()
+        member = Dojo_User.objects.get(id=self.member.id)  # fresh: a stale last_login would be written back
+        member.first_name = "Mira"  # an unattributed change that is not a sign-in
+        member.save()
+        system_change = self.user_events(self.member.id).first()
+        found = {k["pgh_id"] for k in audit.event_keys(self.params("user=gov-member&model=dojo_user"))}
+        self.assertIn(sign_in.pgh_id, found)
+        self.assertNotIn(system_change.pgh_id, found)
+        self.assertNotIn(sign_in.pgh_id, {k["pgh_id"] for k in audit.event_keys(self.params("user=gov-admin&model=dojo_user"))})
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_audit_log"), {"user": "gov-member", "page_size": 100})
+        self.assertIn(reverse("pro_audit_log_event", args=["dojo_user", sign_in.pgh_id]), response.content.decode())
+
+    def test_deleted_user_shows_last_known_name(self):
+        gone = Dojo_User.objects.create(username="gov-gone", first_name="Gina", last_name="Gone")
+        gone.set_password(self.PASSWORD)
+        gone.save()
+        password_hash = gone.password
+        with pghistory.context(user=gone.id, url="/gov/gone/"):
+            self.asset.description = "by gone"
+            self.asset.save()
+        with pghistory.context(user=987654321, url="/gov/ghost/"):
+            self.asset.description = "by ghost"
+            self.asset.save()
+        gone_id = gone.id
+        gone.delete()
+        rows = {row.url: row for row in audit.hydrate(self.asset_updates())}
+        deleted = rows["/gov/gone/"]
+        self.assertEqual((gone_id, "Gina Gone (gov-gone)", None, True),
+                         (deleted.user_id, deleted.user_display, deleted.user_url, deleted.user_deleted))
+        ghost = rows["/gov/ghost/"]
+        self.assertEqual(("#987654321", None, False), (ghost.user_display, ghost.user_url, ghost.user_deleted))
+        self.client.force_login(self.admin)
+        content = self.client.get(reverse("pro_audit_log"), {"model": "product", "page_size": 100}).content.decode()
+        self.assertIn('<span title="This user has been deleted">Gina Gone (gov-gone)</span>', content)
+        self.assertNotIn(password_hash, content)
+        export = self.client.get(reverse("pro_audit_log_export"), {"model": ["product", "dojo_user"]})
+        body = b"".join(export.streaming_content).decode()
+        self.assertIn("Gina Gone (gov-gone)", body)
+        self.assertNotIn(password_hash, body)
+
+    def test_unattributed_update_still_shows_system(self):
+        self.member.last_name = "Changed"
+        self.member.save()
+        row = audit.hydrate([self.key_of(self.user_events(self.member.id).first())])[0]
+        self.assertEqual([("last_name", "Member", "Changed")], row.changes)
+        self.assertEqual((None, False, "", None), (row.user_id, row.sign_in, row.user_display, row.user_url))
+        with pghistory.context(user=self.admin.id, url="/gov/admin-edit/"):
+            self.member.last_login = timezone.now()
+            self.member.save()
+        row = audit.hydrate([self.key_of(self.user_events(self.member.id).first())])[0]
+        self.assertEqual((self.admin.id, False, "Gov Admin (gov-admin)"), (row.user_id, row.sign_in, row.user_display))
+
+    def test_deleted_user_lookup_costs_one_query_only_when_referenced(self):
+        gone = Dojo_User.objects.create(username="gov-gone-2", first_name="G", last_name="Two")
+        with pghistory.context(user=self.admin.id, url="/gov/live/"):
+            self.asset.description = "by admin"
+            self.asset.save()
+        with pghistory.context(user=gone.id, url="/gov/dead/"):
+            self.asset.description = "by gone"
+            self.asset.save()
+        gone.delete()
+        by_url = {row.url: {"model_key": "product", "pgh_id": row.pgh_id} for row in audit.hydrate(self.asset_updates())}
+        with CaptureQueriesContext(connection) as live:
+            audit.hydrate([by_url["/gov/live/"]])
+        with CaptureQueriesContext(connection) as dead:
+            row = audit.hydrate([by_url["/gov/dead/"]])[0]
+        self.assertEqual("G Two (gov-gone-2)", row.user_display)
+        self.assertEqual(len(live.captured_queries) + 1, len(dead.captured_queries))
+
+    def test_signed_in_user_cannot_read_audit_rows(self):
+        self.assertTrue(self.client.login(username="gov-member", password=self.PASSWORD))
+        sign_in = self.user_events(self.member.id).first()
+        for name, args in (("pro_audit_log", []), ("pro_audit_log_export", []),
+                           ("pro_audit_log_event", ["dojo_user", sign_in.pgh_id])):
+            assert_denied(self, self.client.get(reverse(name, args=args), {"user": "gov-member"}), name)

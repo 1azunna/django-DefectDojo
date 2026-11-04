@@ -33,6 +33,7 @@ from dojo.pro.governance.constants import (
     AUDIT_ACTION_LABELS,
     AUDIT_ACTIONS,
     AUDIT_DEFAULT_WINDOW_DAYS,
+    AUDIT_SIGN_IN_FIELD,
     AUDIT_SORTS,
     REDACTED,
     SENSITIVE_KEY,
@@ -216,12 +217,26 @@ def _matching_user_ids(text):
     ).values_list("id", flat=True)[:500])
 
 
+def _no_context_user():
+    """No user in the event's context: no context row, no ``user`` key, or ``user: null`` (anonymous request)."""
+    return (Q(pgh_context__isnull=True) | Q(pgh_context__metadata__user__isnull=True)
+            | Q(pgh_context__metadata__user=None))
+
+
 def _table_queryset(model, filters, user_ids, keyword_user_ids):
     qs = model.event_model.objects.filter(pgh_created_at__gte=filters.start, pgh_created_at__lt=filters.end)
     if filters.actions:
         qs = qs.filter(pgh_label__in=[AUDIT_ACTIONS[a] for a in filters.actions])
     if user_ids is not None:
-        qs = qs.filter(pgh_context__metadata__user__in=user_ids)
+        by_user = Q(pgh_context__metadata__user__in=user_ids)
+        if model.key == "dojo_user" and model.has_field(AUDIT_SIGN_IN_FIELD):
+            # Sign-ins carry no context user (the request is still anonymous when update_last_login saves).
+            previous_login = (model.event_model.objects
+                              .filter(pgh_obj_id=OuterRef("pgh_obj_id"), pgh_id__lt=OuterRef("pgh_id"))
+                              .order_by("-pgh_id").values(AUDIT_SIGN_IN_FIELD)[:1])
+            qs = qs.annotate(_signed_in=_IsDistinctFrom(F(AUDIT_SIGN_IN_FIELD), Subquery(previous_login)))
+            by_user |= Q(pgh_obj_id__in=user_ids, pgh_label="update", _signed_in=True) & _no_context_user()
+        qs = qs.filter(by_user)
     if filters.object_id is not None:
         qs = qs.filter(pgh_obj_id=filters.object_id)
     if filters.changed_field:
@@ -284,6 +299,8 @@ class AuditRow:
     user_id: int | None = None
     user_display: str = ""
     user_url: str | None = None
+    sign_in: bool = False                            # attributed to the user who signed in (no context user)
+    user_deleted: bool = False                       # named from the user's last audit snapshot
     changes: list = field(default_factory=list)     # [(field, old, new)]
     has_previous: bool = True
     data: dict = field(default_factory=dict)
@@ -382,7 +399,8 @@ def hydrate(keys):
     Full :class:`AuditRow` objects for ``keys`` (dicts with ``model_key`` and ``pgh_id``), in order.
 
     Query budget: 2 per event model on the page + 1 per related model labelled + 1 per linked model
-    (existence) + 1 for the users; independent of the page size.
+    (existence) + 1 for the users, + 1 more only when a page references a deleted user; independent of
+    the page size.
     """
     from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
@@ -413,6 +431,13 @@ def hydrate(keys):
             context = redact(dict(event.pgh_context.metadata)) if event.pgh_context_id and event.pgh_context else {}
             uid = context.get("user")
             uid = uid if isinstance(uid, int) else None
+            changes = _redact_changes(_changes(event.pgh_label, raw, _snapshot(model, prior) if prior else None))
+            # A sign-in: the user's last_login changed with no context user, or with the user themself as the
+            # context user (pghistory attributes it once django.contrib.auth.login sets request.user).
+            sign_in = (uid in {None, event.pgh_obj_id} and model_key == "dojo_user" and event.pgh_label == "update"
+                       and any(name == AUDIT_SIGN_IN_FIELD for name, _old, _new in changes))
+            if sign_in:
+                uid = event.pgh_obj_id
             if uid:
                 user_ids.add(uid)
             row = AuditRow(
@@ -422,7 +447,7 @@ def hydrate(keys):
                 action=AUDIT_ACTION_LABELS.get(event.pgh_label, event.pgh_label.replace("_", " ").title()),
                 model_label=model.label,
                 object_id=event.pgh_obj_id,
-                changes=_redact_changes(_changes(event.pgh_label, raw, _snapshot(model, prior) if prior else None)),
+                changes=changes,
                 has_previous=event.pgh_label != "update" or prior is not None,
                 data=data,
                 context=context,
@@ -430,6 +455,7 @@ def hydrate(keys):
                 remote_addr=str(context.get("remote_addr") or ""),
                 context_id=str(event.pgh_context_id or ""),
                 user_id=uid,
+                sign_in=sign_in,
             )
             for name, old, new in row.changes:
                 if name in relations:
@@ -448,6 +474,7 @@ def hydrate(keys):
     existing = {m: set(m._base_manager.filter(pk__in=pks).order_by().values_list("pk", flat=True))
                 for m, pks in wanted_links.items()}
     users = {u["id"]: u for u in Dojo_User.objects.filter(id__in=user_ids).values("id", "username", "first_name", "last_name")} if user_ids else {}
+    deleted_users = _deleted_users(user_ids - users.keys())
 
     for (model_key, _pgh_id), row in rows.items():
         model = registry[model_key]
@@ -464,12 +491,29 @@ def hydrate(keys):
             row.object_url = _link_parent_url(model, row)
         user = users.get(row.user_id)
         if user:
-            full = f"{user['first_name']} {user['last_name']}".strip()
-            row.user_display = f"{full} ({user['username']})" if full else user["username"]
+            row.user_display = _user_display(user)
             row.user_url = _reverse("view_user", user["id"])
+        elif row.user_id in deleted_users:
+            row.user_display = _user_display(deleted_users[row.user_id])
+            row.user_deleted = True
         elif row.user_id:
             row.user_display = f"#{row.user_id}"
     return [rows[k["model_key"], int(k["pgh_id"])] for k in keys if (k["model_key"], int(k["pgh_id"])) in rows]
+
+
+def _user_display(user):
+    full = f"{user['first_name'] or ''} {user['last_name'] or ''}".strip()
+    return f"{full} ({user['username']})" if full else str(user["username"])
+
+
+def _deleted_users(missing):
+    """``{id: {username, first_name, last_name}}`` from the newest audit snapshot of each deleted user; one query."""
+    model = _registry().get("dojo_user")
+    if not missing or model is None:
+        return {}
+    rows = (model.event_model.objects.filter(pgh_obj_id__in=missing).order_by("pgh_obj_id", "-pgh_id")
+            .distinct("pgh_obj_id").values("pgh_obj_id", "username", "first_name", "last_name"))
+    return {r["pgh_obj_id"]: r for r in rows}
 
 
 def _labelled(labels, related, value):
