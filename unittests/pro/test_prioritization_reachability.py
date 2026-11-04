@@ -666,3 +666,97 @@ class ReachabilityFilterTest(ReachabilityWorldTest):
         self.assertEqual({unreachable.id}, ids("unreachable"))
         self.assertEqual({rowless.id, unknown_row.id, static.id, unreachable.id}, ids())
         self.assertFalse(Filter({"reachability": ["sometimes"]}, queryset=base).is_valid())
+
+
+class ReachabilityListFilterTest(ReachabilityWorldTest):
+
+    """The Reachability filter wired into the OSS finding lists (FindingFilterHelper and ApiFindingFilter)."""
+
+    API_URL = "/api/v2/findings/"
+
+    def setUp(self):
+        super().setUp()
+        self.rowless = self.make_finding(self.test_a, "High", title="Rowless")
+        self.by_value = {}
+        for value in (Reachability.REACHABLE_RUNTIME, STATIC, POTENTIALLY, UNREACHABLE, Reachability.UNKNOWN):
+            finding = self.make_finding(self.test_a, "High", title=f"A {value}")
+            FindingRiskInputs.objects.create(finding=finding, reachability=value)
+            self.by_value[value] = finding
+        # Asset B is outside the reader's scope: one finding per value, and one without a row.
+        self.other = [self.make_finding(self.test_b, "High", title="B rowless")]
+        for value in Reachability.values:
+            finding = self.make_finding(self.test_b, "High", title=f"B {value}")
+            FindingRiskInputs.objects.create(finding=finding, reachability=value)
+            self.other.append(finding)
+        self.api = APIClient()
+
+    def expected(self, *values):
+        ids = {self.by_value[value].id for value in values}
+        if Reachability.UNKNOWN in values:
+            ids.add(self.rowless.id)
+        return ids
+
+    def ui_ids(self, user, *values):
+        self.client.force_login(user)
+        response = self.client.get(reverse("open_findings"), {"reachability": list(values), "page_size": 100})
+        self.assertEqual(200, response.status_code)
+        return {finding.id for finding in response.context["findings"]}
+
+    def api_get(self, user, *values):
+        self.api.force_authenticate(user=user)
+        return self.api.get(self.API_URL, {"reachability": list(values), "limit": 100})
+
+    def api_ids(self, user, *values):
+        response = self.api_get(user, *values)
+        self.assertEqual(200, response.status_code, response.content)
+        return {row["id"] for row in response.json()["results"]}
+
+    def test_finding_list_ui_filters_by_reachability(self):
+        for value in Reachability.values:
+            self.assertEqual(self.expected(value), self.ui_ids(self.reader, value), value)
+        self.assertEqual(self.expected(Reachability.UNKNOWN, STATIC), self.ui_ids(self.reader, "unknown", STATIC))
+        # Unscoped users see asset B's findings for the same value; the reader never does.
+        b_ids = {finding.id for finding in self.other}
+        self.assertEqual(set(), self.ui_ids(self.reader, *Reachability.values) & b_ids)
+        self.assertEqual(2, len(self.ui_ids(self.admin, "unknown") & b_ids))
+        self.assertEqual(set(), self.ui_ids(self.outsider, *Reachability.values))
+
+    def test_finding_list_api_filters_by_reachability(self):
+        for value in Reachability.values:
+            self.assertEqual(self.expected(value), self.api_ids(self.reader, value), value)
+        self.assertEqual(self.expected(Reachability.UNKNOWN, STATIC), self.api_ids(self.reader, "unknown", STATIC))
+        b_ids = {finding.id for finding in self.other}
+        self.assertEqual(set(), self.api_ids(self.reader, *Reachability.values) & b_ids)
+        self.assertEqual(2, len(self.api_ids(self.admin, "unknown") & b_ids))
+        self.assertEqual(set(), self.api_ids(self.outsider, *Reachability.values))
+        self.assertEqual(400, self.api_get(self.reader, "sometimes").status_code)
+
+    def test_finding_list_reachability_filter_query_bound(self):
+        """
+        The filter is a join in the list query, never a query per finding.
+
+        The UI list issues the same number of queries however many findings match; the API list's own row
+        serialization costs queries per returned row (OSS), so there only the queries that read the reachability
+        table are counted, and they stay the same.
+        """
+        def reach_queries(queries):
+            return [q["sql"] for q in queries if "findingriskinputs" in q["sql"].lower()]
+
+        def counts():
+            with CaptureQueriesContext(connection) as api:
+                response = self.api_get(self.admin, STATIC, "unknown")
+            self.assertEqual(200, response.status_code)
+            self.client.force_login(self.admin)
+            with CaptureQueriesContext(connection) as ui:
+                response = self.client.get(reverse("open_findings"), {"reachability": [STATIC, "unknown"]})
+            self.assertEqual(200, response.status_code)
+            return len(reach_queries(api)), len(ui), len(reach_queries(ui)), response.context["findings"].paginator.count
+
+        self.api_get(self.admin, STATIC)  # warm caches
+        api_reach, ui_total, ui_reach, matched = counts()
+        for i in range(6):
+            finding = self.make_finding(self.test_a, "High", title=f"More {i}")
+            if i % 2:
+                FindingRiskInputs.objects.create(finding=finding, reachability=STATIC)
+        self.assertEqual((api_reach, ui_total, ui_reach, matched + 6), counts())
+        self.assertLessEqual(api_reach, 2)  # the count query and the page query

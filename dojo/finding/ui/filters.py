@@ -63,7 +63,7 @@ from dojo.models import (
     Test,
     Test_Type,
 )
-from dojo.pro.prioritization.filters import ProOrderingFilter, risk_band_filter  # Pro: risk band + priority
+from dojo.pro.prioritization.filters import ProOrderingFilter, reachability_filter, risk_band_filter  # Pro
 from dojo.product.queries import get_authorized_products
 from dojo.product_attributes.choices import lifecycle_value_choices
 from dojo.product_type.queries import get_authorized_product_types
@@ -209,6 +209,7 @@ class FindingFilterHelper(FilterSet):
     kev_before = DateFilter(field_name="kev_date", lookup_expr="lt", label="Added to KEV Before")
     kev_after = DateFilter(field_name="kev_date", lookup_expr="gt", label="Added to KEV After")
     risk = risk_band_filter()  # Pro
+    reachability = reachability_filter()  # Pro
 
     o = ProOrderingFilter(  # Pro: sorts unscored findings last by priority
         # tuple-mapping retains order

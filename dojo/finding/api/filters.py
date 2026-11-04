@@ -25,9 +25,10 @@ from dojo.filters import (
     labels,
 )
 from dojo.models import Finding, Finding_Template
-from dojo.pro.prioritization.filters import (  # Pro: risk and priority
+from dojo.pro.prioritization.filters import (  # Pro: risk, priority and reachability
     ProMultivaluedOrderingFilter,
     priority_filter,
+    reachability_filter,
     risk_band_filter,
 )
 
@@ -169,6 +170,7 @@ class ApiFindingFilter(DojoFilter):
     outside_of_sla = extend_schema_field(OpenApiTypes.NUMBER)(FindingSLAFilter())
     risk = risk_band_filter()  # Pro
     priority = priority_filter()  # Pro
+    reachability = reachability_filter()  # Pro
 
     # found_by / reviewers are to-many; aggregate them on sort so ordering does not re-multiply rows
     # now that the blanket .distinct() is gone (see MultivaluedOrderingFilter / get_queryset).
