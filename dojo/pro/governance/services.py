@@ -8,13 +8,19 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Count, IntegerField, Sum, Value
 from django.db.models.functions import Coalesce, TruncDay, TruncMonth, TruncWeek
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.translation import gettext_lazy as _
 
+from dojo.caching import dojo_settings_cache
 from dojo.pro.governance.constants import (
+    LOGIN_SETTINGS_CACHE_KEY,
+    LOGIN_SETTINGS_FIELDS,
+    SESSION_AGE_CHOICES,
     USAGE_ACTION_SERIES,
     USAGE_DEFAULT_WEEKS,
     USAGE_MAX_BUCKETS,
@@ -216,14 +222,6 @@ def usage_record_payload(record):
 # Login settings (the effective authentication settings of this instance)
 # ---------------------------------------------------------------------------
 
-SESSION_AGE_CHOICES = (
-    (1800, _("30 Minutes")), (3600, _("1 hour")), (10800, _("3 hours")), (21600, _("6 hours")),
-    (43200, _("12 hours")), (64800, _("18 hours")), (86400, _("1 day")), (259200, _("3 days")),
-    (432000, _("5 days")), (604800, _("7 days")), (1209600, _("14 days")), (1814400, _("21 days")),
-    (2592000, _("30 days")),
-)
-
-
 @dataclass(frozen=True)
 class EffectiveSetting:
 
@@ -268,43 +266,157 @@ def configured_sso_providers():
     return [p for p in provider_catalog() if p.configured]
 
 
+def enabled_sign_in_providers():
+    """Sign-in providers a user could sign in with right now (configured and their library installed)."""
+    return [p for p in provider_catalog() if p.enabled and p.kind == "authentication"]
+
+
+@dataclass(frozen=True)
+class LoginPolicy:
+
+    """The login settings in force: the saved row, else the environment-derived values (saved is False)."""
+
+    session_age: int
+    show_login_fields: bool
+    classic_auth_enabled: bool
+    forgot_password: bool
+    create_user: bool
+    sso_login_auto_redirect: bool
+    saved: bool = False
+    updated_at: datetime | None = None
+    updated_by: str = ""
+
+    def values(self):
+        return {name: getattr(self, name) for name in LOGIN_SETTINGS_FIELDS}
+
+
+@dojo_settings_cache(key=LOGIN_SETTINGS_CACHE_KEY, cache_none=True)
+def saved_login_settings():
+    """
+    The saved row as a plain dict, or None. Request/task-scoped (dojo.caching resets it at every request and task
+    boundary, and signals.py drops it when the row is saved or deleted), so a request reads the table at most once.
+    """
+    from dojo.pro.governance.models import LoginSettings  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    return (LoginSettings.objects.filter(pk=1)
+            .values(*LOGIN_SETTINGS_FIELDS, "updated_at", "updated_by__username").first())
+
+
+def environment_login_values():
+    """What the login page does with no saved row: upstream's settings, unchanged."""
+    return {
+        "session_age": int(settings.SESSION_COOKIE_AGE),
+        "show_login_fields": bool(settings.CLASSIC_AUTH_ENABLED),
+        "classic_auth_enabled": bool(settings.CLASSIC_AUTH_ENABLED),
+        "forgot_password": bool(settings.FORGOT_PASSWORD),
+        "create_user": False,
+        "sso_login_auto_redirect": False,
+    }
+
+
+def effective_login_settings():
+    row = saved_login_settings()
+    if row is None:
+        return LoginPolicy(**environment_login_values())
+    return LoginPolicy(**{name: row[name] for name in LOGIN_SETTINGS_FIELDS}, saved=True, updated_at=row["updated_at"],
+                       updated_by=row["updated_by__username"] or "")
+
+
+def login_settings_errors(values):
+    """``{field: message}`` for values that would lock everyone out or cannot work on this instance."""
+    providers = enabled_sign_in_providers()
+    errors = {}
+    if not providers:
+        if not values["classic_auth_enabled"]:
+            errors["classic_auth_enabled"] = str(_("Enable a sign-in provider before turning off password login, or no "
+                                                   "one can sign in."))
+        if not values["show_login_fields"]:
+            errors["show_login_fields"] = str(_("Enable a sign-in provider before hiding the username and password "
+                                                "fields, or the login page offers no way to sign in."))
+    if values["sso_login_auto_redirect"] and len(providers) != 1:
+        errors["sso_login_auto_redirect"] = str(_("Auto-Redirect needs exactly one enabled sign-in provider; %(n)s "
+                                                  "are enabled.") % {"n": len(providers)})
+    return errors
+
+
+def update_login_settings(values, user):
+    """Save the singleton (pk=1). Refuses values that would lock everyone out, whoever calls it."""
+    from dojo.pro.governance.models import LoginSettings  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    if errors := login_settings_errors(values):
+        raise ValidationError(errors)
+    with transaction.atomic():
+        row = LoginSettings.objects.select_for_update().filter(pk=1).first() or LoginSettings(pk=1)
+        for name in LOGIN_SETTINGS_FIELDS:
+            setattr(row, name, values[name])
+        row.updated_by = user
+        row.full_clean()
+        row.save()
+    return row
+
+
+def login_settings_contract():
+    """Pro's ``login_settings/initial`` contract."""
+    return {
+        "defaults": {"session_age_choices": [{"value": value, "label": str(label)} for value, label in SESSION_AGE_CHOICES]},
+        "initial": effective_login_settings().values(),
+    }
+
+
 def login_settings():
     """
-    Pro's Login Settings fields, resolved against this instance. Pro stores them in the database; here
-    they come from Django settings (environment variables), because the upstream login view reads
-    settings directly and is not changed by the Pro port.
+    Pro's Login Settings fields as they are in force: the saved row (source "saved"), else the environment
+    variables and Django settings upstream's login view reads.
     """
+    policy = effective_login_settings()
     sso = configured_sso_providers()
     sso_reason = "" if sso else str(_("Applies to single sign-on, and no sign-in provider is configured on this instance."))
-    model_backend = "django.contrib.auth.backends.ModelBackend" in settings.AUTHENTICATION_BACKENDS
-    session_age = int(settings.SESSION_COOKIE_AGE)
-    return [
-        _env_setting("session_age", _("Session Age"), "DD_SESSION_COOKIE_AGE", session_age,
-                     _("How long a session stays valid before the user must log in again."),
-                     kind="text", display=humanize_seconds(session_age)),
+
+    def source(env=""):
+        if policy.saved:
+            return "saved"
+        return "environment" if env and env in os.environ else "default"
+
+    def on_off(value):
+        return str(_("On")) if value else str(_("Off"))
+
+    forgot_password = bool(settings.FORGOT_PASSWORD) and policy.forgot_password
+    rows = [
         EffectiveSetting(
-            key="show_login_fields", label=str(_("Show Username and Password Fields")), value=settings.CLASSIC_AUTH_ENABLED,
-            display=str(_("On")) if settings.CLASSIC_AUTH_ENABLED else str(_("Off")),
-            help=str(_("When on, the username and password fields are shown on the login page.")),
-            source="fixed", reason=str(_("Always shown on this instance: username and password is the only sign-in method installed."))),
+            key="session_age", label=str(_("Session Age")), value=policy.session_age,
+            display=humanize_seconds(policy.session_age),
+            help=str(_("How long a session stays valid before the user must log in again.")),
+            env="DD_SESSION_COOKIE_AGE", source=source("DD_SESSION_COOKIE_AGE"), kind="text"),
         EffectiveSetting(
-            key="classic_auth_enabled", label=str(_("Allow Login via Username and Password")), value=model_backend,
-            display=str(_("On")) if model_backend else str(_("Off")),
-            help=str(_("When on, classic username and password authentication is allowed.")),
-            source="fixed", reason=str(_("Set by AUTHENTICATION_BACKENDS (Django's ModelBackend) in the settings file."))),
-        _env_setting("forgot_password", _("Allow Password Reset"), "DD_FORGOT_PASSWORD", bool(settings.FORGOT_PASSWORD),
-                     _("When on, users can start the password reset flow from the login page. Requires outgoing email.")),
+            key="show_login_fields", label=str(_("Show Username and Password Fields")), value=policy.show_login_fields,
+            display=on_off(policy.show_login_fields),
+            help=str(_("When on, the username and password fields are shown on the login page.")), source=source()),
+        EffectiveSetting(
+            key="classic_auth_enabled", label=str(_("Allow Login via Username and Password")),
+            value=policy.classic_auth_enabled, display=on_off(policy.classic_auth_enabled),
+            help=str(_("When on, classic username and password authentication is allowed.")), source=source()),
+        EffectiveSetting(
+            key="forgot_password", label=str(_("Allow Password Reset")), value=forgot_password,
+            display=on_off(forgot_password),
+            help=str(_("When on, users can start the password reset flow from the login page. Requires outgoing email.")),
+            env="DD_FORGOT_PASSWORD", source=source("DD_FORGOT_PASSWORD") if settings.FORGOT_PASSWORD else (
+                "environment" if "DD_FORGOT_PASSWORD" in os.environ else "default"),
+            reason="" if settings.FORGOT_PASSWORD else str(_("Set DD_FORGOT_PASSWORD=True and restart to offer password "
+                                                              "reset."))),
         _env_setting("forgot_username", _("Allow Username Recovery"), "DD_FORGOT_USERNAME", bool(settings.FORGOT_USERNAME),
                      _("When on, users can have their username emailed to them from the login page.")),
-        EffectiveSetting(
-            key="create_user", label=str(_("Create User on Successful Login")), value=None, display="",
-            help=str(_("When on, a user authenticated by SSO who does not exist yet is created automatically.")),
-            source="unavailable" if not sso else "fixed", reason=sso_reason),
-        EffectiveSetting(
-            key="sso_login_auto_redirect", label=str(_("Auto-Redirect to SSO Login Page")), value=None, display="",
-            help=str(_("When on, the login page redirects straight to the SSO provider. Only works with exactly one SSO provider.")),
-            source="unavailable" if not sso else "fixed", reason=sso_reason),
     ]
+    for key, label, help_text in (
+        ("create_user", _("Create User on Successful Login"),
+         _("When on, a user authenticated by SSO who does not exist yet is created automatically.")),
+        ("sso_login_auto_redirect", _("Auto-Redirect to SSO Login Page"),
+         _("When on, the login page redirects straight to the SSO provider. Only works with exactly one SSO provider.")),
+    ):
+        value = getattr(policy, key)
+        rows.append(EffectiveSetting(
+            key=key, label=str(label), value=value if sso else None, display=on_off(value) if sso else "",
+            help=str(help_text), source=source() if sso else "unavailable", reason=sso_reason))
+    return rows
 
 
 def session_settings():

@@ -35,7 +35,7 @@ class LoginSettingsServiceTest(TestCase):
                           settings_by_key["session_age"].env))
         forgot = settings_by_key["forgot_password"]
         self.assertEqual((False, "environment"), (forgot.value, forgot.source))
-        self.assertEqual("fixed", settings_by_key["show_login_fields"].source)
+        self.assertEqual("default", settings_by_key["show_login_fields"].source)  # editable now; no row saved
 
     def test_sso_only_settings_are_unavailable_without_a_provider(self):
         settings_by_key = {s.key: s for s in services.login_settings()}

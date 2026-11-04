@@ -123,6 +123,7 @@
                 </div>
             {% endif %}
 
+            {% if PRO_SHOW_LOGIN_FORM %}{# Pro: Login Settings can hide the fields; ?force_login_form shows them #}
             <form method="POST" autocomplete="off"> {% csrf_token %}
                 {% include "dojo/form_fields.html" with form=form %}
 
@@ -133,7 +134,9 @@
                         </button>
                     </div>
 
+                    {% if PRO_PASSWORD_LOGIN %}{# Pro: no button while password login is off, unless ?force_login_form #}
                     <button class="btn btn-primary login-btn" type="submit">{% trans "Login" %}</button>
+                    {% endif %}{# Pro: #}
 
                     {% if FORGOT_PASSWORD or FORGOT_USERNAME %}
                         <div class="login-links">
@@ -147,6 +150,7 @@
                     {% endif %}
                 {% endif %}
             </form>
+            {% endif %}{# Pro: #}
         </div>
     </div>
 {% endblock %}

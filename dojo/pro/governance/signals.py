@@ -1,8 +1,16 @@
 """Hooks of the governance app into OSS flows (registered in apps.py)."""
+from django.conf import settings
+from django.contrib.auth.signals import user_logged_in
 from django.db import transaction
+from django.db.models.signals import post_delete, post_save
+from django.dispatch import receiver
 from django.utils import timezone
 
+from dojo.caching import invalidate_dojo_settings_cache
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro.governance.constants import LOGIN_SETTINGS_CACHE_KEY
+from dojo.pro.governance.models import LoginSettings
+from dojo.pro.governance.services import effective_login_settings
 
 
 def on_import(event):
@@ -30,3 +38,19 @@ def on_import(event):
         "duration_ms": duration_ms,
     }
     transaction.on_commit(lambda: dojo_dispatch_task(record_import_usage, **kwargs))
+
+
+@receiver(post_save, sender=LoginSettings, dispatch_uid="pro_governance_login_settings_saved")
+@receiver(post_delete, sender=LoginSettings, dispatch_uid="pro_governance_login_settings_deleted")
+def drop_cached_login_settings(sender, **kwargs):
+    invalidate_dojo_settings_cache(LOGIN_SETTINGS_CACHE_KEY)
+
+
+@receiver(user_logged_in, dispatch_uid="pro_governance_session_age")
+def apply_session_age(sender, request, user, **kwargs):
+    """A saved Session Age applies from each sign-in; with no row the session keeps SESSION_COOKIE_AGE."""
+    if request is None or not hasattr(request, "session") or settings.SESSION_EXPIRE_AT_BROWSER_CLOSE:
+        return
+    policy = effective_login_settings()
+    if policy.saved:
+        request.session.set_expiry(policy.session_age)

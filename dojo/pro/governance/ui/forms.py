@@ -1,6 +1,10 @@
 from django import forms
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
+from dojo.pro.governance import services
+from dojo.pro.governance.constants import LOGIN_SETTINGS_FIELDS
+from dojo.pro.governance.models import LoginSettings
 from dojo.system_settings.models import System_Settings
 
 
@@ -42,4 +46,54 @@ class PasswordPolicyForm(forms.ModelForm):
         minimum, maximum = cleaned.get("minimum_password_length"), cleaned.get("maximum_password_length")
         if minimum is not None and maximum is not None and minimum > maximum:
             self.add_error("maximum_password_length", _("The maximum length must be at least the minimum length."))
+        return cleaned
+
+
+class LoginSettingsForm(forms.ModelForm):
+
+    """
+    Pro's Login Settings card. The view binds it to an unsaved instance built from the settings in force (no extra
+    query) and saves through services.update_login_settings, which repeats the lock-out checks.
+    """
+
+    class Meta:
+        model = LoginSettings
+        fields = LOGIN_SETTINGS_FIELDS
+        widgets = {
+            "session_age": forms.Select(attrs={"class": "dd-select"}),
+            **{name: forms.CheckboxInput(attrs={"class": "dd-checkbox"}) for name in LOGIN_SETTINGS_FIELDS[1:]},
+        }
+
+    def __init__(self, *args, **kwargs):
+        if "instance" not in kwargs:
+            kwargs["instance"] = LoginSettings(pk=1, **services.effective_login_settings().values())
+        super().__init__(*args, **kwargs)
+        self.unavailable = {}
+        if not services.enabled_sign_in_providers():
+            reason = _("Applies to single sign-on, and no sign-in provider is enabled on this instance.")
+            for name in ("create_user", "sso_login_auto_redirect"):
+                self.unavailable[name] = reason
+        if not settings.FORGOT_PASSWORD:
+            self.unavailable["forgot_password"] = _("Set DD_FORGOT_PASSWORD=True and restart to offer password reset.")
+        for name, reason in self.unavailable.items():
+            self.fields[name].disabled = True
+            self.fields[name].help_text = reason
+        age = self.fields["session_age"]
+        listed = [(value, label) for value, label in age.choices if value]
+        age.choices = listed
+        if self.instance.session_age not in {value for value, _label in listed}:
+            # DD_SESSION_COOKIE_AGE is not one of Pro's choices: show it, and make the admin pick a listed value
+            current = services.humanize_seconds(self.instance.session_age)
+            age.choices = [("", _("%(current)s (from DD_SESSION_COOKIE_AGE): choose a value") % {"current": current}),
+                           *listed]
+            self.initial["session_age"] = ""
+
+    def validate_unique(self):
+        """The instance is a stand-in for the singleton (pk=1); the service saves the row, so skip the pk check."""
+
+    def clean(self):
+        cleaned = super().clean()
+        if all(name in cleaned for name in LOGIN_SETTINGS_FIELDS):
+            for name, message in services.login_settings_errors(cleaned).items():
+                self.add_error(name, message)
         return cleaned

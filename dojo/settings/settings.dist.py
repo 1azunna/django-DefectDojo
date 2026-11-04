@@ -890,6 +890,7 @@ TEMPLATES = [
                 "dojo.notifications.context_processors.bind_alert_count",
                 "dojo.context_processors.bind_announcement",
                 "dojo.notifications.context_processors.session_expiry_notification",
+                "dojo.pro.governance.context_processors.login_settings",  # Pro: editable Login Settings (#33)
                 "dojo.context_processors.labels",
             ],
         },
@@ -965,6 +966,7 @@ DJANGO_MIDDLEWARE_CLASSES = [
     "django_htmx.middleware.HtmxMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "dojo.middleware.LoginRequiredMiddleware",
+    "dojo.pro.governance.middleware.LoginSettingsMiddleware",  # Pro: editable Login Settings (#33)
     "dojo.middleware.AdditionalHeaderMiddleware",
     "crum.CurrentRequestUserMiddleware",
     "dojo.authorization.middleware.AuthorizationMiddleware",

@@ -45,6 +45,25 @@ REDACTED = "[redacted]"
 
 
 # ---------------------------------------------------------------------------
+# Login settings
+# ---------------------------------------------------------------------------
+
+SESSION_AGE_CHOICES = (
+    (1800, _("30 Minutes")), (3600, _("1 hour")), (10800, _("3 hours")), (21600, _("6 hours")),
+    (43200, _("12 hours")), (64800, _("18 hours")), (86400, _("1 day")), (259200, _("3 days")),
+    (432000, _("5 days")), (604800, _("7 days")), (1209600, _("14 days")), (1814400, _("21 days")),
+    (2592000, _("30 days")),
+)
+LOGIN_SETTINGS_CACHE_KEY = "pro_governance.login_settings"
+LOGIN_SETTINGS_FIELDS = ("session_age", "show_login_fields", "classic_auth_enabled", "forgot_password", "create_user",
+                         "sso_login_auto_redirect")
+PASSWORD_LOGIN_OFF = _("Username and password sign-in is turned off on this instance.")
+# URL names of upstream's password reset views (dojo/user/ui/urls.py); they exist only when DD_FORGOT_PASSWORD was
+# true at start-up.
+PASSWORD_RESET_URL_NAMES = ("password_reset", "password_reset_done", "password_reset_confirm", "password_reset_complete")
+
+
+# ---------------------------------------------------------------------------
 # Usage log
 # ---------------------------------------------------------------------------
 

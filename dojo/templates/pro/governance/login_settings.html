@@ -8,47 +8,59 @@
 <div class="dd-grid dd-grid--2 items-start">
     <section class="dd-card" aria-labelledby="pro-login-card">
         <header class="dd-card__header">
-            <h2 class="dd-card__title" id="pro-login-card">{% trans "Login Settings" %}</h2>
-            <div class="dd-card__actions"><span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% trans 'Set by environment variables when DefectDojo starts' %}"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Read-only" %}</span></div>
-        </header>
-        <div class="dd-card__body flex flex-col gap-4">
-            <div class="dd-alert dd-alert--info" role="note">
-                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                <div>{% trans "These settings are read from environment variables when DefectDojo starts. To change one, set the variable shown under it and restart the web and worker containers." %}</div>
-            </div>
-            <div class="flex flex-col gap-1">
-                <label class="flex items-center gap-1.5 font-semibold" for="pro-login-session-age">
-                    {% trans "Session Age" %}
-                    <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ session_age.help }}" role="img" aria-label="{{ session_age.help }}">?</span>
-                </label>
-                <select id="pro-login-session-age" class="dd-select" disabled aria-describedby="pro-login-session-age-src">
-                    {% if not session_age_known %}<option selected>{{ session_age.display }}</option>{% endif %}
-                    {% for value, label in session_age_choices %}<option value="{{ value }}"{% if value == session_age.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
-                </select>
-                <span class="text-xs text-text-muted" id="pro-login-session-age-src"><span class="font-mono">{{ session_age.env }}</span> &middot; {% if session_age.source == "environment" %}{% trans "set in the environment" %}{% else %}{% trans "default" %}{% endif %} ({{ session_age.value }} {% trans "seconds" %})</span>
-            </div>
-            {% for s in login_settings %}
-                <div class="flex items-start gap-3" data-pro-gov-setting="{{ s.key }}">
-                    {% if s.available %}
-                        {% if s.value %}
-                            <span class="mt-0.5 inline-flex items-center justify-center w-4 h-4 shrink-0 rounded-[3px] bg-(--dd-accent) text-(--dd-on-accent)" role="img" aria-label="{% trans 'On' %}"><i class="fa-solid fa-check text-[10px]" aria-hidden="true"></i></span>
-                        {% else %}
-                            <span class="mt-0.5 inline-block w-4 h-4 shrink-0 rounded-[3px] border border-(--dd-line-2) bg-(--dd-panel)" role="img" aria-label="{% trans 'Off' %}"></span>
-                        {% endif %}
+            <div>
+                <h2 class="dd-card__title" id="pro-login-card">{% trans "Login Settings" %}</h2>
+                <p class="dd-card__subtitle" id="pro-login-saved">
+                    {% if login_policy.saved %}
+                        {% if login_policy.updated_by %}{% blocktrans with when=login_policy.updated_at|date:"DATETIME_FORMAT" who=login_policy.updated_by %}Saved {{ when }} by {{ who }}.{% endblocktrans %}{% else %}{% blocktrans with when=login_policy.updated_at|date:"DATETIME_FORMAT" %}Saved {{ when }}.{% endblocktrans %}{% endif %}
+                        {% trans "The saved values replace the environment variables below." %}
                     {% else %}
-                        <span class="dd-unavailable mt-0.5 w-4 shrink-0 text-center" title="{{ s.reason }}">&mdash;</span>
+                        {% trans "Not saved yet: the environment variables shown under each field are in force." %}
                     {% endif %}
-                    <div class="min-w-0">
-                        <span class="flex items-center gap-1.5 font-medium{% if not s.available %} text-text-muted{% endif %}" id="pro-login-{{ s.key }}">
-                            {{ s.label }}
-                            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ s.help }}" role="img" aria-label="{{ s.help }}">?</span>
-                        </span>
-                        <span class="block text-xs text-text-muted mt-0.5" id="pro-login-{{ s.key }}-src">
-                            {% if s.env %}<span class="font-mono">{{ s.env }}</span> &middot; {% if s.source == "environment" %}{% trans "set in the environment" %}{% else %}{% trans "default" %}{% endif %}{% else %}{{ s.reason }}{% endif %}
-                        </span>
-                    </div>
+                </p>
+            </div>
+            <div class="dd-card__actions"><i class="fa-solid fa-clock text-(--dd-accent) text-lg" aria-hidden="true"></i></div>
+        </header>
+        <div class="dd-card__body">
+            <form method="post" class="flex flex-col gap-4" novalidate>
+                {% csrf_token %}
+                {% if login_form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{{ login_form.non_field_errors|join:" " }}</div></div>{% endif %}
+                <div class="flex flex-col gap-1">
+                    {% with field=login_form.session_age %}
+                        <label class="flex items-center gap-1.5 font-semibold" for="{{ field.id_for_label }}">
+                            {{ field.label }}<span class="text-(--dd-danger)" aria-hidden="true">*</span>
+                            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ field.help_text }}" role="img" aria-label="{{ field.help_text }}">?</span>
+                        </label>
+                        {{ field }}
+                        {% for error in field.errors %}<span class="text-sm text-(--dd-danger)">{{ error }}</span>{% endfor %}
+                        <span class="text-xs text-text-muted">{% if login_policy.saved %}{% trans "Saved" %}{% else %}<span class="font-mono">{{ session_age.env }}</span> &middot; {% if session_age.source == "environment" %}{% trans "set in the environment" %}{% else %}{% trans "default" %}{% endif %} ({{ session_age.display }}){% endif %}{% if session_expire_at_browser_close %} &middot; {% trans "DD_SESSION_EXPIRE_AT_BROWSER_CLOSE is on, so sessions end when the browser closes whatever the session age." %}{% endif %}</span>
+                    {% endwith %}
                 </div>
-            {% endfor %}
+                <div class="flex flex-col gap-3">
+                    {% for field, s, unavailable in login_fields %}
+                        <div class="flex items-start gap-2" data-pro-gov-setting="{{ s.key }}">
+                            {% if unavailable %}
+                                <span class="dd-unavailable mt-0.5 w-4 shrink-0 text-center" title="{{ unavailable }}">&mdash;</span>
+                            {% else %}
+                                {{ field }}
+                            {% endif %}
+                            <div class="min-w-0">
+                                <label class="flex items-center gap-1.5 font-medium{% if unavailable %} text-text-muted{% endif %}" for="{{ field.id_for_label }}">
+                                    {{ field.label }}
+                                    <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ s.help }}" role="img" aria-label="{{ s.help }}">?</span>
+                                </label>
+                                <span class="block text-xs text-text-muted mt-0.5">
+                                    {% if unavailable %}{{ unavailable }}{% elif s.source == "saved" %}{% trans "Saved" %}{% elif s.env %}<span class="font-mono">{{ s.env }}</span> &middot; {% if s.source == "environment" %}{% trans "set in the environment" %}{% else %}{% trans "default" %}{% endif %}{% else %}{% trans "Default" %}{% endif %}
+                                    {% if s.key == "classic_auth_enabled" %}&middot; {% trans "The API token endpoint and HTTP Basic stay governed by their DD_API_* variables (API Tokens card)." %}{% endif %}
+                                </span>
+                                {% for error in field.errors %}<span class="block text-sm text-(--dd-danger)">{{ error }}</span>{% endfor %}
+                            </div>
+                        </div>
+                    {% endfor %}
+                </div>
+                <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+            </form>
+            <div class="divide-y divide-border mt-4">{% with s=forgot_username %}{% include "pro/governance/_setting_row.html" %}{% endwith %}</div>
         </div>
     </section>
 

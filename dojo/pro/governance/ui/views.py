@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import Http404, JsonResponse, StreamingHttpResponse
@@ -21,12 +21,13 @@ from dojo.pro.governance.constants import (
     AUDIT_CELL_MAX_CHANGES,
     AUDIT_EXPORT_MAX_ROWS,
     DEFAULT_PAGE_SIZE,
+    LOGIN_SETTINGS_FIELDS,
     PAGE_SIZES,
     UsageBucket,
     UsageDimension,
     UsageEventType,
 )
-from dojo.pro.governance.ui.forms import PasswordPolicyForm
+from dojo.pro.governance.ui.forms import LoginSettingsForm, PasswordPolicyForm
 from dojo.utils import add_breadcrumb
 from dojo.utils_spreadsheet import TextCellWriter
 
@@ -242,11 +243,27 @@ def usage_records(request):
 @require_http_methods(["GET", "POST"])
 @_superuser_required
 def login_settings(request):
+    """Two forms by prefix: ``login`` (the saved Login Settings) and ``policy`` (the password policy)."""
     from dojo.system_settings.models import System_Settings  # noqa: PLC0415 -- lazy import
 
-    instance = System_Settings.objects.get(no_cache=True)
-    form = PasswordPolicyForm(request.POST or None, instance=instance, prefix="policy")
+    posted = None
     if request.method == "POST":
+        posted = "login" if any(key.startswith("login-") for key in request.POST) else "policy"
+    login_form = LoginSettingsForm(request.POST if posted == "login" else None, prefix="login")
+    form = PasswordPolicyForm(request.POST if posted == "policy" else None,
+                              instance=System_Settings.objects.get(no_cache=True), prefix="policy")
+    if posted == "login":
+        if login_form.is_valid():
+            try:
+                services.update_login_settings(login_form.cleaned_data, request.user)
+            except ValidationError as error:
+                login_form.add_error(None, error)
+            else:
+                messages.add_message(request, messages.SUCCESS, _("Login settings saved."), extra_tags="alert-success")
+                return redirect("pro_login_settings")
+        messages.add_message(request, messages.ERROR, _("The login settings were not saved. Check the highlighted fields."),
+                             extra_tags="alert-danger")
+    elif posted == "policy":
         if form.is_valid():
             services.update_password_policy(form.cleaned_data)
             messages.add_message(request, messages.SUCCESS, _("Password policy saved."), extra_tags="alert-success")
@@ -254,20 +271,29 @@ def login_settings(request):
         messages.add_message(request, messages.ERROR, _("The password policy was not saved. Check the highlighted fields."),
                              extra_tags="alert-danger")
     add_breadcrumb(title=_("Login Settings"), top_level=True, request=request)
-    login = services.login_settings()
-    session_age = login[0]
+    effective = {s.key: s for s in services.login_settings()}
     return render(request, "pro/governance/login_settings.html", {
         "form": form,
         "length_fields": form.length_fields(),
         "rule_fields": form.rule_fields(),
-        "login_settings": login[1:],
-        "session_age": session_age,
-        "session_age_choices": services.SESSION_AGE_CHOICES,
-        "session_age_known": any(value == session_age.value for value, _label in services.SESSION_AGE_CHOICES),
+        "login_form": login_form,
+        "login_fields": [(login_form[name], effective[name], login_form.unavailable.get(name, ""))
+                         for name in LOGIN_SETTINGS_FIELDS[1:]],
+        "session_age": effective["session_age"],
+        "forgot_username": effective["forgot_username"],
+        "login_policy": services.effective_login_settings(),
+        "session_expire_at_browser_close": settings.SESSION_EXPIRE_AT_BROWSER_CLOSE,
         "session_settings": services.session_settings(),
         "protection_settings": services.protection_settings(),
         "api_token_settings": services.api_token_settings(),
     })
+
+
+@require_GET
+@_superuser_required
+def login_settings_data(request):
+    """Pro's ``login_settings/initial`` contract."""
+    return JsonResponse(services.login_settings_contract())
 
 
 # ---------------------------------------------------------------------------
