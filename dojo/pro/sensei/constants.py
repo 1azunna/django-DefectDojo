@@ -40,3 +40,19 @@ DEFAULT_BASE_URLS = {
 # google-auth posts the service-account assertion to the key file's token_uri; only Google's endpoint is accepted
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"  # noqa: S105 -- a URL, not a secret
 TRANSCRIPT_EXCERPT_CHARS = 2000
+
+
+class ScmProvider(models.TextChoices):
+    GITHUB = "github", _("GitHub")
+    GITLAB = "gitlab", _("GitLab")
+    BITBUCKET = "bitbucket", _("Bitbucket")
+    AZURE_DEVOPS = "azure_devops", _("Azure DevOps")
+
+
+UNAVAILABLE_SCM = frozenset({ScmProvider.BITBUCKET, ScmProvider.AZURE_DEVOPS})
+
+
+class RepositoryStatus(models.TextChoices):
+    ACTIVE = "active", _("Active")
+    ERROR = "error", _("Error")
+    NOT_CONFIGURED = "not_configured", _("Not Configured")

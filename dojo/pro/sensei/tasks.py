@@ -6,3 +6,8 @@ from dojo.pro.sensei import services
 @app.task
 def test_connection(run_id, **kwargs):
     services.run_test_connection(run_id)
+
+
+@app.task
+def check_repository(repo_id, **kwargs):
+    services.check_repository(repo_id)

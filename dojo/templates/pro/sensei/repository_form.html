@@ -1,0 +1,29 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}sensei-repository{% endblock %}
+{% block pro_icon %}fa-solid fa-code-branch{% endblock %}
+{% block pro_title %}{% if repository %}{% trans "Configure Repository" %}{% else %}{% trans "Link a Repository" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "A repository Sensei may read and open pull requests on." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sensei-repo-form">
+    <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sensei-repo-form">{% trans "Repository" %}</h2></header>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-4" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% with field=form.product %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.provider %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.full_name %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.api_base_url %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.access_token saved=form.token_saved provider="" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+            <p class="text-sm text-text-muted m-0">{% trans "Use a token that can read code and open pull requests. Sensei never merges." %} {% trans "A fine-grained token scoped to this one repository limits what Sensei can do." %}</p>
+            <div class="flex gap-3">
+                <a class="dd-btn dd-btn--outlined" href="{% url 'pro_sensei' %}?tab=targets">{% trans "Cancel" %}</a>
+                <button type="submit" class="dd-btn dd-btn--primary">{% if repository %}{% trans "Save" %}{% else %}{% trans "Link Repository" %}{% endif %}</button>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}sensei{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{% trans "Sensei" %}{% endblock %}
+{% block pro_actions %}
+<div class="dd-menu-wrap relative" data-sensei-add>
+    <button type="button" class="dd-btn dd-btn--primary" aria-haspopup="menu" aria-expanded="false" data-sensei-add-toggle><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Accounts" %} <i class="fa-solid fa-caret-down" aria-hidden="true"></i></button>
+    <div class="dd-menu" role="menu" hidden data-sensei-add-menu>
+        {% if can_link %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_sensei_repository_add' %}"><i class="fa-solid fa-code-branch" aria-hidden="true"></i> {% trans "Repository" %}</a>{% else %}<span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Linking a repository needs a global Maintainer or Owner.' %}"><i class="fa-solid fa-code-branch" aria-hidden="true"></i> {% trans "Repository" %}</span>{% endif %}
+        <span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-cloud" aria-hidden="true"></i> {% trans "Cloud Account" %}</span>
+        <span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-user-robot" aria-hidden="true"></i> {% trans "AI Agent" %}</span>
+    </div>
+</div>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-sensei-hub>
+    {% if not ai_settings.is_configured %}
+        <div class="dd-alert dd-alert--warn" role="status" id="pro-sensei-no-provider"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Sensei needs an AI provider. A superuser sets one under AI Model Settings." %}{% if request.user.is_superuser %} <a href="{% url 'pro_ai_model_settings' %}">{% trans "AI Model Settings" %}</a>{% endif %}</div></div>
+    {% endif %}
+    <div class="dd-grid dd-grid--2">
+        <section class="dd-card" style="border-color: var(--dd-accent);" aria-labelledby="pro-sensei-all">
+            <div class="dd-card__body flex flex-col gap-1">
+                <h2 class="dd-card__title" id="pro-sensei-all">{% trans "All" %}</h2>
+                <p class="m-0 text-text-muted">{% trans "Every repository and cloud account together in one view." %}</p>
+                <p class="m-0 font-semibold" id="pro-sensei-quota">{% if quota %}{% blocktrans %}Fixes {{ used_today }} / {{ quota }}{% endblocktrans %}{% else %}{% blocktrans %}Fixes {{ used_today }} / —{% endblocktrans %}{% endif %}</p>
+                {% if not quota %}<p class="m-0 text-sm text-text-muted">{% trans "No fix quota is set. Fixes are unavailable until a superuser sets one under AI Model Settings." %}</p>{% endif %}
+            </div>
+        </section>
+        <section class="dd-card opacity-60" aria-labelledby="pro-sensei-agents">
+            <div class="dd-card__body flex flex-col gap-1">
+                <h2 class="dd-card__title flex items-center gap-2" id="pro-sensei-agents">{% trans "AI Agents" %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not available in this build" %}</span></h2>
+                <p class="m-0 text-text-muted">{% trans "Probe AI agents for vulnerabilities and unsafe behavior." %}</p>
+            </div>
+        </section>
+    </div>
+    <details class="dd-card" id="pro-sensei-impact">
+        <summary class="dd-card__header cursor-pointer"><h2 class="dd-card__title inline">{% trans "Fix Impact" %}</h2></summary>
+        <div class="dd-card__body"><p class="m-0"><span class="dd-unavailable" title="{% trans 'Sensei fixes are not available in this build yet.' %}">—</span> {% trans "Fix Impact appears once Sensei fixes are available." %}</p></div>
+    </details>
+    <nav class="dd-tabs" aria-label="{% trans 'Sensei' %}">
+        {% for key, label in tabs %}<a class="dd-tab{% if key == tab %} is-active{% endif %}" href="?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    </nav>
+    {% if tab == "targets" %}{% include "pro/sensei/_targets.html" %}
+    {% else %}<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-hourglass" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Not available in this build yet." %}</p><p class="dd-empty__text">{% trans "Sensei's fix agent fills this tab." %}</p></div>{% endif %}
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei.js' %}"></script>{% endblock %}

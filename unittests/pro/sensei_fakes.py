@@ -6,9 +6,10 @@ Network fakes for the Sensei tests. Nothing here reaches a real LLM or repositor
   method, URL, headers and JSON body; a request that matches no entry is recorded in ``unexpected`` and answered
   with a non-retryable 500 instead of raising (the code under test catches exceptions).
 - ``fake_dns``: patches ``socket.getaddrinfo`` with a host -> address table.
-- ``ConnectRecorder``: replaces ``socket.create_connection``, records every address a connection is opened to,
+- ``ConnectRecorder``: replaces ``socket.create_connection`` and urllib3's, records every address a connection is opened to,
   and refuses it, so a test can prove which address the pinned transport would have reached.
 - ``sse``: a Messages API response as the server-sent events a streaming call reads.
+- ``ScmTransport``: an expected-request table for repository HTTP, installed at ``requests.Session.request``.
 """
 import json
 import socket
@@ -16,8 +17,10 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import httpx2
+import requests
 
 NO_RETRY = {"x-should-retry": "false"}
+json_module = json
 
 
 def message(*, content=None, stop_reason="end_turn", model="claude-opus-5-5", usage=None, stop_details=None,
@@ -154,5 +157,74 @@ class ConnectRecorder:
 
     @contextmanager
     def installed(self):
-        with patch("socket.create_connection", side_effect=self.create_connection):
+        # httpcore2 connects through socket.create_connection, urllib3 (requests) through its own helper
+        with patch("socket.create_connection", side_effect=self.create_connection), \
+                patch("urllib3.util.connection.create_connection", side_effect=self.create_connection):
             yield self
+
+
+class ScmTransport:
+
+    """
+    An expected-request table for repository HTTP, installed at ``requests.Session.request`` (the method every
+    requests call goes through). Each entry: {"method", "url", "params" (subset), "json" (subset or callable),
+    "auth" (the expected Authorization header), "status", "body" (dict/list -> JSON, bytes -> raw), "headers"}.
+    A request outside the table is recorded in ``unexpected`` and answered 599 instead of raising.
+    """
+
+    def __init__(self, expected):
+        self.expected = list(expected)
+        self.requests = []
+        self.unexpected = []
+        self.mismatches = []
+
+    def handle(self, session, method, url, params=None, json=None, headers=None, **kwargs):
+        headers = dict(headers or {})
+        self.requests.append({"method": method, "url": url, "params": params, "json": json, "headers": headers,
+                              "allow_redirects": kwargs.get("allow_redirects"), "timeout": kwargs.get("timeout")})
+        for index, entry in enumerate(self.expected):
+            if entry["method"] == method and entry["url"] == url:
+                self.expected.pop(index)
+                self._check(entry, params, json, headers, kwargs)
+                return self._respond(entry, method, url)
+        self.unexpected.append(f"{method} {url}")
+        return self._respond({"status": 599, "body": {}}, method, url)
+
+    def _check(self, entry, params, json, headers, kwargs):
+        if "auth" in entry and headers.get("Authorization") != entry["auth"]:
+            self.mismatches.append(f"{entry['url']}: Authorization {headers.get('Authorization')!r}")
+        if kwargs.get("allow_redirects") is not False:
+            self.mismatches.append(f"{entry['url']}: redirects not disabled")
+        if kwargs.get("timeout") != (10, 30):
+            self.mismatches.append(f"{entry['url']}: timeout {kwargs.get('timeout')!r}")
+        for key, value in (entry.get("params") or {}).items():
+            if (params or {}).get(key) != value:
+                self.mismatches.append(f"{entry['url']}: param {key}={(params or {}).get(key)!r} != {value!r}")
+        expected = entry.get("json")
+        if callable(expected):
+            problem = expected(json)
+            if problem:
+                self.mismatches.append(problem)
+        elif expected is not None and json != expected:
+            self.mismatches.append(f"{entry['url']}: body {json!r} != {expected!r}")
+
+    @staticmethod
+    def _respond(entry, method, url):
+        response = requests.Response()
+        response.status_code = entry.get("status", 200)
+        body = entry.get("body")
+        response._content = body if isinstance(body, bytes) else (b"" if body is None else json_module.dumps(body).encode())
+        response.headers.update(entry.get("headers") or {"Content-Type": "application/json"})
+        response.url = url
+        response.request = requests.Request(method, url).prepare()
+        return response
+
+    @contextmanager
+    def installed(self):
+        with patch("requests.Session.request", autospec=True, side_effect=self.handle):
+            yield self
+
+    def assert_complete(self, test):
+        test.assertEqual([], self.unexpected, "requests outside the expected table")
+        test.assertEqual([], self.mismatches, "expected requests that did not match")
+        test.assertEqual([], self.expected, "expected requests that were never made")

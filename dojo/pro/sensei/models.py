@@ -2,7 +2,7 @@ import pghistory
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.sensei.constants import Provider, RunKind, RunStatus, RunTrigger
+from dojo.pro.sensei.constants import Provider, RepositoryStatus, RunKind, RunStatus, RunTrigger, ScmProvider
 
 SECRET_FIELDS = ("api_key", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
                  "vertex_service_account_json")
@@ -106,3 +106,66 @@ class SenseiRun(models.Model):
 
     def __str__(self):
         return f"Sensei run {self.pk} ({self.kind}, {self.status})"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["access_token", "last_error"],
+)
+class SenseiRepository(models.Model):
+
+    """
+    A repository Sensei may read and open pull requests on, linked to an asset.
+
+    ``access_token`` is stored encrypted, decrypted only by ``scm.client_for`` inside Celery tasks, never rendered and
+    kept out of the audit trail. ``token_base_url`` is the API Base URL the token was saved for.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_sensei_repositories")
+    provider = models.CharField(max_length=16, choices=ScmProvider.choices, default=ScmProvider.GITHUB)
+    api_base_url = models.CharField(max_length=500, blank=True, verbose_name=_("API Base URL (Optional)"))
+    full_name = models.CharField(max_length=255, verbose_name=_("Repository"))
+    web_url = models.CharField(max_length=500, blank=True)
+    default_branch = models.CharField(max_length=255, blank=True)
+    access_token = models.TextField(blank=True, editable=False)
+    token_base_url = models.CharField(max_length=500, blank=True, editable=False)
+    status = models.CharField(max_length=16, choices=RepositoryStatus.choices, default=RepositoryStatus.NOT_CONFIGURED)
+    last_error = models.TextField(blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Sensei Repository")
+        verbose_name_plural = _("Sensei Repositories")
+        ordering = ("full_name", "id")
+        constraints = [
+            models.UniqueConstraint(fields=["product", "provider", "full_name"], name="pro_sensei_unique_repo"),
+        ]
+
+    def __str__(self):
+        return f"{self.full_name} ({self.get_provider_display()})"
+
+
+class SenseiAssetSettings(models.Model):
+
+    """Per-asset consent for Sensei fixes, tied to the AI provider and base URL that were acknowledged."""
+
+    product = models.OneToOneField("dojo.Product", primary_key=True, on_delete=models.CASCADE,
+                                   related_name="pro_sensei_settings")
+    fixes_enabled = models.BooleanField(default=False)
+    egress_acknowledged_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                               related_name="+")
+    egress_acknowledged_at = models.DateTimeField(null=True, blank=True)
+    egress_destination = models.CharField(max_length=600, blank=True)
+
+    class Meta:
+        verbose_name = _("Sensei Asset Settings")
+        verbose_name_plural = _("Sensei Asset Settings")
+
+    def __str__(self):
+        return f"Sensei settings of asset {self.product_id}"

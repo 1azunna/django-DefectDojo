@@ -70,7 +70,66 @@
         }
     }
 
+    function initHub(root) {
+        function closeMenus(except) {
+            document.querySelectorAll('[data-sensei-menu-list], [data-sensei-add-menu]').forEach(function (menu) {
+                if (menu === except) { return; }
+                menu.hidden = true;
+                var toggle = menu.parentElement.querySelector('[aria-haspopup]');
+                if (toggle) { toggle.setAttribute('aria-expanded', 'false'); }
+            });
+        }
+        document.addEventListener('click', function (event) {
+            var toggle = event.target.closest('[data-sensei-menu-toggle], [data-sensei-add-toggle]');
+            if (toggle) {
+                var menu = toggle.parentElement.querySelector('[data-sensei-menu-list], [data-sensei-add-menu]');
+                closeMenus(menu);
+                menu.hidden = !menu.hidden;
+                toggle.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+                return;
+            }
+            if (!event.target.closest('[role="menu"]')) { closeMenus(null); }
+        });
+        document.addEventListener('submit', function (event) {
+            var message = event.target.getAttribute && event.target.getAttribute('data-sensei-confirm');
+            if (message && !window.confirm(message)) { event.preventDefault(); }
+        }, true);
+
+        var egress = document.getElementById('pro-sensei-egress');
+        var token = document.getElementById('pro-sensei-token');
+        function openDialog(dialog, action) {
+            var form = dialog.querySelector('form');
+            form.setAttribute('action', action);
+            if (dialog.showModal) { dialog.showModal(); } else { dialog.setAttribute('open', ''); }
+        }
+        root.querySelectorAll('[data-sensei-close]').forEach(function (button) {
+            button.addEventListener('click', function () { button.closest('dialog').close(); });
+        });
+        root.addEventListener('click', function (event) {
+            var optIn = event.target.closest('[data-sensei-opt-in]');
+            if (optIn && egress) {
+                egress.querySelector('[data-sensei-asset]').textContent = optIn.getAttribute('data-asset');
+                var ack = egress.querySelector('[data-sensei-ack]');
+                ack.checked = false;
+                egress.querySelector('[data-sensei-turn-on]').disabled = true;
+                openDialog(egress, optIn.getAttribute('data-action'));
+            }
+            var replace = event.target.closest('[data-sensei-replace-token]');
+            if (replace && token) {
+                closeMenus(null);
+                token.querySelector('input[name="access_token"]').value = '';
+                openDialog(token, replace.getAttribute('data-action'));
+            }
+        });
+        if (egress) {
+            egress.querySelector('[data-sensei-ack]').addEventListener('change', function (event) {
+                egress.querySelector('[data-sensei-turn-on]').disabled = !event.target.checked;
+            });
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('[data-sensei-settings]').forEach(initSettings);
+        document.querySelectorAll('[data-sensei-hub]').forEach(initHub);
     });
 }());

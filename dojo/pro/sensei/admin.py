@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from dojo.pro.sensei.models import SECRET_FIELDS, AIModelSettings, SenseiRun
+from dojo.pro.sensei.models import SECRET_FIELDS, AIModelSettings, SenseiAssetSettings, SenseiRepository, SenseiRun
 
 
 @admin.register(AIModelSettings)
@@ -24,3 +24,18 @@ class SenseiRunAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(SenseiRepository)
+class SenseiRepositoryAdmin(admin.ModelAdmin):
+    # The encrypted token is never listed or edited here; it is set through the Sensei repository form only.
+    list_display = ("id", "full_name", "provider", "product", "status", "last_checked_at")
+    list_filter = ("provider", "status")
+    exclude = ("access_token", "token_base_url")
+    raw_id_fields = ("product", "created_by")
+
+
+@admin.register(SenseiAssetSettings)
+class SenseiAssetSettingsAdmin(admin.ModelAdmin):
+    list_display = ("product", "fixes_enabled", "egress_destination", "egress_acknowledged_by", "egress_acknowledged_at")
+    raw_id_fields = ("product", "egress_acknowledged_by")

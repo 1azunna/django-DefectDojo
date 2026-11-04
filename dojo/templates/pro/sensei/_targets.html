@@ -1,0 +1,72 @@
+{% load i18n %}
+{% if page.object_list %}
+<div class="dd-table-wrap">
+    <table class="dd-table" id="pro-sensei-targets">
+        <thead><tr>
+            <th scope="col">{% trans "Repository" %}</th><th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Provider" %}</th>
+            <th scope="col">{% trans "Default Branch" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Sensei Fixes" %}</th>
+            <th scope="col">{% trans "Last Checked" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+        </tr></thead>
+        <tbody>
+        {% for row in rows %}{% with repo=row.repo %}
+            <tr data-repo="{{ repo.id }}">
+                <td>{% if repo.web_url %}<a href="{{ repo.web_url }}" target="_blank" rel="noopener noreferrer">{{ repo.full_name }}</a>{% else %}{{ repo.full_name }}{% endif %}{% if not repo.access_token %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "No token" %}</span>{% endif %}</td>
+                <td><a href="{% url 'view_product' repo.product_id %}">{{ repo.product.name }}</a></td>
+                <td>{{ repo.get_provider_display }}</td>
+                <td>{{ repo.default_branch|default:"—" }}</td>
+                <td><span class="dd-tag dd-tag--sm {% if repo.status == 'active' %}dd-tag--ok{% elif repo.status == 'error' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}"{% if repo.last_error %} title="{{ repo.last_error }}"{% endif %}>{{ repo.get_status_display }}</span></td>
+                <td>{% if row.opted_in %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "On" %}</span>{% if row.can_edit %}
+                        <form method="post" action="{% url 'pro_sensei_asset_opt_in' repo.product_id %}" class="inline">{% csrf_token %}<input type="hidden" name="enabled" value="false"><button type="submit" class="dd-btn dd-btn--text dd-btn--sm">{% trans "Turn Off" %}</button></form>{% endif %}
+                    {% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Off" %}</span>{% if row.can_edit and ai_settings.is_configured %}
+                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-sensei-opt-in data-action="{% url 'pro_sensei_asset_opt_in' repo.product_id %}" data-asset="{{ repo.product.name }}">{% trans "Turn On" %}</button>{% endif %}{% endif %}</td>
+                <td>{% if repo.last_checked_at %}{{ repo.last_checked_at|date:"DATETIME_FORMAT" }}{% else %}—{% endif %}</td>
+                <td>{% if row.can_edit %}
+                    <div class="relative" data-sensei-menu>
+                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-haspopup="menu" aria-expanded="false" aria-label="{% blocktrans with name=repo.full_name %}Actions for {{ name }}{% endblocktrans %}" data-sensei-menu-toggle><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+                        <div class="dd-menu absolute right-0 mt-1" role="menu" hidden data-sensei-menu-list>
+                            <a class="dd-menu__item" role="menuitem" href="{% url 'pro_sensei_repository_edit' repo.id %}"><i class="fa-solid fa-gear" aria-hidden="true"></i> {% trans "Configure" %}</a>
+                            <button type="button" class="dd-menu__item" role="menuitem" data-sensei-replace-token data-action="{% url 'pro_sensei_repository_token' repo.id %}"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Replace Access Token" %}</button>
+                            {% if repo.access_token %}<form method="post" action="{% url 'pro_sensei_repository_token' repo.id %}" class="dd-menu__form" data-sensei-confirm="{% trans 'Remove the access token? Sensei cannot read this repository or open pull requests until a new one is saved.' %}">{% csrf_token %}<input type="hidden" name="op" value="remove"><button type="submit" class="dd-menu__item" role="menuitem"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Remove Access Token" %}</button></form>{% endif %}
+                            <form method="post" action="{% url 'pro_sensei_repository_delete' repo.id %}" class="dd-menu__form" data-sensei-confirm="{% trans 'Unlink this repository? Its saved token is deleted.' %}">{% csrf_token %}<button type="submit" class="dd-menu__item" role="menuitem" style="color: var(--dd-danger);"><i class="fa-solid fa-link-slash" aria-hidden="true"></i> {% trans "Unlink" %}</button></form>
+                        </div>
+                    </div>{% endif %}</td>
+            </tr>
+        {% endwith %}{% endfor %}
+        </tbody>
+    </table>
+</div>
+{% include "pro/connectors/_pager.html" with param="page" extra="&tab=targets" %}
+{% else %}
+<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-code-branch" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Onboarded repositories, cloud accounts and the fixes Sensei has applied appear here." %}</p></div>
+{% endif %}
+<dialog class="dd-dialog" id="pro-sensei-egress" aria-labelledby="pro-sensei-egress-title">
+    <form method="post" data-sensei-egress-form>
+        {% csrf_token %}
+        <input type="hidden" name="enabled" value="true">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sensei-egress-title">{% trans "Send this asset's data to the AI provider?" %}</h2></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0">{% blocktrans %}Sensei sends this asset's finding details and the repository files it reads to {{ destination }}. Files that usually hold secrets are never sent, and values that look like credentials are removed first. A person reviews each fix before any pull request is opened.{% endblocktrans %}</p>
+            <label class="inline-flex items-start gap-2"><input type="checkbox" class="dd-checkbox" name="acknowledge" value="yes" required data-sensei-ack> <span>{% trans "I understand and want to turn on Sensei fixes for" %} <strong data-sensei-asset></strong></span></label>
+        </div>
+        <div class="dd-dialog__footer flex justify-end gap-2">
+            <button type="button" class="dd-btn dd-btn--text" data-sensei-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary" data-sensei-turn-on disabled>{% trans "Turn On" %}</button>
+        </div>
+    </form>
+</dialog>
+<dialog class="dd-dialog" id="pro-sensei-token" aria-labelledby="pro-sensei-token-title">
+    <form method="post" data-sensei-token-form autocomplete="off">
+        {% csrf_token %}
+        <input type="hidden" name="op" value="replace">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sensei-token-title">{% trans "Replace Access Token" %}</h2></div>
+        <div class="dd-dialog__body flex flex-col gap-2">
+            <label class="font-semibold" for="pro-sensei-new-token">{% trans "Access Token" %}</label>
+            <input class="dd-input w-full" type="password" id="pro-sensei-new-token" name="access_token" autocomplete="new-password" required maxlength="1000">
+            <p class="text-sm text-text-muted m-0">{% trans "Use a token that can read code and open pull requests. Sensei never merges." %}</p>
+        </div>
+        <div class="dd-dialog__footer flex justify-end gap-2">
+            <button type="button" class="dd-btn dd-btn--text" data-sensei-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+        </div>
+    </form>
+</dialog>

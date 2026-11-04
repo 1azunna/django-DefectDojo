@@ -1,17 +1,22 @@
 import json
+import re
 
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from dojo.models import Product
 from dojo.pro.connectors.ui.forms import style_widgets
-from dojo.pro.sensei import llm
-from dojo.pro.sensei.constants import DEFAULT_BASE_URLS, GOOGLE_TOKEN_URI, Provider
-from dojo.pro.sensei.models import AIModelSettings
+from dojo.pro.sensei import llm, scm
+from dojo.pro.sensei.constants import DEFAULT_BASE_URLS, GOOGLE_TOKEN_URI, UNAVAILABLE_SCM, Provider, ScmProvider
+from dojo.pro.sensei.models import AIModelSettings, SenseiRepository
+from dojo.pro.sensei.queries import editable_products
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 
 OPENAI = "openai"
 KEEP_HELP = _("Leave blank to keep the saved value.")
+GITHUB_FULL_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+GITLAB_FULL_NAME = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.][A-Za-z0-9_.-]*){1,20}$")
 
 
 class OptionSelect(forms.Select):
@@ -183,3 +188,74 @@ class AIModelSettingsForm(forms.ModelForm):
         if commit:
             instance.save()
         return instance
+
+
+class RepositoryForm(forms.Form):
+
+    """Link or configure a repository. The access token is write-only and tied to the API Base URL it was saved for."""
+
+    product = forms.ModelChoiceField(queryset=Product.objects.none(), label=_("Asset"))
+    provider = forms.ChoiceField(
+        label=_("Provider"), choices=ScmProvider.choices,
+        widget=OptionSelect(disabled_choices={value: _("Not available in this build") for value in UNAVAILABLE_SCM}))
+    full_name = forms.CharField(label=_("Repository"), max_length=255,
+                                help_text=_("owner/name on GitHub; the project path (group/project) on GitLab."))
+    api_base_url = forms.CharField(label=_("API Base URL (Optional)"), max_length=500, required=False,
+                                   help_text=_("Blank uses https://api.github.com or https://gitlab.com/api/v4."))
+    access_token = forms.CharField(
+        label=_("Access Token"), required=False, strip=True, max_length=1000,
+        widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}),
+        help_text=_("Use a token that can read code and open pull requests. Sensei never merges."))
+
+    def __init__(self, *args, user, repository=None, **kwargs):
+        self.user = user
+        self.repository = repository
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = editable_products(user).order_by("name")
+        if repository is not None:
+            self.fields["access_token"].help_text = KEEP_HELP
+            self.initial.update({"product": repository.product_id, "provider": repository.provider,
+                                 "full_name": repository.full_name, "api_base_url": repository.api_base_url})
+        style_widgets(self)
+
+    @property
+    def token_saved(self):
+        return bool(self.repository is not None and self.repository.access_token)
+
+    def clean_provider(self):
+        value = self.cleaned_data["provider"]
+        if value in UNAVAILABLE_SCM:
+            raise forms.ValidationError(_("This provider is not available in this build."))
+        return value
+
+    def clean_api_base_url(self):
+        value = (self.cleaned_data.get("api_base_url") or "").strip().rstrip("/")
+        if value:
+            try:
+                scm.check_api_base_url(value)
+            except SSRFError as exc:
+                raise forms.ValidationError(_("Enter a public https URL: %(reason)s") % {"reason": exc}) from exc
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        provider = cleaned.get("provider")
+        full_name = (cleaned.get("full_name") or "").strip().strip("/")
+        pattern = GITHUB_FULL_NAME if provider == ScmProvider.GITHUB else GITLAB_FULL_NAME
+        if full_name and not pattern.match(full_name):
+            self.add_error("full_name", _("Enter the repository as owner/name (GitHub) or group/project (GitLab)."))
+        cleaned["full_name"] = full_name
+        token = cleaned.get("access_token")
+        if not token and not self.token_saved:
+            self.add_error("access_token", _("Enter an access token."))
+        elif not token and (cleaned.get("api_base_url") or "") != self.repository.token_base_url:
+            # Stricter than AI Model Settings: clearing the URL would send the token to the public provider
+            self.add_error("access_token", _(scm.TOKEN_FOR_OTHER_BASE_URL))
+        product = cleaned.get("product")
+        if product is not None and provider and full_name:
+            clash = SenseiRepository.objects.filter(product=product, provider=provider, full_name=full_name)
+            if self.repository is not None:
+                clash = clash.exclude(pk=self.repository.pk)
+            if clash.exists():
+                self.add_error("full_name", _("This repository is already linked to the asset."))
+        return cleaned
