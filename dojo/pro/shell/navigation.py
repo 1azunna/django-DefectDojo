@@ -151,7 +151,9 @@ def _sensei() -> NavSection:
         NavItem("advisor", _("Advisor"), "fa-wand-magic-sparkles", locked=True),
         NavItem("mcp", _("MCP"), "fa-plug", ("pro_mcp_service",), keywords=("model context protocol", "ai", "claude"),
                 description=_("Let AI assistants read DefectDojo through the Model Context Protocol.")),
-        NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", locked=True),
+        NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", ("pro_ai_model_settings",),
+                visible=_superuser, keywords=("llm", "anthropic", "claude", "bedrock", "vertex"),
+                description=_("The language model Sensei and the AI features use.")),
     ))
 
 

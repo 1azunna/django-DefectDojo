@@ -110,7 +110,7 @@ class ShellNavGatingTests(DojoTestCase):
     def test_locked_features_render_as_non_links(self):
         nav = services.build_nav(user=self.reader)
         locked = {n["key"]: n for n in _all_nodes(nav) if n["locked"]}
-        for key in ("sensei", "threat_modeling", "advisor", "ai_model_settings", "psirt", "import.smart_upload",
+        for key in ("sensei", "threat_modeling", "advisor", "psirt", "import.smart_upload",
                     "import.universal_parser"):
             self.assertIn(key, locked)
             self.assertIsNone(locked[key]["href"])

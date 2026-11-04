@@ -1,0 +1,108 @@
+import pghistory
+from django.db import models
+from django.utils.translation import gettext_lazy as _
+
+from dojo.pro.sensei.constants import Provider, RunKind, RunStatus, RunTrigger
+
+SECRET_FIELDS = ("api_key", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
+                 "vertex_service_account_json")
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=list(SECRET_FIELDS),
+)
+class AIModelSettings(models.Model):
+
+    """
+    The instance's language model: a singleton. With no row, ``load()`` returns unsaved defaults.
+
+    The secrets are stored encrypted with ``dojo_crypto_encrypt``, decrypted only by ``llm.build_client``, never
+    rendered, and kept out of the audit trail (``exclude``). ``api_key_base_url`` and ``aws_secret_base_url`` hold
+    the API Base URL each secret was saved for: a secret is never sent to another base URL without being re-entered.
+    """
+
+    provider = models.CharField(max_length=16, choices=Provider.choices, default=Provider.ANTHROPIC,
+                                verbose_name=_("LLM Provider"))
+    model = models.CharField(max_length=255, blank=True, verbose_name=_("Model (Optional)"))
+    base_url = models.CharField(max_length=500, blank=True, verbose_name=_("API Base URL (Optional)"))
+    api_key = models.TextField(blank=True, editable=False)
+    api_key_base_url = models.CharField(max_length=500, blank=True, editable=False)
+    aws_region = models.CharField(max_length=64, blank=True, verbose_name=_("AWS Region"))
+    aws_access_key_id = models.TextField(blank=True, editable=False)
+    aws_secret_access_key = models.TextField(blank=True, editable=False)
+    aws_session_token = models.TextField(blank=True, editable=False)
+    aws_secret_base_url = models.CharField(max_length=500, blank=True, editable=False)
+    vertex_project_id = models.CharField(max_length=255, blank=True, verbose_name=_("Vertex Project ID"))
+    vertex_region = models.CharField(max_length=64, blank=True, default="global", verbose_name=_("Vertex Region"))
+    vertex_service_account_json = models.TextField(blank=True, editable=False)
+    daily_fix_quota = models.PositiveSmallIntegerField(default=0, verbose_name=_("Daily Fix Quota"))
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("AI Model Settings")
+        verbose_name_plural = _("AI Model Settings")
+
+    def __str__(self):
+        return f"AI Model Settings ({self.get_provider_display()})"
+
+    @classmethod
+    def load(cls):
+        """The singleton, unsaved when it was never configured (GET handlers must not write)."""
+        return cls.objects.order_by("id").first() or cls()
+
+    @property
+    def is_configured(self) -> bool:
+        if self.provider == Provider.ANTHROPIC:
+            return bool(self.api_key)
+        if self.provider == Provider.BEDROCK:
+            return bool(self.aws_region)
+        if self.provider == Provider.VERTEX:
+            return bool(self.vertex_project_id)
+        return False
+
+    @property
+    def has_static_aws_keys(self) -> bool:
+        return bool(self.aws_access_key_id and self.aws_secret_access_key)
+
+
+class SenseiRun(models.Model):
+
+    """The ledger of every model call Sensei makes: test connections, fixes and the later AI features."""
+
+    kind = models.CharField(max_length=16, choices=RunKind.choices)
+    status = models.CharField(max_length=16, choices=RunStatus.choices, default=RunStatus.QUEUED)
+    trigger = models.CharField(max_length=16, choices=RunTrigger.choices, default=RunTrigger.MANUAL)
+    actor = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    subject_label = models.CharField(max_length=255, blank=True)
+    subject_url = models.CharField(max_length=500, blank=True)
+    provider = models.CharField(max_length=16, blank=True)
+    model = models.CharField(max_length=255, blank=True)
+    stop_reason = models.CharField(max_length=64, blank=True)
+    refusal_category = models.CharField(max_length=64, blank=True)
+    input_tokens = models.PositiveIntegerField(null=True, blank=True)
+    output_tokens = models.PositiveIntegerField(null=True, blank=True)
+    cache_read_tokens = models.PositiveIntegerField(null=True, blank=True)
+    cache_creation_tokens = models.PositiveIntegerField(null=True, blank=True)
+    tool_turns = models.PositiveIntegerField(default=0)
+    transcript = models.JSONField(default=list, blank=True)
+    message = models.TextField(blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("Sensei Run")
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["kind", "-created_at"], name="pro_sensei_run_kind_created"),
+            models.Index(fields=["status"], name="pro_sensei_run_status"),
+        ]
+
+    def __str__(self):
+        return f"Sensei run {self.pk} ({self.kind}, {self.status})"

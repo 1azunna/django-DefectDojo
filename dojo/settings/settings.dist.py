@@ -930,6 +930,7 @@ INSTALLED_APPS = (
     "dojo.pro.governance",
     "dojo.pro.identity",  # Pro: MFA (#32)
     "dojo.pro.reporting",
+    "dojo.pro.sensei",  # Pro: Sensei + AI (#34)
     "watson",
     "imagekit",
     "multiselectfield",

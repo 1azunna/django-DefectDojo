@@ -1,0 +1,185 @@
+import json
+
+from django import forms
+from django.utils.translation import gettext_lazy as _
+
+from dojo.pro.connectors.ui.forms import style_widgets
+from dojo.pro.sensei import llm
+from dojo.pro.sensei.constants import DEFAULT_BASE_URLS, GOOGLE_TOKEN_URI, Provider
+from dojo.pro.sensei.models import AIModelSettings
+from dojo.utils import dojo_crypto_encrypt
+from dojo.utils_ssrf import SSRFError
+
+OPENAI = "openai"
+KEEP_HELP = _("Leave blank to keep the saved value.")
+
+
+class OptionSelect(forms.Select):
+
+    """A select whose listed values render as disabled options carrying a title."""
+
+    def __init__(self, *args, disabled_choices: dict[str, str] | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.disabled_choices = disabled_choices or {}
+
+    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
+        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
+        if value in self.disabled_choices:
+            option["attrs"]["disabled"] = True
+            option["attrs"]["title"] = self.disabled_choices[value]
+        return option
+
+
+class SecretTextarea(forms.Textarea):
+
+    """A textarea for a multi-line secret (a JSON key file) that, like PasswordInput, never renders its value."""
+
+    def format_value(self, value):
+        return None
+
+
+def _secret_field(label, *, textarea=False, max_length=4000):
+    widget = (SecretTextarea(attrs={"rows": 4, "autocomplete": "off", "spellcheck": "false"}) if textarea
+              else forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}))
+    return forms.CharField(label=label, required=False, strip=True, max_length=max_length, widget=widget,
+                           help_text=KEEP_HELP)
+
+
+class AIModelSettingsForm(forms.ModelForm):
+
+    """
+    AI Model Settings. Secrets are write-only: blank keeps the saved value, and a saved secret is tied to the API
+    Base URL it was saved for (see llm.build_client, which applies the same rule when the settings are used).
+    """
+
+    provider = forms.ChoiceField(
+        label=_("LLM Provider"),
+        choices=[(Provider.ANTHROPIC, Provider.ANTHROPIC.label),
+                 (OPENAI, _("OpenAI (not available in this build)")),
+                 (Provider.BEDROCK, Provider.BEDROCK.label),
+                 (Provider.VERTEX, Provider.VERTEX.label)],
+        widget=OptionSelect(disabled_choices={OPENAI: _("Not available in this build")}))
+    api_key = _secret_field(_("LLM API Key"), max_length=500)
+    aws_access_key_id = _secret_field(_("AWS Access Key ID"), max_length=256)
+    aws_secret_access_key = _secret_field(_("AWS Secret Access Key"), max_length=256)
+    aws_session_token = _secret_field(_("AWS Session Token"), max_length=4000)
+    vertex_service_account_json = _secret_field(_("Service Account Key (JSON)"), textarea=True, max_length=20000)
+
+    class Meta:
+        model = AIModelSettings
+        fields = ("provider", "model", "base_url", "aws_region", "vertex_project_id", "vertex_region",
+                  "daily_fix_quota")
+        help_texts = {
+            "model": _("Blank uses the provider default. On Bedrock, a model ID or inference-profile ARN."),
+            "base_url": _("Blank uses the provider default. Must use https."),
+            "aws_region": _("For example us-east-1."),
+            "vertex_region": _("For example us-east5. Defaults to global."),
+            "daily_fix_quota": _("Fixes Sensei may start per day across the instance. 0 turns fixes off."),
+        }
+
+    field_order = ("provider", "model", "base_url", "api_key", "aws_region", "aws_access_key_id",
+                   "aws_secret_access_key", "aws_session_token", "vertex_project_id", "vertex_region",
+                   "vertex_service_account_json", "daily_fix_quota")
+
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+        self.saved = {name: bool(getattr(self.instance, name)) for name in (
+            "api_key", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
+            "vertex_service_account_json")}
+        self.fields["base_url"].widget.attrs["placeholder"] = DEFAULT_BASE_URLS[Provider.ANTHROPIC]
+        self.fields["aws_region"].widget.attrs["placeholder"] = "us-east-1"
+        self.fields["vertex_region"].widget.attrs["placeholder"] = "global"
+        style_widgets(self)
+
+    def secret_rows(self):
+        """(bound field, is saved) for the template's Set / Not set tags."""
+        return {name: (self[name], saved) for name, saved in self.saved.items()}
+
+    def clean_provider(self):
+        value = self.cleaned_data["provider"]
+        if value not in Provider.values:
+            raise forms.ValidationError(_("This provider is not available in this build."))
+        return value
+
+    def clean_base_url(self):
+        value = (self.cleaned_data.get("base_url") or "").strip().rstrip("/")
+        if value:
+            try:
+                llm.check_base_url(value)
+            except SSRFError as exc:
+                raise forms.ValidationError(_("Enter a public https URL: %(reason)s") % {"reason": exc}) from exc
+        return value
+
+    def clean_vertex_service_account_json(self):
+        value = self.cleaned_data.get("vertex_service_account_json") or ""
+        if not value:
+            return value
+        try:
+            info = json.loads(value)
+        except ValueError as exc:
+            raise forms.ValidationError(_("Paste the service account key file (JSON).")) from exc
+        if not isinstance(info, dict) or info.get("type") != "service_account" or not info.get("private_key") \
+                or not info.get("client_email"):
+            raise forms.ValidationError(_("This is not a service account key file."))
+        if info.get("token_uri", GOOGLE_TOKEN_URI) != GOOGLE_TOKEN_URI:
+            raise forms.ValidationError(_("The key file's token_uri must be %(uri)s.") % {"uri": GOOGLE_TOKEN_URI})
+        return value
+
+    def _has(self, name):
+        """A secret entered now, or saved before."""
+        return bool(self.cleaned_data.get(name)) or self.saved[name]
+
+    def clean(self):
+        cleaned = super().clean()
+        provider = cleaned.get("provider")
+        base_url = cleaned.get("base_url") or ""
+        instance = self.instance
+        if provider == Provider.ANTHROPIC:
+            if not self._has("api_key"):
+                self.add_error("api_key", _("Enter the API key."))
+            elif base_url and base_url != instance.api_key_base_url and not cleaned.get("api_key"):
+                self.add_error("api_key", _(llm.KEY_FOR_OTHER_BASE_URL))
+        elif provider == Provider.BEDROCK:
+            if not cleaned.get("aws_region"):
+                self.add_error("aws_region", _("Enter the AWS region."))
+            if self._has("aws_access_key_id") != self._has("aws_secret_access_key"):
+                self.add_error("aws_secret_access_key", _("Enter both the access key ID and the secret access "
+                                                          "key, or neither to use the engine's IAM role."))
+            elif self.saved["aws_secret_access_key"] and base_url and base_url != instance.aws_secret_base_url \
+                    and not cleaned.get("aws_secret_access_key"):
+                self.add_error("aws_secret_access_key", _(llm.AWS_SECRET_FOR_OTHER_BASE_URL))
+        elif provider == Provider.VERTEX:
+            if not cleaned.get("vertex_project_id"):
+                self.add_error("vertex_project_id", _("Enter the Vertex project ID."))
+            if (cleaned.get("model") or "").lower().startswith("gemini-"):
+                self.add_error("model", _("Gemini models are not available in this build."))
+            # Vertex has no API Base URL field
+            cleaned["base_url"] = instance.base_url if instance.pk else ""
+        return cleaned
+
+    def save(self, commit=True):  # noqa: FBT002 -- ModelForm.save signature
+        instance = super().save(commit=False)
+        cleaned = self.cleaned_data
+        base_url = cleaned.get("base_url") or ""
+        previous_base_url = AIModelSettings.objects.filter(pk=instance.pk).values_list("base_url", flat=True).first() \
+            if instance.pk else ""
+        if cleaned.get("api_key"):
+            instance.api_key = dojo_crypto_encrypt(cleaned["api_key"])
+            instance.api_key_base_url = base_url
+        if cleaned.get("aws_access_key_id"):
+            instance.aws_access_key_id = dojo_crypto_encrypt(cleaned["aws_access_key_id"])
+        if cleaned.get("aws_secret_access_key"):
+            instance.aws_secret_access_key = dojo_crypto_encrypt(cleaned["aws_secret_access_key"])
+            instance.aws_secret_base_url = base_url
+        if cleaned.get("aws_session_token"):
+            instance.aws_session_token = dojo_crypto_encrypt(cleaned["aws_session_token"])
+        elif base_url != (previous_base_url or ""):
+            instance.aws_session_token = ""
+        if cleaned.get("vertex_service_account_json"):
+            instance.vertex_service_account_json = dojo_crypto_encrypt(cleaned["vertex_service_account_json"])
+        if self.user is not None:
+            instance.updated_by = self.user
+        if commit:
+            instance.save()
+        return instance

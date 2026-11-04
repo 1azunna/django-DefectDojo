@@ -1994,6 +1994,7 @@ input[type="radio"] {
   .dd-alert--success { --dd-alert-fg: var(--dd-success); --dd-alert-bg: var(--dojo-callout-ok-bg); --dd-alert-border: var(--dojo-callout-ok-border); }
   .dd-alert--warn { --dd-alert-fg: var(--dd-warning); --dd-alert-bg: var(--dojo-callout-warning-bg); --dd-alert-border: var(--dojo-callout-warning-border); }
   .dd-alert--danger { --dd-alert-fg: var(--dd-danger); --dd-alert-bg: var(--dojo-callout-error-bg); --dd-alert-border: var(--dojo-callout-error-border); }
+  .dd-alert--info { --dd-alert-fg: var(--dd-link); --dd-alert-bg: var(--dojo-callout-info-bg); --dd-alert-border: var(--dojo-callout-info-border); }
 
   /* ---- Overlays ---- */
   .dd-menu {

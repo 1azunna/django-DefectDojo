@@ -1,0 +1,51 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}ai-model-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% trans "AI Model Settings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "The language model Sensei, Threat Modeling, Advisor and AI rule steps use. One setting for the whole instance." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-sensei-settings data-test-url="{% url 'pro_ai_model_settings_test' %}" data-status-url="{% url 'pro_ai_model_settings_test_status' 0 %}">
+    {% if not ai_settings.is_configured %}
+        <div class="dd-alert dd-alert--info" role="status" id="pro-ai-not-configured"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "No AI provider is configured. Sensei, Threat Modeling, Advisor and AI rule steps stay unavailable until one is saved." %}</div></div>
+    {% endif %}
+    <form method="post" novalidate class="flex flex-col gap-4" autocomplete="off" data-sensei-form>
+        {% csrf_token %}
+        {% if form.non_field_errors %}
+            <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+        {% endif %}
+        <section class="dd-card" aria-labelledby="pro-ai-provider">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-ai-provider">{% trans "Model Provider" %}</h2></header>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% with field=form.provider %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.model %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div data-provider="anthropic bedrock">{% with field=form.base_url %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                {% with field=form.api_key saved=ai_settings.api_key|yesno:"1," provider="anthropic" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+                <div data-provider="bedrock">{% with field=form.aws_region %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                {% with field=form.aws_access_key_id saved=ai_settings.aws_access_key_id|yesno:"1," provider="bedrock" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+                {% with field=form.aws_secret_access_key saved=ai_settings.aws_secret_access_key|yesno:"1," provider="bedrock" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+                {% with field=form.aws_session_token saved=ai_settings.aws_session_token|yesno:"1," provider="bedrock" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+                <p class="text-sm text-text-muted m-0" data-provider="bedrock">{% trans "Leave the AWS keys blank to use the engine's IAM role." %}</p>
+                <div data-provider="vertex">{% with field=form.vertex_project_id %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                <div data-provider="vertex">{% with field=form.vertex_region %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                {% with field=form.vertex_service_account_json saved=ai_settings.vertex_service_account_json|yesno:"1," provider="vertex" %}{% include "pro/sensei/_secret_field.html" %}{% endwith %}
+                <p class="text-sm text-text-muted m-0" data-provider="vertex">{% trans "Leave the key blank to use Application Default Credentials." %}</p>
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="pro-ai-limits">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-ai-limits">{% trans "Sensei Limits" %}</h2></header>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% with field=form.daily_fix_quota %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <p class="text-sm text-text-muted m-0">{{ form.daily_fix_quota.help_text }}</p>
+            </div>
+        </section>
+        <div class="dd-alert dd-alert--warn" role="note"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Saving sends nothing. Each feature that uses the model sends only the data it describes, and each asset opts in separately." %}</div></div>
+        <div class="flex flex-wrap items-center gap-3">
+            <button type="button" class="dd-btn dd-btn--outlined" data-sensei-test{% if not ai_settings.pk %} disabled title="{% trans 'Save the settings first.' %}"{% endif %}><i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> {% trans "Test Connection" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save Settings" %}</button>
+            <span class="dd-tag" data-sensei-test-result hidden></span>
+        </div>
+    </form>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei.js' %}"></script>{% endblock %}

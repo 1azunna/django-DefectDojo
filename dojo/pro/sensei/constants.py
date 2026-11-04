@@ -1,0 +1,42 @@
+from django.db import models
+from django.utils.translation import gettext_lazy as _
+
+
+class Provider(models.TextChoices):
+    ANTHROPIC = "anthropic", _("Claude (Anthropic)")
+    BEDROCK = "bedrock", _("Amazon Bedrock")
+    VERTEX = "vertex", _("Google Vertex AI")
+
+
+class RunKind(models.TextChoices):
+    TEST_CONNECTION = "test_connection", _("Test Connection")
+    FIX = "fix", _("Fix (Action)")
+    ADVISOR = "advisor", _("Advisor")
+    THREAT_MODEL = "threat_model", _("Threat Model")
+    RULE_SUGGEST = "rule_suggest", _("Rule Suggestion")
+
+
+class RunStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")
+    RUNNING = "running", _("Running")
+    SUCCESS = "success", _("Success")
+    FAILED = "failed", _("Failed")
+    REFUSED = "refused", _("Refused")
+    CANCELLED = "cancelled", _("Cancelled")
+
+
+class RunTrigger(models.TextChoices):
+    MANUAL = "manual", _("Manual")
+    RULE = "rule", _("Rule")
+    SCHEDULE = "schedule", _("Schedule")
+
+
+FINISHED_STATUSES = frozenset({RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.REFUSED, RunStatus.CANCELLED})
+
+# The base URL each provider uses when API Base URL is blank (shown as the field placeholder)
+DEFAULT_BASE_URLS = {
+    Provider.ANTHROPIC: "https://api.anthropic.com",
+}
+# google-auth posts the service-account assertion to the key file's token_uri; only Google's endpoint is accepted
+GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"  # noqa: S105 -- a URL, not a secret
+TRANSCRIPT_EXCERPT_CHARS = 2000
