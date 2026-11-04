@@ -16,7 +16,7 @@ from django.urls import reverse
 from dojo.caching import reset_l1_cache
 from dojo.models import Dojo_User, UserContactInfo
 from dojo.pro.identity import mfa
-from dojo.pro.identity.constants import CHALLENGE, SESSION_PENDING_SECRET, SESSION_STATE
+from dojo.pro.identity.constants import CHALLENGE, SESSION_DEVICE, SESSION_PENDING_SECRET, SESSION_STAMP, SESSION_STATE
 from dojo.pro.identity.models import MFADevice, MFARecoveryCode, MFASettings
 from dojo.pro.shell import services as shell_services
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
@@ -82,6 +82,9 @@ class MFAWorld(DojoTestCase):
         self.client.force_login(user)
         session = self.client.session
         session[SESSION_STATE] = "ok"
+        # As mfa.mark_verified leaves it: the stamp it was verified against and the device it was verified with
+        session[SESSION_STAMP] = mfa.settings_stamp()
+        session[SESSION_DEVICE] = mfa.current_device_id(user)
         session.save()
 
 

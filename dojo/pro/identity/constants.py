@@ -5,8 +5,10 @@ SESSION_STATE = "pro_mfa"
 CHALLENGE = "challenge"
 SETUP = "setup"
 OK = "ok"
-# For an "ok" session that never passed a second factor: the MFASettings stamp it was evaluated against
+# For an "ok" session: the MFA stamp it was evaluated against (mfa.settings_stamp), and for one that passed the second
+# factor, the device it passed it with
 SESSION_STAMP = "pro_mfa_stamp"
+SESSION_DEVICE = "pro_mfa_device"
 SESSION_FAILURES = "pro_mfa_failures"
 SESSION_PENDING_SECRET = "pro_mfa_pending"  # noqa: S105 -- a session key name; the value is encrypted (set-up only)
 

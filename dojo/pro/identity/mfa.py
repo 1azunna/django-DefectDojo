@@ -17,7 +17,7 @@ import pyotp
 import qrcode
 import qrcode.image.svg
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
@@ -37,6 +37,7 @@ from dojo.pro.identity.constants import (
     RECOVERY_CODE_COUNT,
     RECOVERY_CODE_LENGTH,
     RECOVERY_HMAC_SALT,
+    SESSION_DEVICE,
     SESSION_FAILURES,
     SESSION_PENDING_SECRET,
     SESSION_STAMP,
@@ -65,19 +66,34 @@ def saved_mfa_settings():
             .values("global_mfa_required", "admin_reset_enabled", "updated_at", "updated_by_id").first())
 
 
-# The settings stamp, read at most once per STAMP_TTL_SECONDS per process, so a signed-in request costs no MFA query.
-# A save in this process drops it at once (signals.py); other processes see the change within the interval.
+# The MFA stamp, read at most once per STAMP_TTL_SECONDS per process, so a signed-in request costs no MFA query. It
+# changes when the settings row is saved and whenever any MFA device is added or removed (each writes an audit event:
+# the count of MFADeviceEvent rows only grows). A save or a device change in this process drops it at once
+# (signals.py); other processes see a change within the interval.
 STAMP_TTL_SECONDS = 10
 _stamp = {"value": None, "read_at": 0.0}
 
 
+def _read_stamp():
+    """One query: the settings row's updated_at and the number of MFA device audit events."""
+    from django.apps import apps  # noqa: PLC0415 -- the event model is registered by pghistory at app load
+
+    quote = connection.ops.quote_name
+    settings_table = quote(MFASettings._meta.db_table)
+    events_table = quote(apps.get_model("pro_identity", "MFADeviceEvent")._meta.db_table)
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT (SELECT updated_at FROM {settings_table} WHERE id = 1), "  # table names from model metadata
+                       f"(SELECT COUNT(*) FROM {events_table})")
+        updated_at, device_events = cursor.fetchone()
+    return f"{updated_at.isoformat() if updated_at else ''}|{device_events}"
+
+
 def settings_stamp():
-    """Changes whenever the settings row is saved, so an unverified "ok" session is evaluated again."""
+    """Changes whenever the settings row is saved or any MFA device is added or removed."""
     now = monotonic()
     if _stamp["value"] is not None and now - _stamp["read_at"] < STAMP_TTL_SECONDS:
         return _stamp["value"]
-    updated_at = MFASettings.get().updated_at
-    value = updated_at.isoformat() if updated_at else ""
+    value = _read_stamp()
     _stamp.update(value=value, read_at=now)
     return value
 
@@ -289,12 +305,16 @@ def evaluate(user):
     return OK
 
 
+def current_device_id(user):
+    return MFADevice.objects.filter(user=user).values_list("pk", flat=True).first()
+
+
 def start_session(request, user):
     """At sign-in (and for a session that has no state yet): decide what this session still owes."""
     state = evaluate(user)
     session = request.session
     session[SESSION_STATE] = state
-    for key in (SESSION_STAMP, SESSION_FAILURES, SESSION_PENDING_SECRET):
+    for key in (SESSION_STAMP, SESSION_DEVICE, SESSION_FAILURES, SESSION_PENDING_SECRET):
         session.pop(key, None)
     if state == OK:
         session[SESSION_STAMP] = settings_stamp()
@@ -303,22 +323,35 @@ def start_session(request, user):
 
 def session_state(request):
     """
-    This session's state. A session without one is evaluated now; an "ok" session that never passed a second factor
-    is evaluated again when the settings change (Require Multi-Factor Authentication Globally turned on).
+    This session's state. A session without one is evaluated now. An "ok" session is evaluated again when the MFA
+    stamp changes (the settings saved, or any device added or removed): one that passed the second factor stays "ok"
+    only while the user still has the device it passed it with; any other is evaluated as at sign-in. An "ok"
+    session without a stamp (verified before stamps were kept) is evaluated as at sign-in.
     """
     session = request.session
     state = session.get(SESSION_STATE)
-    if state is None or (state == OK and SESSION_STAMP in session and session[SESSION_STAMP] != settings_stamp()):
-        state = start_session(request, request.user)
+    if state is None:
+        return start_session(request, request.user)
+    if state == OK and session.get(SESSION_STAMP) != settings_stamp():
+        device = session.get(SESSION_DEVICE)
+        if device is not None and current_device_id(request.user) == device:
+            session[SESSION_STAMP] = settings_stamp()
+            return OK
+        return start_session(request, request.user)
     return state
 
 
 def mark_verified(request):
-    """The second factor was given: the session is "ok" for good, and gets a new key (no session fixation)."""
+    """
+    The second factor was given: the session is "ok" while the user keeps this device and the stamp it was verified
+    against holds (session_state), and gets a new key (no session fixation).
+    """
     session = request.session
     session[SESSION_STATE] = OK
-    for key in (SESSION_STAMP, SESSION_FAILURES, SESSION_PENDING_SECRET):
+    for key in (SESSION_FAILURES, SESSION_PENDING_SECRET):
         session.pop(key, None)
+    session[SESSION_STAMP] = settings_stamp()
+    session[SESSION_DEVICE] = current_device_id(request.user)
     session.cycle_key()
 
 

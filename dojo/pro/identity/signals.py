@@ -6,7 +6,7 @@ from django.dispatch import receiver
 from dojo.caching import invalidate_dojo_settings_cache
 from dojo.pro.identity import mfa
 from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
-from dojo.pro.identity.models import MFASettings
+from dojo.pro.identity.models import MFADevice, MFASettings
 
 
 @receiver(user_logged_in, dispatch_uid="pro_identity_mfa_sign_in")
@@ -24,3 +24,11 @@ def start_mfa_session(sender, request, user, **kwargs):
 def drop_cached_mfa_settings(sender, **kwargs):
     invalidate_dojo_settings_cache(SETTINGS_CACHE_KEY)
     mfa.forget_settings_stamp()
+
+
+@receiver(post_save, sender=MFADevice, dispatch_uid="pro_identity_mfa_device_saved")
+@receiver(post_delete, sender=MFADevice, dispatch_uid="pro_identity_mfa_device_deleted")
+def drop_mfa_stamp(sender, *, created=True, **kwargs):
+    """A device added or removed changes the MFA stamp: this process evaluates "ok" sessions again at once."""
+    if created:  # a save that only records the last used time step changes nothing
+        mfa.forget_settings_stamp()

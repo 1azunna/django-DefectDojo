@@ -242,3 +242,66 @@ class MFAGateTest(MFAWorld):
         with patch("dojo.pro.identity.mfa.monotonic", return_value=mfa.monotonic() + mfa.STAMP_TTL_SECONDS + 1):
             self.assertEqual((403, MFA_REQUIRED), (self.client.get(PROFILE_URL).status_code,
                                                    self.client.get(PROFILE_URL).json()))
+
+    # A session that passed the second factor is evaluated again when the user's own MFA changes (disabled, reset)
+    # or the policy changes: in this process at once, from another process within STAMP_TTL_SECONDS.
+    def sign_in_with_challenge(self, client, username, secret):
+        self.assertEqual(302, client.post(reverse("login"), {"username": username, "password": PASSWORD}).status_code)
+        self.assertEqual(302, client.post(reverse("pro_mfa_challenge"), {"code": totp_code(secret)}).status_code)
+        self.assertEqual(OK, client.session.get(SESSION_STATE))
+        self.assertEqual(200, client.get("/").status_code)
+
+    def later(self):
+        return patch("dojo.pro.identity.mfa.monotonic", return_value=mfa.monotonic() + mfa.STAMP_TTL_SECONDS + 1)
+
+    def test_disabling_own_device_sends_verified_session_to_setup(self):
+        MFASettings.objects.create(pk=1, global_mfa_required=True)
+        secret, codes = self.enrol(self.reader)
+        self.sign_in_with_challenge(self.client, "mfa-reader", secret)
+        self.assertEqual(302, self.client.post(reverse("pro_mfa_disable"), {"code": codes[0]}).status_code)
+        self.assertFalse(MFADevice.objects.filter(user=self.reader).exists())
+        self.assert_sent_to(self.client.get("/"), "pro_mfa_forced_setup", "/")
+        self.assertEqual((403, MFA_REQUIRED), (self.client.get(PROFILE_URL).status_code,
+                                               self.client.get(PROFILE_URL).json()))
+
+    def test_admin_reset_sends_the_users_live_session_to_setup(self):
+        MFASettings.objects.create(pk=1, global_mfa_required=True)
+        reader_secret, _codes = self.enrol(self.reader)
+        admin_secret, _codes = self.enrol(self.admin)
+        reader = Client()
+        self.sign_in_with_challenge(reader, "mfa-reader", reader_secret)
+        self.sign_in_with_challenge(self.client, "mfa-admin", admin_secret)
+        response = self.client.post(reverse("pro_mfa_reset", args=(self.reader.pk,)))
+        self.assertEqual(302, response.status_code)
+        self.assertFalse(MFADevice.objects.filter(user=self.reader).exists())
+        response = reader.get("/")
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(f"{reverse('pro_mfa_forced_setup')}?next=%2F", response.url)
+        # The administrator's own verified session is not challenged again by another user's change
+        self.assertEqual(200, self.client.get("/").status_code)
+
+    def test_reset_by_another_process_applies_within_the_interval(self):
+        secret, _codes = self.enrol(self.reader)
+        MFASettings.objects.create(pk=1, global_mfa_required=True)
+        self.sign_in_with_challenge(self.client, "mfa-reader", secret)
+        # Removed by another process: the delete trigger writes the audit event, but no signal reaches this one
+        devices = MFADevice.objects.filter(user=self.reader)
+        devices._raw_delete(devices.db)
+        self.assertEqual(200, self.client.get("/").status_code)
+        with self.later():
+            self.assert_sent_to(self.client.get("/"), "pro_mfa_forced_setup", "/")
+
+    def test_policy_turned_on_after_sign_in_gates_within_the_interval(self):
+        secret, _codes = self.enrol(self.reader)
+        verified = Client()
+        self.sign_in_with_challenge(verified, "mfa-reader", secret)
+        self.assertEqual(302, self.sign_in("mfa-other").status_code)
+        self.assertEqual(200, self.client.get("/").status_code)
+        # Saved by another process (bulk_create sends no post_save)
+        MFASettings.objects.bulk_create([MFASettings(pk=1, global_mfa_required=True, updated_at=mfa.timezone.now())])
+        self.assertEqual(200, self.client.get("/").status_code)
+        with self.later():
+            self.assert_sent_to(self.client.get("/"), "pro_mfa_forced_setup", "/")
+            # A session that passed the second factor with its still-enrolled device stays signed in
+            self.assertEqual(200, verified.get("/").status_code)
+            self.assertEqual(OK, verified.session.get(SESSION_STATE))
