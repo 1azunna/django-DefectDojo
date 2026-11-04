@@ -803,7 +803,7 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.SessionAuthentication",
-        "dojo.user.authentication.DojoBasicAuthentication",
+        "dojo.pro.identity.authentication.MFABasicAuthentication",  # Pro: MFA (#32), refuses Basic auth for accounts with MFA
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.DjangoModelPermissions",
@@ -928,6 +928,7 @@ INSTALLED_APPS = (
     "dojo.pro.rules",
     "dojo.pro.connectors",
     "dojo.pro.governance",
+    "dojo.pro.identity",  # Pro: MFA (#32)
     "dojo.pro.reporting",
     "watson",
     "imagekit",
@@ -965,6 +966,7 @@ DJANGO_MIDDLEWARE_CLASSES = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "dojo.pro.identity.middleware.MFAMiddleware",  # Pro: MFA (#32), must stay before LoginRequiredMiddleware
     "dojo.middleware.LoginRequiredMiddleware",
     "dojo.pro.governance.middleware.LoginSettingsMiddleware",  # Pro: editable Login Settings (#33)
     "dojo.middleware.AdditionalHeaderMiddleware",

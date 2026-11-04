@@ -1,0 +1,28 @@
+{% load i18n %}{# The set-up steps; included by mfa_enroll.html (MFA Settings) and mfa_forced_setup.html (sign-in) #}
+{% if error %}<div class="dd-alert dd-alert--danger mb-3" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{{ error }}</div></div>{% endif %}
+{% if step == "start" %}
+    <p class="mb-3">{% trans "Multi-factor authentication is required on this instance. Confirm your password to set it up." %}</p>
+    <form method="post" action="{% url 'pro_mfa_setup' %}" autocomplete="off">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ next }}">
+        <div class="form-group"><label class="control-label" for="{{ reauth_form.password.id_for_label }}">{{ reauth_form.password.label }}</label>{{ reauth_form.password }}</div>
+        <button type="submit" class="btn btn-primary login-btn dd-btn dd-btn--primary w-full justify-center"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Set Up MFA" %}</button>
+    </form>
+{% elif step == "setup" %}
+    <p class="mb-3">{% trans "Scan this QR code with your authenticator app, or type the key below, then enter the six-digit code it shows." %}</p>
+    <div class="flex justify-center mb-3" style="max-width:14rem;margin-inline:auto;background:#fff;padding:.5rem" id="pro-mfa-qr">{{ qr_svg|safe }}</div>
+    <p class="text-center mb-3"><code id="pro-mfa-key" class="font-mono" style="word-break:break-all">{{ secret }}</code></p>
+    <form method="post" action="{% url 'pro_mfa_verify' %}" autocomplete="off">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ next }}">
+        <div class="form-group"><label class="control-label" for="{{ form.code.id_for_label }}">{{ form.code.label }}</label>{{ form.code }}</div>
+        <button type="submit" class="btn btn-primary login-btn dd-btn dd-btn--primary w-full justify-center">{% trans "Verify and Enable" %}</button>
+    </form>
+{% elif step == "codes" %}
+    <p class="mb-3">{% trans "Save these recovery codes somewhere safe. Each one works once, in place of a code from your authenticator app. They will not be shown again." %}</p>
+    <ul class="font-mono mb-3" id="pro-mfa-recovery-codes" style="columns:2;list-style:none;padding:0">
+        {% for code in codes %}<li>{{ code }}</li>{% endfor %}
+    </ul>
+    <div class="flex gap-2">
+        <button type="button" class="btn btn-default dd-btn dd-btn--secondary" data-pro-mfa-copy="pro-mfa-recovery-codes"><i class="fa-solid fa-copy" aria-hidden="true"></i> {% trans "Copy Codes" %}</button>
+        <a class="btn btn-primary dd-btn dd-btn--primary" href="{{ continue_url }}" id="pro-mfa-continue">{% trans "Confirm and Continue" %}</a>
+    </div>
+{% endif %}

@@ -1,0 +1,14 @@
+{% extends "pro/identity/_login_frame.html" %}
+{% load i18n %}
+{% block mfa_card %}
+    {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" autocomplete="off" id="pro-mfa-challenge">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ next }}">
+        <div class="form-group">
+            <label class="control-label" for="{{ form.code.id_for_label }}">{{ form.code.label }}</label>
+            {{ form.code }}
+            <span class="help-block">{{ form.code.help_text }}</span>
+        </div>
+        <button class="btn btn-primary login-btn" type="submit">{% trans "Verify" %}</button>
+    </form>
+{% endblock %}

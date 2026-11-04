@@ -169,6 +169,9 @@ def _connect() -> NavSection:
                     description=_("SAML, OIDC, LDAP, and OAuth sign-in providers.")),
             NavItem("authorization.login", _("Login Settings"), "fa-right-to-bracket", ("pro_login_settings",), visible=_superuser,
                     hub_elsewhere=True, description=_("Session length, password sign-in, and SSO redirection.")),
+            NavItem("authorization.mfa", _("MFA Settings"), "fa-shield-halved", ("pro_mfa_settings",),
+                    hub_elsewhere=True, keywords=("2fa", "totp", "mfa"),
+                    description=_("Two-step sign-in with an authenticator app.")),
         )),
         # The diagnostics view lists the events the user is authorized for, so every signed-in user may open it.
         NavItem("diagnostics", _("Diagnostics"), "fa-stethoscope", ("pro_diagnostics",)),

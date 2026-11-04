@@ -62,6 +62,7 @@ from dojo.notifications.ui.urls import urlpatterns as notifications_urls
 from dojo.object.ui.urls import urlpatterns as object_urls
 from dojo.organization.api.urls import add_organization_urls
 from dojo.organization.urls import urlpatterns as organization_urls
+from dojo.pro.identity.api.token import MFAObtainAuthToken  # Pro: MFA (#32)
 from dojo.pro.urls import add_pro_api_urls
 from dojo.pro.urls import urlpatterns as pro_urls
 from dojo.product.api.urls import add_product_urls
@@ -89,7 +90,7 @@ from dojo.tool_type.ui.urls import urlpatterns as tool_type_urls
 from dojo.url.api.urls import add_url_urls
 from dojo.url.ui.urls import urlpatterns as url_patterns
 from dojo.user.api.urls import add_user_urls
-from dojo.user.api.views import ForcedResetObtainAuthToken, RevokeApiTokenView, UserProfileView
+from dojo.user.api.views import RevokeApiTokenView, UserProfileView  # Pro: MFA (#32), token view swapped below
 from dojo.user.ui.urls import urlpatterns as user_urls
 from dojo.utils import get_system_setting
 
@@ -224,7 +225,7 @@ api_v2_urls = [
 if hasattr(settings, "API_TOKENS_ENABLED") and hasattr(settings, "API_TOKEN_AUTH_ENDPOINT_ENABLED"):
     if settings.API_TOKENS_ENABLED and settings.API_TOKEN_AUTH_ENDPOINT_ENABLED:
         # Keyed on IP: API clients post JSON, which leaves request.POST empty.
-        token_auth_view = dojo_ratelimit(key="ip")(ForcedResetObtainAuthToken.as_view())
+        token_auth_view = dojo_ratelimit(key="ip")(MFAObtainAuthToken.as_view())  # Pro: MFA (#32), needs mfa_code for accounts with MFA
         api_v2_urls += [
             re_path(
                 f"^{get_system_setting('url_prefix')}api/v2/api-token-auth/",

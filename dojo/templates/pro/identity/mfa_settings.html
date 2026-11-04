@@ -1,0 +1,77 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}mfa-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-key{% endblock %}
+{% block pro_title %}{% trans "MFA Settings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Two-step sign-in with an authenticator app (TOTP)." %}{% endblock %}
+{% block pro_content %}
+<div class="dd-grid dd-grid--2 items-start">
+    <section class="dd-card" aria-labelledby="pro-mfa-personal">
+        <header class="dd-card__header">
+            <div><h2 class="dd-card__title" id="pro-mfa-personal">{% trans "Personal Multi-Factor Authentication Settings" %}</h2></div>
+        </header>
+        <div class="dd-card__body flex flex-col gap-4">
+            <p class="flex items-center gap-2" id="pro-mfa-status">
+                <span class="font-semibold">{% trans "Multi-Factor Authentication Status:" %}</span>
+                {% if status.mfa_enabled %}
+                    <span class="text-(--dd-success) font-semibold"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Enabled" %}</span>
+                {% else %}
+                    <span class="text-(--dd-danger)"><i class="fa-solid fa-xmark" aria-hidden="true"></i></span>
+                    <span class="text-(--dd-warning) font-semibold">{% trans "Disabled" %}</span>
+                {% endif %}
+            </p>
+            {% if status.mfa_enabled %}
+                <p id="pro-mfa-codes-left">{% blocktrans count n=status.recovery_codes_remaining %}{{ n }} recovery code left.{% plural %}{{ n }} recovery codes left.{% endblocktrans %}
+                    <span class="text-text-muted">{% trans "The codes themselves are never shown again." %}</span></p>
+                <form method="post" action="{% url 'pro_mfa_regenerate' %}" class="flex flex-col gap-2" autocomplete="off">
+                    {% csrf_token %}
+                    <label class="font-medium" for="pro-mfa-regenerate-code">{% trans "Current authenticator code" %}</label>
+                    <input class="dd-input" id="pro-mfa-regenerate-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="32" required>
+                    <button type="submit" class="dd-btn dd-btn--secondary w-full justify-center"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Regenerate Recovery Codes" %}</button>
+                </form>
+                <form method="post" action="{% url 'pro_mfa_disable' %}" class="flex flex-col gap-2" autocomplete="off">
+                    {% csrf_token %}
+                    <label class="font-medium" for="pro-mfa-disable-code">{% trans "Current code or unused recovery code" %}</label>
+                    <input class="dd-input" id="pro-mfa-disable-code" name="code" autocomplete="one-time-code" maxlength="32" required>
+                    <button type="submit" class="dd-btn dd-btn--danger w-full justify-center"><i class="fa-solid fa-ban" aria-hidden="true"></i> {% trans "Disable MFA" %}</button>
+                </form>
+            {% else %}
+                <form method="post" action="{% url 'pro_mfa_setup' %}" class="flex flex-col gap-2" autocomplete="off">
+                    {% csrf_token %}
+                    <label class="font-medium" for="{{ reauth_form.password.id_for_label }}">{{ reauth_form.password.label }}</label>
+                    {{ reauth_form.password }}
+                    <span class="text-xs text-text-muted">{% trans "Confirm your password to set up multi-factor authentication." %}</span>
+                    <button type="submit" class="dd-btn dd-btn--primary w-full justify-center" id="pro-mfa-setup"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Set Up MFA" %}</button>
+                </form>
+            {% endif %}
+        </div>
+    </section>
+
+    {% if settings_form %}
+    <section class="dd-card" aria-labelledby="pro-mfa-global">
+        <header class="dd-card__header">
+            <div>
+                <h2 class="dd-card__title" id="pro-mfa-global">{% trans "MFA Settings" %}</h2>
+                {% if mfa_settings.updated_at %}<p class="dd-card__subtitle">{% blocktrans with when=mfa_settings.updated_at|date:"DATETIME_FORMAT" %}Saved {{ when }}.{% endblocktrans %}</p>{% endif %}
+            </div>
+            <div class="dd-card__actions"><i class="fa-solid fa-clock text-(--dd-accent) text-lg" aria-hidden="true"></i></div>
+        </header>
+        <div class="dd-card__body">
+            <form method="post" class="flex flex-col gap-4" novalidate>
+                {% csrf_token %}
+                {% with field=settings_form.global_mfa_required %}
+                <div class="flex items-start gap-2">
+                    {{ field }}
+                    <label class="flex items-center gap-1.5 font-medium" for="{{ field.id_for_label }}">
+                        {{ field.label }}
+                        <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-(--dd-text) text-(--dd-panel) text-[10px] font-bold cursor-help" title="{{ field.help_text }}" role="img" aria-label="{{ field.help_text }}">?</span>
+                    </label>
+                </div>
+                {% endwith %}
+                <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+            </form>
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,25 @@
+"""Receivers of the identity app (connected in apps.py)."""
+from django.contrib.auth.signals import user_logged_in
+from django.db.models.signals import post_delete, post_save
+from django.dispatch import receiver
+
+from dojo.caching import invalidate_dojo_settings_cache
+from dojo.pro.identity import mfa
+from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
+from dojo.pro.identity.models import MFASettings
+
+
+@receiver(user_logged_in, dispatch_uid="pro_identity_mfa_sign_in")
+def start_mfa_session(sender, request, user, **kwargs):
+    """
+    Every sign-in (the login page, Django admin, break-glass) decides what the new session still owes: a code
+    ("challenge") when the user has MFA, set-up ("setup") when it is required globally and they have none.
+    """
+    if request is not None and hasattr(request, "session"):
+        mfa.start_session(request, user)
+
+
+@receiver(post_save, sender=MFASettings, dispatch_uid="pro_identity_mfa_settings_saved")
+@receiver(post_delete, sender=MFASettings, dispatch_uid="pro_identity_mfa_settings_deleted")
+def drop_cached_mfa_settings(sender, **kwargs):
+    invalidate_dojo_settings_cache(SETTINGS_CACHE_KEY)

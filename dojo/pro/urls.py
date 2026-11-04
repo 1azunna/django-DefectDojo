@@ -15,6 +15,7 @@ PRO_APPS = (
     "rules",
     "connectors",
     "governance",
+    "identity",
     "reporting",
 )
 

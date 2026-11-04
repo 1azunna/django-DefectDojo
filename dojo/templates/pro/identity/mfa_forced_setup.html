@@ -1,0 +1,4 @@
+{% extends "pro/identity/_login_frame.html" %}
+{% load i18n %}
+{% block mfa_title %}{% trans "Set Up Multi-Factor Authentication" %}{% endblock %}
+{% block mfa_card %}{% include "pro/identity/_mfa_steps.html" %}{% endblock %}

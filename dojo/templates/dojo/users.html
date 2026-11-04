@@ -95,6 +95,7 @@
                                                             <i class="fa-solid fa-pen-to-square"></i> {% trans "Edit" %}</a>
                                                         </li>
                                                         {% endif %}
+                                                        {% include "pro/identity/_reset_mfa_menu_item.html" with target=u %}{# Pro: Reset MFA (#32) #}
                                                         <li role="separator" class="divider"></li>
                                                         <li role="presentation">
                                                         <a href="{% url 'action_history' u|content_type u.id %}" role="menuitem">

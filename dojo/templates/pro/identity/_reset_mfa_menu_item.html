@@ -1,0 +1,8 @@
+{% load i18n pro_identity %}{% mfa_reset_allowed target as allowed %}{% if allowed %}
+<li role="presentation">
+    <form method="post" action="{% url 'pro_mfa_reset' target.id %}" style="margin:0" onsubmit="return confirm('{% blocktrans with user=target.username|escapejs %}Reset multi-factor authentication for {{ user }}? They will have to set it up again.{% endblocktrans %}');">
+        {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button type="submit" class="btn btn-link" role="menuitem" id="resetMfa{{ target.id }}" style="padding:3px 20px;color:inherit;text-decoration:none">
+            <i class="fa-solid fa-shield-halved"></i> {% trans "Reset MFA" %}</button>
+    </form>
+</li>{% endif %}
