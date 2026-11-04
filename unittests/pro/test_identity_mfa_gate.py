@@ -1,16 +1,20 @@
 """MFA sign-in gate (#32): the challenge, forced set-up, and no way around them (token, Basic, admin, break-glass, reset)."""
 import base64
+from unittest.mock import patch
 from urllib.parse import quote
 
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
+from django.db import connection
 from django.test import Client, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from rest_framework.authtoken.models import Token
 
 from dojo.pro.governance.models import LoginSettings
+from dojo.pro.identity import mfa
 from dojo.pro.identity.constants import CHALLENGE, OK, SESSION_STATE, SETUP
 from dojo.pro.identity.models import MFADevice, MFARecoveryCode, MFASettings
 from unittests.pro.test_identity_mfa import CODES, KEY, PASSWORD, MFAWorld, totp_code
@@ -223,3 +227,18 @@ class MFAGateTest(MFAWorld):
         self.assertEqual(CHALLENGE, self.state())
         self.assert_sent_to(self.client.get("/"), "pro_mfa_challenge", "/")
         self.assertTrue(MFADevice.objects.filter(user=self.reader).exists())
+
+    def test_settings_stamp_read_at_most_once_per_interval(self):
+        """A signed-in user without MFA costs no MFA query per request; another process's change applies within 10 s."""
+        self.sign_in("mfa-other")
+        for _ in range(3):
+            with CaptureQueriesContext(connection) as ctx:
+                self.assertEqual(200, self.client.get(PROFILE_URL).status_code)
+            self.assertEqual([], [q["sql"] for q in ctx.captured_queries if "pro_identity_" in q["sql"]])
+        # Saved by another process: bulk_create sends no post_save here, so this process notices it only once the
+        # interval has passed
+        MFASettings.objects.bulk_create([MFASettings(pk=1, global_mfa_required=True, updated_at=mfa.timezone.now())])
+        self.assertEqual(200, self.client.get(PROFILE_URL).status_code)
+        with patch("dojo.pro.identity.mfa.monotonic", return_value=mfa.monotonic() + mfa.STAMP_TTL_SECONDS + 1):
+            self.assertEqual((403, MFA_REQUIRED), (self.client.get(PROFILE_URL).status_code,
+                                                   self.client.get(PROFILE_URL).json()))

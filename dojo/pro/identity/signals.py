@@ -23,3 +23,4 @@ def start_mfa_session(sender, request, user, **kwargs):
 @receiver(post_delete, sender=MFASettings, dispatch_uid="pro_identity_mfa_settings_deleted")
 def drop_cached_mfa_settings(sender, **kwargs):
     invalidate_dojo_settings_cache(SETTINGS_CACHE_KEY)
+    mfa.forget_settings_stamp()

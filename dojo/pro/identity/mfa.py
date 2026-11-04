@@ -10,6 +10,7 @@ keyed by the account, so the sign-in challenge, the token endpoint and the setti
 import hmac
 import logging
 import secrets
+from time import monotonic
 
 import pghistory
 import pyotp
@@ -64,10 +65,25 @@ def saved_mfa_settings():
             .values("global_mfa_required", "admin_reset_enabled", "updated_at", "updated_by_id").first())
 
 
+# The settings stamp, read at most once per STAMP_TTL_SECONDS per process, so a signed-in request costs no MFA query.
+# A save in this process drops it at once (signals.py); other processes see the change within the interval.
+STAMP_TTL_SECONDS = 10
+_stamp = {"value": None, "read_at": 0.0}
+
+
 def settings_stamp():
     """Changes whenever the settings row is saved, so an unverified "ok" session is evaluated again."""
+    now = monotonic()
+    if _stamp["value"] is not None and now - _stamp["read_at"] < STAMP_TTL_SECONDS:
+        return _stamp["value"]
     updated_at = MFASettings.get().updated_at
-    return updated_at.isoformat() if updated_at else ""
+    value = updated_at.isoformat() if updated_at else ""
+    _stamp.update(value=value, read_at=now)
+    return value
+
+
+def forget_settings_stamp():
+    _stamp.update(value=None, read_at=0.0)
 
 
 def update_settings(*, global_mfa_required, user):
