@@ -21,10 +21,11 @@ from dojo.models import Dojo_User, Finding, Product, Product_Type
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import ATTRIBUTES_MAX_BYTES, OperationStatus, OperationType, RecordState
 from dojo.pro.connectors.models import UpstreamRecord
-from dojo.pro.connectors.registry import catalog, get_spec
+from dojo.pro.connectors.registry import catalog, get_spec, validate_backstage_discovery
 from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_authorization_add_organization import grant_add_product_type
 from unittests.pro.test_connectors_upstream import SSRF_CHECK, ConnectorWorldMixin
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "scans" / "pro" / "backstage"
@@ -455,6 +456,24 @@ class BackstageConnectorTest(ConnectorWorldMixin, DojoTestCase):
         form = UpstreamConnectorForm(self.form_data(create_organizations="on"), spec=spec, user=self.creator)
         self.assertTrue(form.is_valid(), form.errors)
         self.assertTrue(form.cleaned_data["create_organizations"])
+
+    def test_create_organizations_with_django_add_product_type(self):
+        """A non-staff user holding only dojo.add_product_type may turn on and run organization creation."""
+        spec = get_spec("backstage")
+        granted = grant_add_product_type(Dojo_User.objects.create(username="bs-granted"))
+        self.assertFalse(granted.is_staff or granted.is_superuser)
+
+        form = UpstreamConnectorForm(self.form_data(create_organizations="on"), spec=spec, user=granted)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertTrue(form.cleaned_data["create_organizations"])
+        connector = self.make_backstage(auto_map=True, auto_map_organization=self.prod_type, create_organizations=True)
+        validate_backstage_discovery(connector, granted)  # does not raise
+
+        plain = Dojo_User.objects.create(username="bs-plain-2")
+        form = UpstreamConnectorForm(self.form_data(create_organizations="on"), spec=spec, user=plain)
+        self.assertEqual(["create_organizations"], list(form.errors))
+        with self.assertRaises(services.ConnectorError):
+            validate_backstage_discovery(connector, plain)
 
     def _lose_add_organization(self, connector):
         Dojo_User.objects.filter(pk=self.creator.pk).update(is_staff=False)

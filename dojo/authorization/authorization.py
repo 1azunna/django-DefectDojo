@@ -27,6 +27,7 @@ from dojo.authorization.query_registrations import (
 )
 from dojo.authorization.roles_permissions import (
     Action,
+    Permissions,  # Pro: the Product_Type_Add carve-out below
     permission_to_action,
 )
 from dojo.location.models import AbstractLocation, Location
@@ -196,7 +197,9 @@ def user_has_global_permission(user: Dojo_User, permission) -> bool:
 
     action = permission_to_action(permission)
 
-    if permission == "add" and user_has_configuration_permission(user, "dojo.add_product_type"):
+    # Pro: also match the enum; Permissions.Product_Type_Add (an IntEnum) never equals "add", so callers passing it
+    # (Backstage create_organizations) never reached the dojo.add_product_type carve-out.
+    if permission in {"add", Permissions.Product_Type_Add} and user_has_configuration_permission(user, "dojo.add_product_type"):
         return True
 
     if action == Action.SuperuserOnly:
