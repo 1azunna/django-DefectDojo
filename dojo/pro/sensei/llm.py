@@ -14,16 +14,19 @@ does not cover, so this module guards it itself:
 - Redirects are not followed (the SDK's client would follow them); each SDK retry is a new request, so the hook and
   the pinned connection check it again.
 
-Provider-owned HTTP. Two providers make requests of their own, outside httpx2:
+Provider-owned HTTP. Two providers make requests of their own, outside httpx2, and both go through
+``dojo.pro.sensei.credentials`` only, which reaches a listed credential endpoint and nothing else:
 
-- Vertex: google-auth refreshes the access token over requests. ``_GuardedCredentials`` refreshes it through
-  ``_GoogleTokenRequest`` only: a connector egress session with no allowlist (so public addresses only, pinned to the
-  checked address), proxy variables ignored, redirects off, and Google's token endpoint as the only URL. Without a
-  stored key file the client is refused: Application Default Credentials would probe the metadata server.
-- Bedrock: botocore only signs here (the call itself goes over the guarded client), but its default credential chain
-  reads instance and container metadata and STS. Only the stored keys are used: without them the client is refused.
-  The region must be an AWS region name and the endpoint is always ``https://bedrock-mantle.<region>.api.aws``; a
-  custom API Base URL (or the SDK's endpoint environment variable) is never used.
+- Vertex: google-auth refreshes the access token over requests; the credentials (the stored key file, or with "Use
+  the platform's credentials" the Application Default Credentials) refresh through ``credentials.google_request``.
+- Bedrock: botocore signs here (the call itself goes over the guarded client). The stored keys are used, or with
+  "Use the platform's credentials" the guarded chain in ``credentials.aws_platform_credentials``; the SDK's own
+  default chain never runs. The region must be an AWS region name and the endpoint is always
+  ``https://bedrock-mantle.<region>.api.aws``; a custom API Base URL (or the SDK's endpoint environment variable) is
+  never used.
+
+The link-local credential endpoints are reachable from that module only: the request hook and the pinned backend
+below still refuse every non-public address for the AI provider call.
 
 Only Celery tasks call ``build_client``; a web request never does. Task arguments never carry secrets: each task
 loads the settings row and the secrets are decrypted here only.
@@ -36,11 +39,10 @@ from dataclasses import dataclass
 import anthropic
 import httpcore2
 import httpx2
-import requests
 from anthropic import DefaultHttpxClient
 from django.utils.translation import gettext as _
 
-from dojo.pro.connectors import egress
+from dojo.pro.sensei import credentials
 from dojo.pro.sensei.constants import GOOGLE_TOKEN_URI, Provider
 from dojo.utils import prepare_for_view
 from dojo.utils_ssrf import SSRFError, validate_url_for_ssrf
@@ -59,16 +61,16 @@ VERTEX_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 NOT_CONFIGURED = "No AI provider is configured."
 KEY_FOR_OTHER_BASE_URL = "Re-enter the API key: the saved key belongs to a different API Base URL."
 AWS_SECRET_FOR_OTHER_BASE_URL = "Re-enter the AWS Secret Access Key: the saved key belongs to a different API Base URL."  # noqa: S105 -- a message, not a secret
-BEDROCK_KEYS_REQUIRED = ("Enter an AWS access key ID and secret access key: Sensei does not use the engine's IAM role "
-                         "or instance credentials.")
+BEDROCK_KEYS_REQUIRED = ("Enter an AWS access key ID and secret access key, or select Use the platform's "
+                         "credentials.")
 BEDROCK_BASE_URL_REFUSED = "Clear the API Base URL: Bedrock is reached at its AWS regional endpoint only."
 BAD_AWS_REGION = "Enter an AWS region name, for example us-east-1."
-VERTEX_KEY_REQUIRED = ("Enter the service account key (JSON): Sensei does not use Application Default "
-                       "Credentials.")
+VERTEX_KEY_REQUIRED = "Enter the service account key (JSON), or select Use the platform's credentials."
+CREDENTIAL_ENDPOINT_REFUSED = ("A credential lookup was refused: it may reach only the documented cloud credential "
+                               "endpoints, and a public endpoint only at a public address.")
 BAD_VERTEX_REGION = "Enter a Vertex region, for example us-east5, or global."
 AWS_REGION = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$")
 VERTEX_REGION = re.compile(r"^(?:global|us|eu|[a-z]+-[a-z]+\d{1,2})$")
-GOOGLE_TOKEN_TIMEOUT = (10, 30)
 
 
 class LlmError(Exception):
@@ -97,6 +99,7 @@ class LlmClient:
     model: str
     provider: str
     server_fallbacks: bool
+    credential_source: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -130,32 +133,23 @@ def _guarded_http_client() -> DefaultHttpxClient:
                               event_hooks={"request": [_ssrf_check]})
 
 
-def _google_session() -> requests.Session:
-    session = egress.session(egress.EgressPolicy())
-    session.trust_env = False
-    return session
+class _PlatformBedrockMantle(anthropic.AnthropicBedrockMantle):
 
+    """Bedrock Mantle signed with the platform credentials the guarded chain resolved, never the SDK's default chain."""
 
-def _google_token_request():
-    from google.auth import exceptions as google_exceptions  # noqa: PLC0415 -- optional provider dependency
-    from google.auth.transport import requests as google_requests  # noqa: PLC0415
+    pro_aws_credentials = None
 
-    class _GoogleTokenRequest(google_requests.Request):
+    def _prepare_request(self, request) -> None:
+        from botocore.auth import SigV4Auth  # noqa: PLC0415 -- optional provider dependency
+        from botocore.awsrequest import AWSRequest  # noqa: PLC0415
 
-        """google-auth's transport, limited to Google's token endpoint over the pinned session (no mTLS adapter)."""
-
-        def __call__(self, url, method="GET", body=None, headers=None, timeout=None, **kwargs):
-            if url != GOOGLE_TOKEN_URI:
-                msg = "Only Google's token endpoint may be used to refresh Vertex credentials."
-                raise SSRFError(msg)
-            try:
-                response = self.session.request(method, url, data=body, headers=headers,
-                                                timeout=GOOGLE_TOKEN_TIMEOUT, allow_redirects=False)
-            except requests.RequestException as exc:
-                raise google_exceptions.TransportError(exc) from exc
-            return google_requests._Response(response)
-
-    return _GoogleTokenRequest(session=_google_session())
+        data = request.read()
+        headers = {name: value for name, value in request.headers.items() if name.lower() != "connection"}
+        signed = AWSRequest(method=request.method.upper(), url=str(request.url), headers=headers, data=data)
+        # Refreshable credentials refresh here, through the same guarded transport
+        SigV4Auth(self.pro_aws_credentials.get_frozen_credentials(), credentials.BEDROCK_SIGNING_NAME,
+                  self.aws_region).add_auth(signed)
+        request.headers.update({name: value for name, value in signed.prepare().headers.items() if value is not None})
 
 
 def check_base_url(url: str) -> None:
@@ -183,14 +177,19 @@ def vertex_credentials(service_account_json: str):
     """Service-account credentials from the key file; the token endpoint is always Google's."""
     from google.oauth2 import service_account  # noqa: PLC0415 -- optional provider dependency
 
-    class _GuardedCredentials(service_account.Credentials):
-        def refresh(self, request):
-            # The SDK passes google-auth's own transport; the refresh always goes through the guarded one
-            super().refresh(_google_token_request())
-
     info = json.loads(service_account_json)
     info["token_uri"] = GOOGLE_TOKEN_URI
-    return _GuardedCredentials.from_service_account_info(info, scopes=list(VERTEX_SCOPES))
+    return credentials.guard(service_account.Credentials.from_service_account_info(info, scopes=list(VERTEX_SCOPES)))
+
+
+def _platform_credentials(lookup, *args):
+    """(credentials, source) from ``lookup``; its failures become fixed messages naming no credential value."""
+    try:
+        return lookup(*args)
+    except credentials.PlatformCredentialsError as exc:
+        raise LlmError(_(exc.message)) from exc
+    except credentials.CredentialEndpointError as exc:
+        raise LlmError(_(CREDENTIAL_ENDPOINT_REFUSED)) from exc
 
 
 def build_client(ai_settings) -> LlmClient:
@@ -205,32 +204,46 @@ def build_client(ai_settings) -> LlmClient:
         client = anthropic.Anthropic(api_key=_secret(ai_settings.api_key), **common)
         return LlmClient(client, ai_settings.model or MODEL_DEFAULT, Provider.ANTHROPIC, server_fallbacks=True)
     if ai_settings.provider == Provider.BEDROCK:
-        # Only the stored keys: the default credential chain would read instance or container metadata and STS
-        if not ai_settings.has_static_aws_keys:
+        # The stored keys, or the platform's credentials when selected; never the SDK's default credential chain
+        if not ai_settings.use_platform_credentials and not ai_settings.has_static_aws_keys:
             raise LlmError(_(BEDROCK_KEYS_REQUIRED))
         if ai_settings.base_url:
             raise LlmError(_(BEDROCK_BASE_URL_REFUSED))
         if not AWS_REGION.match(ai_settings.aws_region or ""):
             raise LlmError(_(BAD_AWS_REGION))
+        if ai_settings.use_platform_credentials:
+            aws_credentials, source = _platform_credentials(credentials.aws_platform_credentials,
+                                                            ai_settings.aws_region)
+            common["base_url"] = f"https://bedrock-mantle.{ai_settings.aws_region}.api.aws/anthropic"
+            client = _PlatformBedrockMantle(aws_region=ai_settings.aws_region, skip_auth=True, **common)
+            client.pro_aws_credentials = aws_credentials
+            return LlmClient(client, ai_settings.model or BEDROCK_MODEL_DEFAULT, Provider.BEDROCK,
+                             server_fallbacks=False, credential_source=source)
         keys = {"aws_access_key": _secret(ai_settings.aws_access_key_id),
                 "aws_secret_key": _secret(ai_settings.aws_secret_access_key),
                 "aws_session_token": _secret(ai_settings.aws_session_token) or None}
         common["base_url"] = f"https://bedrock-mantle.{ai_settings.aws_region}.api.aws/anthropic"
         client = anthropic.AnthropicBedrockMantle(aws_region=ai_settings.aws_region, **keys, **common)
         return LlmClient(client, ai_settings.model or BEDROCK_MODEL_DEFAULT, Provider.BEDROCK, server_fallbacks=False)
-    # Only the stored key file: Application Default Credentials would probe the metadata server
-    if not ai_settings.vertex_service_account_json:
+    # The stored key file, or the platform's Application Default Credentials when selected (never google-auth's own
+    # lookup, which would use its unguarded transport)
+    if not ai_settings.use_platform_credentials and not ai_settings.vertex_service_account_json:
         raise LlmError(_(VERTEX_KEY_REQUIRED))
     region = ai_settings.vertex_region or "global"
     if not VERTEX_REGION.match(region):
         raise LlmError(_(BAD_VERTEX_REGION))
-    try:
-        credentials = vertex_credentials(_secret(ai_settings.vertex_service_account_json))
-    except (ValueError, KeyError) as exc:
-        raise LlmError(_("The saved Vertex service account key could not be read.")) from exc
+    source = ""
+    if ai_settings.use_platform_credentials:
+        google_credentials, source = _platform_credentials(credentials.google_platform_credentials, VERTEX_SCOPES)
+    else:
+        try:
+            google_credentials = vertex_credentials(_secret(ai_settings.vertex_service_account_json))
+        except (ValueError, KeyError) as exc:
+            raise LlmError(_("The saved Vertex service account key could not be read.")) from exc
     client = anthropic.AnthropicVertex(project_id=ai_settings.vertex_project_id, region=region,
-                                       credentials=credentials, **common)
-    return LlmClient(client, ai_settings.model or MODEL_DEFAULT, Provider.VERTEX, server_fallbacks=False)
+                                       credentials=google_credentials, **common)
+    return LlmClient(client, ai_settings.model or MODEL_DEFAULT, Provider.VERTEX, server_fallbacks=False,
+                     credential_source=source)
 
 
 # ---------------------------------------------------------------------------
@@ -290,14 +303,26 @@ def check_response(message, run=None) -> None:
         raise Truncated
 
 
-def _caused_by(exc, kind) -> bool:
+def _chain(exc):
+    """``exc`` and its causes / contexts."""
     seen = set()
     while exc is not None and id(exc) not in seen:
-        if isinstance(exc, kind):
-            return True
         seen.add(id(exc))
+        yield exc
         exc = exc.__cause__ or exc.__context__
-    return False
+
+
+def _cause(exc, kind):
+    return next((e for e in _chain(exc) if isinstance(e, kind)), None)
+
+
+def _caused_by(exc, kind) -> bool:
+    return _cause(exc, kind) is not None
+
+
+def _is_provider_credentials_error(exc) -> bool:
+    """A google-auth or botocore failure while loading or refreshing credentials."""
+    return any(type(e).__module__.split(".")[0] in {"google", "botocore"} for e in _chain(exc))
 
 
 def error_message(exc) -> str:
@@ -314,10 +339,14 @@ def error_message(exc) -> str:
         return _("The provider is rate limiting requests. Try again later.")
     if isinstance(exc, anthropic.APIStatusError):
         return _("The provider returned an error (HTTP %(status)s).") % {"status": exc.status_code}
+    if _caused_by(exc, credentials.CredentialEndpointError):
+        return _(CREDENTIAL_ENDPOINT_REFUSED)
+    if _caused_by(exc, credentials.PlatformCredentialsError):
+        return _(_cause(exc, credentials.PlatformCredentialsError).message)
     if _caused_by(exc, SSRFError):
         return _("The API Base URL is not allowed: it must use https and resolve to a public address.")
     if isinstance(exc, anthropic.APIConnectionError):
         return _("Could not reach the provider.")
-    if isinstance(exc, anthropic.CredentialsError):
+    if isinstance(exc, anthropic.CredentialsError) or _is_provider_credentials_error(exc):
         return _("The provider credentials could not be loaded.")
     return _("The call to the AI provider failed.")

@@ -10,14 +10,18 @@ Network fakes for the Sensei tests. Nothing here reaches a real LLM or repositor
   and refuses it, so a test can prove which address the pinned transport would have reached.
 - ``sse``: a Messages API response as the server-sent events a streaming call reads.
 - ``ScmTransport``: an expected-request table for repository HTTP, installed at ``requests.Session.request``.
+- ``CredentialTransport``: an expected-request table for platform credential lookups, installed at
+  ``requests.adapters.HTTPAdapter.send``.
 """
 import json
 import socket
 from contextlib import contextmanager
 from unittest.mock import patch
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx2
 import requests
+import requests.adapters
 
 NO_RETRY = {"x-should-retry": "false"}
 json_module = json
@@ -222,6 +226,70 @@ class ScmTransport:
     @contextmanager
     def installed(self):
         with patch("requests.Session.request", autospec=True, side_effect=self.handle):
+            yield self
+
+    def assert_complete(self, test):
+        test.assertEqual([], self.unexpected, "requests outside the expected table")
+        test.assertEqual([], self.mismatches, "expected requests that did not match")
+        test.assertEqual([], self.expected, "expected requests that were never made")
+
+
+class CredentialTransport:
+
+    """
+    An expected-request table for credential lookups, installed at ``requests.adapters.HTTPAdapter.send`` (after the
+    session's own checks and redirect handling, before any socket). Each entry: {"method", "url" (without the query),
+    "query" (subset), "headers" (subset), "status", "body" (dict/list -> JSON, str/bytes -> raw), "response_headers"}.
+    Every request records the adapter's egress policy and the proxies it was given. A request outside the table is
+    recorded in ``unexpected`` and answered 599 instead of raising.
+    """
+
+    def __init__(self, expected):
+        self.expected = list(expected)
+        self.requests = []
+        self.unexpected = []
+        self.mismatches = []
+
+    def handle(self, adapter, request, **kwargs):
+        parsed = urlsplit(request.url)
+        url = urlunsplit(parsed._replace(query=""))
+        headers = dict(request.headers)
+        self.requests.append({"method": request.method, "url": request.url, "headers": headers,
+                              "body": request.body, "policy": getattr(adapter, "_pro_egress_policy", None),
+                              "proxies": kwargs.get("proxies")})
+        for index, entry in enumerate(self.expected):
+            if entry["method"] == request.method and entry["url"] == url:
+                self.expected.pop(index)
+                query = dict(parse_qsl(parsed.query))
+                for key, value in (entry.get("query") or {}).items():
+                    if query.get(key) != value:
+                        self.mismatches.append(f"{url}: query {key}={query.get(key)!r} != {value!r}")
+                for name, value in (entry.get("headers") or {}).items():
+                    if headers.get(name) != value:
+                        self.mismatches.append(f"{url}: header {name}={headers.get(name)!r} != {value!r}")
+                return self._respond(entry, request)
+        self.unexpected.append(f"{request.method} {request.url}")
+        return self._respond({"status": 599, "body": b""}, request)
+
+    @staticmethod
+    def _respond(entry, request):
+        response = requests.Response()
+        response.status_code = entry.get("status", 200)
+        body = entry.get("body")
+        if isinstance(body, dict | list):
+            response._content = json_module.dumps(body).encode()
+            response.headers["Content-Type"] = "application/json"
+        else:
+            response._content = body.encode() if isinstance(body, str) else (body or b"")
+            response.headers["Content-Type"] = "text/plain"
+        response.headers.update(entry.get("response_headers") or {})
+        response.url = request.url
+        response.request = request
+        return response
+
+    @contextmanager
+    def installed(self):
+        with patch.object(requests.adapters.HTTPAdapter, "send", autospec=True, side_effect=self.handle):
             yield self
 
     def assert_complete(self, test):

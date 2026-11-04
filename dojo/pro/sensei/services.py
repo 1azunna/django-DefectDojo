@@ -92,8 +92,12 @@ def run_test_connection(run_id: int) -> SenseiRun | None:
     except Exception as exc:
         logger.warning("Sensei test connection %s failed: %s", run.pk, type(exc).__name__)
         return finish_run(run, RunStatus.FAILED, llm.error_message(exc), operation="ai.test_connection")
-    return finish_run(run, RunStatus.SUCCESS, _("Validated %(model)s") % {"model": run.model or client.model},
-                      operation="ai.test_connection")
+    validated = _("Validated %(model)s") % {"model": run.model or client.model}
+    if client.credential_source:
+        # Which platform source resolved, never a credential value
+        validated = _("%(validated)s with the platform's credentials: %(source)s") % {
+            "validated": validated, "source": client.credential_source}
+    return finish_run(run, RunStatus.SUCCESS, validated, operation="ai.test_connection")
 
 
 # ---------------------------------------------------------------------------

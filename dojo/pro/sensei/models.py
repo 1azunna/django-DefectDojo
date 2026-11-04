@@ -49,6 +49,11 @@ class AIModelSettings(models.Model):
     vertex_project_id = models.CharField(max_length=255, blank=True, verbose_name=_("Vertex Project ID"))
     vertex_region = models.CharField(max_length=64, blank=True, default="global", verbose_name=_("Vertex Region"))
     vertex_service_account_json = models.TextField(blank=True, editable=False)
+    use_platform_credentials = models.BooleanField(
+        default=False, verbose_name=_("Use the platform's credentials"),
+        help_text=_("Bedrock: the engine's AWS credentials (environment variables, EKS IRSA or Pod Identity, ECS task "
+                    "role, EC2 instance role). Vertex: Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, "
+                    "gcloud, GKE Workload Identity or the GCE metadata server). The keys below are then not used."))
     daily_fix_quota = models.PositiveSmallIntegerField(default=0, verbose_name=_("Daily Fix Quota"))
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
