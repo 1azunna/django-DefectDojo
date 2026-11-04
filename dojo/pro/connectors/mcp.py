@@ -547,6 +547,48 @@ TOOLS: tuple[Tool, ...] = (
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 
+_JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list,
+               "object": dict, "null": type(None)}
+_TYPE_WORDS = {"string": "a string", "integer": "an integer", "number": "a number", "boolean": "true or false",
+               "array": "an array", "object": "an object", "null": "null"}
+
+
+def _is_json_type(value, type_name: str) -> bool:
+    if type_name in {"integer", "number"} and isinstance(value, bool):
+        return False  # bool is an int subclass in Python, never a JSON number
+    return isinstance(value, _JSON_TYPES[type_name])
+
+
+def _check_type(path: str, value, schema: dict) -> None:
+    declared = schema.get("type")
+    if declared is not None:
+        names = [declared] if isinstance(declared, str) else list(declared)
+        if not any(_is_json_type(value, name) for name in names):
+            msg = f"{path} must be {' or '.join(_TYPE_WORDS[name] for name in names)}"
+            raise ToolError(msg)
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value):
+            _check_type(f"{path}[{index}]", item, schema["items"])
+
+
+def validate_arguments(schema: dict, arguments: dict) -> None:
+    """
+    Check arguments against a tool's inputSchema: required names, JSON types (array items included) and, when
+    the schema sets additionalProperties to false, unknown names. Enums and bounds stay with the handlers, which
+    normalise them (severity case) or clamp them (limit).
+    """
+    properties = schema.get("properties", {})
+    for name in schema.get("required", ()):
+        if name not in arguments:
+            msg = f"{name} is required"
+            raise ToolError(msg)
+    if schema.get("additionalProperties", True) is False and (unknown := sorted(set(arguments) - set(properties))):
+        msg = f"Unknown argument: {', '.join(map(str, unknown))}"
+        raise ToolError(msg)
+    for name, value in arguments.items():
+        if name in properties:
+            _check_type(name, value, properties[name])
+
 
 # --------------------------------------------------------------------------------------------------
 # JSON-RPC
@@ -600,6 +642,7 @@ def run_tool(user, name, arguments, *, build_url) -> dict:
     if not isinstance(arguments, dict):
         msg = "arguments must be an object"
         raise ToolError(msg)
+    validate_arguments(tool.input_schema, arguments)
     with crum.impersonate(user):
         return tool.handler(user, arguments, build_url)
 

@@ -561,3 +561,88 @@ class McpToolsQueryBoundTest(McpToolsMixin, ProWorldMixin, DojoTestCase):
         twenty = self.measure(20)
         self.assertEqual(one, twenty)
         self.assertEqual(set(NEW_TOOLS), set(one))
+
+
+class McpArgumentTypesTest(ProWorldMixin, DojoTestCase):
+
+    """Every tool checks its argument types against its inputSchema before the handler runs."""
+
+    # The expected type of every argument of every tool, written out by hand (not read from TOOLS)
+    ARGUMENTS = {
+        "list_organizations": {"name_contains": "string", "limit": "integer", "offset": "integer"},
+        "list_assets": {"organization_id": "integer", "name_contains": "string", "limit": "integer",
+                        "offset": "integer"},
+        "search_findings": {"severity": "string_array", "active": "boolean_or_null", "asset_id": "integer",
+                            "title_contains": "string", "vulnerability_id": "string", "known_exploited": "boolean",
+                            "limit": "integer", "offset": "integer"},
+        "get_finding": {"finding_id": "integer"},
+        "count_active_findings": {"asset_id": "integer", "organization_id": "integer"},
+        "finding_trend": {"period": "string", "periods": "integer", "asset_id": "integer",
+                          "organization_id": "integer", "severity": "string_array"},
+        "sla_summary": {"asset_id": "integer", "organization_id": "integer", "window_days": "integer"},
+        "scanner_summary": {"asset_id": "integer", "organization_id": "integer", "window_days": "integer",
+                            "name_contains": "string", "limit": "integer", "offset": "integer"},
+        "list_remediation_actions": {"asset_id": "integer", "status": "string", "action_type": "string",
+                                     "include_complete": "boolean", "limit": "integer", "offset": "integer"},
+        "get_remediation_action": {"action_id": "integer"},
+        "list_root_causes": {"search": "string", "limit": "integer"},
+    }
+    WRONG = {
+        "string": [[], ["x"], {}, {"a": "b"}, 0, 7, 1.5, True, False, None],
+        "integer": ["5", "many", "", True, False, 1.5, [], [3], {}, None],
+        "boolean": ["true", "false", "", 0, 1, [], {}, None],
+        "boolean_or_null": ["true", "false", "", 0, 1, [], {}],
+        "string_array": ["High", "", 1, True, {}, {"High": 1}, None, [1], [None], [["High"]], [True]],
+    }
+    REQUIRED = {"get_finding": "finding_id", "get_remediation_action": "action_id"}
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def rpc(self, name, arguments):
+        message = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        return mcp.handle_message(self.reader, message, build_url)
+
+    def assert_refused(self, name, arguments, argument):
+        with self.assertRaises(mcp.ToolError) as raised:
+            mcp.run_tool(self.reader, name, arguments, build_url=build_url)
+        self.assertIn(argument, str(raised.exception))
+        response = self.rpc(name, arguments)
+        # Bad arguments are a tool error the assistant can correct (isError), never a JSON-RPC internal error
+        self.assertNotIn("error", response, (name, arguments, response))
+        self.assertTrue(response["result"]["isError"], (name, arguments, response))
+        self.assertEqual(str(raised.exception), response["result"]["content"][0]["text"])
+
+    def test_every_tool_argument_is_covered(self):
+        self.assertEqual(set(mcp.TOOLS_BY_NAME), set(self.ARGUMENTS))
+        for name, tool in mcp.TOOLS_BY_NAME.items():
+            self.assertEqual(set(self.ARGUMENTS[name]), set(tool.input_schema["properties"]), name)
+            self.assertEqual([self.REQUIRED[name]] if name in self.REQUIRED else [],
+                             tool.input_schema.get("required", []), name)
+
+    def test_wrong_argument_types_are_tool_errors(self):
+        with self.assertNoLogs("dojo.pro.connectors.mcp", "ERROR"):
+            for name, arguments in self.ARGUMENTS.items():
+                base = {self.REQUIRED[name]: 1} if name in self.REQUIRED else {}
+                for argument, kind in arguments.items():
+                    for value in self.WRONG[kind]:
+                        with self.subTest(tool=name, argument=argument, value=value):
+                            self.assert_refused(name, {**base, argument: value}, argument)
+
+    def test_missing_required_argument_is_a_tool_error(self):
+        for name, argument in self.REQUIRED.items():
+            with self.subTest(tool=name):
+                self.assert_refused(name, {}, f"{argument} is required")
+
+    def test_well_typed_arguments_and_unknown_keys_still_run(self):
+        # inputSchema declares no additionalProperties, so (as JSON Schema allows) an unknown key is ignored
+        for name, arguments in (("search_findings", {"active": None, "severity": ["High"], "known_exploited": False,
+                                                     "asset_id": self.asset_a.id, "limit": 5, "extra": [1]}),
+                                ("list_root_causes", {"search": "lodash", "limit": 3}),
+                                ("finding_trend", {"period": "week", "periods": 2, "severity": []}),
+                                ("list_remediation_actions", {"include_complete": True, "offset": 0}),
+                                ("list_organizations", {"name_contains": "Pro"})):
+            with self.subTest(tool=name):
+                response = self.rpc(name, arguments)
+                self.assertFalse(response["result"]["isError"], response)
