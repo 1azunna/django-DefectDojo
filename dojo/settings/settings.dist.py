@@ -1199,6 +1199,14 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.prioritization.tasks.sweep_reachability",
         "schedule": crontab(hour=4, minute=45),
     },
+    "pro-sensei-sync-pull-requests": {
+        "task": "dojo.pro.sensei.tasks.sync_pull_requests",
+        "schedule": timedelta(minutes=30),
+    },
+    "pro-sensei-prune-runs": {
+        "task": "dojo.pro.sensei.tasks.prune_runs",
+        "schedule": crontab(hour=4, minute=45),
+    },
 })
 
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,

@@ -1995,6 +1995,11 @@ input[type="radio"] {
   .dd-alert--warn { --dd-alert-fg: var(--dd-warning); --dd-alert-bg: var(--dojo-callout-warning-bg); --dd-alert-border: var(--dojo-callout-warning-border); }
   .dd-alert--danger { --dd-alert-fg: var(--dd-danger); --dd-alert-bg: var(--dojo-callout-error-bg); --dd-alert-border: var(--dojo-callout-error-border); }
   .dd-alert--info { --dd-alert-fg: var(--dd-link); --dd-alert-bg: var(--dojo-callout-info-bg); --dd-alert-border: var(--dojo-callout-info-border); }
+  .dd-diff { margin: 0; padding: .5rem 0; border: 1px solid var(--dd-line); border-radius: 6px; background: var(--dd-card-bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+  .dd-diff__line { display: block; padding: 0 .75rem; }
+  .dd-diff__line--add { background: color-mix(in srgb, var(--dd-success) 14%, transparent); }
+  .dd-diff__line--remove { background: color-mix(in srgb, var(--dd-danger) 14%, transparent); }
+  .dd-diff__line--meta { color: var(--dd-muted); }
 
   /* ---- Overlays ---- */
   .dd-menu {

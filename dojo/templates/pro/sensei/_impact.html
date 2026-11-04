@@ -1,0 +1,16 @@
+{% load i18n %}
+<details class="dd-card" id="pro-sensei-impact">
+    <summary class="dd-card__header cursor-pointer"><h2 class="dd-card__title inline">{% trans "Fix Impact" %}</h2></summary>
+    <div class="dd-card__body">
+        {% if impact %}
+        <div class="dd-grid dd-grid--3">
+            <div class="dd-kpi"><span class="dd-kpi__label">{% trans "PRs opened" %}</span><span class="dd-kpi__value">{{ impact.opened }}</span></div>
+            <div class="dd-kpi"><span class="dd-kpi__label">{% trans "PRs merged" %}</span><span class="dd-kpi__value">{{ impact.merged }}</span></div>
+            <div class="dd-kpi"><span class="dd-kpi__label">{% trans "Open findings left on merged fixes" %}</span><span class="dd-kpi__value">{% if impact.merged %}{{ impact.open_left }}{% else %}<span class="dd-unavailable" title="{% trans 'No Sensei pull request has been merged yet.' %}">—</span>{% endif %}</span></div>
+        </div>
+        <h3 class="text-sm font-semibold mt-4 mb-2">{% trans "Assets fixed most often" %}</h3>
+        {% if impact.top_assets %}<ol class="m-0 pl-5">{% for row in impact.top_assets %}<li>{{ row.product__name }} — {% blocktrans count n=row.merged %}{{ n }} merged PR{% plural %}{{ n }} merged PRs{% endblocktrans %}</li>{% endfor %}</ol>
+        {% else %}<p class="m-0 text-text-muted">{% trans "No Sensei pull request has been merged yet." %}</p>{% endif %}
+        {% endif %}
+    </div>
+</details>

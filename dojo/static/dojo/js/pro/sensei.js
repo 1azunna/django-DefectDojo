@@ -128,8 +128,79 @@
         }
     }
 
+    function initCandidates(root) {
+        var dialog = document.getElementById('pro-sensei-approve');
+        if (!dialog) { return; }
+        var form = dialog.querySelector('form');
+        var select = dialog.querySelector('select[name="repository"]');
+        var branch = dialog.querySelector('input[name="base_branch"]');
+        root.addEventListener('click', function (event) {
+            var button = event.target.closest('[data-sensei-approve]');
+            if (!button) { return; }
+            var repos = [];
+            try { repos = JSON.parse(button.getAttribute('data-repos') || '[]'); } catch (e) { repos = []; }
+            dialog.querySelector('[data-sensei-approve-title]').textContent = button.getAttribute('data-title');
+            select.textContent = '';
+            repos.forEach(function (repo) {
+                var option = document.createElement('option');
+                option.value = repo.id;
+                option.textContent = repo.name;
+                option.setAttribute('data-branch', repo.branch || '');
+                select.appendChild(option);
+            });
+            dialog.querySelector('[data-sensei-repo-field]').hidden = repos.length < 2;
+            branch.value = repos.length ? (repos[0].branch || '') : '';
+            form.setAttribute('action', button.getAttribute('data-action-url'));
+            if (dialog.showModal) { dialog.showModal(); } else { dialog.setAttribute('open', ''); }
+        });
+        select.addEventListener('change', function () {
+            var option = select.options[select.selectedIndex];
+            branch.value = option ? option.getAttribute('data-branch') : '';
+        });
+    }
+
+    function initFix(root) {
+        var target = root.querySelector('[data-sensei-diff]');
+        var data = document.getElementById('pro-sensei-diff-data');
+        if (target && data) {
+            var diff = '';
+            try { diff = JSON.parse(data.textContent) || ''; } catch (e) { diff = ''; }
+            diff.split('\n').forEach(function (line) {
+                var span = document.createElement('span');
+                var kind = 'context';
+                if (line.indexOf('+++') === 0 || line.indexOf('---') === 0 || line.indexOf('@@') === 0) { kind = 'meta'; }
+                else if (line.charAt(0) === '+') { kind = 'add'; }
+                else if (line.charAt(0) === '-') { kind = 'remove'; }
+                span.className = 'dd-diff__line dd-diff__line--' + kind;
+                span.textContent = line + '\n';
+                target.appendChild(span);
+            });
+        }
+        var reject = document.getElementById('pro-sensei-reject');
+        var rejectButton = document.querySelector('[data-sensei-reject]');
+        if (reject && rejectButton) {
+            rejectButton.addEventListener('click', function () {
+                if (reject.showModal) { reject.showModal(); } else { reject.setAttribute('open', ''); }
+            });
+        }
+        root.querySelectorAll('[data-sensei-close]').forEach(function (button) {
+            button.addEventListener('click', function () { button.closest('dialog').close(); });
+        });
+        var copy = root.querySelector('[data-sensei-copy-support]');
+        var support = document.getElementById('pro-sensei-support');
+        if (copy && support) {
+            copy.addEventListener('click', function () {
+                var text = support.textContent;
+                if (navigator.clipboard) {
+                    navigator.clipboard.writeText(text).then(function () { DDPro.toast(gettext('Copied.'), 'info'); });
+                }
+            });
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('[data-sensei-settings]').forEach(initSettings);
-        document.querySelectorAll('[data-sensei-hub]').forEach(initHub);
+        document.querySelectorAll('[data-sensei-hub]').forEach(function (root) { initHub(root); initCandidates(root); });
+        document.querySelectorAll('[data-sensei-fix]').forEach(initFix);
     });
 }());

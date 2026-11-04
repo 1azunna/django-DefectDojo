@@ -1,8 +1,19 @@
 import pghistory
 from django.db import models
+from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.sensei.constants import Provider, RepositoryStatus, RunKind, RunStatus, RunTrigger, ScmProvider
+from dojo.pro.sensei.constants import (
+    OPEN_FIX_STATUSES,
+    FixOrigin,
+    FixStatus,
+    Provider,
+    RepositoryStatus,
+    RunKind,
+    RunStatus,
+    RunTrigger,
+    ScmProvider,
+)
 
 SECRET_FIELDS = ("api_key", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
                  "vertex_service_account_json")
@@ -169,3 +180,63 @@ class SenseiAssetSettings(models.Model):
 
     def __str__(self):
         return f"Sensei settings of asset {self.product_id}"
+
+
+class FixCandidate(models.Model):
+
+    """
+    One Sensei fix of a Remediation Center action: the run's proposal, the human review and the pull request.
+
+    A proposal exists only after an approved, quota-counted run; it carries no confidence score, and nothing here
+    changes a finding. At most one fix per action is open (in progress, awaiting review or with its PR open).
+    """
+
+    action = models.ForeignKey("pro_remediation.RemediationAction", on_delete=models.CASCADE,
+                               related_name="pro_sensei_fixes")
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    repository = models.ForeignKey(SenseiRepository, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="fixes")
+    origin = models.CharField(max_length=16, choices=FixOrigin.choices, default=FixOrigin.ACTION)
+    base_branch = models.CharField(max_length=255)
+    base_sha = models.CharField(max_length=64, blank=True)
+    status = models.CharField(max_length=20, choices=FixStatus.choices, default=FixStatus.IN_PROGRESS)
+    requested_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    reviewed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.TextField(blank=True)
+    summary = models.TextField(blank=True)
+    rationale = models.TextField(blank=True)
+    upgrade_risk = models.JSONField(default=dict, blank=True)
+    test_plan = models.TextField(blank=True)
+    notes_for_reviewer = models.TextField(blank=True)
+    files = models.JSONField(default=list, blank=True)
+    tried_edits = models.JSONField(default=list, blank=True)
+    diff = models.TextField(blank=True)
+    model = models.CharField(max_length=255, blank=True)
+    run = models.ForeignKey(SenseiRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    branch_name = models.CharField(max_length=255, blank=True)
+    pr_number = models.PositiveIntegerField(null=True, blank=True)
+    pr_url = models.CharField(max_length=500, blank=True)
+    failure_reason = models.TextField(blank=True)
+    attempts = models.PositiveSmallIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Sensei Fix")
+        ordering = ("-created_at", "-id")
+        constraints = [
+            models.UniqueConstraint(fields=["action"], condition=Q(status__in=list(OPEN_FIX_STATUSES)),
+                                    name="pro_sensei_one_open_fix"),
+        ]
+        indexes = [models.Index(fields=["status"], name="pro_sensei_fix_status"),
+                   models.Index(fields=["created_at"], name="pro_sensei_fix_created")]
+
+    def __str__(self):
+        return f"Sensei fix {self.pk} of action {self.action_id} ({self.status})"
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in OPEN_FIX_STATUSES

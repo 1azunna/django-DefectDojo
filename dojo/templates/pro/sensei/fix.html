@@ -1,0 +1,73 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}sensei-fix{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{% trans "Sensei Fix" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--accent">{% trans "AI-generated" %}</span>{% endblock %}
+{% block pro_actions %}
+{% if can_edit %}
+    {% if fix.status == "awaiting_review" %}
+        <form method="post" action="{% url 'pro_sensei_fix_update' fix.id 'open_pr' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary" id="pro-sensei-open-pr"{% if fix.reviewed_at %} disabled title="{% trans 'A pull request was already requested.' %}"{% endif %}><i class="fa-solid fa-code-pull-request" aria-hidden="true"></i> {% trans "Open Pull Request" %}</button></form>
+        <button type="button" class="dd-btn dd-btn--outlined" data-sensei-reject>{% trans "Reject" %}</button>
+    {% elif fix.status == "failed" %}
+        <form method="post" action="{% url 'pro_sensei_fix_update' fix.id 'retry' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary"{% if quota_message %} disabled title="{{ quota_message }}"{% endif %}>{% trans "Retry" %}</button></form>
+    {% endif %}
+{% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-sensei-fix>
+    <section class="dd-card"><div class="dd-card__body">
+        <dl class="dd-grid dd-grid--3 m-0">
+            <div><dt class="text-sm text-text-muted">{% trans "Action" %}</dt><dd class="m-0"><a href="{% url 'pro_remediation_action' fix.action_id %}">{{ fix.action.title }}</a></dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Asset" %}</dt><dd class="m-0">{{ fix.product.name }}</dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Repository" %}</dt><dd class="m-0">{% if fix.repository %}{{ fix.repository.full_name }}{% else %}—{% endif %} @ {{ fix.base_branch }}{% if fix.base_sha %} ({{ fix.base_sha|slice:":7" }}){% endif %}</dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Model" %}</dt><dd class="m-0">{{ fix.model|default:"—" }}</dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Status" %}</dt><dd class="m-0">{% if fix.pr_url %}<a href="{{ fix.pr_url }}" target="_blank" rel="noopener noreferrer">{% include "pro/sensei/_fix_status.html" %}</a>{% else %}{% include "pro/sensei/_fix_status.html" %}{% endif %}</dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Requested By" %}</dt><dd class="m-0">{{ fix.requested_by|default:"—" }}</dd></div>
+        </dl>
+    </div></section>
+    {% if fix.status == "failed" %}
+    <section class="dd-card" aria-labelledby="pro-sensei-failed">
+        <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sensei-failed">{% trans "Why This Fix Failed" %}</h2>
+            <div class="dd-card__actions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-sensei-copy-support><i class="fa-solid fa-copy" aria-hidden="true"></i> {% trans "Copy for Support" %}</button></div></header>
+        <div class="dd-card__body flex flex-col gap-2">
+            <p class="m-0" id="pro-sensei-failure">{{ fix.failure_reason }}</p>
+            {% if fix.tried_edits %}<h3 class="text-sm font-semibold m-0">{% trans "Edits that were tried" %}</h3>
+            {% for edit in fix.tried_edits %}<div><p class="m-0 font-mono text-sm">{{ edit.path }}</p><pre class="dd-diff text-xs">{{ edit.old_text }}</pre></div>{% endfor %}{% endif %}
+        </div>
+    </section>
+    {% endif %}
+    {% if fix.summary %}
+    <div class="dd-grid dd-grid--2">
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Summary" %}</h2></header><div class="dd-card__body whitespace-pre-line">{{ fix.summary }}</div></section>
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Why This Change" %}</h2></header><div class="dd-card__body whitespace-pre-line">{{ fix.rationale }}</div></section>
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Upgrade Risk" %}</h2></header><div class="dd-card__body flex flex-col gap-1">
+            <p class="m-0"><span class="dd-tag dd-tag--sm {% if fix.upgrade_risk.level == 'high' %}dd-tag--danger{% elif fix.upgrade_risk.level == 'medium' %}dd-tag--warn{% else %}dd-tag--ok{% endif %}">{{ fix.upgrade_risk.level|capfirst }}</span></p>
+            <p class="m-0">{% trans "Major version upgrade:" %} {% if fix.upgrade_risk.major_version %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</p>
+            <p class="m-0 whitespace-pre-line">{{ fix.upgrade_risk.breaking_changes }}</p></div></section>
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Test Plan" %}</h2></header><div class="dd-card__body whitespace-pre-line">{{ fix.test_plan }}</div></section>
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Notes for the Reviewer" %}</h2></header><div class="dd-card__body whitespace-pre-line">{{ fix.notes_for_reviewer }}</div></section>
+        <section class="dd-card"><header class="dd-card__header"><h2 class="dd-card__title">{% trans "Files Changed" %}</h2></header><div class="dd-card__body"><ul class="m-0 pl-5">{% for f in fix.files %}<li class="font-mono text-sm">{{ f.path }}</li>{% endfor %}</ul></div></section>
+    </div>
+    <section class="dd-card" aria-labelledby="pro-sensei-diff"><header class="dd-card__header"><h2 class="dd-card__title" id="pro-sensei-diff">{% trans "Diff" %}</h2></header>
+        <div class="dd-card__body"><pre class="dd-diff text-xs overflow-x-auto" data-sensei-diff></pre></div></section>
+    {{ fix.diff|json_script:"pro-sensei-diff-data" }}
+    {% endif %}
+    {% if fix.review_note %}<div class="dd-alert dd-alert--warn" role="note"><i class="fa-solid fa-comment" aria-hidden="true"></i><div>{% blocktrans with who=fix.reviewed_by %}Rejected by {{ who }}:{% endblocktrans %} {{ fix.review_note }}</div></div>{% endif %}
+    {% if transcript %}
+    <details class="dd-card"><summary class="dd-card__header cursor-pointer"><h2 class="dd-card__title inline">{% trans "How Sensei Worked" %}</h2></summary>
+        <div class="dd-card__body"><ol class="m-0 pl-5 flex flex-col gap-2">{% for step in transcript %}<li><span class="font-semibold">{{ step.tool }}</span> <code class="text-xs">{{ step.input_text }}</code>{% if step.is_error %} <span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Error" %}</span>{% endif %}<pre class="text-xs whitespace-pre-wrap m-0">{{ step.result_excerpt }}</pre></li>{% endfor %}</ol></div>
+    </details>
+    {% endif %}
+    {{ support|json_script:"pro-sensei-support" }}
+    <dialog class="dd-dialog" id="pro-sensei-reject" aria-labelledby="pro-sensei-reject-title">
+        <form method="post" action="{% url 'pro_sensei_fix_update' fix.id 'reject' %}">
+            {% csrf_token %}
+            <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sensei-reject-title">{% trans "Reject this proposal?" %}</h2></div>
+            <div class="dd-dialog__body flex flex-col gap-1"><label class="font-semibold" for="pro-sensei-note">{% trans "Why" %}</label><textarea class="dd-input w-full" id="pro-sensei-note" name="note" rows="3" required maxlength="4000"></textarea></div>
+            <div class="dd-dialog__footer flex justify-end gap-2"><button type="button" class="dd-btn dd-btn--text" data-sensei-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--danger">{% trans "Reject" %}</button></div>
+        </form>
+    </dialog>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei.js' %}"></script>{% endblock %}

@@ -13,4 +13,8 @@ urlpatterns = [
     path("ai/sensei/repositories/<int:repo_id>/token", views.repository_token, name="pro_sensei_repository_token"),
     path("ai/sensei/repositories/<int:repo_id>/delete", views.repository_delete, name="pro_sensei_repository_delete"),
     path("ai/sensei/assets/<int:product_id>/opt-in", views.asset_opt_in, name="pro_sensei_asset_opt_in"),
+    path("ai/sensei/actions/<int:action_id>/fix", views.fix_start, name="pro_sensei_fix_start"),
+    path("ai/sensei/actions/fix", views.fix_start_bulk, name="pro_sensei_fix_start_bulk"),
+    path("ai/sensei/fix/<int:fix_id>", views.fix_detail, name="pro_sensei_fix"),
+    path("ai/sensei/fix/<int:fix_id>/<str:op>", views.fix_update, name="pro_sensei_fix_update"),
 ]

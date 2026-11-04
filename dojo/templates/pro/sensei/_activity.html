@@ -1,0 +1,26 @@
+{% load i18n %}
+<p class="text-sm text-text-muted m-0">{% trans "Hosted scanning is not available in this build. This ledger lists Sensei's fix and AI runs." %}</p>
+{% if page.object_list %}
+<div class="dd-table-wrap">
+    <table class="dd-table" id="pro-sensei-activity">
+        <thead><tr><th scope="col">{% trans "Mode" %}</th><th scope="col">{% trans "Trigger" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Started" %}</th><th scope="col">{% trans "Execution Time" %}</th><th scope="col">{% trans "Model" %}</th><th scope="col">{% trans "Tokens (in/out)" %}</th><th scope="col">{% trans "Link" %}</th></tr></thead>
+        <tbody>
+        {% for run in page.object_list %}
+            <tr>
+                <td>{{ run.get_kind_display }}</td>
+                <td>{{ run.get_trigger_display }}</td>
+                <td><span class="dd-tag dd-tag--sm {% if run.status == 'success' %}dd-tag--ok{% elif run.status == 'failed' or run.status == 'refused' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}"{% if run.message %} title="{{ run.message }}"{% endif %}>{{ run.get_status_display }}</span></td>
+                <td>{% if run.started_at %}{{ run.started_at|date:"DATETIME_FORMAT" }}{% else %}—{% endif %}</td>
+                <td>{% if run.started_at and run.finished_at %}{{ run.started_at|timesince:run.finished_at }}{% else %}—{% endif %}</td>
+                <td>{{ run.model|default:"—" }}</td>
+                <td>{% if run.input_tokens is not None %}{{ run.input_tokens }} / {{ run.output_tokens|default:0 }}{% else %}—{% endif %}</td>
+                <td>{% if run.subject_url %}<a href="{{ run.subject_url }}">{{ run.subject_label|default:_("Open") }}</a>{% else %}{{ run.subject_label|default:"—" }}{% endif %}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% include "pro/connectors/_pager.html" with param="page" extra="&tab=activity" %}
+{% else %}
+<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-list-check" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No Sensei runs yet." %}</p></div>
+{% endif %}

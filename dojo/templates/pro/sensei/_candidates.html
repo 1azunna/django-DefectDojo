@@ -1,0 +1,71 @@
+{% load i18n pro_prioritization %}
+<form method="get" class="flex flex-wrap items-center gap-2" role="search">
+    <input type="hidden" name="tab" value="candidates">
+    <input class="dd-input" type="search" name="q" value="{{ search }}" placeholder="{% trans 'Keyword Search' %}" aria-label="{% trans 'Keyword Search' %}" maxlength="200">
+    <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Search" %}</button>
+</form>
+{% if exclusions %}
+<p class="text-sm text-text-muted m-0" id="pro-sensei-exclusions">{% trans "Not candidates:" %} {% for label, count in exclusions %}{{ label }} ({{ count }}){% if not forloop.last %}, {% endif %}{% endfor %}.</p>
+{% endif %}
+{% if page.object_list %}
+<form method="post" action="{% url 'pro_sensei_fix_start_bulk' %}" data-sensei-bulk>
+    {% csrf_token %}
+    <div class="flex items-center gap-2 mb-2">
+        <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm" {% if quota_message %}disabled title="{{ quota_message }}"{% endif %}>{% trans "Approve Selected" %}</button>
+        <span class="text-sm text-text-muted" data-sensei-quota-left>{% blocktrans with left=fixes_left total=quota %}Fixes left today: {{ left }} of {{ total }}{% endblocktrans %}</span>
+    </div>
+    <div class="dd-table-wrap">
+        <table class="dd-table" id="pro-sensei-candidates">
+            <thead><tr>
+                <th scope="col"><span class="sr-only">{% trans "Select" %}</span></th><th scope="col">{% trans "Action" %}</th><th scope="col">{% trans "Asset" %}</th>
+                <th scope="col">{% trans "Component" %}</th><th scope="col">{% trans "Current Versions" %}</th><th scope="col">{% trans "Target Version" %}</th>
+                <th scope="col">{% trans "Open Findings" %}</th><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Risk" %}</th>
+                <th scope="col">{% trans "Repository" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col"><span class="sr-only">{% trans "Approve" %}</span></th>
+            </tr></thead>
+            <tbody>
+            {% for action in page.object_list %}
+                <tr data-action="{{ action.id }}">
+                    <td><input type="checkbox" class="dd-checkbox" name="action" value="{{ action.id }}" aria-label="{% blocktrans with t=action.title %}Select {{ t }}{% endblocktrans %}"></td>
+                    <td><a href="{% url 'pro_remediation_action' action.id %}">{{ action.title }}</a></td>
+                    <td>{{ action.product.name }}</td>
+                    <td>{{ action.component_name|default:"—" }}</td>
+                    <td>{{ action.current_versions|join:", "|default:"—" }}</td>
+                    <td>{{ action.target_version|default:"—" }}</td>
+                    <td>{{ action.open_findings }}</td>
+                    <td>{% if action.max_severity %}<span class="dd-tag dd-tag--sm dd-tag--{{ action.max_severity|lower }}">{{ action.max_severity }}</span>{% else %}—{% endif %}</td>
+                    <td>{% if risk_available and action.max_risk %}<span class="dd-tag dd-tag--sm {{ action.max_risk|risk_tag_class }}">{{ action.get_max_risk_display }}</span>{% else %}<span class="dd-unavailable" title="{% if risk_available %}{% trans 'No risk score yet.' %}{% else %}{% trans 'Risk scoring is not configured.' %}{% endif %}">—</span>{% endif %}</td>
+                    <td>{% with repos=action.product.sensei_active_repositories %}{% if repos|length == 1 %}{{ repos.0.full_name }}{% else %}{% blocktrans count n=repos|length %}{{ n }} repository{% plural %}{{ n }} repositories{% endblocktrans %}{% endif %}{% endwith %}</td>
+                    <td><span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Candidate" %}</span></td>
+                    <td><button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-sensei-approve data-action-url="{% url 'pro_sensei_fix_start' action.id %}" data-title="{{ action.title }}" data-repos="{{ action.sensei_repos_json }}" {% if quota_message %}disabled title="{{ quota_message }}"{% endif %}>{% trans "Approve" %}</button></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</form>
+{% include "pro/connectors/_pager.html" with param="page" extra=pager_extra %}
+<dialog class="dd-dialog" id="pro-sensei-approve" aria-labelledby="pro-sensei-approve-title">
+    <form method="post" data-sensei-approve-form>
+        {% csrf_token %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sensei-approve-title">{% trans "Fix with Sensei" %}</h2></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 font-semibold" data-sensei-approve-title></p>
+            <div class="flex flex-col gap-1" data-sensei-repo-field>
+                <label class="font-semibold" for="pro-sensei-repo">{% trans "Repository" %}</label>
+                <select class="dd-select w-full" id="pro-sensei-repo" name="repository"></select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="pro-sensei-branch">{% trans "Base Branch" %}</label>
+                <input class="dd-input w-full" id="pro-sensei-branch" name="base_branch" maxlength="255" required>
+            </div>
+            <p class="m-0 text-sm text-text-muted">{% blocktrans with left=fixes_left total=quota %}Fixes left today: {{ left }} of {{ total }}{% endblocktrans %}</p>
+        </div>
+        <div class="dd-dialog__footer flex justify-end gap-2">
+            <button type="button" class="dd-btn dd-btn--text" data-sensei-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Fix" %}</button>
+        </div>
+    </form>
+</dialog>
+{% else %}
+<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No dependency upgrades are ready for Sensei. Candidates appear for open upgrade actions on assets with a linked repository and Sensei fixes turned on." %}</p></div>
+{% endif %}

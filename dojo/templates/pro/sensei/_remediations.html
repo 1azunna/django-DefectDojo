@@ -1,0 +1,33 @@
+{% load i18n %}
+<form method="get" class="flex items-center gap-2" role="search">
+    <input type="hidden" name="tab" value="remediations">
+    <label class="text-sm" for="pro-sensei-status">{% trans "Status" %}</label>
+    <select class="dd-select" id="pro-sensei-status" name="status" onchange="this.form.submit()">
+        <option value="">{% trans "All" %}</option>
+        {% for value, label in fix_statuses %}<option value="{{ value }}"{% if value == status_filter %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+</form>
+{% if page.object_list %}
+<div class="dd-table-wrap">
+    <table class="dd-table" id="pro-sensei-remediations">
+        <thead><tr><th scope="col">{% trans "Action" %}</th><th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Repository" %}</th><th scope="col">{% trans "Pull Request" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Requested By" %}</th><th scope="col">{% trans "Reviewed By" %}</th><th scope="col">{% trans "Updated" %}</th></tr></thead>
+        <tbody>
+        {% for fix in page.object_list %}
+            <tr>
+                <td><a href="{% url 'pro_sensei_fix' fix.id %}">{{ fix.action.title }}</a></td>
+                <td>{{ fix.product.name }}</td>
+                <td>{% if fix.repository %}{{ fix.repository.full_name }}{% else %}—{% endif %}</td>
+                <td>{% if fix.pr_url %}<a href="{{ fix.pr_url }}" target="_blank" rel="noopener noreferrer">#{{ fix.pr_number }}</a>{% else %}—{% endif %}</td>
+                <td>{% include "pro/sensei/_fix_status.html" %}</td>
+                <td>{{ fix.requested_by|default:"—" }}</td>
+                <td>{{ fix.reviewed_by|default:"—" }}</td>
+                <td>{{ fix.updated_at|date:"DATETIME_FORMAT" }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% include "pro/connectors/_pager.html" with param="page" extra=pager_extra %}
+{% else %}
+<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-code-pull-request" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No fixes yet." %}</p></div>
+{% endif %}

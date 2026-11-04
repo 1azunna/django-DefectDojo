@@ -56,3 +56,21 @@ class RepositoryStatus(models.TextChoices):
     ACTIVE = "active", _("Active")
     ERROR = "error", _("Error")
     NOT_CONFIGURED = "not_configured", _("Not Configured")
+
+
+class FixOrigin(models.TextChoices):
+    ACTION = "action", _("Fix (Action)")
+    ROOT_CAUSE = "root_cause", _("Fix (Root Cause)")
+
+
+class FixStatus(models.TextChoices):
+    IN_PROGRESS = "in_progress", _("In Progress")
+    AWAITING_REVIEW = "awaiting_review", _("Awaiting Review")
+    PR_OPEN = "pr_open", _("PR Open")
+    PR_MERGED = "pr_merged", _("PR Merged")
+    PR_CLOSED = "pr_closed", _("PR Closed")
+    REJECTED = "rejected", _("Rejected")
+    FAILED = "failed", _("Failed")
+
+
+OPEN_FIX_STATUSES = tuple(s.value for s in (FixStatus.IN_PROGRESS, FixStatus.AWAITING_REVIEW, FixStatus.PR_OPEN))

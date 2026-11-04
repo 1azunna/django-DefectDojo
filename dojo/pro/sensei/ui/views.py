@@ -1,10 +1,13 @@
 """Sensei pages. AI Model Settings is superuser only; GET handlers never write."""
+import json
+from urllib.parse import urlencode
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -12,14 +15,17 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from dojo.authorization.authorization import user_has_global_permission, user_has_permission
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.prioritization.services import risk_scoring_available
+from dojo.pro.remediation.queries import authorized_actions
 from dojo.pro.sensei import queries, services
-from dojo.pro.sensei.constants import RunKind
-from dojo.pro.sensei.models import AIModelSettings, SenseiRun
+from dojo.pro.sensei.constants import FixStatus, RepositoryStatus, RunKind
+from dojo.pro.sensei.models import AIModelSettings, SenseiRepository, SenseiRun
 from dojo.pro.sensei.ui.forms import AIModelSettingsForm, RepositoryForm
 from dojo.product.queries import get_authorized_products
 from dojo.utils import add_breadcrumb
 
 PAGE_SIZE = 25
+MAX_BULK = 100
 
 
 def _require_superuser(request):
@@ -88,20 +94,46 @@ def _visible_repository(user, repo_id):
 def sensei_hub(request):
     tab = request.GET.get("tab") if request.GET.get("tab") in TABS else "targets"
     ai_settings = AIModelSettings.load()
+    used = services.fixes_used_today()
     context = {
         "tab": tab,
         "tabs": [(key, label) for key, label in zip(TABS, (_("Targets"), _("Auto-fix Candidates"), _("Remediations"),
                                                            _("Scan Activity")), strict=True)],
         "ai_settings": ai_settings,
         "quota": ai_settings.daily_fix_quota,
-        "used_today": services.fixes_used_today(),
+        "used_today": used,
+        "fixes_left": max(0, ai_settings.daily_fix_quota - used),
+        "quota_message": services.quota_message(ai_settings, used),
         "can_link": user_has_global_permission(request.user, Permissions.Product_Edit),
+        "impact": queries.fix_impact(request.user),
     }
+    page_number = request.GET.get("page")
     if tab == "targets":
-        page = Paginator(queries.authorized_repositories(request.user), PAGE_SIZE).get_page(request.GET.get("page"))
-        context["page"] = page
+        page = Paginator(queries.authorized_repositories(request.user), PAGE_SIZE).get_page(page_number)
         context["rows"] = queries.repository_rows(page.object_list, request.user, ai_settings)
         context["destination"] = services.destination_label(ai_settings)
+    elif tab == "candidates":
+        search = (request.GET.get("q") or "").strip()[:200]
+        page = Paginator(queries.fix_candidates(request.user, ai_settings, search=search), PAGE_SIZE).get_page(
+            page_number)
+        for action in page.object_list:
+            action.sensei_repos_json = json.dumps([
+                {"id": r.id, "name": r.full_name, "branch": r.default_branch}
+                for r in action.product.sensei_active_repositories])
+        context.update(search=search, exclusions=queries.exclusions(request.user, ai_settings),
+                       risk_available=risk_scoring_available(),
+                       pager_extra=f"&tab=candidates&{urlencode({'q': search})}" if search else "&tab=candidates")
+    elif tab == "remediations":
+        status = request.GET.get("status") if request.GET.get("status") in FixStatus.values else ""
+        fixes = queries.authorized_fixes(request.user).order_by("-updated_at", "-id")
+        if status:
+            fixes = fixes.filter(status=status)
+        page = Paginator(fixes, PAGE_SIZE).get_page(page_number)
+        context.update(status_filter=status, fix_statuses=FixStatus.choices,
+                       pager_extra=f"&tab=remediations&status={status}" if status else "&tab=remediations")
+    else:
+        page = Paginator(queries.authorized_runs(request.user), PAGE_SIZE).get_page(page_number)
+    context["page"] = page
     add_breadcrumb(title=_("Sensei"), top_level=True, request=request)
     return render(request, "pro/sensei/hub.html", context)
 
@@ -204,3 +236,107 @@ def asset_opt_in(request, product_id):
             messages.success(request, _("Sensei fixes turned on for %(asset)s.") % {"asset": product.name} if enabled
                              else _("Sensei fixes turned off for %(asset)s.") % {"asset": product.name})
     return redirect(f"{reverse('pro_sensei')}?tab=targets")
+
+
+# ---------------------------------------------------------------------------
+# Fixes (#37)
+# ---------------------------------------------------------------------------
+
+def _visible_fix(user, fix_id):
+    return get_object_or_404(queries.authorized_fixes(user), pk=fix_id)
+
+
+def _start_one(request, action, repository_id, base_branch):
+    repository = SenseiRepository.objects.filter(pk=repository_id, product_id=action.product_id).first() \
+        if repository_id else None
+    with transaction.atomic():
+        return services.start_fix(action, repository=repository, base_branch=base_branch, user=request.user)
+
+
+@login_required
+@require_POST
+def fix_start(request, action_id):
+    action = get_object_or_404(authorized_actions(request.user).select_related("product"), pk=action_id)
+    if not user_has_permission(request.user, action.product, Permissions.Product_Edit):
+        raise PermissionDenied
+    try:
+        fix = _start_one(request, action, request.POST.get("repository"), request.POST.get("base_branch"))
+    except services.SenseiError as exc:
+        messages.error(request, exc.message)
+        return redirect(f"{reverse('pro_sensei')}?tab=candidates")
+    messages.success(request, _("Sensei started a fix."))
+    return redirect("pro_sensei_fix", fix_id=fix.id)
+
+
+@login_required
+@require_POST
+def fix_start_bulk(request):
+    ids = [int(v) for v in request.POST.getlist("action") if v.isdigit()][:MAX_BULK]
+    actions = list(authorized_actions(request.user).select_related("product").filter(pk__in=ids).order_by("id"))
+    if len(actions) != len(set(ids)):
+        raise Http404
+    if any(not user_has_permission(request.user, a.product, Permissions.Product_Edit) for a in actions):
+        raise PermissionDenied
+    started, over_quota, other = 0, 0, []
+    for action in actions:
+        repos = list(SenseiRepository.objects.filter(product_id=action.product_id, status=RepositoryStatus.ACTIVE)
+                     .exclude(access_token="").order_by("full_name", "id")[:1])
+        try:
+            _start_one(request, action, repos[0].id if repos else None, repos[0].default_branch if repos else "")
+            started += 1
+        except services.SenseiError as exc:
+            if exc.message in {services.QUOTA_EXHAUSTED, services.NO_QUOTA}:
+                over_quota += 1
+            else:
+                other.append(f"{action.title}: {exc.message}")
+    if over_quota:
+        messages.warning(request, _("Started %(n)s fixes. %(m)s were not started because the quota is used up.")
+                         % {"n": started, "m": over_quota})
+    else:
+        messages.success(request, _("Started %(n)s fixes.") % {"n": started})
+    for line in other[:10]:
+        messages.error(request, line)
+    return redirect(f"{reverse('pro_sensei')}?tab=candidates")
+
+
+@login_required
+@require_GET
+def fix_detail(request, fix_id):
+    fix = _visible_fix(request.user, fix_id)
+    run = fix.run
+    transcript = [{**step, "input_text": json.dumps(step.get("input"), default=str)[:500]}
+                  for step in (run.transcript if run else [])]
+    add_breadcrumb(title=_("Sensei Fix"), top_level=False, request=request)
+    return render(request, "pro/sensei/fix.html", {
+        "fix": fix,
+        "transcript": transcript,
+        "can_edit": user_has_permission(request.user, fix.product, Permissions.Product_Edit),
+        "quota_message": services.quota_message(AIModelSettings.load()),
+        "support": {"run_id": run.id if run else None, "fix_id": fix.id, "reason": fix.failure_reason,
+                    "paths": sorted({str(e.get("path", "")) for e in fix.tried_edits if isinstance(e, dict)}
+                                    | {f["path"] for f in fix.files})},
+    })
+
+
+@login_required
+@require_POST
+def fix_update(request, fix_id, op):
+    fix = _visible_fix(request.user, fix_id)
+    if not user_has_permission(request.user, fix.product, Permissions.Product_Edit):
+        raise PermissionDenied
+    try:
+        with transaction.atomic():
+            if op == "open_pr":
+                services.request_pull_request(fix, user=request.user)
+                messages.success(request, _("Sensei is opening the pull request."))
+            elif op == "reject":
+                services.reject_fix(fix, user=request.user, note=request.POST.get("note"))
+                messages.success(request, _("Proposal rejected."))
+            elif op == "retry":
+                services.retry_fix(fix, user=request.user)
+                messages.success(request, _("Sensei is running the fix again."))
+            else:
+                raise Http404
+    except services.SenseiError as exc:
+        messages.error(request, exc.message)
+    return redirect("pro_sensei_fix", fix_id=fix.id)

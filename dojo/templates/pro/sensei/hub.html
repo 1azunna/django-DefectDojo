@@ -34,15 +34,14 @@
             </div>
         </section>
     </div>
-    <details class="dd-card" id="pro-sensei-impact">
-        <summary class="dd-card__header cursor-pointer"><h2 class="dd-card__title inline">{% trans "Fix Impact" %}</h2></summary>
-        <div class="dd-card__body"><p class="m-0"><span class="dd-unavailable" title="{% trans 'Sensei fixes are not available in this build yet.' %}">—</span> {% trans "Fix Impact appears once Sensei fixes are available." %}</p></div>
-    </details>
+    {% include "pro/sensei/_impact.html" %}
     <nav class="dd-tabs" aria-label="{% trans 'Sensei' %}">
         {% for key, label in tabs %}<a class="dd-tab{% if key == tab %} is-active{% endif %}" href="?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
     </nav>
     {% if tab == "targets" %}{% include "pro/sensei/_targets.html" %}
-    {% else %}<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-hourglass" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Not available in this build yet." %}</p><p class="dd-empty__text">{% trans "Sensei's fix agent fills this tab." %}</p></div>{% endif %}
+    {% elif tab == "candidates" %}{% include "pro/sensei/_candidates.html" %}
+    {% elif tab == "remediations" %}{% include "pro/sensei/_remediations.html" %}
+    {% else %}{% include "pro/sensei/_activity.html" %}{% endif %}
 </div>
 {% endblock %}
 {% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei.js' %}"></script>{% endblock %}

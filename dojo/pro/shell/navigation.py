@@ -146,7 +146,9 @@ def _overview() -> NavSection:
 
 def _sensei() -> NavSection:
     return NavSection("sensei", _("Sensei + AI"), (
-        NavItem("sensei", _("Sensei"), "fa-robot", locked=True),
+        NavItem("sensei", _("Sensei"), "fa-robot", ("pro_sensei",),
+                active_for=("pro_sensei_fix", "pro_sensei_repository_add", "pro_sensei_repository_edit"),
+                keywords=("ai", "fix", "pull request")),
         NavItem("threat_modeling", _("Threat Modeling"), "fa-diagram-project", locked=True),
         NavItem("advisor", _("Advisor"), "fa-wand-magic-sparkles", locked=True),
         NavItem("mcp", _("MCP"), "fa-plug", ("pro_mcp_service",), keywords=("model context protocol", "ai", "claude"),

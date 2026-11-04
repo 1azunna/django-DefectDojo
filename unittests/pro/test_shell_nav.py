@@ -110,12 +110,12 @@ class ShellNavGatingTests(DojoTestCase):
     def test_locked_features_render_as_non_links(self):
         nav = services.build_nav(user=self.reader)
         locked = {n["key"]: n for n in _all_nodes(nav) if n["locked"]}
-        for key in ("sensei", "threat_modeling", "advisor", "psirt", "import.smart_upload",
+        for key in ("threat_modeling", "advisor", "psirt", "import.smart_upload",
                     "import.universal_parser"):
             self.assertIn(key, locked)
             self.assertIsNone(locked[key]["href"])
-        self.assertEqual("locked", locked["sensei"]["tag"])
-        self.assertEqual("Not available in this edition", locked["sensei"]["tag_title"])
+        self.assertEqual("locked", locked["threat_modeling"]["tag"])
+        self.assertEqual("Not available in this edition", locked["threat_modeling"]["tag_title"])
         # Children of a locked group keep the tooltip but not a second LOCKED tag.
         self.assertIsNone(locked["psirt.triage.cases"]["tag"])
 
