@@ -37,6 +37,8 @@ def on_import(event):
         if not scanner:
             transaction.on_commit(lambda chunk=chunk: dojo_dispatch_task(process_import, chunk))
             continue
+        # Per finding of this chunk: its value, or None when the scan reported it without reachability. A finding
+        # the pass recorded nothing for is left out, so the task never treats it as reported without evidence.
         reachability = {fid: event.reachability[fid] for fid in chunk if fid in event.reachability}
         transaction.on_commit(lambda chunk=chunk, reachability=reachability: dojo_dispatch_task(
             process_import, chunk, test_id=event.test_id, scan_type=event.scan_type, reimport=event.reimport,

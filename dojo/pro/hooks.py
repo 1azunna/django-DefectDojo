@@ -16,7 +16,8 @@ The module also hosts context-scoped controls:
 - ``strict_api_pull()`` / ``api_pull_is_strict()``: connector syncs raise on partial failures.
 
 ``record_parser_extras`` is the importers' second call site: it keeps what a parser reported beyond the Finding's
-own fields (today ``unsaved_reachability``) on the importer, and ``run_post_import`` puts it on the event.
+own fields (today ``unsaved_reachability``) on the importer, keyed by finding id, and ``run_post_import`` moves it
+onto the event, so each import pass carries only its own evidence.
 """
 import contextlib
 import contextvars
@@ -82,7 +83,9 @@ class ImportEvent:
     untouched_finding_ids: tuple[int, ...] = field(default_factory=tuple)
     started_at: datetime | None = None
     scan_type: str = ""
-    # {finding_id: the parser's raw reachability value}, for findings whose parser reported one.
+    # {finding_id: the parser's raw reachability value, or None when the parser reported the finding without
+    # reachability}, for every finding this pass recorded from a parser that reports reachability. A finding
+    # missing here was not asserted by this pass, so its earlier verdicts are left alone.
     reachability: dict[int, object] = field(default_factory=dict)
 
 
@@ -94,29 +97,54 @@ def register_post_import(handler: Callable[[ImportEvent], None]) -> None:
         _post_import_handlers.append(handler)
 
 
+_REACHABILITY = "_pro_reachability"              # {finding_id: raw value or None}, this pass only
+_REACHABILITY_PENDING = "_pro_reachability_pending"  # [(unsaved finding, raw value or None)]
+
+
 def record_parser_extras(importer, finding, parsed) -> None:
     """
     Keep the parser's extra output for the post-import event: called once per saved finding by the importers.
 
     ``parsed`` is the parser's Finding (the same object as ``finding`` on import, the report's copy on reimport).
-    Findings still unsaved here (an importer that buffers inserts) are resolved to ids when the event is built.
-    Never raises: a parser extra must not break an import.
+    A parser that reports reachability sets ``unsaved_reachability`` on every finding, None when the tool said
+    nothing; None is kept as "reported without reachability". Stored by finding id at once, so no Finding object
+    is retained; only findings still unsaved here (an importer that buffers inserts) are kept until the event
+    resolves their ids. Never raises: a parser extra must not break an import.
     """
     try:
-        value = getattr(parsed, "unsaved_reachability", None)
-        if value is None:
-            return
-        importer.__dict__.setdefault("_pro_reachability", []).append((finding, value))
+        if "unsaved_reachability" not in vars(parsed):
+            return  # this parser does not report reachability
+        value = parsed.unsaved_reachability
+        if finding.id:
+            _keep_reachability(importer.__dict__.setdefault(_REACHABILITY, {}), finding.id, value)
+        else:
+            importer.__dict__.setdefault(_REACHABILITY_PENDING, []).append((finding, value))
     except Exception:
         logger.exception("Pro parser extras could not be recorded")
 
 
-def _reachability_of(importer) -> dict[int, object]:
-    return {finding.id: value for finding, value in importer.__dict__.get("_pro_reachability", ()) if finding.id}
+def _keep_reachability(store, finding_id, value) -> None:
+    # A report can name one finding twice (same-report duplicates): an explicit value beats "no reachability".
+    if value is not None or finding_id not in store:
+        store[finding_id] = value
+
+
+def _take_reachability(importer) -> dict[int, object]:
+    """Remove this pass's evidence from the importer and return it by finding id."""
+    store = importer.__dict__.pop(_REACHABILITY, None) or {}
+    for finding, value in importer.__dict__.pop(_REACHABILITY_PENDING, None) or ():
+        if finding.id:
+            _keep_reachability(store, finding.id, value)
+    return store
 
 
 def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_finding_ids=(),
                     reactivated_finding_ids=(), untouched_finding_ids=(), reimport=False) -> None:
+    try:
+        reachability = _take_reachability(importer)  # scoped to this pass, even when no handler runs
+    except Exception:
+        logger.exception("Pro parser extras could not be read")
+        reachability = {}
     if not _post_import_handlers:
         return
     try:
@@ -134,7 +162,7 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
             untouched_finding_ids=tuple(_ids(untouched_finding_ids)),
             started_at=getattr(importer, "now", None),
             scan_type=str(getattr(importer, "scan_type", "") or ""),
-            reachability=_reachability_of(importer),
+            reachability=reachability,
         )
     except Exception:
         logger.exception("Pro post-import event could not be built; handlers skipped")

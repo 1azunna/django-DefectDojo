@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from django.db import connection
 from django.template import Context, Template
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -50,6 +50,11 @@ ENDOR = "Endor Labs - Connectors Import"
 QWIET = "Qwiet Scan"
 NETRISE = "NetRise Scan"
 DEEPSOURCE = "DeepSource - Connectors Import"
+SNYK_SAMPLE = "snyk_issue_api/snyk_sca_scan_api_reachability.json"
+ACE = "Arbitrary Code Execution"
+DOS = "Denial of Service (DoS)"
+INJECTION = "Improper Control of Generation of Code ('Code Injection')"
+NONE_REPORTED = "No Reachability Reported"
 STATIC = Reachability.REACHABLE_STATIC
 POTENTIALLY = Reachability.POTENTIALLY_REACHABLE
 UNREACHABLE = Reachability.UNREACHABLE
@@ -176,6 +181,7 @@ class ReachabilityWorldTest(ProWorldMixin, DojoTestCase):
                                     minimum_severity="Info", active=True, verified=True, scan_date=None,
                                     close_old_findings=False, **options).process_scan(scan)
         self.assertTrue(dispatch.call_args_list, "the post-import hook dispatched nothing")
+        self.dispatched = list(dispatch.call_args_list)
         for call in dispatch.call_args_list:
             task, *args = call.args
             self.assertIs(tasks.process_import, task)
@@ -189,6 +195,8 @@ class ReachabilityWorldTest(ProWorldMixin, DojoTestCase):
 
 
 class ReachabilityResolutionTest(ReachabilityWorldTest):
+    maxDiff = None
+
     def test_manual_kept_until_stronger_scanner_verdict(self):
         finding = self.make_finding(self.test_a, "High")
         ReachabilityVerdict.objects.create(finding=finding, source="Manual", source_kind=VerdictSourceKind.MANUAL,
@@ -260,6 +268,74 @@ class ReachabilityResolutionTest(ReachabilityWorldTest):
         self.assertEqual(2, ReachabilityVerdict.objects.filter(source=SNYK).count())
         inputs = FindingRiskInputs.objects.get(finding=ace)
         self.assertEqual((UNREACHABLE, "Manual"), (inputs.reachability, inputs.reachability_source))
+
+    def snyk_report(self, edits, *, ignored=()):
+        """
+        The Snyk reachability sample as a temp file, with {title: new reachability or None (removed)} applied and
+        the ``ignored`` titles marked ignored in Snyk (imported as false positives).
+        """
+        data = json.loads((get_unit_tests_scans_path("") / SNYK_SAMPLE).read_text(encoding="utf-8"))
+        edits = {title.lower(): value for title, value in edits.items()}
+        ignored = {title.lower() for title in ignored}
+        for issue in data["data"]:
+            title = issue["attributes"]["title"].lower()
+            if title in ignored:
+                issue["attributes"]["ignored"] = True
+            if title in edits:
+                for coordinate in issue["attributes"]["coordinates"]:
+                    coordinate.pop("reachability", None)
+                    if edits[title] is not None:
+                        coordinate["reachability"] = edits[title]
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")  # noqa: SIM115
+        with handle:
+            json.dump(data, handle)
+        self.addCleanup(Path(handle.name).unlink)
+        return handle.name
+
+    def snyk_rows(self, test):
+        return {f.title: ReachabilityVerdict.objects.filter(finding=f, source=SNYK).values_list("verdict", flat=True).first()
+                for f in Finding.objects.filter(test=test)}
+
+    @override_settings(IMPORT_REIMPORT_MATCH_BATCH_SIZE=1, IMPORT_REIMPORT_DEDUPE_BATCH_SIZE=1)
+    def test_chunked_reimport_keeps_later_chunk_verdicts(self):
+        test = self.run_import(DefaultImporter, SNYK_SAMPLE, SNYK, engagement=self.engagement_on(self.asset_a))
+        self.assertEqual({ACE: STATIC, DOS: POTENTIALLY, INJECTION: UNREACHABLE, NONE_REPORTED: None},
+                         self.snyk_rows(test))
+        # The third issue is a false positive here and ignored in Snyk's next report: on reimport the matching status
+        # makes the reimporter skip it (untouched, no post-processing), so this pass records no evidence for it.
+        Finding.objects.filter(test=test, title=INJECTION).update(false_p=True, active=False, verified=False)
+        # One finding per post-import task: the reimport's four findings land in four chunks. The first issue no
+        # longer asserts reachability, the second changed, the third still asserts its unchanged value.
+        report = self.snyk_report({ACE: None, DOS: "reachable"}, ignored={INJECTION})
+        with patch.object(signals, "IMPORT_TASK_CHUNK", 1):
+            self.run_import(DefaultReImporter, report, SNYK, test=test)
+        self.assertEqual(4, len(self.dispatched))
+        self.assertEqual({ACE: None, DOS: STATIC, INJECTION: UNREACHABLE, NONE_REPORTED: None}, self.snyk_rows(test))
+        # Each task carried, for its own finding only, the value or the explicit "no reachability" marker; the
+        # skipped finding's task carried nothing for it, so its verdict was neither refreshed nor retracted.
+        by_finding = {f.title: f.id for f in Finding.objects.filter(test=test)}
+        slices = {tuple(call.args[1]): call.kwargs["reachability"] for call in self.dispatched}
+        self.assertEqual({(by_finding[ACE],): {by_finding[ACE]: None},
+                          (by_finding[DOS],): {by_finding[DOS]: ["reachable"]},
+                          (by_finding[INJECTION],): {},
+                          (by_finding[NONE_REPORTED],): {by_finding[NONE_REPORTED]: None}}, slices)
+
+    def test_second_pass_does_not_reuse_first_pass_evidence(self):
+        test = self.run_import(DefaultImporter, SNYK_SAMPLE, SNYK, engagement=self.engagement_on(self.asset_a))
+        importer = DefaultReImporter(test=test, scan_type=SNYK, user=self.admin, lead=self.admin,
+                                     environment=self.environment, minimum_severity="Info", active=True,
+                                     verified=True, scan_date=None, close_old_findings=False)
+        for path, expected in ((get_unit_tests_scans_path("") / SNYK_SAMPLE, STATIC), (self.snyk_report({ACE: None}), None)):
+            with patch("dojo.pro.prioritization.signals.dojo_dispatch_task") as dispatch, \
+                    self.captureOnCommitCallbacks(execute=True), Path(path).open(encoding="utf-8") as scan:
+                importer.process_scan(scan)
+            for call in dispatch.call_args_list:
+                task, *args = call.args
+                task(*args, **call.kwargs)
+            self.assertFalse(importer.__dict__.get("_pro_reachability"), "the pass's evidence must not stay on the importer")
+            self.assertEqual(expected, self.snyk_rows(test)[ACE])
+        self.assertEqual({DOS: POTENTIALLY, INJECTION: UNREACHABLE},
+                         {k: v for k, v in self.snyk_rows(test).items() if k in {DOS, INJECTION}})
 
     def test_sweep_keeps_manual(self):
         now = timezone.now()

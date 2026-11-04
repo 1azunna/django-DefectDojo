@@ -168,7 +168,8 @@ def process_import(finding_ids, *, test_id=None, scan_type="", reimport=False, r
     to_score = set(finding_ids)
     if scan_type and reachability is not None:
         evidence = reach.evidence_for(scan_type, reachability)
-        touched = reach.ingest(test_id, scan_type, evidence, finding_ids, reimport=reimport)
+        # Only the findings this chunk's evidence names were reported by the scan in this pass.
+        touched = reach.ingest(test_id, scan_type, evidence, reachability.keys(), reimport=reimport)
         if touched:
             to_score |= reach.resolve_for(touched)
     enrichment.project_to_findings(finding_ids)

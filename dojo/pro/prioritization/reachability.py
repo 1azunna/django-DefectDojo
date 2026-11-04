@@ -249,7 +249,8 @@ def evidence_for(scan_type: str, raw_by_finding: dict) -> dict[int, dict]:
 
 def ingest(test_id, source: str, evidence: dict[int, dict], asserted_ids, *, reimport: bool, now=None) -> set[int]:
     """
-    Store one import's scanner verdicts for the findings it reported (``asserted_ids``).
+    Store one import's scanner verdicts for the findings it reported (``asserted_ids``: the findings the pass
+    recorded a value or an explicit "no reachability" for, never merely the findings it touched).
 
     Upserts a row per finding with evidence. On reimport, deletes this source's rows from this test for reported
     findings that carry no evidence now. Returns the finding ids whose verdict rows changed or were checked.
