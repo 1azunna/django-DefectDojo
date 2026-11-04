@@ -25,6 +25,7 @@ REFUSAL = "Username and password sign-in is turned off on this instance."
 NO_PROVIDER = "Enable a sign-in provider before turning off password login, or no one can sign in."
 LOGIN_BUTTON = 'class="btn btn-primary login-btn"'
 TABLE = "pro_governance_loginsettings"
+WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)\b", re.IGNORECASE)
 # Per-render values: the CSRF mask (form field, meta tag, htmx header) and, for a signed-in session, the session
 # expiry warning time (base.html), which is computed from the clock
 CSRF_TOKEN = re.compile(r'(name="csrfmiddlewaretoken" value=|name="csrf-token" content=|"X-CSRFToken": |'
@@ -188,9 +189,9 @@ class LoginSettingsEditTest(LoginSettingsWorld):
         for url in (reverse("pro_login_settings"), reverse("pro_login_settings_data"), reverse("login")):
             with CaptureQueriesContext(connection) as ctx:
                 self.assertEqual(200, self.client.get(url).status_code, url)
+            # Anywhere in the statement: pghistory prefixes writes to tracked tables with its own SELECT set_config
             writes = [q["sql"] for q in ctx.captured_queries
-                      if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
-                      and "django_session" not in q["sql"]]
+                      if WRITES.search(q["sql"]) and "django_session" not in q["sql"]]
             self.assertEqual([], writes, url)
         self.assertFalse(LoginSettings.objects.exists())
 
