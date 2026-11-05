@@ -74,4 +74,7 @@ parameterized==0.9.0
 pyotp==2.9.0  # Pro: MFA (TOTP)
 qrcode==8.0  # Pro: MFA enrolment QR code (SVG output, no Pillow needed)
 anthropic[bedrock,vertex]==1.17.0  # Pro: AI Model Settings (LLM client)
+django-oauth-toolkit==3.4.1  # Pro: MCP OAuth 2.1 authorization server
+social-auth-app-django==7.2.0  # Pro: SSO core (OIDC / OAuth 2.0 sign-in)
+social-auth-core==6.2.0  # Pro: SSO core
 setuptools==84.0.0
