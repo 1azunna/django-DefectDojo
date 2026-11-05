@@ -26,7 +26,6 @@ from dojo.pro.sensei import advisor as advisor_service
 from dojo.pro.sensei import queries, services
 from dojo.pro.sensei import threat_model as threat_model_service
 from dojo.pro.sensei.constants import (
-    ADVISOR_DAILY_LIMIT,
     ADVISOR_PERMISSION,
     AdvisorDomain,
     FixStatus,
@@ -383,6 +382,8 @@ ADVISOR_OPS = {"apply": advisor_service.apply_recommendation, "revert": advisor_
 @user_is_configuration_authorized(ADVISOR_PERMISSION)
 @require_GET
 def advisor(request):
+    ai_settings = AIModelSettings.load()
+    limit = ai_settings.advisor_daily_limit
     used = advisor_service.analyses_today()
     page = Paginator(AdvisorAnalysis.objects.order_by("-created_at", "-id"), PAGE_SIZE).get_page(
         request.GET.get("page"))
@@ -390,10 +391,10 @@ def advisor(request):
     rows = [{"analysis": a, "domains": [labels.get(d, d) for d in a.domains]} for a in page.object_list]
     add_breadcrumb(title=_("Sensei Advisor"), top_level=True, request=request)
     return render(request, "pro/sensei/advisor.html", {
-        "ai_settings": AIModelSettings.load(),
+        "ai_settings": ai_settings,
         "domains": AdvisorDomain.choices,
-        "limit": ADVISOR_DAILY_LIMIT,
-        "left": max(0, ADVISOR_DAILY_LIMIT - used),
+        "limit": limit,
+        "left": max(0, limit - used),
         "page": page,
         "rows": rows,
     })

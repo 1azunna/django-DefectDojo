@@ -86,7 +86,7 @@ class AIModelSettingsForm(forms.ModelForm):
     class Meta:
         model = AIModelSettings
         fields = ("provider", "model", "base_url", "aws_region", "vertex_project_id", "vertex_region",
-                  "use_platform_credentials", "daily_fix_quota")
+                  "use_platform_credentials", "daily_fix_quota", "advisor_daily_limit")
         help_texts = {
             "model": _("Blank uses the provider default. On Bedrock, a model ID or inference-profile ARN."),
             "base_url": _("Blank uses the provider default. Must use https."),
@@ -97,7 +97,7 @@ class AIModelSettingsForm(forms.ModelForm):
 
     field_order = ("provider", "model", "base_url", "api_key", "aws_region", "vertex_project_id", "vertex_region",
                    "use_platform_credentials", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
-                   "vertex_service_account_json", "daily_fix_quota")
+                   "vertex_service_account_json", "daily_fix_quota", "advisor_daily_limit")
 
     def __init__(self, *args, user=None, **kwargs):
         self.user = user

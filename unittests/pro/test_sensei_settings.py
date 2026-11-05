@@ -36,7 +36,8 @@ MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 def form_data(**overrides):
     data = {"provider": "anthropic", "model": "", "base_url": "", "api_key": "", "aws_region": "",
             "aws_access_key_id": "", "aws_secret_access_key": "", "aws_session_token": "", "vertex_project_id": "",
-            "vertex_region": "global", "vertex_service_account_json": "", "daily_fix_quota": "0"}
+            "vertex_region": "global", "vertex_service_account_json": "", "daily_fix_quota": "0",
+            "advisor_daily_limit": "5"}
     data.update(overrides)
     return data
 

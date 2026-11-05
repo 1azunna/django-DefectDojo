@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import Permission
 from django.core.cache import cache
-from django.db import connection
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -20,13 +21,14 @@ from dojo.announcement import os_message
 from dojo.models import Finding, Test_Type, UserContactInfo
 from dojo.pro.prioritization import services as prioritization
 from dojo.pro.prioritization.models import PrioritizationEngine, ProductPrioritization
-from dojo.pro.sensei import advisor, tasks
+from dojo.pro.sensei import advisor, constants, tasks
 from dojo.pro.sensei.models import AdvisorAnalysis, AdvisorRecommendation, AIModelSettings, SenseiRun
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.sensei_fakes import ConnectRecorder, LlmTransport, fake_dns, message, sse
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_prioritization_views import assert_denied
+from unittests.pro.test_sensei_settings import form_data
 
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)\b", re.IGNORECASE)
 DISPATCH = "dojo.pro.sensei.advisor.dojo_dispatch_task"
@@ -349,9 +351,9 @@ class SenseiAdvisorTest(ProWorldMixin, DojoTestCase):
         for position in inserts:
             self.assertLess(count, position)
             self.assertLess(position, released)
-        for _ in range(advisor.ADVISOR_DAILY_LIMIT - 1):
+        for _ in range(constants.ADVISOR_DAILY_LIMIT - 1):
             self.start()
-        self.assertEqual(advisor.ADVISOR_DAILY_LIMIT, AdvisorAnalysis.objects.count())
+        self.assertEqual(constants.ADVISOR_DAILY_LIMIT, AdvisorAnalysis.objects.count())
         with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True), \
                 self.assertRaisesMessage(advisor.AdvisorError, "daily limit of 5 analyses"):
             advisor.start_analysis(self.admin, [])
@@ -434,3 +436,94 @@ class SenseiAdvisorTest(ProWorldMixin, DojoTestCase):
         # The empty state
         AdvisorAnalysis.objects.all().delete()
         self.assertContains(self.client.get(reverse("pro_advisor")), "No analyses yet.")
+
+    # -- the configurable daily limit ------------------------------------------------------------
+
+    def set_limit(self, limit):
+        AIModelSettings.objects.filter(pk=self.ai.pk).update(advisor_daily_limit=limit)
+
+    def prior_analyses(self, n):
+        # Created now, when the test builds them, so they count as today's
+        AdvisorAnalysis.objects.bulk_create([AdvisorAnalysis(domains=ALL_DOMAINS, status="success")
+                                             for _ in range(n)])
+
+    def test_daily_limit_defaults_to_five(self):
+        self.assertEqual((5, 100), (constants.ADVISOR_DAILY_LIMIT, constants.ADVISOR_DAILY_LIMIT_MAX))
+        self.assertEqual(5, AIModelSettings().advisor_daily_limit)
+        self.assertEqual(5, AIModelSettings.objects.get(pk=self.ai.pk).advisor_daily_limit)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("pro_advisor")), "Analyses left today: 5 of 5")
+        page = self.client.get(reverse("pro_ai_model_settings"))
+        self.assertContains(page, 'name="advisor_daily_limit"')
+        self.assertContains(page, "Default 5; from 1 to 100.")
+
+    def test_saved_limit_is_enforced_under_the_lock(self):
+        self.set_limit(3)
+        self.prior_analyses(2)
+        # The third start: the limit is read from the locked settings row, before the count and the inserts
+        _analysis, statements, before = self.statements_of(lambda: advisor.start_analysis(self.admin, []))
+        lock = next(i for i, (sql, _s) in enumerate(statements)
+                    if "pro_sensei_aimodelsettings" in sql and "FOR UPDATE" in sql)
+        count = next(i for i, (sql, _s) in enumerate(statements)
+                     if "COUNT(*)" in sql and "pro_sensei_advisoranalysis" in sql)
+        insert = next(i for i, (sql, _s) in enumerate(statements)
+                      if sql.lstrip().upper().startswith("INSERT") and '"pro_sensei_advisoranalysis"' in sql)
+        self.assertLess(lock, count)
+        self.assertLess(count, insert)
+        self.assertGreater(len(statements[lock][1]), len(before), "the lock is not inside the service's transaction")
+        with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True), \
+                self.assertRaisesMessage(advisor.AdvisorError, "daily limit of 3 analyses"):
+            advisor.start_analysis(self.admin, [])
+        self.assertEqual([], dispatch.call_args_list)
+        self.assertEqual(3, AdvisorAnalysis.objects.count())
+        # At the maximum, the 100th analysis starts and the 101st is refused
+        self.set_limit(100)
+        self.prior_analyses(96)
+        self.start()
+        self.assertEqual(100, AdvisorAnalysis.objects.count())
+        with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True), \
+                self.assertRaisesMessage(advisor.AdvisorError, "daily limit of 100 analyses"):
+            advisor.start_analysis(self.admin, [])
+        self.assertEqual([], dispatch.call_args_list)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("pro_advisor")), "Analyses left today: 0 of 100")
+
+    def test_limit_outside_1_to_100_is_refused_everywhere(self):
+        self.client.force_login(self.admin)
+        url = reverse("pro_ai_model_settings")
+        for value in ("0", "101", "-1", "2.5", "five", ""):
+            with self.subTest(form=value):
+                response = self.client.post(url, form_data(advisor_daily_limit=value))
+                self.assertEqual(200, response.status_code)
+                self.assertTrue(response.context["form"].errors.get("advisor_daily_limit"))
+                self.assertEqual(5, AIModelSettings.objects.get(pk=self.ai.pk).advisor_daily_limit)
+        for value in ("1", "100"):
+            with self.subTest(form=value):
+                self.assertEqual(302, self.client.post(url, form_data(advisor_daily_limit=value)).status_code)
+                self.assertEqual(int(value), AIModelSettings.objects.get(pk=self.ai.pk).advisor_daily_limit)
+        # Model validation (used by the admin and any form) refuses the same values
+        for value in (0, 101, -1, 2.5):
+            with self.subTest(model=value), self.assertRaises(ValidationError):
+                AIModelSettings(provider="anthropic", advisor_daily_limit=value).full_clean()
+        AIModelSettings(provider="anthropic", advisor_daily_limit=100).full_clean()
+        # And the database refuses a direct write
+        for value in (0, 101):
+            with self.subTest(database=value), self.assertRaises(IntegrityError), transaction.atomic():
+                AIModelSettings.objects.filter(pk=self.ai.pk).update(advisor_daily_limit=value)
+        self.assertEqual(100, AIModelSettings.objects.get(pk=self.ai.pk).advisor_daily_limit)
+
+    def test_limit_change_needs_the_settings_permission_and_is_audited(self):
+        # Only those who may edit AI Model Settings (superusers) may change it; the Advisor permission is not enough
+        for user in (self.staff, self.permitted, self.reader):
+            self.client.force_login(user)
+            assert_denied(self, self.client.post(reverse("pro_ai_model_settings"), form_data(advisor_daily_limit="50")))
+        self.assertEqual(5, AIModelSettings.objects.get(pk=self.ai.pk).advisor_daily_limit)
+        self.client.force_login(self.admin)
+        self.assertEqual(302, self.client.post(reverse("pro_ai_model_settings"),
+                                               form_data(advisor_daily_limit="7")).status_code)
+        event = AIModelSettings.objects.get(pk=self.ai.pk).events.order_by("-pgh_id").first()
+        self.assertEqual(7, event.advisor_daily_limit)
+        # Who may run an analysis is unchanged: the Advisor permission, not the settings page
+        self.client.force_login(self.permitted)
+        self.assertEqual(200, self.client.get(reverse("pro_advisor")).status_code)
+        self.assertContains(self.client.get(reverse("pro_advisor")), "Analyses left today: 7 of 7")

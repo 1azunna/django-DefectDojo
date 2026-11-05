@@ -38,6 +38,8 @@
             <div class="dd-card__body flex flex-col gap-4">
                 {% with field=form.daily_fix_quota %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 <p class="text-sm text-text-muted m-0">{{ form.daily_fix_quota.help_text }}</p>
+                {% with field=form.advisor_daily_limit %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <p class="text-sm text-text-muted m-0">{{ form.advisor_daily_limit.help_text }}</p>
             </div>
         </section>
         <div class="dd-alert dd-alert--warn" role="note"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Saving sends nothing. Each feature that uses the model sends only the data it describes, and each asset opts in separately." %}</div></div>

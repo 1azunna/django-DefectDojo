@@ -17,7 +17,8 @@ Apply and revert. A prioritization recommendation creates a new, unassigned engi
 ``PrioritizationEngineForm`` (live configuration is never edited); revert deletes it only while no asset uses it.
 Hash fields are deployment settings in this build, so deduplication recommendations cannot be applied here.
 
-Every model call runs in ``tasks.run_advisor`` (Celery). The daily limit is counted under the AI settings row lock
+Every model call runs in ``tasks.run_advisor`` (Celery). The daily limit (``AIModelSettings.advisor_daily_limit``,
+default 5, at most 100) is counted under the AI settings row lock
 inside ``start_analysis``'s own transaction.
 """
 import itertools
@@ -49,7 +50,6 @@ from dojo.pro.prioritization.models import FindingPriority, PrioritizationEngine
 from dojo.pro.prioritization.ui.forms import THRESHOLD_FIELDS, PrioritizationEngineForm
 from dojo.pro.sensei import llm
 from dojo.pro.sensei.constants import (
-    ADVISOR_DAILY_LIMIT,
     ADVISOR_PERMISSION,
     AdvisorDomain,
     AnalysisStatus,
@@ -581,8 +581,9 @@ def analyses_today() -> int:
 
 def start_analysis(user, domains) -> AdvisorAnalysis:
     """
-    Queue one analysis. Atomic by itself: the AI settings row is locked (FOR UPDATE) before the day's analyses are
-    counted, and the run and analysis are inserted under that lock, so concurrent starts cannot pass the limit.
+    Queue one analysis. Atomic by itself: the AI settings row is locked (FOR UPDATE), its advisor_daily_limit read,
+    then the day's analyses are counted, and the run and analysis are inserted under that lock, so concurrent starts
+    cannot pass the limit.
     """
     from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
 
@@ -591,8 +592,10 @@ def start_analysis(user, domains) -> AdvisorAnalysis:
         locked = AIModelSettings.objects.select_for_update().order_by("id").first()
         if locked is None or not locked.is_configured:
             raise AdvisorError(_(NOT_CONFIGURED))
-        if analyses_today() >= ADVISOR_DAILY_LIMIT:
-            raise AdvisorError(_(LIMIT_REACHED) % {"n": ADVISOR_DAILY_LIMIT})
+        # The limit is read from the row just locked, so a concurrent change cannot slip between read and count
+        limit = locked.advisor_daily_limit
+        if analyses_today() >= limit:
+            raise AdvisorError(_(LIMIT_REACHED) % {"n": limit})
         run = SenseiRun.objects.create(kind=RunKind.ADVISOR, status=RunStatus.QUEUED, actor=user,
                                        subject_label=_("Sensei Advisor"))
         analysis = AdvisorAnalysis.objects.create(domains=chosen, actor=user, run=run)

@@ -1,10 +1,14 @@
 import pghistory
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
 from dojo.models import UniqueUploadNameProvider
 from dojo.pro.sensei.constants import (
+    ADVISOR_DAILY_LIMIT,
+    ADVISOR_DAILY_LIMIT_MAX,
     OPEN_FIX_STATUSES,
     AnalysisStatus,
     FailureKind,
@@ -61,6 +65,12 @@ class AIModelSettings(models.Model):
                     "role, EC2 instance role). Vertex: Application Default Credentials (GOOGLE_APPLICATION_CREDENTIALS, "
                     "gcloud, GKE Workload Identity or the GCE metadata server). The keys below are then not used."))
     daily_fix_quota = models.PositiveSmallIntegerField(default=0, verbose_name=_("Daily Fix Quota"))
+    advisor_daily_limit = models.PositiveSmallIntegerField(
+        default=ADVISOR_DAILY_LIMIT,
+        validators=[MinValueValidator(1), MaxValueValidator(ADVISOR_DAILY_LIMIT_MAX)],
+        verbose_name=_("Advisor Daily Limit"),
+        help_text=_("Sensei Advisor analyses per day across the instance. Default %(default)s; from 1 to %(max)s.")
+        % {"default": ADVISOR_DAILY_LIMIT, "max": ADVISOR_DAILY_LIMIT_MAX})
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
@@ -68,9 +78,22 @@ class AIModelSettings(models.Model):
     class Meta:
         verbose_name = _("AI Model Settings")
         verbose_name_plural = _("AI Model Settings")
+        constraints = [
+            # No path (form, admin, queryset update) can store a limit outside 1..ADVISOR_DAILY_LIMIT_MAX
+            models.CheckConstraint(condition=models.Q(advisor_daily_limit__gte=1,
+                                                      advisor_daily_limit__lte=ADVISOR_DAILY_LIMIT_MAX),
+                                   name="pro_sensei_advisor_daily_limit_range"),
+        ]
 
     def __str__(self):
         return f"AI Model Settings ({self.get_provider_display()})"
+
+    def clean_fields(self, exclude=None):
+        # IntegerField would silently truncate 2.5 to 2: refuse a non-integral limit before it is converted
+        value = self.advisor_daily_limit
+        if isinstance(value, float) and not value.is_integer():
+            raise ValidationError({"advisor_daily_limit": _("Enter a whole number.")})
+        super().clean_fields(exclude=exclude)
 
     @classmethod
     def load(cls):

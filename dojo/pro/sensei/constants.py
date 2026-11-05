@@ -101,7 +101,9 @@ class RecommendationStatus(models.TextChoices):
     INFORMATIONAL = "informational", _("Informational")
 
 
+# The default daily limit of Advisor analyses per instance, and the most AI Model Settings accepts
 ADVISOR_DAILY_LIMIT = 5
+ADVISOR_DAILY_LIMIT_MAX = 100
 ADVISOR_PERMISSION = "pro_sensei.add_advisoranalysis"
 
 
