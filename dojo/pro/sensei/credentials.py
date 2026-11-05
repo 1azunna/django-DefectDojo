@@ -86,6 +86,8 @@ class Endpoint:
     One credential endpoint. ``path`` is matched in full. A link-local endpoint lists ``addresses`` (host -> the
     fixed address it is reached at); a public one gives ``public_host`` (matched in full) and passes the egress check.
     ``query`` is the exact set of query parameters the request must carry; empty means no query at all.
+    ``json_body`` (field -> pattern each string value must match in full) makes the request carry exactly that JSON
+    object, sent as ``content_type``; without it the body is not inspected.
     """
 
     source: str
@@ -98,12 +100,17 @@ class Endpoint:
     header: str = ""
     header_value: str = ""
     query: tuple[tuple[str, str], ...] = ()
+    content_type: str = ""
+    json_body: tuple[tuple[str, str], ...] = ()
 
 
 _NAME = r"[A-Za-z0-9_+=,@-][A-Za-z0-9_+=,.@-]*"
 _IMDS = (("169.254.169.254", "169.254.169.254"), ("fd00:ec2::254", "fd00:ec2::254"))
 _GCE = (("169.254.169.254", "169.254.169.254"), ("metadata.google.internal", "169.254.169.254"))
 _AWS_REGION = r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}"
+# google-auth's certificate chain: each PEM block stripped, joined by newlines, with a trailing newline
+_PEM_CHAIN = r"(?:-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\n)+"
+MAX_JSON_BODY = 64 * 1024
 
 AWS_ENDPOINTS = (
     Endpoint("EC2 instance metadata (IMDSv2 token)", "http", 80, r"/latest/api/token", ("PUT",), addresses=_IMDS,
@@ -125,6 +132,13 @@ GOOGLE_ENDPOINTS = (
     Endpoint(GOOGLE_METADATA, "http", 80, rf"/computeMetadata/v1/instance/service-accounts/{_NAME}/token", ("GET",),
              addresses=_GCE, header="metadata-flavor", header_value="Google",
              query=(("scopes", CLOUD_PLATFORM_SCOPE),)),
+    # The bound-token form of the same request (_metadata._build_token_request_options): google-auth sends it when an
+    # Agent Identity certificate is found (GOOGLE_API_CERTIFICATE_CONFIG or the GKE workload credential bundle, read
+    # from local files) and token binding is not turned off; the body carries the certificate chain only
+    Endpoint(GOOGLE_METADATA, "http", 80, rf"/computeMetadata/v1/instance/service-accounts/{_NAME}/token", ("POST",),
+             addresses=_GCE, header="metadata-flavor", header_value="Google",
+             query=(("scopes", CLOUD_PLATFORM_SCOPE),), content_type="application/json",
+             json_body=(("certificate_chain", _PEM_CHAIN),)),
     Endpoint("Google OAuth token endpoint", "https", 443, r"/token", ("POST",), public_host=r"oauth2\.googleapis\.com"),
     Endpoint("Google STS", "https", 443, r"/v1/token", ("POST",), public_host=r"sts\.googleapis\.com"),
     Endpoint("Google IAM credentials", "https", 443, rf"/v1/projects/-/serviceAccounts/{_NAME}:generateAccessToken",
@@ -136,7 +150,23 @@ def _host(parsed) -> str:
     return (parsed.hostname or "").lower().rstrip(".")
 
 
-def check(endpoints, method: str, url: str, headers=None) -> tuple[Endpoint, str | None]:
+def _body_matches(endpoint: Endpoint, names: dict, body) -> bool:
+    """True when ``body`` is exactly the JSON object ``endpoint.json_body`` describes, sent as its content type."""
+    if not endpoint.json_body:
+        return True
+    if names.get("content-type") != endpoint.content_type or body is None or len(body) > MAX_JSON_BODY:
+        return False
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError):
+        return False
+    fields = dict(endpoint.json_body)
+    return (isinstance(payload, dict) and set(payload) == set(fields)
+            and all(isinstance(payload[name], str) and re.fullmatch(pattern, payload[name])
+                    for name, pattern in fields.items()))
+
+
+def check(endpoints, method: str, url: str, headers=None, body=None) -> tuple[Endpoint, str | None]:
     """The endpoint ``url`` matches and the fixed address to reach it at (None: public). Raises CredentialEndpointError."""
     try:
         parsed = urlsplit(url)
@@ -164,6 +194,8 @@ def check(endpoints, method: str, url: str, headers=None) -> tuple[Endpoint, str
                 continue
             value = names.get(endpoint.header) if endpoint.header else None
             if endpoint.header and (not value or (endpoint.header_value and value != endpoint.header_value)):
+                continue
+            if not _body_matches(endpoint, names, body):
                 continue
             return endpoint, address
     msg = (f"Refused a credential lookup to {str(method).upper()} {parsed.scheme}://{host}:{port}{parsed.path}: it is "
@@ -194,7 +226,7 @@ def _netloc(address: str, port) -> str:
 
 def send(endpoints, method: str, url: str, *, headers=None, data=None) -> requests.Response:
     """One credential request to a listed endpoint, pinned, with proxies ignored and redirects never followed."""
-    _endpoint, address = check(endpoints, method, url, headers)
+    _endpoint, address = check(endpoints, method, url, headers, data)
     headers = dict(headers or {})
     if address is None:
         session, timeout = egress.session(egress.EgressPolicy()), PUBLIC_TIMEOUT

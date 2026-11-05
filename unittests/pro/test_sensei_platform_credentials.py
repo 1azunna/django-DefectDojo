@@ -152,6 +152,27 @@ class PlatformCredentialsWorld(SenseiWorld):
 PUBLIC = credentials.egress.EgressPolicy()
 
 
+def agent_identity_chain():
+    """A throwaway self-signed certificate whose SAN carries an Agent Identity SPIFFE ID, as PEM text."""
+    import datetime  # noqa: PLC0415 -- only these tests need it
+
+    from cryptography import x509  # noqa: PLC0415
+    from cryptography.hazmat.primitives import hashes, serialization  # noqa: PLC0415
+    from cryptography.hazmat.primitives.asymmetric import ec  # noqa: PLC0415
+    from cryptography.x509.oid import NameOID  # noqa: PLC0415
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sensei-agent")])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(
+                "spiffe://agents.global.proj-123.system.id.goog/ns/dojo/sa/sensei")]), critical=False)
+            .sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
 def fixed(address):
     return credentials._FixedAddress(address)
 
@@ -305,6 +326,29 @@ class VertexPlatformCredentialsTest(PlatformCredentialsWorld):
                 self.assert_pinned(lookups, [PUBLIC])
                 self.assertEqual([], recorder.addresses)
                 self.assert_no_secrets(run)
+
+    def test_gce_bound_token_with_agent_identity_certificate(self):
+        self.vertex()
+        chain = agent_identity_chain()
+        cert_path = self.write("agent.pem", chain)
+        config = self.write("certificate_config.json", {"cert_configs": {"workload": {"cert_path": cert_path}}})
+        run, lookups, transport, recorder = self.run_connection(
+            [{"method": "GET", "url": GCE_SA, "query": {"recursive": "true"},
+              "headers": {"metadata-flavor": "Google"},
+              "body": {"email": "sensei@p.iam.gserviceaccount.com", "scopes": [SCOPE]}},
+             {"method": "POST", "url": GCE_TOKEN, "query": {"scopes": SCOPE},
+              "headers": {"metadata-flavor": "Google", "Content-Type": "application/json",
+                          "Host": "metadata.google.internal"},
+              "body": {"access_token": METADATA_TOKEN, "expires_in": 3600, "token_type": "Bearer"}}],
+            [{**self.vertex_call, "headers": {"authorization": f"Bearer {METADATA_TOKEN}"}}],
+            env={"GOOGLE_API_CERTIFICATE_CONFIG": config})
+        lookups.assert_complete(self)
+        transport.assert_complete(self)
+        self.assertEqual(("success", f"{VALIDATED}{credentials.GOOGLE_METADATA}"), (run.status, run.message))
+        # google-auth's bound-token body: the certificate chain and nothing else
+        self.assertEqual({"certificate_chain": chain.strip() + "\n"}, json.loads(lookups.requests[1]["body"]))
+        self.assert_pinned(lookups, [fixed("169.254.169.254")] * 2)
+        self.assertEqual([], recorder.addresses)
 
     def test_external_account_through_google_sts_and_impersonation(self):
         self.vertex()
@@ -497,6 +541,46 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
                     f"{GCE_SA}?scopes={scope}"):
             with self.subTest(url=url), self.assertRaises(credentials.CredentialEndpointError):
                 credentials.check(credentials.GOOGLE_ENDPOINTS, "GET", url, {"metadata-flavor": "Google"})
+
+    def test_gce_bound_token_request_is_admitted_only_as_google_auth_sends_it(self):
+        chain = agent_identity_chain().strip() + "\n"
+        token_url = f"{GCE_TOKEN}?scopes={quote(SCOPE, safe='')}"
+        headers = {"metadata-flavor": "Google", "Content-Type": "application/json"}
+        body = json.dumps({"certificate_chain": chain}).encode()
+        credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, headers, body)
+        credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, headers,
+                          json.dumps({"certificate_chain": chain + chain}).encode())
+        refused = {
+            "other path": (f"{GCE_SA}?recursive=true", headers, body),
+            "identity path": (f"{GCE_SA}identity?scopes={quote(SCOPE, safe='')}", headers, body),
+            "extra query": (f"{token_url}&x=1", headers, body),
+            "no query": (GCE_TOKEN, headers, body),
+            "fragment": (f"{token_url}#f", headers, body),
+            "extra body field": (token_url, headers, json.dumps({"certificate_chain": chain, "x": 1}).encode()),
+            "unknown body field": (token_url, headers, json.dumps({"audience": "x"}).encode()),
+            "empty object": (token_url, headers, b"{}"),
+            "chain not a string": (token_url, headers, json.dumps({"certificate_chain": [chain]}).encode()),
+            "chain not PEM": (token_url, headers, json.dumps({"certificate_chain": "abc"}).encode()),
+            "chain with trailing data": (token_url, headers,
+                                         json.dumps({"certificate_chain": chain + "x"}).encode()),
+            "body not JSON": (token_url, headers, b"certificate_chain=x"),
+            "no body": (token_url, headers, None),
+            "no Metadata-Flavor": (token_url, {"Content-Type": "application/json"}, body),
+            "other Content-Type": (token_url, {"metadata-flavor": "Google",
+                                               "Content-Type": "application/x-www-form-urlencoded"}, body),
+            "other host": (token_url.replace("169.254.169.254", "169.254.170.2"), headers, body),
+        }
+        for name, (url, request_headers, request_body) in refused.items():
+            with self.subTest(case=name), self.platform() as recorder:
+                with self.assertRaises(credentials.CredentialEndpointError):
+                    credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", url, request_headers, request_body)
+                with self.assertRaises(credentials.CredentialEndpointError):
+                    credentials.send(credentials.GOOGLE_ENDPOINTS, "POST", url, headers=request_headers,
+                                     data=request_body)
+                self.assertEqual([], recorder.addresses)
+        # The GET token request carries no body; a body on it is not the bound-token form
+        with self.assertRaises(credentials.CredentialEndpointError):
+            credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, {"metadata-flavor": "Google"}, None)
 
     def test_container_url_with_query_or_fragment_is_refused_before_any_socket(self):
         self.bedrock()
