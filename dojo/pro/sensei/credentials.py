@@ -150,6 +150,30 @@ def _host(parsed) -> str:
     return (parsed.hostname or "").lower().rstrip(".")
 
 
+class _StrictJsonError(ValueError):
+
+    """A JSON body with a duplicate key or a NaN / Infinity constant."""
+
+
+def _unique_object(pairs):
+    # json.loads keeps the last of duplicate keys, so a duplicate could hide the value the check did not see
+    keys = [key for key, _value in pairs]
+    if len(keys) != len(set(keys)):
+        msg = "duplicate key"
+        raise _StrictJsonError(msg)
+    return dict(pairs)
+
+
+def _refuse_constant(name):
+    msg = f"{name} is not allowed"
+    raise _StrictJsonError(msg)
+
+
+def _strict_json(body):
+    """Parse ``body`` as JSON, refusing duplicate keys at any level and NaN / Infinity. Raises ValueError."""
+    return json.loads(body, object_pairs_hook=_unique_object, parse_constant=_refuse_constant)
+
+
 def _body_matches(endpoint: Endpoint, names: dict, body) -> bool:
     """True when ``body`` is exactly the JSON object ``endpoint.json_body`` describes, sent as its content type."""
     if not endpoint.json_body:
@@ -157,7 +181,7 @@ def _body_matches(endpoint: Endpoint, names: dict, body) -> bool:
     if names.get("content-type") != endpoint.content_type or body is None or len(body) > MAX_JSON_BODY:
         return False
     try:
-        payload = json.loads(body)
+        payload = _strict_json(body)
     except (TypeError, ValueError):
         return False
     fields = dict(endpoint.json_body)

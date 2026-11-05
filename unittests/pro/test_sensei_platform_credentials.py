@@ -547,6 +547,7 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
         token_url = f"{GCE_TOKEN}?scopes={quote(SCOPE, safe='')}"
         headers = {"metadata-flavor": "Google", "Content-Type": "application/json"}
         body = json.dumps({"certificate_chain": chain}).encode()
+        quoted = json.dumps(chain)
         credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, headers, body)
         credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, headers,
                           json.dumps({"certificate_chain": chain + chain}).encode())
@@ -564,6 +565,13 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
             "chain with trailing data": (token_url, headers,
                                          json.dumps({"certificate_chain": chain + "x"}).encode()),
             "body not JSON": (token_url, headers, b"certificate_chain=x"),
+            # json.loads keeps the last of duplicate keys; any duplicate is refused, whichever value is valid
+            "duplicate key, invalid then valid": (
+                token_url, headers, f'{{"certificate_chain": "x", "certificate_chain": {quoted}}}'.encode()),
+            "duplicate key, valid then invalid": (
+                token_url, headers, f'{{"certificate_chain": {quoted}, "certificate_chain": "x"}}'.encode()),
+            "NaN constant": (token_url, headers, f'{{"certificate_chain": {quoted}, "x": NaN}}'.encode()),
+            "Infinity as the value": (token_url, headers, b'{"certificate_chain": Infinity}'),
             "no body": (token_url, headers, None),
             "no Metadata-Flavor": (token_url, {"Content-Type": "application/json"}, body),
             "other Content-Type": (token_url, {"metadata-flavor": "Google",
@@ -578,6 +586,10 @@ class PlatformCredentialsBoundaryTest(PlatformCredentialsWorld):
                     credentials.send(credentials.GOOGLE_ENDPOINTS, "POST", url, headers=request_headers,
                                      data=request_body)
                 self.assertEqual([], recorder.addresses)
+        # The parser itself refuses a duplicate key at any depth and the NaN / Infinity constants
+        for text in ('{"a": {"b": 1, "b": 2}}', '[{"a": 1, "a": 1}]', '{"a": NaN}', '{"a": -Infinity}'):
+            with self.subTest(json=text), self.assertRaises(ValueError):
+                credentials._strict_json(text)
         # The GET token request carries no body; a body on it is not the bound-token form
         with self.assertRaises(credentials.CredentialEndpointError):
             credentials.check(credentials.GOOGLE_ENDPOINTS, "POST", token_url, {"metadata-flavor": "Google"}, None)
