@@ -26,16 +26,37 @@ from dojo.vulnerability.models import Vulnerability
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
-TODAY = timezone.localdate()
-
 
 def days(n):
-    return TODAY + datetime.timedelta(days=n)
+    return timezone.localdate() + datetime.timedelta(days=n)
 
 
 class RemediationWorldMixin(ProWorldMixin):
 
     """Asset A: three SCA findings on lodash, two SAST findings in one file, one generic finding. Asset B: lodash."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Pin "today" for the whole class, fixtures and tests alike, so a run that crosses midnight cannot put the
+        # fixture dates (days(n)) one day off from the date the code under test reads from timezone.localdate().
+        today = timezone.localdate()
+        real_localdate = timezone.localdate
+        cls._today_patch = patch("django.utils.timezone.localdate",
+                                 side_effect=lambda *args, **kwargs: real_localdate(*args, **kwargs) if args or kwargs
+                                 else today)
+        cls._today_patch.start()
+        try:
+            super().setUpClass()
+        except Exception:
+            cls._today_patch.stop()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            super().tearDownClass()
+        finally:
+            cls._today_patch.stop()
 
     @classmethod
     def build_remediation_world(cls):
