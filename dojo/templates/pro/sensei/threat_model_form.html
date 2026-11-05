@@ -1,0 +1,37 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}threat-modeling{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "New Threat Model" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Part of Sensei" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Generate a threat model, attack paths and security requirements from a feature design, before the code exists." %}{% endblock %}
+{% block pro_content %}
+{% if not ai_settings.is_configured %}
+    <div class="dd-alert dd-alert--warn mb-4" role="status" id="pro-sensei-no-provider"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Sensei needs an AI provider. A superuser sets one under AI Model Settings." %}{% if request.user.is_superuser %} <a href="{% url 'pro_ai_model_settings' %}">{% trans "AI Model Settings" %}</a>{% endif %}</div></div>
+{% endif %}
+<section class="dd-card" aria-labelledby="pro-tm-form">
+    <header class="dd-card__header"><h2 class="dd-card__title" id="pro-tm-form">{% trans "Design" %}</h2></header>
+    <div class="dd-card__body">
+        <form method="post" enctype="multipart/form-data" novalidate class="flex flex-col gap-4" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% with field=form.product %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.name %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.design_text %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.design_file %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.diagram %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <p class="text-sm text-text-muted m-0">{% trans "Combine pasted text with a diagram for the best result." %}</p>
+            <div>
+                <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="consent" id="id_consent" required{% if form.consent.value %} checked{% endif %}> {{ form.consent.label }}</label>
+                {% for error in form.consent.errors %}<p class="m-0 text-sm text-danger">{{ error }}</p>{% endfor %}
+            </div>
+            <div class="flex gap-3">
+                <a class="dd-btn dd-btn--outlined" href="{% url 'pro_threat_modeling' %}">{% trans "Cancel" %}</a>
+                <button type="submit" class="dd-btn dd-btn--primary"{% if not ai_settings.is_configured %} disabled{% endif %}>{% trans "Generate Threat Model" %}</button>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

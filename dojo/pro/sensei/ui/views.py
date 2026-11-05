@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -24,6 +24,7 @@ from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.remediation.queries import authorized_actions
 from dojo.pro.sensei import advisor as advisor_service
 from dojo.pro.sensei import queries, services
+from dojo.pro.sensei import threat_model as threat_model_service
 from dojo.pro.sensei.constants import (
     ADVISOR_DAILY_LIMIT,
     ADVISOR_PERMISSION,
@@ -31,6 +32,7 @@ from dojo.pro.sensei.constants import (
     FixStatus,
     RepositoryStatus,
     RunKind,
+    ThreatModelStage,
 )
 from dojo.pro.sensei.models import (
     AdvisorAnalysis,
@@ -39,7 +41,7 @@ from dojo.pro.sensei.models import (
     SenseiRepository,
     SenseiRun,
 )
-from dojo.pro.sensei.ui.forms import AIModelSettingsForm, RepositoryForm
+from dojo.pro.sensei.ui.forms import AIModelSettingsForm, RepositoryForm, ThreatModelForm
 from dojo.product.queries import get_authorized_products
 from dojo.utils import add_breadcrumb
 
@@ -450,3 +452,221 @@ def advisor_recommendation(request, rec_id, op):
                                    "revert": _("Recommendation reverted."),
                                    "dismiss": _("Recommendation dismissed.")}[op])
     return redirect("pro_advisor_analysis", analysis_id=rec.analysis_id)
+
+
+# ---------------------------------------------------------------------------
+# Threat Modeling
+# ---------------------------------------------------------------------------
+
+TM_TABS = ("models", "activity")
+
+
+def _require_threat_modeling(user):
+    """Pro's global Maintainer/Owner (here: superuser or staff); the AI Threat Modeling flag has no counterpart."""
+    if not user_has_global_permission(user, Permissions.Product_Edit):
+        raise PermissionDenied
+
+
+def _visible_threat_model(user, tm_id):
+    return get_object_or_404(queries.authorized_threat_models(user), pk=tm_id)
+
+
+def _require_asset_edit(user, product):
+    if not user_has_permission(user, product, Permissions.Product_Edit):
+        raise PermissionDenied
+
+
+def _version_of(threat_model, raw):
+    versions = threat_model.versions.all()
+    if raw and str(raw).isdigit():
+        return get_object_or_404(versions, version=int(raw))
+    return versions.order_by("-version").first()
+
+
+@login_required
+@require_GET
+def threat_models(request):
+    _require_threat_modeling(request.user)
+    tab = request.GET.get("tab") if request.GET.get("tab") in TM_TABS else "models"
+    source = queries.threat_model_rows(request.user) if tab == "models" else queries.threat_model_activity(request.user)
+    page = Paginator(source, PAGE_SIZE).get_page(request.GET.get("page"))
+    add_breadcrumb(title=_("Threat Modeling"), top_level=True, request=request)
+    return render(request, "pro/sensei/threat_models.html", {
+        "tab": tab, "page": page, "ai_settings": AIModelSettings.load(),
+        "tabs": [("models", _("Threat Models")), ("activity", _("Activity"))],
+    })
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def threat_model_new(request):
+    _require_threat_modeling(request.user)
+    ai_settings = AIModelSettings.load()
+    destination = services.destination_label(ai_settings) if ai_settings.is_configured else ""
+    form = ThreatModelForm(request.POST or None, request.FILES or None, user=request.user, destination=destination)
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        _require_asset_edit(request.user, data["product"])
+        try:
+            version = threat_model_service.create_threat_model(
+                data["product"], name=data["name"], user=request.user, design_text=data["design_text"] or "",
+                design_file=data["design_file"], diagram=data["diagram"])
+        except threat_model_service.StageFailed as exc:
+            form.add_error(None, exc.message)
+        else:
+            messages.success(request, _("Sensei is generating the threat model. It continues if you leave this "
+                                        "page."))
+            return redirect("pro_threat_model", tm_id=version.threat_model_id)
+    add_breadcrumb(title=_("New Threat Model"), top_level=False, request=request)
+    return render(request, "pro/sensei/threat_model_form.html", {"form": form, "ai_settings": ai_settings})
+
+
+@login_required
+@require_GET
+def threat_model_detail(request, tm_id):
+    _require_threat_modeling(request.user)
+    threat_model = _visible_threat_model(request.user, tm_id)
+    version = _version_of(threat_model, request.GET.get("version"))
+    result = (version.result if version else None) or {}
+    links = dict(threat_model.finding_links.values_list("requirement_key", "finding_id"))
+    threats = [{**t, "stride_label": threat_model_service.stride_label(t["stride"])}
+               for t in result.get("threats", [])]
+    by_id = {t["id"]: t for t in threats}
+    requirements = [{**r, "finding_id": links.get(r["key"]),
+                     "mitigates_titles": [by_id[i]["title"] for i in r["mitigates"] if i in by_id]}
+                    for r in result.get("requirements", [])]
+    gaps = [by_id[i] for i in result.get("coverage_gaps", []) if i in by_id]
+    architecture = result.get("architecture") or {}
+    stages = [(stage, label) for stage, label in ThreatModelStage.choices if stage != ThreatModelStage.DONE]
+    add_breadcrumb(title=threat_model.name, top_level=False, request=request)
+    return render(request, "pro/sensei/threat_model.html", {
+        "threat_model": threat_model, "version": version,
+        "versions": list(threat_model.versions.order_by("-version").values_list("version", flat=True)),
+        "threats": threats, "requirements": requirements, "gaps": gaps, "architecture": architecture,
+        "dfd": {"boundaries": architecture.get("trust_boundaries", []),
+                "components": architecture.get("components", []), "flows": architecture.get("flows", [])},
+        "stages": stages,
+        "stage_index": [s for s, _label in stages].index(version.stage) if version and version.stage in
+        [s for s, _label in stages] else len(stages),
+        "in_progress": bool(version and version.status in {"queued", "running"}),
+        "can_edit": user_has_permission(request.user, threat_model.product, Permissions.Product_Edit),
+        "can_push": (user_has_permission(request.user, threat_model.product, Permissions.Product_Edit)
+                     and user_has_permission(request.user, threat_model.product, Permissions.Finding_Add)),
+        "destination": services.destination_label(AIModelSettings.load()),
+    })
+
+
+@login_required
+@require_POST
+def threat_model_regenerate(request, tm_id):
+    _require_threat_modeling(request.user)
+    threat_model = _visible_threat_model(request.user, tm_id)
+    _require_asset_edit(request.user, threat_model.product)
+    if request.POST.get("consent") != "on":
+        messages.error(request, _("Confirm that the design may be sent to the AI provider."))
+        return redirect("pro_threat_model", tm_id=threat_model.id)
+    try:
+        version = threat_model_service.regenerate(threat_model, user=request.user)
+    except threat_model_service.StageFailed as exc:
+        messages.error(request, exc.message)
+        return redirect("pro_threat_model", tm_id=threat_model.id)
+    messages.success(request, _("Sensei is generating version %(n)s.") % {"n": version.version})
+    return redirect(f"{reverse('pro_threat_model', args=[threat_model.id])}?version={version.version}")
+
+
+@login_required
+@require_POST
+def threat_model_push(request, tm_id):
+    _require_threat_modeling(request.user)
+    threat_model = _visible_threat_model(request.user, tm_id)
+    _require_asset_edit(request.user, threat_model.product)
+    version = _version_of(threat_model, request.POST.get("version"))
+    if version is None:
+        raise Http404
+    try:
+        counts = services.push_threat_model(version, request.POST.getlist("requirement"), request.user)
+    except services.SenseiError as exc:
+        messages.error(request, exc.message)
+    else:
+        messages.success(request, _("Pushed to findings: %(created)s created, %(updated)s updated, %(closed)s "
+                                    "closed.") % counts)
+    return redirect(f"{reverse('pro_threat_model', args=[threat_model.id])}?version={version.version}")
+
+
+@login_required
+@require_POST
+def threat_model_run(request, version_id, op):
+    _require_threat_modeling(request.user)
+    version = get_object_or_404(queries.threat_model_activity(request.user), pk=version_id)
+    _require_asset_edit(request.user, version.threat_model.product)
+    try:
+        if op == "cancel":
+            threat_model_service.cancel(version)
+            messages.success(request, _("Cancel requested."))
+        elif op == "retry":
+            threat_model_service.retry(version, user=request.user)
+            messages.success(request, _("Sensei is running the threat model again from where it stopped."))
+        else:
+            raise Http404
+    except threat_model_service.RunStateError as exc:
+        messages.error(request, exc.message)
+    return redirect(f"{reverse('pro_threat_modeling')}?tab=activity")
+
+
+@login_required
+@require_GET
+def threat_model_export(request, tm_id, fmt):
+    _require_threat_modeling(request.user)
+    threat_model = _visible_threat_model(request.user, tm_id)
+    if fmt not in {"md", "json"}:
+        raise Http404
+    version = _version_of(threat_model, request.GET.get("version"))
+    if version is None or version.status != "success":
+        raise Http404
+    filename = f"threat-model-{threat_model.id}-v{version.version}.{fmt}"
+    if fmt == "json":
+        body = json.dumps({"name": threat_model.name, "asset": threat_model.product.name,
+                           "version": version.version, "generated": version.finished_at.isoformat()
+                           if version.finished_at else None, "dropped_count": version.dropped_count,
+                           "unverified_count": version.unverified_count, **version.result}, indent=2)
+        content_type = "application/json"
+    else:
+        body = threat_model_markdown(threat_model, version)
+        content_type = "text/markdown; charset=utf-8"
+    response = HttpResponse(body, content_type=content_type)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+def threat_model_markdown(threat_model, version) -> str:
+    result = version.result
+    lines = [f"# {threat_model.name} v{version.version}", "", f"{_('Asset')}: {threat_model.product.name}", "",
+             f"_{_('AI-generated')}_", "", f"## {_('Architecture')}", ""]
+    architecture = result.get("architecture", {})
+    for boundary in architecture.get("trust_boundaries", []):
+        lines.append(f"### {boundary['name']}")
+        lines += [f"- {c['name']} ({c['kind']})" for c in architecture.get("components", [])
+                  if c["trust_boundary"] == boundary["id"]]
+        lines.append("")
+    names = {c["id"]: c["name"] for c in architecture.get("components", [])}
+    lines += [f"- {names.get(f['source'], f['source'])} -> {names.get(f['target'], f['target'])} ({f['protocol']})"
+              f"{' ' + _('crosses a trust boundary') if f['crosses_boundary'] else ''}"
+              for f in architecture.get("flows", [])]
+    for heading, key in ((_("Assumptions"), "assumptions"), (_("Unclear Points"), "unclear")):
+        lines += ["", f"### {heading}", *[f"- {item}" for item in architecture.get(key, [])]]
+    lines += ["", f"## {_('Threats')}", ""]
+    for threat in result.get("threats", []):
+        lines += [f"### {threat['id']}: {threat['title']}",
+                  f"- STRIDE: {threat_model_service.stride_label(threat['stride'])}",
+                  f"- {_('Severity')}: {threat['severity']}",
+                  f"- {_('Attacker')}: {threat['attacker']} ({threat['skill']})", f"- CWE: {threat['cwe'] or '—'}",
+                  f"- {_('Evidence')}: {threat['evidence']['label']}"]
+        lines += [f"  {n}. {step['step']}" for n, step in enumerate(threat.get("attack_path", []), start=1)]
+        lines.append("")
+    lines += [f"## {_('Security Requirements')}", ""]
+    for requirement in result.get("requirements", []):
+        lines += [f"- **{requirement['priority']}** {requirement['statement']}",
+                  f"  - {_('Verification')}: {requirement['verification']}",
+                  f"  - {_('Mitigates')}: {', '.join(requirement['mitigates'])}"]
+    lines += ["", f"## {_('Coverage Gaps')}", "", *[f"- {gap}" for gap in result.get("coverage_gaps", [])]]
+    return "\n".join(lines) + "\n"

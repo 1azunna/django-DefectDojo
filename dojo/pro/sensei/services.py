@@ -3,6 +3,7 @@ import hashlib
 import logging
 from datetime import timedelta
 
+import crum
 from celery.exceptions import SoftTimeLimitExceeded
 from django.db import IntegrityError, transaction
 from django.urls import reverse
@@ -614,3 +615,133 @@ def prune_runs() -> int:
     """Celery beat: clear the transcript of runs older than RUN_RETENTION_DAYS."""
     cutoff = timezone.now() - timedelta(days=RUN_RETENTION_DAYS)
     return SenseiRun.objects.filter(created_at__lt=cutoff).exclude(transcript=[]).update(transcript=[])
+
+
+# ---------------------------------------------------------------------------
+# Threat Modeling: push to findings
+# ---------------------------------------------------------------------------
+
+def _threat_narrative(threat) -> str:
+    from dojo.pro.sensei.threat_model import stride_label  # noqa: PLC0415 -- threat_model imports this module
+
+    lines = [(f"- {threat['title']} ({stride_label(threat['stride'])}; {_('attacker')}: {threat['attacker']}, "
+              f"{_('skill')}: {threat['skill']})")]
+    for number, step in enumerate(threat.get("attack_path") or [], start=1):
+        prerequisite = f" ({_('prerequisite')}: {step['prerequisite']})" if step.get("prerequisite") else ""
+        lines.append(f"  {number}. {step['step']}{prerequisite}")
+    return "\n".join(lines)
+
+
+def _requirement_description(requirement, threats) -> str:
+    parts = [requirement["statement"], "", f"{_('Mitigates')}:"]
+    parts += [_threat_narrative(threats[threat_id]) for threat_id in requirement["mitigates"] if threat_id in threats]
+    return "\n".join(parts)
+
+
+def _requirement_cwe(requirement, threats) -> int:
+    """The first mitigated threat's CWE (already limited to THREAT_CWES when assembled), or 0."""
+    return next((threats[t]["cwe"] for t in requirement["mitigates"] if t in threats and threats[t]["cwe"]), 0)
+
+
+def _threat_model_test(version, user):
+    from dojo.models import Engagement, Test, Test_Type  # noqa: PLC0415 -- app registry
+    from dojo.pro.sensei.constants import THREAT_MODEL_ENGAGEMENT, THREAT_MODEL_TEST_TYPE  # noqa: PLC0415
+
+    if version.test_id and Test.objects.filter(pk=version.test_id).exists():
+        return version.test
+    product = version.threat_model.product
+    today = timezone.localdate()
+    engagement = Engagement.objects.filter(product=product, name=THREAT_MODEL_ENGAGEMENT).order_by("id").first()
+    if engagement is None:
+        engagement = Engagement.objects.create(product=product, name=THREAT_MODEL_ENGAGEMENT, target_start=today,
+                                               target_end=today, status="In Progress",
+                                               engagement_type="Interactive", lead=user)
+    test_type, _created = Test_Type.objects.get_or_create(name=THREAT_MODEL_TEST_TYPE)
+    now = timezone.now()
+    test = Test.objects.create(engagement=engagement, test_type=test_type, scan_type=THREAT_MODEL_TEST_TYPE,
+                               title=f"{version.threat_model.name} v{version.version}"[:255], target_start=now,
+                               target_end=now, lead=user)
+    version.test = test
+    version.save(update_fields=["test", "updated_at"])
+    return test
+
+
+def push_threat_model(version, requirement_keys, user) -> dict:
+    """
+    Turn the selected requirements of a generated version into findings in the asset's "Sensei Threat Modeling"
+    engagement (one test per version, one finding per requirement), then close, through close_finding, the earlier
+    versions' findings whose requirement is no longer in this version. Touches no other finding.
+    """
+    from dojo.finding.helper import close_finding  # noqa: PLC0415 -- the OSS status helper
+    from dojo.models import Finding  # noqa: PLC0415 -- app registry
+    from dojo.pro.sensei.constants import THREAT_MODEL_TAG, ThreatModelStatus  # noqa: PLC0415
+    from dojo.pro.sensei.models import ThreatModel, ThreatModelFinding, ThreatModelVersion  # noqa: PLC0415
+    from dojo.pro.sensei.threat_model import stride_tag  # noqa: PLC0415 -- threat_model imports this module
+
+    product = version.threat_model.product
+    if not (user.is_active and user_has_permission(user, product, Permissions.Product_Edit)
+            and user_has_permission(user, product, Permissions.Finding_Add)):
+        raise SenseiError(_("You cannot add findings to this asset."))
+    with transaction.atomic(), crum.impersonate(user):
+        ThreatModel.objects.select_for_update().get(pk=version.threat_model_id)
+        version = ThreatModelVersion.objects.select_related("threat_model__product", "test").get(pk=version.pk)
+        if version.status != ThreatModelStatus.SUCCESS:
+            raise SenseiError(_("Only a generated threat model can be pushed to findings."))
+        requirements = {r["key"]: r for r in version.result.get("requirements", [])}
+        selected = [key for key in dict.fromkeys(requirement_keys or []) if key in requirements]
+        if not selected:
+            raise SenseiError(_("Select the requirements to push."))
+        threats = {t["id"]: t for t in version.result.get("threats", [])}
+        test = _threat_model_test(version, user)
+        tag = f"tm-v{version.version}"
+        links = {link.requirement_key: link for link in ThreatModelFinding.objects
+                 .filter(threat_model=version.threat_model, requirement_key__in=selected).select_related("finding")}
+        created = updated = 0
+        for key in selected:
+            requirement = requirements[key]
+            severity = requirement["priority"]
+            fields = {"description": _requirement_description(requirement, threats),
+                      "mitigation": requirement["verification"], "severity": severity,
+                      "numerical_severity": Finding.get_numerical_severity(severity),
+                      "cwe": _requirement_cwe(requirement, threats)}
+            link = links.get(key)
+            if link is not None:
+                finding = link.finding
+                for name, value in fields.items():
+                    setattr(finding, name, value)
+                finding.save(dedupe_option=False, rules_option=False, product_grading_option=False,
+                             issue_updater_option=False, push_to_jira=False, user=user)
+                updated += 1
+            else:
+                finding = Finding(test=test, title=requirement["statement"][:511], active=True, verified=False,
+                                  reporter=user, date=timezone.localdate(), **fields)
+                finding.save(dedupe_option=False, rules_option=False, product_grading_option=False,
+                             issue_updater_option=False, push_to_jira=False, user=user)
+                ThreatModelFinding.objects.create(threat_model=version.threat_model, requirement_key=key,
+                                                  finding=finding)
+                finding.tags.add(THREAT_MODEL_TAG)
+                created += 1
+            finding.tags.add(tag)
+            for threat_id in requirement["mitigates"]:
+                if threat_id in threats:
+                    finding.tags.add(stride_tag(threats[threat_id]["stride"]))
+        # Requirements dropped by this version: close the earlier versions' findings, through the OSS helper only
+        earlier_tests = (ThreatModelVersion.objects.filter(threat_model=version.threat_model,
+                                                           version__lt=version.version, test__isnull=False)
+                         .values("test_id"))
+        stale = (ThreatModelFinding.objects.filter(threat_model=version.threat_model, finding__active=True,
+                                                   finding__test_id__in=earlier_tests)
+                 .exclude(requirement_key__in=list(requirements)).select_related("finding"))
+        note = _("Requirement no longer in threat model version %(n)s.") % {"n": version.version}
+        now = timezone.now()
+        closed = 0
+        for link in stale:
+            close_finding(finding=link.finding, user=user, is_mitigated=True, mitigated=now, mitigated_by=user,
+                          false_p=False, out_of_scope=False, duplicate=False, note_entry=note)
+            closed += 1
+        summary = _("Pushed %(name)s v%(n)s: %(created)s created, %(updated)s updated, %(closed)s closed.") % {
+            "name": version.threat_model.name, "n": version.version, "created": created, "updated": updated,
+            "closed": closed}
+        _event("threat_model.push", summary, user=user, product=product, related_object=version,
+               detail={"version_id": version.id, "created": created, "updated": updated, "closed": closed})
+    return {"created": created, "updated": updated, "closed": closed}

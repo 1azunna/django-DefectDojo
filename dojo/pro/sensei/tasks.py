@@ -1,6 +1,6 @@
 """Sensei Celery tasks. Arguments are ids only: each task loads its rows and decrypts secrets itself."""
 from dojo.celery import app
-from dojo.pro.sensei import advisor, services
+from dojo.pro.sensei import advisor, services, threat_model
 
 
 @app.task
@@ -36,3 +36,8 @@ def prune_runs(**kwargs):
 @app.task(soft_time_limit=600)
 def run_advisor(analysis_id, **kwargs):
     advisor.run_analysis(analysis_id)
+
+
+@app.task(soft_time_limit=1800)
+def run_threat_model(version_id, **kwargs):
+    threat_model.run_version(version_id)

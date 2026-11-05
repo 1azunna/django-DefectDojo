@@ -103,3 +103,65 @@ class RecommendationStatus(models.TextChoices):
 
 ADVISOR_DAILY_LIMIT = 5
 ADVISOR_PERMISSION = "pro_sensei.add_advisoranalysis"
+
+
+# ---------------------------------------------------------------------------
+# Threat Modeling
+# ---------------------------------------------------------------------------
+
+class ThreatModelStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")
+    RUNNING = "running", _("Running")
+    SUCCESS = "success", _("Success")
+    FAILED = "failed", _("Failed")
+    CANCELLED = "cancelled", _("Cancelled")
+
+
+class ThreatModelStage(models.TextChoices):
+    EXTRACTING = "extracting", _("Extracting the Architecture")
+    THREATS = "threats", _("Enumerating Threats")
+    REQUIREMENTS = "requirements", _("Writing Security Requirements")
+    ASSEMBLING = "assembling", _("Assembling Results")
+    DONE = "done", _("Done")
+
+
+THREAT_MODEL_STAGES = (ThreatModelStage.EXTRACTING, ThreatModelStage.THREATS, ThreatModelStage.REQUIREMENTS,
+                       ThreatModelStage.ASSEMBLING)
+
+
+class FailureKind(models.TextChoices):
+    CONFIGURATION = "configuration", _("Configuration problem")
+    TOO_LONG = "too_long", _("Input too long")
+    SERVICE = "service", _("Temporary service error")
+
+
+class Stride(models.TextChoices):
+    SPOOFING = "spoofing", _("Spoofing")
+    TAMPERING = "tampering", _("Tampering")
+    REPUDIATION = "repudiation", _("Repudiation")
+    INFORMATION_DISCLOSURE = "information_disclosure", _("Information Disclosure")
+    DENIAL_OF_SERVICE = "denial_of_service", _("Denial of Service")
+    ELEVATION_OF_PRIVILEGE = "elevation_of_privilege", _("Elevation of Privilege")
+
+
+STRIDE_PREFIX = {Stride.SPOOFING: "S", Stride.TAMPERING: "T", Stride.REPUDIATION: "R",
+                 Stride.INFORMATION_DISCLOSURE: "I", Stride.DENIAL_OF_SERVICE: "D",
+                 Stride.ELEVATION_OF_PRIVILEGE: "E"}
+
+# The only CWEs a threat may carry (common weaknesses in design-level threat models); any other value is dropped
+THREAT_CWES = frozenset({
+    20, 22, 74, 77, 78, 79, 89, 94, 116, 119, 125, 190, 200, 209, 250, 256, 259, 269, 276, 284, 285, 287, 290, 294,
+    295, 306, 307, 311, 312, 319, 325, 326, 327, 330, 345, 346, 347, 352, 362, 367, 384, 400, 401, 416, 425, 434,
+    441, 444, 476, 502, 521, 522, 532, 538, 548, 552, 565, 601, 611, 613, 639, 640, 654, 668, 693, 703, 732, 755,
+    770, 778, 787, 798, 799, 829, 841, 862, 863, 915, 917, 918, 922, 942, 1021, 1188, 1236, 1321, 1333, 1390,
+})
+
+THREAT_MODEL_ENGAGEMENT = "Sensei Threat Modeling"
+THREAT_MODEL_TEST_TYPE = "Sensei Threat Model"
+THREAT_MODEL_TAG = "sensei-threat-model"
+DESIGN_FILE_MAX_BYTES = 10 * 1024 * 1024
+DIAGRAM_MAX_BYTES = 5 * 1024 * 1024
+DESIGN_TEXT_MAX_CHARS = 500_000
+DESIGN_EXTENSIONS = (".md", ".markdown", ".txt", ".text", ".pdf")
+DIAGRAM_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                 ".gif": "image/gif"}

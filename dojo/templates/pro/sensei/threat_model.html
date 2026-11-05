@@ -1,0 +1,106 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}threat-modeling{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{{ threat_model.name }}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--accent">{% trans "AI-generated" %}</span>{% if version %} <span class="dd-tag {% if version.status == 'success' %}dd-tag--ok{% elif version.status == 'failed' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}" id="pro-tm-status">{{ version.get_status_display }}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{{ threat_model.product.name }}{% endblock %}
+{% block pro_actions %}
+{% if versions %}
+<form method="get" class="inline"><label class="sr-only" for="pro-tm-version">{% trans "Version" %}</label>
+    <select id="pro-tm-version" name="version" class="dd-select" data-tm-version>{% for n in versions %}<option value="{{ n }}"{% if version.version == n %} selected{% endif %}>v{{ n }}</option>{% endfor %}</select>
+    <noscript><button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Show" %}</button></noscript></form>
+{% endif %}
+{% if can_edit %}<button type="button" class="dd-btn dd-btn--outlined" data-dialog-open="pro-tm-regenerate">{% trans "Regenerate" %}</button>{% endif %}
+{% if version.status == "success" %}
+<a class="dd-btn dd-btn--outlined" href="{% url 'pro_threat_model_export' threat_model.id 'md' %}?version={{ version.version }}">{% trans "Export Markdown" %}</a>
+<a class="dd-btn dd-btn--outlined" href="{% url 'pro_threat_model_export' threat_model.id 'json' %}?version={{ version.version }}">{% trans "Export JSON" %}</a>
+{% if can_push %}<button type="submit" form="pro-tm-push" class="dd-btn dd-btn--primary" id="pro-tm-push-btn">{% trans "Push to Findings" %}</button>{% endif %}
+{% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-threat-model{% if in_progress %} data-tm-poll{% endif %}>
+    {% if can_edit %}
+    <dialog class="dd-dialog" id="pro-tm-regenerate" aria-labelledby="pro-tm-regenerate-title">
+        <form method="post" action="{% url 'pro_threat_model_regenerate' threat_model.id %}" class="flex flex-col gap-3">{% csrf_token %}
+            <h2 class="dd-card__title m-0" id="pro-tm-regenerate-title">{% trans "Regenerate" %}</h2>
+            <p class="m-0">{% trans "A new version is generated from the latest version's design. The old versions are kept." %}</p>
+            <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="consent" required> {% blocktrans %}Send this design to {{ destination }} to generate the threat model.{% endblocktrans %}</label>
+            <div class="flex gap-3 justify-end"><button type="button" class="dd-btn dd-btn--outlined" data-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Regenerate" %}</button></div>
+        </form>
+    </dialog>
+    {% endif %}
+    {% if version %}
+        {% if in_progress or version.status == "failed" or version.status == "cancelled" %}
+        <section class="dd-card"><div class="dd-card__body flex flex-col gap-2">
+            <ol class="flex flex-wrap gap-4 m-0 p-0 list-none" id="pro-tm-stepper">
+                {% for stage, label in stages %}<li class="flex items-center gap-2"><span class="dd-tag dd-tag--sm {% if forloop.counter0 < stage_index %}dd-tag--ok{% elif forloop.counter0 == stage_index %}dd-tag--accent{% else %}dd-tag--neutral{% endif %}">{{ forloop.counter }}</span> {{ label }}</li>{% endfor %}
+            </ol>
+            {% if in_progress %}<p class="m-0 text-text-muted">{% trans "A run takes minutes and continues if you leave this page." %}</p>{% endif %}
+            {% if version.failure_reason %}<p class="m-0" id="pro-tm-failure">{% if version.failure_kind %}{{ version.get_failure_kind_display }}: {% endif %}{{ version.failure_reason }}</p>{% endif %}
+        </div></section>
+        {% endif %}
+        {% if version.status == "success" %}
+        {% if version.dropped_count %}<p class="m-0 text-sm text-text-muted" id="pro-tm-dropped">{% blocktrans count n=version.dropped_count %}{{ n }} item was dropped because it referred to parts of the design that were not extracted.{% plural %}{{ n }} items were dropped because they referred to parts of the design that were not extracted.{% endblocktrans %}</p>{% endif %}
+        <section class="dd-card" aria-labelledby="pro-tm-architecture">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-tm-architecture">{% trans "Architecture" %}</h2></header>
+            <div class="dd-card__body flex flex-col gap-3">
+                <div class="overflow-x-auto" data-tm-dfd role="img" aria-label="{% trans 'Data-flow diagram' %}"></div>
+                {{ dfd|json_script:"pro-tm-dfd-data" }}
+                <div class="dd-grid dd-grid--2">
+                    <div><h3 class="text-sm font-semibold m-0">{% trans "Assumptions" %}</h3><ul class="m-0 text-sm">{% for item in architecture.assumptions %}<li>{{ item }}</li>{% empty %}<li>—</li>{% endfor %}</ul></div>
+                    <div><h3 class="text-sm font-semibold m-0">{% trans "Unclear Points" %}</h3><ul class="m-0 text-sm">{% for item in architecture.unclear %}<li>{{ item }}</li>{% empty %}<li>—</li>{% endfor %}</ul></div>
+                </div>
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="pro-tm-threats">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-tm-threats">{% trans "Threats" %}</h2><div class="dd-card__actions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-tm-clear-filter hidden>{% trans "Show all" %}</button></div></header>
+            <div class="dd-table-wrap"><table class="dd-table" id="pro-tm-threat-table">
+                <thead><tr><th scope="col">{% trans "Threat" %}</th><th scope="col">STRIDE</th><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Attacker" %}</th><th scope="col">CWE</th><th scope="col">{% trans "Targets" %}</th><th scope="col">{% trans "Evidence" %}</th></tr></thead>
+                <tbody>
+                {% for threat in threats %}
+                    <tr data-tm-targets="{{ threat.targets|join:' ' }}">
+                        <td><details><summary>{{ threat.title }}</summary><ol class="m-0 text-sm">{% for step in threat.attack_path %}<li>{{ step.step }}{% if step.prerequisite %} <span class="text-text-muted">({% trans "prerequisite" %}: {{ step.prerequisite }})</span>{% endif %}</li>{% endfor %}</ol></details></td>
+                        <td>{{ threat.stride_label }}</td>
+                        <td><span class="dd-tag dd-tag--sm dd-tag--{{ threat.severity|lower }}">{{ threat.severity }}</span></td>
+                        <td>{{ threat.attacker }} ({{ threat.skill }})</td>
+                        <td>{% if threat.cwe %}CWE-{{ threat.cwe }}{% else %}—{% endif %}</td>
+                        <td>{{ threat.targets|join:", " }}</td>
+                        <td><span class="dd-tag dd-tag--sm {% if threat.evidence.verified %}dd-tag--neutral{% else %}dd-tag--warn{% endif %}"{% if threat.evidence.quote %} title="{{ threat.evidence.quote }}"{% endif %}>{{ threat.evidence.label }}</span></td>
+                    </tr>
+                {% empty %}<tr><td colspan="7">{% trans "No threats." %}</td></tr>{% endfor %}
+                </tbody>
+            </table></div>
+        </section>
+        <section class="dd-card" aria-labelledby="pro-tm-requirements">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-tm-requirements">{% trans "Security Requirements" %}</h2></header>
+            <form method="post" action="{% url 'pro_threat_model_push' threat_model.id %}" id="pro-tm-push">{% csrf_token %}<input type="hidden" name="version" value="{{ version.version }}">
+            <div class="dd-table-wrap"><table class="dd-table" id="pro-tm-requirement-table">
+                <thead><tr><th scope="col"><span class="sr-only">{% trans "Select" %}</span></th><th scope="col">{% trans "Requirement" %}</th><th scope="col">{% trans "Verification" %}</th><th scope="col">{% trans "Category" %}</th><th scope="col">{% trans "Priority" %}</th><th scope="col">{% trans "Mitigates" %}</th><th scope="col">{% trans "Finding" %}</th></tr></thead>
+                <tbody>
+                {% for requirement in requirements %}
+                    <tr>
+                        <td>{% if can_push %}<input type="checkbox" class="dd-checkbox" name="requirement" value="{{ requirement.key }}" aria-label="{% trans 'Select' %}">{% endif %}</td>
+                        <td>{{ requirement.statement }}</td>
+                        <td>{{ requirement.verification }}</td>
+                        <td>{{ requirement.category }}</td>
+                        <td><span class="dd-tag dd-tag--sm dd-tag--{{ requirement.priority|lower }}">{{ requirement.priority }}</span></td>
+                        <td>{{ requirement.mitigates|join:", " }}</td>
+                        <td>{% if requirement.finding_id %}<a href="{% url 'view_finding' requirement.finding_id %}">{% trans "Finding" %} {{ requirement.finding_id }}</a>{% else %}—{% endif %}</td>
+                    </tr>
+                {% empty %}<tr><td colspan="7">{% trans "No requirements." %}</td></tr>{% endfor %}
+                </tbody>
+            </table></div>
+            </form>
+        </section>
+        <section class="dd-card" aria-labelledby="pro-tm-gaps">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-tm-gaps">{% trans "Coverage Gaps" %}</h2></header>
+            <div class="dd-card__body"><ul class="m-0" id="pro-tm-gap-list">{% for threat in gaps %}<li>{{ threat.id }}: {{ threat.title }}</li>{% empty %}<li>{% trans "Every threat is mitigated by at least one requirement." %}</li>{% endfor %}</ul></div>
+        </section>
+        {% endif %}
+    {% else %}
+        <div class="dd-empty"><p class="dd-empty__title">{% trans "No versions yet." %}</p></div>
+    {% endif %}
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei-dfd.js' %}"></script>{% endblock %}

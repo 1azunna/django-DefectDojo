@@ -119,3 +119,42 @@ def fix_impact(user) -> dict:
     top = list(fixes.filter(status=FixStatus.PR_MERGED).values("product__name")
                .annotate(merged=Count("pk")).order_by("-merged", "product__name")[:5])
     return {**totals, "open_left": open_left, "top_assets": top}
+
+
+# ---------------------------------------------------------------------------
+# Threat Modeling
+# ---------------------------------------------------------------------------
+
+def authorized_threat_models(user):
+    from dojo.pro.sensei.models import ThreatModel  # noqa: PLC0415 -- keeps this module's import list short
+
+    return (ThreatModel.objects.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+            .select_related("product"))
+
+
+def threat_model_rows(user):
+    """The Threat Models table: the latest version's number, counts and time, and the linked findings, per row."""
+    from django.db.models import Subquery  # noqa: PLC0415
+
+    from dojo.pro.sensei.models import ThreatModelFinding, ThreatModelVersion  # noqa: PLC0415
+
+    latest = ThreatModelVersion.objects.filter(threat_model=OuterRef("pk")).order_by("-version")
+    done = latest.filter(status="success")
+    findings = (ThreatModelFinding.objects.filter(threat_model=OuterRef("pk")).order_by().values("threat_model")
+                .annotate(n=Count("pk")).values("n"))
+    return (authorized_threat_models(user)
+            .annotate(latest_version=Subquery(latest.values("version")[:1]),
+                      latest_status=Subquery(latest.values("status")[:1]),
+                      threats=Subquery(done.values("threat_count")[:1]),
+                      requirements=Subquery(done.values("requirement_count")[:1]),
+                      generated=Subquery(done.values("finished_at")[:1]),
+                      findings=Subquery(findings))
+            .order_by("-updated_at", "-id"))
+
+
+def threat_model_activity(user):
+    from dojo.pro.sensei.models import ThreatModelVersion  # noqa: PLC0415
+
+    return (ThreatModelVersion.objects
+            .filter(threat_model__product__in=get_authorized_products(Permissions.Product_View, user))
+            .select_related("threat_model__product").order_by("-created_at", "-id"))

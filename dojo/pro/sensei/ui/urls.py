@@ -22,4 +22,11 @@ urlpatterns = [
     path("advisor/analysis/<int:analysis_id>", views.advisor_analysis, name="pro_advisor_analysis"),
     path("advisor/recommendation/<int:rec_id>/<str:op>", views.advisor_recommendation,
          name="pro_advisor_recommendation"),
+    path("threat-modeling", views.threat_models, name="pro_threat_modeling"),
+    path("threat-modeling/new", views.threat_model_new, name="pro_threat_model_new"),
+    path("threat-modeling/<int:tm_id>", views.threat_model_detail, name="pro_threat_model"),
+    path("threat-modeling/<int:tm_id>/regenerate", views.threat_model_regenerate, name="pro_threat_model_regenerate"),
+    path("threat-modeling/<int:tm_id>/push", views.threat_model_push, name="pro_threat_model_push"),
+    path("threat-modeling/<int:tm_id>/export/<str:fmt>", views.threat_model_export, name="pro_threat_model_export"),
+    path("threat-modeling/runs/<int:version_id>/<str:op>", views.threat_model_run, name="pro_threat_model_run"),
 ]

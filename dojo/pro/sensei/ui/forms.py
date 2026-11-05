@@ -1,15 +1,28 @@
 import json
 import re
+from pathlib import Path
 
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product
 from dojo.pro.connectors.ui.forms import style_widgets
 from dojo.pro.sensei import llm, scm
-from dojo.pro.sensei.constants import DEFAULT_BASE_URLS, GOOGLE_TOKEN_URI, UNAVAILABLE_SCM, Provider, ScmProvider
+from dojo.pro.sensei.constants import (
+    DEFAULT_BASE_URLS,
+    DESIGN_EXTENSIONS,
+    DESIGN_FILE_MAX_BYTES,
+    DESIGN_TEXT_MAX_CHARS,
+    DIAGRAM_MAX_BYTES,
+    GOOGLE_TOKEN_URI,
+    UNAVAILABLE_SCM,
+    Provider,
+    ScmProvider,
+)
 from dojo.pro.sensei.models import AIModelSettings, SenseiRepository
 from dojo.pro.sensei.queries import editable_products
+from dojo.product.queries import get_authorized_products
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 
@@ -261,4 +274,97 @@ class RepositoryForm(forms.Form):
                 clash = clash.exclude(pk=self.repository.pk)
             if clash.exists():
                 self.add_error("full_name", _("This repository is already linked to the asset."))
+        return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Threat Modeling
+# ---------------------------------------------------------------------------
+
+def _magic_type(head: bytes) -> str:
+    """The file type its first bytes show: pdf, png, jpeg, gif, webp or ""."""
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head[:6] in {b"GIF87a", b"GIF89a"}:
+        return "gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+DIAGRAM_MAGIC = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
+
+
+def _head(upload, size=16) -> bytes:
+    upload.seek(0)
+    head = upload.read(size)
+    upload.seek(0)
+    return head
+
+
+class ThreatModelForm(forms.Form):
+    product = forms.ModelChoiceField(queryset=Product.objects.none(), label=_("Asset"))
+    name = forms.CharField(max_length=200, label=_("Name"))
+    design_text = forms.CharField(required=False, label=_("Design"), max_length=DESIGN_TEXT_MAX_CHARS,
+                                  widget=forms.Textarea(attrs={"rows": 10,
+                                                               "placeholder": _("Paste the feature design")}))
+    design_file = forms.FileField(required=False, label=_("Design Document"),
+                                  help_text=_(".md, .markdown, .txt, .text or .pdf, at most 10 MB. PDF extraction is "
+                                              "best-effort."))
+    diagram = forms.FileField(required=False, label=_("Architecture Diagram"),
+                              help_text=_("PNG, JPEG, WebP or GIF, at most 5 MB."))
+    consent = forms.BooleanField(required=True)
+
+    def __init__(self, *args, user=None, destination="", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = get_authorized_products(Permissions.Product_Edit, user)
+        self.fields["consent"].label = _("Send this design to %(provider)s to generate the threat model.") % {
+            "provider": destination or _("the AI provider")}
+        style_widgets(self)
+
+    def clean_design_file(self):
+        upload = self.cleaned_data.get("design_file")
+        if not upload:
+            return upload
+        suffix = Path(upload.name).suffix.lower()
+        if suffix not in DESIGN_EXTENSIONS:
+            raise forms.ValidationError(_("Upload a .md, .markdown, .txt, .text or .pdf file."))
+        if upload.size > DESIGN_FILE_MAX_BYTES:
+            raise forms.ValidationError(_("The design document must be at most 10 MB."))
+        if suffix == ".pdf":
+            if _magic_type(_head(upload)) != "pdf":
+                raise forms.ValidationError(_("This file is not a PDF."))
+        else:
+            upload.seek(0)
+            data = upload.read()
+            upload.seek(0)
+            if _magic_type(data[:16]) or b"\x00" in data:
+                raise forms.ValidationError(_("This file is not a text document."))
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise forms.ValidationError(_("The design document must be UTF-8 text.")) from exc
+        return upload
+
+    def clean_diagram(self):
+        upload = self.cleaned_data.get("diagram")
+        if not upload:
+            return upload
+        suffix = Path(upload.name).suffix.lower()
+        if suffix not in DIAGRAM_MAGIC:
+            raise forms.ValidationError(_("Upload a PNG, JPEG, WebP or GIF image."))
+        if upload.size > DIAGRAM_MAX_BYTES:
+            raise forms.ValidationError(_("The diagram must be at most 5 MB."))
+        if _magic_type(_head(upload)) != DIAGRAM_MAGIC[suffix]:
+            raise forms.ValidationError(_("The diagram's content does not match its file type."))
+        return upload
+
+    def clean(self):
+        cleaned = super().clean()
+        if not ((cleaned.get("design_text") or "").strip() or cleaned.get("design_file") or cleaned.get("diagram")):
+            raise forms.ValidationError(_("Provide the design as text, a document, a diagram or a mix of them."))
         return cleaned

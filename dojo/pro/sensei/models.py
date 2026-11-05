@@ -3,9 +3,11 @@ from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
+from dojo.models import UniqueUploadNameProvider
 from dojo.pro.sensei.constants import (
     OPEN_FIX_STATUSES,
     AnalysisStatus,
+    FailureKind,
     FixOrigin,
     FixStatus,
     Provider,
@@ -15,6 +17,8 @@ from dojo.pro.sensei.constants import (
     RunStatus,
     RunTrigger,
     ScmProvider,
+    ThreatModelStage,
+    ThreatModelStatus,
 )
 
 SECRET_FIELDS = ("api_key", "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
@@ -315,3 +319,88 @@ class AdvisorRecommendation(models.Model):
 
     def __str__(self):
         return f"Advisor recommendation {self.pk} ({self.domain}, {self.status})"
+
+
+class ThreatModel(models.Model):
+
+    """A named threat model of a feature design on one asset. Each generation is a ThreatModelVersion."""
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_threat_models")
+    name = models.CharField(max_length=200)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Threat Model")
+        ordering = ("-updated_at", "-id")
+
+    def __str__(self):
+        return self.name
+
+
+class ThreatModelVersion(models.Model):
+
+    """
+    One generation of a threat model: the design inputs (private media, served by no URL), the run's progress and
+    checkpoint, and the assembled result. ``consent_destination`` is the AI provider the user agreed to send the
+    design to; a run refuses to start when the configured provider is no longer that one.
+    """
+
+    threat_model = models.ForeignKey(ThreatModel, on_delete=models.CASCADE, related_name="versions")
+    version = models.PositiveIntegerField()
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    design_text = models.TextField(blank=True)
+    design_file = models.FileField(upload_to=UniqueUploadNameProvider("pro_sensei/threat_models"), blank=True)
+    diagram = models.FileField(upload_to=UniqueUploadNameProvider("pro_sensei/threat_models"), blank=True)
+    consented_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    consented_at = models.DateTimeField(null=True, blank=True)
+    consent_destination = models.CharField(max_length=600, blank=True)
+    status = models.CharField(max_length=16, choices=ThreatModelStatus.choices, default=ThreatModelStatus.QUEUED)
+    stage = models.CharField(max_length=16, choices=ThreatModelStage.choices, default=ThreatModelStage.EXTRACTING)
+    checkpoint = models.JSONField(default=dict, blank=True)
+    cancel_requested = models.BooleanField(default=False)
+    result = models.JSONField(default=dict, blank=True)
+    threat_count = models.PositiveIntegerField(null=True, blank=True)
+    requirement_count = models.PositiveIntegerField(null=True, blank=True)
+    dropped_count = models.PositiveIntegerField(default=0)
+    unverified_count = models.PositiveIntegerField(default=0)
+    failure_kind = models.CharField(max_length=16, choices=FailureKind.choices, blank=True)
+    failure_reason = models.TextField(blank=True)
+    test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    run = models.ForeignKey(SenseiRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Threat Model Version")
+        ordering = ("-version",)
+        constraints = [
+            models.UniqueConstraint(fields=["threat_model", "version"], name="pro_sensei_tm_version_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.threat_model_id} v{self.version} ({self.status})"
+
+
+class ThreatModelFinding(models.Model):
+
+    """The finding a pushed requirement became, keyed by sha256 of its normalised statement."""
+
+    threat_model = models.ForeignKey(ThreatModel, on_delete=models.CASCADE, related_name="finding_links")
+    requirement_key = models.CharField(max_length=64)
+    finding = models.OneToOneField("dojo.Finding", on_delete=models.CASCADE, related_name="pro_threat_model_link")
+
+    class Meta:
+        verbose_name = _("Threat Model Finding")
+        constraints = [
+            models.UniqueConstraint(fields=["threat_model", "requirement_key"], name="pro_sensei_tm_requirement_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.threat_model_id}: {self.requirement_key} -> {self.finding_id}"

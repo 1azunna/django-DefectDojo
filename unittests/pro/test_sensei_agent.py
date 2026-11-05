@@ -1,5 +1,6 @@
 """Sensei fix agent (#37): staging, quota, the agent's tools, run outcomes, pull requests and the hub tabs."""
 import hashlib
+import inspect
 import json
 import pathlib
 import re
@@ -568,9 +569,16 @@ class SenseiAgentTest(SenseiAgentWorld, DojoTestCase):
 
     def test_no_finding_status_helpers_imported(self):
         root = pathlib.Path(services.__file__).parent
+        # Threat Modeling's push is the one place that may close findings (requirements dropped by a newer version),
+        # and only through close_finding (ai-sensei.md, Threat Modeling, Watch for)
+        push = inspect.getsource(services.push_threat_model)
         source = "\n".join(p.read_text() for p in root.rglob("*.py"))
+        self.assertIn(push, source)
+        source = source.replace(push, "")
         for name in ("close_finding", "simple_risk_accept", "verify_finding"):
             self.assertNotIn(name, source)
+        for name in ("simple_risk_accept", "verify_finding"):
+            self.assertNotIn(name, push)
 
     def test_quota_is_race_safe(self):
         """

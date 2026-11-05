@@ -1,0 +1,65 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}threat-modeling{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Threat Modeling" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Part of Sensei" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Generate a threat model, attack paths and security requirements from a feature design, before the code exists." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_threat_model_new' %}" id="pro-tm-new"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Threat Model" %}</a>{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-threat-models>
+    {% if not ai_settings.is_configured %}
+        <div class="dd-alert dd-alert--warn" role="status" id="pro-sensei-no-provider"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Sensei needs an AI provider. A superuser sets one under AI Model Settings." %}{% if request.user.is_superuser %} <a href="{% url 'pro_ai_model_settings' %}">{% trans "AI Model Settings" %}</a>{% endif %}</div></div>
+    {% endif %}
+    <nav class="dd-tabs" aria-label="{% trans 'Threat Modeling' %}">
+        {% for key, label in tabs %}<a class="dd-tab{% if key == tab %} is-active{% endif %}" href="?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    </nav>
+    {% if tab == "models" %}
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table" id="pro-tm-table">
+            <thead><tr><th scope="col">{% trans "Design" %}</th><th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Version" %}</th><th scope="col">{% trans "Threats" %}</th><th scope="col">{% trans "Requirements" %}</th><th scope="col">{% trans "Findings" %}</th><th scope="col">{% trans "Generated" %}</th></tr></thead>
+            <tbody>
+            {% for tm in page.object_list %}
+                <tr>
+                    <td><a href="{% url 'pro_threat_model' tm.id %}">{{ tm.name }}</a></td>
+                    <td>{{ tm.product.name }}</td>
+                    <td>{% if tm.latest_version %}v{{ tm.latest_version }}{% if tm.latest_status != "success" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ tm.latest_status|capfirst }}</span>{% endif %}{% else %}—{% endif %}</td>
+                    <td>{{ tm.threats|default_if_none:"—" }}</td>
+                    <td>{{ tm.requirements|default_if_none:"—" }}</td>
+                    <td>{{ tm.findings|default_if_none:0 }}</td>
+                    <td>{% if tm.generated %}{{ tm.generated|date:"DATETIME_FORMAT" }}{% else %}—{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with param="page" extra="&tab=models" %}
+        {% else %}
+        <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-diagram-project" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No threat models yet." %}</p></div>
+        {% endif %}
+    {% else %}
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table" id="pro-tm-activity">
+            <thead><tr><th scope="col">{% trans "Design" %}</th><th scope="col">{% trans "Version" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Stage Reached" %}</th><th scope="col">{% trans "Started" %}</th><th scope="col">{% trans "Duration" %}</th><th scope="col">{% trans "Reason" %}</th><th scope="col"><span class="sr-only">{% trans "Cancel/Retry" %}</span></th></tr></thead>
+            <tbody>
+            {% for v in page.object_list %}
+                <tr>
+                    <td><a href="{% url 'pro_threat_model' v.threat_model_id %}?version={{ v.version }}">{{ v.threat_model.name }}</a></td>
+                    <td>v{{ v.version }}</td>
+                    <td><span class="dd-tag dd-tag--sm {% if v.status == 'success' %}dd-tag--ok{% elif v.status == 'failed' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}">{{ v.get_status_display }}</span></td>
+                    <td>{{ v.get_stage_display }}</td>
+                    <td>{% if v.started_at %}{{ v.started_at|date:"DATETIME_FORMAT" }}{% else %}—{% endif %}</td>
+                    <td>{% if v.started_at and v.finished_at %}{{ v.started_at|timesince:v.finished_at }}{% else %}—{% endif %}</td>
+                    <td>{% if v.failure_kind %}{{ v.get_failure_kind_display }}: {% endif %}{{ v.failure_reason|default:"—" }}</td>
+                    <td>{% if v.status == "queued" or v.status == "running" %}<form method="post" action="{% url 'pro_threat_model_run' v.id 'cancel' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm"{% if v.cancel_requested %} disabled title="{% trans 'Cancel requested' %}"{% endif %}>{% trans "Cancel" %}</button></form>
+                        {% elif v.status == "failed" or v.status == "cancelled" %}<form method="post" action="{% url 'pro_threat_model_run' v.id 'retry' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Retry" %}</button></form>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with param="page" extra="&tab=activity" %}
+        {% else %}
+        <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-list-check" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No threat model runs yet." %}</p></div>
+        {% endif %}
+    {% endif %}
+</div>
+{% endblock %}
