@@ -1,0 +1,54 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}advisor{% endblock %}
+{% block pro_icon %}fa-solid fa-wand-magic-sparkles{% endblock %}
+{% block pro_title %}{% trans "Sensei Advisor" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Part of Sensei" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Analyze this instance's configuration and data, and recommend settings a maintainer can review and apply." %}{% endblock %}
+{% block pro_actions %}
+<button type="button" class="dd-btn dd-btn--outlined" disabled title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-sitemap" aria-hidden="true"></i> {% trans "Hierarchy" %}</button>
+<button type="button" class="dd-btn dd-btn--outlined" disabled title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {% trans "Tier Advisor" %}</button>
+<button type="submit" form="pro-advisor-analyze" class="dd-btn dd-btn--primary" id="pro-advisor-analyze-btn"{% if not ai_settings.is_configured %} disabled title="{% trans 'No AI provider is configured.' %}"{% elif not left %} disabled title="{% trans 'The daily limit of analyses is reached.' %}"{% endif %}><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> {% trans "Analyze Now" %}</button>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-advisor>
+    {% if not ai_settings.is_configured %}
+        <div class="dd-alert dd-alert--warn" role="status" id="pro-sensei-no-provider"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% trans "Sensei needs an AI provider. A superuser sets one under AI Model Settings." %}{% if request.user.is_superuser %} <a href="{% url 'pro_ai_model_settings' %}">{% trans "AI Model Settings" %}</a>{% endif %}</div></div>
+    {% endif %}
+    <section class="dd-card"><div class="dd-card__body">
+        <form method="post" action="{% url 'pro_advisor_analyze' %}" id="pro-advisor-analyze" class="flex flex-col gap-2">{% csrf_token %}
+            <fieldset class="flex flex-wrap gap-4 m-0 p-0 border-0">
+                <legend class="sr-only">{% trans "Domains" %}</legend>
+                {% for value, label in domains %}
+                <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="domain" value="{{ value }}"> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <p class="m-0 text-sm text-text-muted">{% trans "Leave all unchecked to analyze every domain." %}</p>
+            <p class="m-0 text-sm" id="pro-advisor-left">{% blocktrans %}Analyses left today: {{ left }} of {{ limit }}{% endblocktrans %}</p>
+        </form>
+    </div></section>
+    <section class="dd-card" aria-labelledby="pro-advisor-recent">
+        <header class="dd-card__header"><h2 class="dd-card__title" id="pro-advisor-recent">{% trans "Recent Analyses" %}</h2></header>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" id="pro-advisor-analyses">
+                <thead><tr><th scope="col">{% trans "Domains" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Recommendations" %}</th><th scope="col">{% trans "Started" %}</th></tr></thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <td><a href="{% url 'pro_advisor_analysis' row.analysis.id %}">{{ row.domains|join:", " }}</a></td>
+                        <td><span class="dd-tag dd-tag--sm {% if row.analysis.status == 'success' %}dd-tag--ok{% elif row.analysis.status == 'failed' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}"{% if row.analysis.message %} title="{{ row.analysis.message }}"{% endif %}>{{ row.analysis.get_status_display }}</span></td>
+                        <td>{% if row.analysis.status == "success" %}{{ row.analysis.recommendation_count }}{% else %}—{% endif %}</td>
+                        <td>{{ row.analysis.created_at|date:"DATETIME_FORMAT" }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/connectors/_pager.html" with param="page" %}
+        {% else %}
+        <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No analyses yet." %}</p></div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

@@ -5,9 +5,11 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.sensei.constants import (
     OPEN_FIX_STATUSES,
+    AnalysisStatus,
     FixOrigin,
     FixStatus,
     Provider,
+    RecommendationStatus,
     RepositoryStatus,
     RunKind,
     RunStatus,
@@ -247,3 +249,69 @@ class FixCandidate(models.Model):
     @property
     def is_open(self) -> bool:
         return self.status in OPEN_FIX_STATUSES
+
+
+class AdvisorAnalysis(models.Model):
+
+    """
+    One Sensei Advisor analysis. ``aggregates`` is exactly what was sent to the model: configuration and counts only
+    (``advisor.assert_allowlisted`` enforces it), never finding content.
+    """
+
+    domains = models.JSONField(default=list)
+    status = models.CharField(max_length=16, choices=AnalysisStatus.choices, default=AnalysisStatus.QUEUED)
+    recommendation_count = models.PositiveIntegerField(default=0)
+    aggregates = models.JSONField(default=dict, blank=True)
+    actor = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    run = models.ForeignKey(SenseiRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    message = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("Advisor Analysis")
+        verbose_name_plural = _("Advisor Analyses")
+        ordering = ("-created_at", "-id")
+        indexes = [models.Index(fields=["created_at"], name="pro_sensei_advisor_created")]
+
+    def __str__(self):
+        return f"Advisor analysis {self.pk} ({self.status})"
+
+
+class AdvisorRecommendation(models.Model):
+
+    """
+    One recommendation of an analysis. ``rationale`` is the model's text; ``stats`` and ``impact`` are computed by our
+    code, never taken from the model. Apply records ``previous`` and, for a prioritization change, the new unassigned
+    engine it created.
+    """
+
+    analysis = models.ForeignKey(AdvisorAnalysis, on_delete=models.CASCADE, related_name="recommendations")
+    domain = models.CharField(max_length=32)
+    title = models.CharField(max_length=200)
+    rationale = models.TextField(blank=True)
+    stats = models.JSONField(default=dict, blank=True)
+    impact = models.JSONField(default=dict, blank=True)
+    change = models.JSONField(default=dict, blank=True)
+    low_effect = models.BooleanField(default=False)
+    status = models.CharField(max_length=16, choices=RecommendationStatus.choices,
+                              default=RecommendationStatus.PROPOSED)
+    apply_available = models.BooleanField(default=False)
+    apply_unavailable_reason = models.TextField(blank=True)
+    previous = models.JSONField(null=True, blank=True)
+    created_engine = models.ForeignKey("pro_prioritization.PrioritizationEngine", null=True, blank=True,
+                                       on_delete=models.SET_NULL, related_name="+")
+    applied_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    applied_at = models.DateTimeField(null=True, blank=True)
+    reverted_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    reverted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("Advisor Recommendation")
+        ordering = ("id",)
+
+    def __str__(self):
+        return f"Advisor recommendation {self.pk} ({self.domain}, {self.status})"

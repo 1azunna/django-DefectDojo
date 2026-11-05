@@ -13,13 +13,32 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.authorization.authorization import user_has_global_permission, user_has_permission
+from dojo.authorization.authorization import (
+    user_has_configuration_permission,
+    user_has_global_permission,
+    user_has_permission,
+)
+from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.remediation.queries import authorized_actions
+from dojo.pro.sensei import advisor as advisor_service
 from dojo.pro.sensei import queries, services
-from dojo.pro.sensei.constants import FixStatus, RepositoryStatus, RunKind
-from dojo.pro.sensei.models import AIModelSettings, SenseiRepository, SenseiRun
+from dojo.pro.sensei.constants import (
+    ADVISOR_DAILY_LIMIT,
+    ADVISOR_PERMISSION,
+    AdvisorDomain,
+    FixStatus,
+    RepositoryStatus,
+    RunKind,
+)
+from dojo.pro.sensei.models import (
+    AdvisorAnalysis,
+    AdvisorRecommendation,
+    AIModelSettings,
+    SenseiRepository,
+    SenseiRun,
+)
 from dojo.pro.sensei.ui.forms import AIModelSettingsForm, RepositoryForm
 from dojo.product.queries import get_authorized_products
 from dojo.utils import add_breadcrumb
@@ -340,3 +359,94 @@ def fix_update(request, fix_id, op):
     except services.SenseiError as exc:
         messages.error(request, exc.message)
     return redirect("pro_sensei_fix", fix_id=fix.id)
+
+
+# ---------------------------------------------------------------------------
+# Sensei Advisor
+# ---------------------------------------------------------------------------
+
+def _display(value) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, list):
+        return ", ".join(str(v) for v in value) or "—"
+    return str(value)
+
+
+ADVISOR_OPS = {"apply": advisor_service.apply_recommendation, "revert": advisor_service.revert_recommendation,
+               "dismiss": advisor_service.dismiss_recommendation}
+
+
+@login_required
+@user_is_configuration_authorized(ADVISOR_PERMISSION)
+@require_GET
+def advisor(request):
+    used = advisor_service.analyses_today()
+    page = Paginator(AdvisorAnalysis.objects.order_by("-created_at", "-id"), PAGE_SIZE).get_page(
+        request.GET.get("page"))
+    labels = dict(AdvisorDomain.choices)
+    rows = [{"analysis": a, "domains": [labels.get(d, d) for d in a.domains]} for a in page.object_list]
+    add_breadcrumb(title=_("Sensei Advisor"), top_level=True, request=request)
+    return render(request, "pro/sensei/advisor.html", {
+        "ai_settings": AIModelSettings.load(),
+        "domains": AdvisorDomain.choices,
+        "limit": ADVISOR_DAILY_LIMIT,
+        "left": max(0, ADVISOR_DAILY_LIMIT - used),
+        "page": page,
+        "rows": rows,
+    })
+
+
+@login_required
+@user_is_configuration_authorized(ADVISOR_PERMISSION)
+@require_POST
+def advisor_analyze(request):
+    try:
+        analysis = advisor_service.start_analysis(request.user, request.POST.getlist("domain"))
+    except advisor_service.AdvisorError as exc:
+        messages.error(request, exc.message)
+        return redirect("pro_advisor")
+    messages.success(request, _("Sensei Advisor is analyzing this instance."))
+    return redirect("pro_advisor_analysis", analysis_id=analysis.id)
+
+
+@login_required
+@user_is_configuration_authorized(ADVISOR_PERMISSION)
+@require_GET
+def advisor_analysis(request, analysis_id):
+    analysis = get_object_or_404(AdvisorAnalysis.objects.select_related("actor"), pk=analysis_id)
+    labels = dict(AdvisorDomain.choices)
+    recommendations = list(analysis.recommendations.select_related("created_engine", "applied_by", "reverted_by"))
+    removed = _("Removed")
+    for rec in recommendations:
+        rec.domain_label = labels.get(rec.domain, rec.domain)
+        rec.change_rows = [{"label": row.get("label", ""), "before": _display(row.get("before")),
+                            "after": removed if row.get("after") is None and rec.change.get("kind") == "remove_dead_entry"
+                            else _display(row.get("after"))} for row in rec.change.get("rows", [])]
+    add_breadcrumb(title=_("Advisor Analysis"), top_level=False, request=request)
+    return render(request, "pro/sensei/advisor_analysis.html", {
+        "analysis": analysis,
+        "domains": [labels.get(d, d) for d in analysis.domains],
+        "recommendations": recommendations,
+        "aggregates_json": json.dumps(analysis.aggregates, indent=2, sort_keys=True),
+        "can_apply": user_has_configuration_permission(request.user, advisor_service.APPLY_PERMISSION),
+        "can_revert": user_has_configuration_permission(request.user, advisor_service.REVERT_PERMISSION),
+    })
+
+
+@login_required
+@user_is_configuration_authorized(ADVISOR_PERMISSION)
+@require_POST
+def advisor_recommendation(request, rec_id, op):
+    rec = get_object_or_404(AdvisorRecommendation, pk=rec_id)
+    if op not in ADVISOR_OPS:
+        raise Http404
+    try:
+        ADVISOR_OPS[op](rec.id, request.user)
+    except advisor_service.AdvisorError as exc:
+        messages.error(request, exc.message)
+    else:
+        messages.success(request, {"apply": _("Recommendation applied: a new, unassigned engine was created."),
+                                   "revert": _("Recommendation reverted."),
+                                   "dismiss": _("Recommendation dismissed.")}[op])
+    return redirect("pro_advisor_analysis", analysis_id=rec.analysis_id)

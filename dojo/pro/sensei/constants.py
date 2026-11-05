@@ -74,3 +74,32 @@ class FixStatus(models.TextChoices):
 
 
 OPEN_FIX_STATUSES = tuple(s.value for s in (FixStatus.IN_PROGRESS, FixStatus.AWAITING_REVIEW, FixStatus.PR_OPEN))
+
+
+# ---------------------------------------------------------------------------
+# Sensei Advisor
+# ---------------------------------------------------------------------------
+
+class AdvisorDomain(models.TextChoices):
+    PRIORITIZATION = "prioritization", _("Prioritization Engine")
+    CROSS_TOOL_DEDUPE = "cross_tool_dedupe", _("Cross-Tool Deduplication")
+    DEDUPE_HYGIENE = "dedupe_hygiene", _("Deduplication Hygiene")
+
+
+class AnalysisStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")
+    RUNNING = "running", _("Running")
+    SUCCESS = "success", _("Success")
+    FAILED = "failed", _("Failed")
+
+
+class RecommendationStatus(models.TextChoices):
+    PROPOSED = "proposed", _("Proposed")
+    APPLIED = "applied", _("Applied")
+    REVERTED = "reverted", _("Reverted")
+    DISMISSED = "dismissed", _("Dismissed")
+    INFORMATIONAL = "informational", _("Informational")
+
+
+ADVISOR_DAILY_LIMIT = 5
+ADVISOR_PERMISSION = "pro_sensei.add_advisoranalysis"

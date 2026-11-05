@@ -17,4 +17,9 @@ urlpatterns = [
     path("ai/sensei/actions/fix", views.fix_start_bulk, name="pro_sensei_fix_start_bulk"),
     path("ai/sensei/fix/<int:fix_id>", views.fix_detail, name="pro_sensei_fix"),
     path("ai/sensei/fix/<int:fix_id>/<str:op>", views.fix_update, name="pro_sensei_fix_update"),
+    path("advisor", views.advisor, name="pro_advisor"),
+    path("advisor/analyze", views.advisor_analyze, name="pro_advisor_analyze"),
+    path("advisor/analysis/<int:analysis_id>", views.advisor_analysis, name="pro_advisor_analysis"),
+    path("advisor/recommendation/<int:rec_id>/<str:op>", views.advisor_recommendation,
+         name="pro_advisor_recommendation"),
 ]

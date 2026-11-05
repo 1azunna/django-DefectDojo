@@ -1,0 +1,74 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}advisor{% endblock %}
+{% block pro_icon %}fa-solid fa-wand-magic-sparkles{% endblock %}
+{% block pro_title %}{% trans "Advisor Analysis" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Part of Sensei" %}</span>{% endblock %}
+{% block pro_subtitle %}{{ domains|join:", " }}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_advisor' %}">{% trans "All Analyses" %}</a>{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-advisor-analysis>
+    <section class="dd-card"><div class="dd-card__body">
+        <dl class="dd-grid dd-grid--3 m-0">
+            <div><dt class="text-sm text-text-muted">{% trans "Status" %}</dt><dd class="m-0"><span class="dd-tag dd-tag--sm {% if analysis.status == 'success' %}dd-tag--ok{% elif analysis.status == 'failed' %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}" id="pro-advisor-status">{{ analysis.get_status_display }}</span></dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Started" %}</dt><dd class="m-0">{{ analysis.created_at|date:"DATETIME_FORMAT" }}</dd></div>
+            <div><dt class="text-sm text-text-muted">{% trans "Started By" %}</dt><dd class="m-0">{{ analysis.actor|default:"—" }}</dd></div>
+        </dl>
+        {% if analysis.message %}<p class="m-0 mt-2" id="pro-advisor-message">{{ analysis.message }}</p>{% endif %}
+        {% if analysis.status == "queued" or analysis.status == "running" %}<p class="m-0 mt-2 text-text-muted">{% trans "The analysis is running. Reload this page to see its recommendations." %}</p>{% endif %}
+    </div></section>
+    {% for rec in recommendations %}
+    <section class="dd-card" aria-labelledby="pro-advisor-rec-{{ rec.id }}" data-advisor-rec="{{ rec.id }}">
+        <header class="dd-card__header">
+            <h2 class="dd-card__title flex items-center gap-2 flex-wrap" id="pro-advisor-rec-{{ rec.id }}">{{ rec.title }} <span class="dd-tag dd-tag--sm dd-tag--info">{{ rec.domain_label }}</span> <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ rec.get_status_display }}</span></h2>
+            <div class="dd-card__actions flex gap-2">
+                {% if rec.status == "proposed" %}
+                    {% if rec.apply_available and can_apply %}<form method="post" action="{% url 'pro_advisor_recommendation' rec.id 'apply' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button></form>
+                    {% else %}<button type="button" class="dd-btn dd-btn--primary dd-btn--sm" disabled title="{% if rec.apply_available %}{% trans 'You cannot create prioritization engines.' %}{% else %}{{ rec.apply_unavailable_reason }}{% endif %}">{% trans "Apply" %}</button>{% endif %}
+                    <form method="post" action="{% url 'pro_advisor_recommendation' rec.id 'dismiss' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Dismiss" %}</button></form>
+                {% elif rec.status == "applied" and can_revert %}
+                    <form method="post" action="{% url 'pro_advisor_recommendation' rec.id 'revert' %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm">{% trans "Revert" %}</button></form>
+                {% endif %}
+            </div>
+        </header>
+        <div class="dd-card__body flex flex-col gap-3">
+            {% if not rec.apply_available and rec.apply_unavailable_reason %}<p class="m-0 text-sm text-text-muted">{{ rec.apply_unavailable_reason }}</p>{% endif %}
+            {% if rec.created_engine %}<p class="m-0 text-sm">{% trans "Created engine:" %} <a href="{% url 'pro_prioritization_engine_edit' rec.created_engine.id %}">{{ rec.created_engine.name }}</a></p>{% endif %}
+            <div><h3 class="text-sm font-semibold m-0 flex items-center gap-2">{% trans "Why" %} <span class="dd-tag dd-tag--sm dd-tag--accent">{% trans "AI-generated" %}</span></h3><p class="m-0 whitespace-pre-line">{{ rec.rationale }}</p></div>
+            <div><h3 class="text-sm font-semibold m-0">{% trans "Statistics" %}</h3>
+                {% if rec.domain == "prioritization" %}
+                    <p class="m-0 text-sm">{% blocktrans with engine=rec.stats.engine assets=rec.stats.assets|default_if_none:"—" %}Engine {{ engine }}, used by {{ assets }} assets.{% endblocktrans %}{% for band, n in rec.stats.bands.items %} {{ band }}: {{ n }}{% if not forloop.last %},{% endif %}{% endfor %}</p>
+                {% elif rec.stats.scan_types %}
+                    <ul class="m-0 text-sm">{% for row in rec.stats.scan_types %}<li>{% blocktrans with name=row.scan_type findings=row.findings tests=row.tests %}{{ name }}: {{ findings }} findings in {{ tests }} tests{% endblocktrans %}</li>{% endfor %}</ul>
+                {% else %}
+                    <p class="m-0 text-sm">{% blocktrans with name=rec.stats.scan_type findings=rec.stats.findings tests=rec.stats.tests %}{{ name }}: {{ findings }} findings in {{ tests }} tests{% endblocktrans %}</p>
+                    {% if rec.stats.field_coverage %}<ul class="m-0 text-sm">{% for entry in rec.stats.field_coverage %}<li>{{ entry.field }}: {% if entry.pct is None %}<span class="dd-unavailable" title="{% trans 'Not measured: computed outside the database.' %}">—</span>{% else %}{{ entry.pct }}%{% endif %}</li>{% endfor %}</ul>{% endif %}
+                {% endif %}
+            </div>
+            <div><h3 class="text-sm font-semibold m-0 flex items-center gap-2">{% trans "Simulated Impact" %}{% if rec.low_effect %} <span class="dd-tag dd-tag--sm dd-tag--warn">{% trans "Low effect" %}</span>{% endif %}</h3>
+                {% if rec.domain == "prioritization" %}
+                    <p class="m-0 text-sm">{% blocktrans with n=rec.impact.based_on changed=rec.impact.changed %}Based on {{ n }} findings. {{ changed }} would change band.{% endblocktrans %}</p>
+                    {% if rec.impact.matrix %}<ul class="m-0 text-sm">{% for before, targets in rec.impact.matrix.items %}{% for after, n in targets.items %}<li>{{ before }} → {{ after }}: {{ n }}</li>{% endfor %}{% endfor %}</ul>{% endif %}
+                {% elif rec.change.kind == "remove_dead_entry" %}
+                    <p class="m-0 text-sm">{% trans "No tests use this entry, so no finding is affected." %}</p>
+                {% else %}
+                    <p class="m-0 text-sm">{% blocktrans with pairs=rec.impact.pairs merged=rec.impact.merged_findings rehash=rec.impact.rehash %}{{ pairs }} finding pairs would share a hash ({{ merged }} findings merged). Rehash cost: {{ rehash }} findings to recompute.{% endblocktrans %}</p>
+                    {% if rec.impact.tool_pairs %}<ul class="m-0 text-sm">{% for pair in rec.impact.tool_pairs %}<li>{{ pair|join:" ↔ " }}</li>{% endfor %}</ul>{% endif %}
+                {% endif %}
+            </div>
+            <div><h3 class="text-sm font-semibold m-0">{% trans "What Changes" %}</h3>
+                <div class="dd-table-wrap"><table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Setting" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "After" %}</th></tr></thead>
+                    <tbody>{% for row in rec.change_rows %}<tr><td>{{ row.label }}</td><td>{{ row.before }}</td><td>{{ row.after }}</td></tr>{% endfor %}</tbody>
+                </table></div>
+            </div>
+        </div>
+    </section>
+    {% empty %}
+        {% if analysis.status == "success" %}<div class="dd-empty"><i class="dd-empty__icon fa-solid fa-circle-check" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No recommendations." %}</p></div>{% endif %}
+    {% endfor %}
+    <details class="dd-card"><summary class="dd-card__header cursor-pointer"><h2 class="dd-card__title m-0 inline">{% trans "What the Model Saw" %}</h2></summary>
+        <div class="dd-card__body"><pre class="dd-diff text-xs" id="pro-advisor-aggregates">{{ aggregates_json }}</pre></div>
+    </details>
+</div>
+{% endblock %}

@@ -41,6 +41,7 @@ import httpcore2
 import httpx2
 from anthropic import DefaultHttpxClient
 from django.utils.translation import gettext as _
+from pydantic import ValidationError
 
 from dojo.pro.sensei import credentials
 from dojo.pro.sensei.constants import GOOGLE_TOKEN_URI, Provider
@@ -300,6 +301,46 @@ def check_response(message, run=None) -> None:
         raise Refused(category)
     if message.stop_reason == "max_tokens":
         raise Truncated
+
+
+BAD_STRUCTURED_REPLY = "The model's answer was not the expected JSON."
+
+
+def structured_call(llm_client: LlmClient, run, *, system: str, content, schema_model) -> dict:
+    """
+    One streamed call whose answer must follow ``schema_model``'s JSON schema (``output_config.format``). Returns the
+    decoded JSON object; the caller validates each item with the Pydantic model and discards the ones that fail
+    (the SDK's ``output_format`` would reject the whole answer for one bad item). Raises Refused, Truncated or
+    LlmError.
+    """
+    params = request_params(llm_client, effort="high")
+    params["output_config"] = {**params["output_config"],
+                               "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema_model)}}
+    with llm_client.client.beta.messages.stream(**params, system=system_blocks(system),
+                                                messages=[{"role": "user", "content": content}]) as stream:
+        message = stream.get_final_message()
+    check_response(message, run)
+    text = "".join(getattr(block, "text", "") for block in message.content if block.type == "text")
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise LlmError(_(BAD_STRUCTURED_REPLY)) from exc
+    if not isinstance(data, dict):
+        raise LlmError(_(BAD_STRUCTURED_REPLY))
+    return data
+
+
+def validate_items(raw, item_model) -> tuple[list, int]:
+    """Each element of ``raw`` validated with ``item_model``: (the valid items, how many were dropped)."""
+    if not isinstance(raw, list):
+        return [], 0
+    valid = []
+    for element in raw:
+        try:
+            valid.append(item_model.model_validate(element))
+        except ValidationError:
+            continue
+    return valid, len(raw) - len(valid)
 
 
 def _chain(exc):
