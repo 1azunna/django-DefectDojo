@@ -13,7 +13,9 @@ from django.db import connection
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from oauth2_provider.exceptions import FatalClientError
 from oauth2_provider.models import AccessToken, Application, Grant, RefreshToken, set_token_value
+from oauthlib.oauth2.rfc6749 import errors
 from rest_framework.authtoken.models import Token
 
 from dojo.caching import reset_l1_cache
@@ -25,6 +27,7 @@ from dojo.pro.identity.models import MFADevice
 from dojo.pro.mcp_oauth import metadata, services
 from dojo.pro.mcp_oauth.constants import DCR_MAX_PENDING, UNUSED_CLIENT_TTL
 from dojo.pro.mcp_oauth.models import McpAuthorization, McpClient
+from dojo.pro.mcp_oauth.ui.views import McpAuthorizationView
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.sensei_fakes import ConnectRecorder
@@ -374,6 +377,34 @@ class McpOAuthConsentTest(McpOAuthWorld):
         self.assertEqual(["access_denied"], parse_qs(urlsplit(response["Location"]).query)["error"])
         self.assertFalse(Grant.objects.exists())
         self.assertFalse(McpAuthorization.objects.exists())
+
+    def test_consent_error_page_reflects_no_request_text(self):
+        payload = '"><img src=x onerror=alert(1)><script>alert(2)</script>'
+        client_id = self.client_id()
+        self.sign_in(self.reader)
+
+        def assert_fixed_error(response):
+            self.assertEqual(400, response.status_code)
+            self.assertContains(response, 'id="pro-mcp-consent-error"', status_code=400)
+            page = response.content.decode()
+            # Nowhere raw or HTML-escaped (the layout's own URL-encoded "next" field is inert and not matched)
+            for fragment in ("<img src=x", "<script>alert", "&lt;img", "&lt;script", "&quot;&gt;"):
+                self.assertNotIn(fragment, page)
+            # And the error box shows only a fixed message: nothing of the request at all
+            box = page[page.index('id="pro-mcp-consent-error"'):]
+            box = box[:box.index("</div>")]
+            for fragment in ("onerror", "alert(", "script", "evil.example", "img"):
+                self.assertNotIn(fragment, box)
+
+        # Fatal errors are shown on the page, never redirected: an unknown client and an unregistered redirect URI
+        assert_fixed_error(self.client.get(self.authorize_url(payload)))
+        assert_fixed_error(self.client.get(self.authorize_url(client_id, redirect_uri=f"https://evil.example/{payload}")))
+        # A fatal error whose description carries request text, as django-oauth-toolkit's own invalid_target does
+        # ("The resource '<value>' is not a valid resource indicator ...")
+        fatal = FatalClientError(error=errors.InvalidRequestFatalError(
+            description=f"The resource '{payload}' is not a valid resource indicator."))
+        with patch.object(McpAuthorizationView, "validate_authorization_request", side_effect=fatal):
+            assert_fixed_error(self.client.get(self.authorize_url(client_id, resource=payload)))
 
     def test_consent_page_marks_self_registered_and_loopback(self):
         client_id = self.client_id(client_name="Claude <b>Official</b>")

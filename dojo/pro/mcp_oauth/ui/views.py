@@ -18,6 +18,7 @@ from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from django_ratelimit.core import is_ratelimited
@@ -47,6 +48,23 @@ logger = logging.getLogger(__name__)
 
 INVALID_METADATA = "invalid_client_metadata"
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+
+# The consent page shows a fatal authorization error as one of these fixed messages, never the oauthlib description:
+# descriptions can carry request text (django-oauth-toolkit's invalid_target names the resource it was sent).
+CONSENT_ERROR_MESSAGES = (
+    ((errors.MissingClientIdError, errors.InvalidClientIdError),
+     gettext_lazy("The client is not registered with DefectDojo, or its registration has expired.")),
+    ((errors.MissingRedirectURIError, errors.InvalidRedirectURIError, errors.MismatchingRedirectURIError),
+     gettext_lazy("The redirect URI is missing, not valid, or not one this client registered.")),
+)
+CONSENT_ERROR_DEFAULT = gettext_lazy("A parameter is missing, repeated or not valid.")
+
+
+def consent_error_message(oauthlib_error):
+    for classes, message in CONSENT_ERROR_MESSAGES:
+        if isinstance(oauthlib_error, classes):
+            return message
+    return CONSENT_ERROR_DEFAULT
 
 
 def require_mcp():
@@ -104,6 +122,13 @@ class McpAuthorizationView(AuthorizationView):
     def dispatch(self, request, *args, **kwargs):
         require_mcp()
         return super().dispatch(request, *args, **kwargs)
+
+    def render_to_response(self, context, **response_kwargs):
+        # django-oauth-toolkit's error_response renders {"error": <oauthlib error>, "url": ...}: only a fixed message
+        # reaches the template
+        if "error" in context:
+            context = {"error_message": consent_error_message(context["error"])}
+        return super().render_to_response(context, **response_kwargs)
 
     def consent_refusal(self, request):
         if request.session.get(SESSION_BREAK_GLASS):

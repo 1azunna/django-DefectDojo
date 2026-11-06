@@ -12,9 +12,9 @@
 {% elif invalid_request %}
     <div class="dd-alert dd-alert--danger"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
         <p class="m-0">{% trans "This authorization request is not valid. Start again from the MCP client." %}</p></div>
-{% elif error %}
+{% elif error_message %}
     <div class="dd-alert dd-alert--danger" id="pro-mcp-consent-error"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-        <p class="m-0">{% trans "The MCP client sent an authorization request that cannot be accepted:" %} <code class="font-mono">{{ error.error }}</code>{% if error.description %}: {{ error.description }}{% endif %}</p></div>
+        <p class="m-0">{% trans "The MCP client sent an authorization request that cannot be accepted." %} {{ error_message }}</p></div>
 {% else %}
 <section class="dd-card" aria-labelledby="pro-mcp-consent-title">
     <header class="dd-card__header">
