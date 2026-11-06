@@ -5,8 +5,8 @@ The SSO sign-in views, served as ``social:begin`` (``login/<backend>/``) and ``s
 - A provider that is not enabled is 404 at both, before social-auth runs.
 - begin is POST-only with CSRF (as social_django 7's own view). ``next`` is kept only when it stays on this site; a
   session that is already signed in goes straight to it.
-- Both are rate-limited per client address, and complete also per provider (constants.SSO_RATE_*): over a limit,
-  429 on the login page before the identity provider is called.
+- Both are rate-limited per client address, and complete also per provider and client address
+  (constants.SSO_RATE_*): over a limit, 429 on the login page before the identity provider is called.
 - complete runs the whole pipeline in one transaction. Any failure (a refused, denied, forged or expired sign-in, a
   refusal of the linking rules, or any other exception, whose type and stack frames are logged) rolls back every account change, is recorded in Diagnostics, and sends
   the browser to the login page with one generic message, never the provider's own error text.
@@ -77,13 +77,17 @@ def _client_ip(request):
 
 
 def _throttled(request, state, *, per_provider=False):
-    """A 429 login page when this address (or, at complete, this provider) is over its limit; else None."""
+    """
+    A 429 login page when this address is over its limit (or, at complete, over its limit for this provider); else
+    None. Every bucket is keyed by the client address (django-ratelimit's "ip" key): a bucket shared by all clients
+    would let one client lock everyone else out, and nothing the request claims is used before the provider verified
+    it.
+    """
     limited = is_ratelimited(request=request, group=SSO_RATE_GROUP_IP, key="ip", rate=SSO_RATE_PER_IP, method=ALL,
                              increment=True)
     if per_provider:
-        limited = is_ratelimited(request=request, group=SSO_RATE_GROUP_PROVIDER,
-                                 key=lambda _group, _request: state.backend_name, rate=SSO_RATE_PER_PROVIDER,
-                                 method=ALL, increment=True) or limited
+        limited = is_ratelimited(request=request, group=f"{SSO_RATE_GROUP_PROVIDER}.{state.backend_name}", key="ip",
+                                 rate=SSO_RATE_PER_PROVIDER, method=ALL, increment=True) or limited
     if not limited:
         return None
     logger.warning("SSO sign-in with %s rate-limited from %s", state.backend_name, request.META.get("REMOTE_ADDR"))

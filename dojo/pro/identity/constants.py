@@ -34,11 +34,12 @@ TOO_MANY = _("Too many attempts. Wait a minute and try again.")
 WRONG_PASSWORD = _("Your current password is not correct.")
 
 # SSO sign-in throttling (django-ratelimit, as the password login and the MFA challenge): begin and complete together
-# per client address (REMOTE_ADDR; X-Forwarded-For is the client's to set), and complete per provider. A request over
-# either limit gets 429 before the identity provider is called. DD_RATE_LIMITER_RATE (5/m) counts one username's
-# password attempts; an office behind one NAT address needs more for sign-ins.
+# per client address (REMOTE_ADDR; X-Forwarded-For is the client's to set), and complete per provider and client
+# address. No bucket is shared by all clients: one client could exhaust it and lock out every user of the provider.
+# A request over either limit gets 429 before the identity provider is called. DD_RATE_LIMITER_RATE (5/m) counts one
+# username's password attempts; an office behind one NAT address needs more for sign-ins.
 SSO_RATE_PER_IP = "20/m"
-SSO_RATE_PER_PROVIDER = "300/m"
+SSO_RATE_PER_PROVIDER = "10/m"  # per provider and client address
 SSO_RATE_GROUP_IP = "pro.identity.sso.ip"
 SSO_RATE_GROUP_PROVIDER = "pro.identity.sso.provider"
 SSO_TOO_MANY = _("Too many sign-in attempts. Wait a minute and try again.")

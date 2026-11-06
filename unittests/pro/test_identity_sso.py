@@ -880,19 +880,6 @@ class SSOHardeningTest(SSOWorld):
             self.assertContains(response, "Too many sign-in attempts. Wait a minute and try again.", status_code=429)
             self.assertEqual(calls, len(self.idp.requests))  # the provider was not called
             self.assertEqual(302, self.begin(Client(REMOTE_ADDR="198.51.100.8")).status_code)  # another address
-        # At complete: per address, and per provider whatever the address
-        with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_PROVIDER", "1/m"):
-            first, second = Client(REMOTE_ADDR="203.0.113.1"), Client(REMOTE_ADDR="203.0.113.2")
-            self.begin(second)
-            state_second = self.last_authorize_params["state"][0]
-            self.begin(first)
-            self.assertEqual(302, self.complete(first).status_code)
-            self.assertEqual(str(self.reader.pk), self.signed_in_as(first))
-            calls = len(self.idp.requests)
-            response = self.complete(second, state=state_second)
-            self.assertEqual(429, response.status_code)
-            self.assertEqual(calls, len(self.idp.requests))  # no token request
-            self.assertIsNone(self.signed_in_as(second))
         cache.clear()
         with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_IP", "1/m"):
             client = Client(REMOTE_ADDR="203.0.113.9")
@@ -998,3 +985,30 @@ class SSOHardeningTest(SSOWorld):
         client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
         self.assertEqual(str(newcomer.pk), self.signed_in_as(client))
+
+    def test_provider_limit_is_per_address_so_one_client_cannot_block_others(self):
+        self.configure_oidc()
+        token, userinfo = f"POST {TOKEN}", f"GET {USERINFO}"
+        with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_PROVIDER", "1/m"):
+            busy = Client(REMOTE_ADDR="203.0.113.1")
+            self.begin(busy)
+            self.assertEqual(302, self.complete(busy).status_code)
+            self.assertEqual(str(self.reader.pk), self.signed_in_as(busy))
+            # The same address again, and again: over its limit for this provider, with no token request
+            for _ in range(3):
+                retry = Client(REMOTE_ADDR="203.0.113.1")
+                self.begin(retry)
+                calls = len(self.idp.requests)
+                self.assertEqual(429, self.complete(retry).status_code)
+                self.assertEqual(calls, len(self.idp.requests))
+                self.assertIsNone(self.signed_in_as(retry))
+            # Another address signs in to the same provider as usual, calling the provider
+            other = Client(REMOTE_ADDR="203.0.113.2")
+            self.begin(other)
+            calls = len(self.idp.requests)
+            response = self.complete(other)
+            self.assertEqual(302, response.status_code)
+            self.assertEqual(str(self.reader.pk), self.signed_in_as(other))
+            made = self.idp.urls()[calls:]
+            self.assertIn(token, made)
+            self.assertIn(userinfo, made)
