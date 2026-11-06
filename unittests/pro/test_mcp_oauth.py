@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from django.apps import apps
+from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
 from django.test import Client, override_settings
@@ -667,3 +668,25 @@ class McpOAuthRegistrationTest(McpOAuthWorld):
                 response = Client().post(path, data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
                                          content_type="application/json", HTTP_AUTHORIZATION=header)
                 self.assertEqual(200, response.status_code, (path, header))
+
+
+class McpOAuthPurgeTaskTest(McpOAuthWorld):
+    def test_daily_task_deletes_expired_unused_clients_only(self):
+        entry = settings.CELERY_BEAT_SCHEDULE["pro-mcp-oauth-purge-clients"]
+        self.assertEqual("dojo.pro.mcp_oauth.tasks.purge_expired_clients", entry["task"])
+        from dojo.pro.mcp_oauth import tasks  # noqa: PLC0415 -- the module the beat entry names must exist
+        self.assertEqual(entry["task"], tasks.purge_expired_clients.name)
+        expired = [self.client_id(client_name=f"expired {i}") for i in range(2)]
+        fresh = self.client_id(client_name="fresh")
+        authorized, _body = self.tokens_for(self.reader)
+        admin_made = services.register_client(name="admin-made", redirect_uris=[REDIRECT], confidential=False,
+                                              self_registered=False, registered_by=self.admin).client.client_id
+        McpClient.objects.exclude(client_id=fresh).update(created_at=timezone.now() - UNUSED_CLIENT_TTL)
+        # Dispatched as beat does it: dojo.celery adds async_user_id, which the task must accept
+        tasks.purge_expired_clients.apply_async()
+        # More expired clients than one purge batch: the task keeps going until none is left
+        with patch("dojo.pro.mcp_oauth.services.PURGE_BATCH", 1):
+            self.assertEqual(2, tasks.purge_expired_clients(async_user_id=None))
+        self.assertFalse(Application.objects.filter(client_id__in=expired).exists())
+        self.assertEqual({fresh, authorized, admin_made}, set(McpClient.objects.values_list("client_id", flat=True)))
+        self.assertEqual(0, tasks.purge_expired_clients())
