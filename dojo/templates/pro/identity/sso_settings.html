@@ -1,0 +1,106 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}sso-settings{% endblock %}
+{% block pro_icon %}{{ spec.icon }}{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.name %}Let users sign in with {{ name }}. One configuration per instance.{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-pro-sso data-validate-url="{{ validate_url }}">
+    <form method="post" novalidate autocomplete="off" class="flex flex-col gap-4" data-pro-sso-form>
+        {% csrf_token %}
+        <section class="dd-card" aria-labelledby="pro-sso-settings-title">
+            <header class="dd-card__header">
+                <h2 class="dd-card__title flex items-center gap-2" id="pro-sso-settings-title">{{ title }}
+                    <a class="text-text-muted" href="{% url 'pro_audit_log' %}?model=identityproviderconfig" title="{% trans 'Show the changes in Audit Logs' %}" aria-label="{% trans 'Show the changes in Audit Logs' %}"><i class="fa-regular fa-clock" aria-hidden="true"></i></a>
+                </h2>
+                <div class="dd-card__actions">
+                    {% if state.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% elif state.configured %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Disabled" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not configured" %}</span>{% endif %}
+                </div>
+            </header>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if form.non_field_errors %}
+                    <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+                {% endif %}
+                <div class="flex flex-col gap-1">
+                    <span class="font-semibold">{% trans "Redirect URI" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Register this URI as the redirect (callback) URI with the identity provider.' %}" aria-hidden="true"></i></span>
+                    <code class="text-sm break-all" data-pro-sso-redirect-uri>{{ redirect_uri }}</code>
+                </div>
+                {% with field=form.key %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex flex-col gap-1" data-field="secret">
+                    <label class="font-semibold flex items-center gap-2" for="{{ form.secret.id_for_label }}">{{ form.secret.label }}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>
+                        {% if secret_saved %}<span class="dd-tag dd-tag--ok dd-tag--sm" data-secret-state="set">{% trans "Saved" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" data-secret-state="not-set">{% trans "Not set" %}</span>{% endif %}
+                        <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Never shown again once saved. Enter it again when the client ID or the endpoint changes.' %}" aria-hidden="true"></i>
+                    </label>
+                    <div class="flex items-center gap-2">
+                        {{ form.secret }}
+                        <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-sso-reveal="{{ form.secret.id_for_label }}" title="{% trans 'Show or hide' %}" aria-label="{% trans 'Show or hide the secret' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                    </div>
+                    <p class="text-sm text-text-muted m-0" id="{{ form.secret.auto_id }}_helptext">{{ form.secret.help_text }}</p>
+                    {% for error in form.secret.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                </div>
+                {% for field in form %}{% if field.name != "key" and field.name != "secret" and field.name != "enabled" %}{% include "pro/connectors/_field.html" %}{% endif %}{% endfor %}
+
+                {% if claims %}
+                    <fieldset class="flex flex-col gap-2" data-pro-sso-claims>
+                        <legend class="font-semibold">{% trans "Claim Mapping" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Which OIDC claim feeds each DefectDojo field. A field may be fed by one claim only; a claim the provider does not send keeps the standard value.' %}" aria-hidden="true"></i></legend>
+                        {{ claims.management_form }}
+                        {% for error in claims.non_form_errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                        <ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-claim-rows>
+                            {% for row in claims %}
+                                <li class="flex flex-wrap items-center gap-2" data-pro-sso-claim-row>
+                                    <label class="sr-only" for="{{ row.claim.id_for_label }}">{{ row.claim.label }}</label>{{ row.claim }}
+                                    <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+                                    <label class="sr-only" for="{{ row.field.id_for_label }}">{{ row.field.label }}</label>{{ row.field }}
+                                    <span hidden>{{ row.DELETE }}</span>
+                                    <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-sso-claim-remove title="{% trans 'Remove' %}" aria-label="{% trans 'Remove this mapping' %}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                                    {% for error in row.claim.errors %}<p class="text-sm m-0 w-full" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                        <p class="text-sm text-text-muted m-0" data-pro-sso-claim-empty{% if claims.initial_form_count %} hidden{% endif %}>{% trans "No claims are mapped. The standard claims (preferred_username, email, given_name, family_name) will be used." %}</p>
+                        <template data-pro-sso-claim-template>
+                            <li class="flex flex-wrap items-center gap-2" data-pro-sso-claim-row>
+                                <label class="sr-only" for="id_claims-__prefix__-claim">{{ claims.empty_form.claim.label }}</label>{{ claims.empty_form.claim }}
+                                <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+                                <label class="sr-only" for="id_claims-__prefix__-field">{{ claims.empty_form.field.label }}</label>{{ claims.empty_form.field }}
+                                <span hidden>{{ claims.empty_form.DELETE }}</span>
+                                <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-sso-claim-remove title="{% trans 'Remove' %}" aria-label="{% trans 'Remove this mapping' %}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                            </li>
+                        </template>
+                        <button type="button" class="dd-btn dd-btn--outlined w-full" style="border-style: dashed;" data-pro-sso-claim-add><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Claim Mapping" %}</button>
+                    </fieldset>
+                {% endif %}
+
+                {% if spec.group_label %}
+                    <div class="flex flex-col gap-2" data-pro-sso-groups>
+                        <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>
+                        {% if spec.key == "oidc" %}
+                            <div class="flex items-center gap-2 text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {% trans "Group Claim Name" %}</div>
+                            <div class="flex items-center gap-2 text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {% trans "Group Limiter Regex Expression" %}</div>
+                            <div class="flex items-center gap-2 text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {% trans "Remove Stale Group Memberships" %}</div>
+                        {% endif %}
+                        {% for field in group_fields %}
+                            <div class="flex items-center gap-2 text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ field.label }}</div>
+                        {% endfor %}
+                        <p class="text-sm text-text-muted m-0">{{ groups_unavailable }}</p>
+                    </div>
+                {% endif %}
+
+                {% with field=form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+        </section>
+        <div class="flex flex-wrap items-center gap-3">
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+            <button type="button" class="dd-btn dd-btn--outlined" data-pro-sso-validate><i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> {% trans "Validate Config" %}</button>
+        </div>
+    </form>
+    <section class="dd-card" aria-labelledby="pro-sso-validate-title" data-pro-sso-results hidden>
+        <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sso-validate-title">{% trans "Validation Results" %}</h2></header>
+        <div class="dd-card__body"><ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-result-list aria-live="polite"></ul></div>
+    </section>
+    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% blocktrans with name=spec.name %}{{ name }} Login Attempts are not recorded on this instance yet: failed sign-ins are listed under Connect › Diagnostics.{% endblocktrans %}</div></div>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

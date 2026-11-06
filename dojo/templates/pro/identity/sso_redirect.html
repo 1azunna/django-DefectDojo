@@ -1,0 +1,13 @@
+{% extends "pro/identity/_login_frame.html" %}
+{% load i18n %}
+{# Auto-Redirect (Login Settings): posts to the single enabled provider's begin URL. identity.js submits it; the button is the no-script path. #}
+{% block mfa_title %}{% trans "Signing you in" %}{% endblock %}
+{% block mfa_card %}
+    <form method="post" action="{% url 'social:begin' provider.backend_name %}" data-pro-sso-autosubmit>
+        {% csrf_token %}
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <p class="login-subtitle">{% blocktrans with name=provider.name %}Continuing to {{ name }}…{% endblocktrans %}</p>
+        <button class="btn btn-primary login-btn" type="submit">{{ provider.button_label }}</button>
+    </form>
+    <div class="login-links"><a href="{% url 'login' %}?force_login_form{% if next %}&amp;next={{ next|urlencode }}{% endif %}">{% trans "Sign in with a password" %}</a></div>
+{% endblock %}

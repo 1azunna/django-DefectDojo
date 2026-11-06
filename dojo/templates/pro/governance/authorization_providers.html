@@ -12,7 +12,7 @@
             {% trans "Users of this instance sign in with:" %}
             {% for backend in other_backends %}<span class="font-mono text-sm break-all">{{ backend }}</span>{% if not forloop.last %}, {% endif %}{% endfor %}.
         {% endif %}
-        {% trans "This open-source build ships no single sign-on integration. A provider needs its library in the image, its backend in AUTHENTICATION_BACKENDS (local_settings.py), its client credentials from environment variables, and its sign-in URLs and login button added to the application. Open a provider to see which of those are in place." %}
+        {% trans "OpenID Connect and the OAuth 2.0 providers are configured on their settings pages here, and each enabled one adds a button to the login page. SAML, LDAP and SCIM are not configurable here yet: they need their library in the image and their backend in AUTHENTICATION_BACKENDS (local_settings.py). Open one to see which of those are in place." %}
     </div>
 </div>
 

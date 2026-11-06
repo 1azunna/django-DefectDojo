@@ -1,6 +1,6 @@
 """Editable Login Settings (#33): the saved row, the login page it drives, superuser-only break-glass."""
 import re
-from unittest.mock import patch
+from contextlib import contextmanager, nullcontext
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
@@ -19,8 +19,6 @@ from unittests.pro.test_governance_audit import assert_denied
 
 PASSWORD = "correct-horse-battery-staple"
 MODEL_BACKEND = "django.contrib.auth.backends.ModelBackend"
-GOOGLE = "social_core.backends.google.GoogleOAuth2"
-OKTA = "social_core.backends.okta.OktaOAuth2"
 REFUSAL = "Username and password sign-in is turned off on this instance."
 NO_PROVIDER = "Enable a sign-in provider before turning off password login, or no one can sign in."
 LOGIN_BUTTON = 'class="btn btn-primary login-btn"'
@@ -32,10 +30,28 @@ CSRF_TOKEN = re.compile(r'(name="csrfmiddlewaretoken" value=|name="csrf-token" c
                         r'var warningTime = )"[^"]*"')
 
 
+@contextmanager
+def providers_enabled(*keys):
+    """These SSO providers configured and enabled on their settings pages (IdentityProviderConfig rows)."""
+    from dojo.pro.identity import providers  # noqa: PLC0415 -- lazy import
+    from dojo.pro.identity.models import IdentityProviderConfig  # noqa: PLC0415 -- lazy import
+    from dojo.pro.identity.sso.services import save_provider  # noqa: PLC0415 -- lazy import
+
+    values = {"google": {"key": "g", "whitelisted_domains": "example.com"},
+              "okta": {"key": "o", "api_url": "https://example.okta.com/oauth2"}}
+    for key in keys:
+        save_provider(providers.spec_for(key), values[key], secret="a-secret", enabled=True)  # noqa: S106
+    reset_l1_cache()
+    try:
+        yield
+    finally:
+        IdentityProviderConfig.objects.filter(key__in=keys).delete()
+        reset_l1_cache()
+
+
 def one_provider_enabled():
-    """Google configured and its library reported installed (no SSO library is installed in this image)."""
-    return (override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, GOOGLE)),
-            patch("dojo.pro.governance.services._installed", return_value=True))
+    """Google configured and enabled (the second context manager is kept for the callers' two-item with)."""
+    return providers_enabled("google"), nullcontext()
 
 
 class LoginSettingsWorld(DojoTestCase):
@@ -173,8 +189,7 @@ class LoginSettingsEditTest(LoginSettingsWorld):
         self.assertTrue(form.fields["sso_login_auto_redirect"].disabled)  # no provider: the box cannot be ticked
         self.assertTrue(form.is_valid(), form.errors)
         self.assertFalse(form.cleaned_data["sso_login_auto_redirect"])
-        with override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, GOOGLE, OKTA)), \
-                patch("dojo.pro.governance.services._installed", return_value=True):
+        with providers_enabled("google", "okta"):
             form = LoginSettingsForm(data, prefix="login")
             self.assertFalse(form.is_valid())
             self.assertIn("exactly one", str(form.errors["sso_login_auto_redirect"]))

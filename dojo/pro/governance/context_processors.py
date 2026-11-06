@@ -5,6 +5,7 @@ import time
 from django.conf import settings
 
 from dojo.pro.governance import services
+from dojo.pro.identity.providers import enabled_sso_providers
 
 FORCE_LOGIN_FORM = "force_login_form"
 
@@ -28,6 +29,8 @@ def login_settings(request):
     match = getattr(request, "resolver_match", None)
     if match is None or match.url_name != "login" or match.namespace:
         return context
+    # The SSO buttons (pro/identity/_sso_buttons.html): every enabled provider, whatever the Login Settings say
+    context["PRO_SSO_PROVIDERS"] = enabled_sso_providers()
     policy = services.effective_login_settings()
     if not policy.saved:
         return context

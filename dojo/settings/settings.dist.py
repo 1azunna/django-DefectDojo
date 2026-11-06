@@ -634,6 +634,7 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}oauth/revoke/?$",  # Pro: MCP OAuth token revocation (client authentication only)
     rf"^{URL_PREFIX}oauth/register/?$",  # Pro: MCP OAuth Dynamic Client Registration (rate-limited)
     rf"^{URL_PREFIX}mcp/?$",  # Pro: MCP endpoint (REST API token or MCP OAuth token only)
+    rf"^{URL_PREFIX}(?:login|complete)/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO begin and callback under URL_PREFIX
 )
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -858,6 +859,42 @@ OAUTH2_PROVIDER = {
 # Pro: DOT's Application is swappable; migrations that point at it resolve this setting by name (DOT's default model)
 OAUTH2_PROVIDER_APPLICATION_MODEL = "oauth2_provider.Application"
 
+# Pro: SSO core (dojo/pro/identity/sso). OIDC and the OAuth 2.0 providers are configured on their Pro settings pages;
+# these backends read that configuration, never SOCIAL_AUTH_<BACKEND>_* settings, and are inert until it exists.
+AUTHENTICATION_BACKENDS = (
+    *AUTHENTICATION_BACKENDS,
+    "dojo.pro.identity.sso.backends.ProOpenIdConnectAuth",
+    "dojo.pro.identity.sso.backends.ProGoogleOAuth2",
+    "dojo.pro.identity.sso.backends.ProAzureADTenantOAuth2",
+    "dojo.pro.identity.sso.backends.ProOktaOAuth2",
+    "dojo.pro.identity.sso.backends.ProKeycloakOAuth2",
+    "dojo.pro.identity.sso.backends.ProAuth0OAuth2",
+    "dojo.pro.identity.sso.backends.ProGitLabOAuth2",
+    "dojo.pro.identity.sso.backends.ProGithubEnterpriseOAuth2",
+)
+SOCIAL_AUTH_URL_NAMESPACE = "social"
+SOCIAL_AUTH_SANITIZE_REDIRECTS = True
+SOCIAL_AUTH_JSONFIELD_ENABLED = True
+SOCIAL_AUTH_LOGIN_ERROR_URL = LOGIN_URL
+SOCIAL_AUTH_PIPELINE = (
+    "social_core.pipeline.social_auth.social_details",
+    "social_core.pipeline.social_auth.social_names",
+    "social_core.pipeline.social_auth.social_uid",
+    "social_core.pipeline.social_auth.auth_allowed",
+    "social_core.pipeline.social_auth.social_user",
+    "dojo.pro.identity.sso.pipeline.pro_apply_claim_mapping",
+    "dojo.pro.identity.sso.pipeline.pro_associate_existing_user",
+    "dojo.pro.identity.sso.pipeline.pro_create_user",
+    "social_core.pipeline.social_auth.associate_user",
+    "social_core.pipeline.social_auth.load_extra_data",
+    "social_core.pipeline.user.user_details",
+    "dojo.pro.identity.sso.pipeline.pro_sync_groups",
+    "dojo.pro.identity.sso.pipeline.pro_record_success",
+)
+# Pro: identity providers on private networks the SSO backends may reach: exact host names or *.suffix wildcards (the
+# connector egress rules, dojo/pro/connectors/egress.py). Empty: public identity providers only.
+PRO_SSO_ALLOWED_HOSTS = env.list("DD_PRO_SSO_ALLOWED_HOSTS", default=[])
+
 SPECTACULAR_SETTINGS = {
     "TITLE": "DefectDojo API v2",
     "DESCRIPTION": "DefectDojo - Open Source vulnerability Management made easy. Prefetch related parameters/responses not yet in the schema.",
@@ -972,6 +1009,7 @@ INSTALLED_APPS = (
     "dojo.pro.sensei",  # Pro: Sensei + AI (#34)
     "oauth2_provider",  # Pro: MCP OAuth 2.1 authorization server (django-oauth-toolkit)
     "dojo.pro.mcp_oauth",  # Pro: MCP OAuth
+    "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",
     "multiselectfield",

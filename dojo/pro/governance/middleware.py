@@ -2,8 +2,9 @@
 LoginSettingsMiddleware: enforces the saved Login Settings on the login and password reset views.
 
 Listed right after "dojo.middleware.LoginRequiredMiddleware" (one Pro: line in settings.dist.py). It acts in
-process_view, where the URL is resolved, and only on the password sign-in views (is_password_login) and the password
-reset views, so every other request costs nothing. Hiding the fields on the login page is not enforcement: the
+process_view, where the URL is resolved, and only on the password sign-in views (is_password_login), the password
+reset views and a GET of the login page (Auto-Redirect to the single enabled SSO provider), so every other request
+costs nothing. Hiding the fields on the login page is not enforcement: the
 refusal is here, server-side.
 """
 import logging
@@ -19,6 +20,7 @@ from django_ratelimit.exceptions import Ratelimited
 from dojo.decorators import dojo_ratelimit
 from dojo.pro.governance import services
 from dojo.pro.governance.constants import PASSWORD_LOGIN_OFF, PASSWORD_RESET_URL_NAMES
+from dojo.pro.identity.sso import views as sso_views
 from dojo.user.ui.views import login_password_ratelimit_key
 
 logger = logging.getLogger(__name__)
@@ -80,6 +82,9 @@ class LoginSettingsMiddleware:
             return refusal(request)
         if name in PASSWORD_RESET_URL_NAMES and not services.effective_login_settings().forgot_password:
             raise Http404
+        if request.method == "GET" and name == "login":
+            # Auto-Redirect: straight on to the single enabled SSO provider (None: show the login page)
+            return sso_views.auto_redirect(request)
         return None
 
     @staticmethod

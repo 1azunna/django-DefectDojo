@@ -12,17 +12,24 @@
             <span class="dd-tag dd-tag--info dd-tag--sm">{{ provider.protocol }}</span>
             <span class="dd-tag dd-tag--info dd-tag--sm">{% if provider.kind == "provisioning" %}{% trans "Provisioning" %}{% else %}{% trans "Authentication" %}{% endif %}</span>
             {% if provider.configured %}
-                {% if provider.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% else %}<span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Listed in the settings, but its library is not installed' %}">{% trans "Disabled" %}</span>{% endif %}
-            {% else %}
+                {% if provider.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% elif provider.page %}<span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Configured, but its Enable box is not ticked' %}">{% trans "Disabled" %}</span>{% else %}<span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Listed in the settings, but its library is not installed' %}">{% trans "Disabled" %}</span>{% endif %}
+            {% elif not provider.page %}
                 {% if provider.installed %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Library installed" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% blocktrans with package=provider.package %}{{ package }} is not installed in this image{% endblocktrans %}">{% trans "Not installed" %}</span>{% endif %}
             {% endif %}
             {% if provider.beta %}<span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endif %}
             <span class="text-xs text-text-muted">{% trans "One configuration per provider" %}</span>
         </div>
     </div>
+    {% if provider.page %}
+    <a class="dd-btn {% if provider.configured %}dd-btn--secondary{% else %}dd-btn--primary{% endif %} dd-btn--sm dd-settings-tile__open"
+       href="{{ provider.settings_url }}" data-settings-route="{{ provider.settings_route }}">
+        {% if provider.configured %}<i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Manage Configuration" %}{% else %}<i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Configure" %}{% endif %}
+    </a>
+    {% else %}
     <a class="dd-btn {% if provider.configured %}dd-btn--secondary{% else %}dd-btn--primary{% endif %} dd-btn--sm dd-settings-tile__open"
        href="{% url 'pro_authorization_provider' provider.key %}" data-pro-gov-drawer
        data-drawer-title="{% if provider.configured %}{% blocktrans with name=provider.name %}{{ name }} Configuration{% endblocktrans %}{% else %}{% blocktrans with name=provider.name %}Configure {{ name }}{% endblocktrans %}{% endif %}">
         {% if provider.configured %}<i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Manage Configuration" %}{% else %}<i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Configure" %}{% endif %}
     </a>
+    {% endif %}
 </li>

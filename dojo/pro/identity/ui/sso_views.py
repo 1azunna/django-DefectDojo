@@ -1,0 +1,125 @@
+"""SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract and Validate Config. Superusers."""
+from functools import wraps
+
+from django.contrib import messages
+from django.core.exceptions import PermissionDenied
+from django.http import Http404, JsonResponse
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils.translation import gettext as _
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
+
+from dojo.pro.identity import providers
+from dojo.pro.identity.sso import services, validate
+from dojo.pro.identity.ui.forms import ClaimMappingFormSet, ProviderSettingsForm
+from dojo.utils import add_breadcrumb
+
+GROUPS_UNAVAILABLE = _("Groups grant no access while this instance runs legacy authorization.")
+
+
+def _superuser_required(view):
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        return view(request, *args, **kwargs)
+    return wrapped
+
+
+def _row(spec):
+    return providers.saved_rows().get(spec.key)
+
+
+def _claim_initial(row):
+    if row is None:
+        return [{"claim": claim, "field": field} for claim, field in providers.STANDARD_CLAIMS]
+    return list(row.get("claim_mapping") or [])
+
+
+def _redirect_uri(request, spec):
+    return request.build_absolute_uri(reverse("social:complete", args=[spec.backend_name]))
+
+
+def _settings_page(request, spec):
+    row = _row(spec)
+    is_oidc = spec.key == providers.OIDC
+    form = ProviderSettingsForm(spec, row, request.POST or None)
+    claims = ClaimMappingFormSet(request.POST or None, prefix="claims", initial=_claim_initial(row)) if is_oidc else None
+    if request.method == "POST":
+        if form.is_valid() and (claims is None or claims.is_valid()):
+            services.save_provider(spec, form.values(), secret=form.cleaned_data["secret"],
+                                   enabled=form.cleaned_data["enabled"],
+                                   claim_mapping=claims.mappings() if claims is not None else None, user=request.user)
+            messages.add_message(request, messages.SUCCESS, _("%(provider)s settings saved.") % {"provider": spec.name},
+                                 extra_tags="alert-success")
+            return redirect(providers.get_provider(spec.key).settings_url)
+        messages.add_message(request, messages.ERROR, _("The settings were not saved. Check the highlighted fields."),
+                             extra_tags="alert-danger")
+    state = providers.get_provider(spec.key)
+    title = _("OIDC Settings") if is_oidc else _("%(provider)s Settings") % {"provider": spec.name}
+    add_breadcrumb(title=title, top_level=True, request=request)
+    return render(request, "pro/identity/sso_settings.html", {
+        "spec": spec,
+        "state": state,
+        "title": title,
+        "form": form,
+        "claims": claims,
+        "secret_saved": state.has_secret,
+        "group_fields": [f for f in spec.fields if f.group],
+        "groups_unavailable": GROUPS_UNAVAILABLE,
+        "redirect_uri": _redirect_uri(request, spec),
+        "validate_url": reverse("pro_sso_validate", args=[spec.key]),
+    })
+
+
+@require_http_methods(["GET", "POST"])
+@_superuser_required
+def oidc_settings(request):
+    return _settings_page(request, providers.spec_for(providers.OIDC))
+
+
+@require_GET
+@_superuser_required
+def oidc_settings_data(request):
+    """Pro's ``oidc_settings/initial`` contract. The secret is never returned."""
+    state = providers.get_provider(providers.OIDC)
+    return JsonResponse({"oidc_endpoint": state.values.get("oidc_endpoint", ""),
+                         "oidc_client_id": state.values.get("key", ""), "oidc_client_secret": "",
+                         "oidc_enabled": state.enabled})
+
+
+@require_http_methods(["GET", "POST"])
+@_superuser_required
+def oauth_settings(request):
+    spec = providers.SPECS_BY_QUERY_VALUE.get(request.GET.get("provider", ""))
+    if spec is None:
+        raise Http404
+    return _settings_page(request, spec)
+
+
+@require_POST
+@_superuser_required
+def validate_settings(request, key):
+    """Validate Config: checks the posted values without saving them."""
+    spec = providers.spec_for(key)
+    if spec is None or not spec.page:
+        raise Http404
+    row = _row(spec)
+    form = ProviderSettingsForm(spec, row, request.POST)
+    form.is_valid()
+    data = getattr(form, "cleaned_data", {})
+    values = {name: data.get(name) or "" for name in ("key", *(f.name for f in spec.form_fields))
+              if name not in form.errors}  # an invalid URL is never fetched
+    claims = []
+    if spec.key == providers.OIDC:
+        formset = ClaimMappingFormSet(request.POST, prefix="claims")
+        claims = formset.mappings() if formset.is_valid() else []
+    result = validate.run_checks(
+        spec, values, secret_available=bool(data.get("secret")) or providers.row_has_bound_secret(spec, row or {}),
+        redirect_uri=_redirect_uri(request, spec), claim_mapping=claims)
+    field_names = {"key", *(f.name for f in spec.form_fields)}
+    for name, errors in form.errors.items():
+        if name in field_names:
+            label = form.fields[name].label
+            result["checks"].insert(0, {"check": str(label), "status": validate.ERROR, "message": " ".join(errors)})
+    return JsonResponse(result)

@@ -2,7 +2,6 @@
 Business logic of the governance pages: usage metering, the effective login settings and the
 catalogue of sign-in providers. No request, form or serializer objects in here.
 """
-import importlib.util
 import os
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -502,117 +501,32 @@ def update_password_policy(values):
 
 
 # ---------------------------------------------------------------------------
-# Authorization providers
+# Authorization providers (the registry and its state live in dojo/pro/identity/providers.py)
 # ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class Provider:
-
-    """A sign-in provider Pro offers, and whether this instance has it configured."""
-
-    key: str
-    name: str
-    protocol: str
-    kind: str                       # "authentication" | "provisioning"
-    beta: bool
-    icon: str
-    module: str                     # importable module of the library that implements it
-    package: str                    # its pip distribution name
-    backend: str                    # the Django authentication backend (or app, for provisioning)
-    settings_names: tuple[str, ...]  # Django settings the backend reads (presence is reported, never values)
-    callback_path: str
-    docs_slug: str
-    installed: bool = False
-    configured: bool = False
-
-    @property
-    def enabled(self):
-        return self.configured and self.installed
-
-    @property
-    def urls_module(self):
-        """The URL configuration the provider's sign-in/callback views live in ("" when it needs none)."""
-        return {"social_core": "social_django.urls", "djangosaml2": "djangosaml2.urls", "django_scim": "django_scim.urls"}.get(
-            self.module, "")
-
-    @property
-    def docs_url(self):
-        return f"{settings.DOCUMENTATION_URL.rstrip('/')}/admin/sso/pro__{self.docs_slug}/"
-
-
-_SOCIAL = ("social_core", "social-auth-app-django")
-PROVIDERS = (
-    ("saml", "SAML", "SAML 2.0", "authentication", False, "fa-solid fa-id-card", ("djangosaml2", "djangosaml2"),
-     "djangosaml2.backends.Saml2Backend", ("SAML_CONFIG", "SAML_ATTRIBUTE_MAPPING"), "/saml2/acs/", "saml"),
-    ("oidc", "OpenID Connect", "OpenID Connect", "authentication", False, "fa-brands fa-openid", _SOCIAL,
-     "social_core.backends.open_id_connect.OpenIdConnectAuth",
-     ("SOCIAL_AUTH_OIDC_OIDC_ENDPOINT", "SOCIAL_AUTH_OIDC_KEY", "SOCIAL_AUTH_OIDC_SECRET"), "/complete/oidc/", "oidc"),
-    ("google", "Google", "OAuth 2.0", "authentication", False, "fa-brands fa-google", _SOCIAL,
-     "social_core.backends.google.GoogleOAuth2", ("SOCIAL_AUTH_GOOGLE_OAUTH2_KEY", "SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET"),
-     "/complete/google-oauth2/", "google"),
-    ("azuread", "Microsoft Entra ID", "OAuth 2.0", "authentication", False, "fa-brands fa-microsoft", _SOCIAL,
-     "social_core.backends.azuread_tenant.AzureADTenantOAuth2",
-     ("SOCIAL_AUTH_AZUREAD_TENANT_OAUTH2_KEY", "SOCIAL_AUTH_AZUREAD_TENANT_OAUTH2_SECRET",
-      "SOCIAL_AUTH_AZUREAD_TENANT_OAUTH2_TENANT_ID"), "/complete/azuread-tenant-oauth2/", "azure_ad"),
-    ("okta", "Okta", "OAuth 2.0", "authentication", False, "fa-solid fa-circle-dot", _SOCIAL,
-     "social_core.backends.okta.OktaOAuth2",
-     ("SOCIAL_AUTH_OKTA_OAUTH2_KEY", "SOCIAL_AUTH_OKTA_OAUTH2_SECRET", "SOCIAL_AUTH_OKTA_OAUTH2_API_URL"),
-     "/complete/okta-oauth2/", "okta"),
-    ("keycloak", "Keycloak", "OAuth 2.0", "authentication", False, "fa-solid fa-key", _SOCIAL,
-     "social_core.backends.keycloak.KeycloakOAuth2",
-     ("SOCIAL_AUTH_KEYCLOAK_KEY", "SOCIAL_AUTH_KEYCLOAK_SECRET", "SOCIAL_AUTH_KEYCLOAK_PUBLIC_KEY",
-      "SOCIAL_AUTH_KEYCLOAK_AUTHORIZATION_URL", "SOCIAL_AUTH_KEYCLOAK_ACCESS_TOKEN_URL"), "/complete/keycloak/", "keycloak"),
-    ("auth0", "Auth0", "OAuth 2.0", "authentication", False, "fa-solid fa-shield-halved", _SOCIAL,
-     "social_core.backends.auth0.Auth0OAuth2", ("SOCIAL_AUTH_AUTH0_KEY", "SOCIAL_AUTH_AUTH0_SECRET", "SOCIAL_AUTH_AUTH0_DOMAIN"),
-     "/complete/auth0/", "auth0"),
-    ("gitlab", "GitLab", "OAuth 2.0", "authentication", False, "fa-brands fa-gitlab", _SOCIAL,
-     "social_core.backends.gitlab.GitLabOAuth2", ("SOCIAL_AUTH_GITLAB_KEY", "SOCIAL_AUTH_GITLAB_SECRET", "SOCIAL_AUTH_GITLAB_API_URL"),
-     "/complete/gitlab/", "gitlab"),
-    ("github_enterprise", "GitHub Enterprise", "OAuth 2.0", "authentication", False, "fa-brands fa-github", _SOCIAL,
-     "social_core.backends.github_enterprise.GithubEnterpriseOAuth2",
-     ("SOCIAL_AUTH_GITHUB_ENTERPRISE_URL", "SOCIAL_AUTH_GITHUB_ENTERPRISE_API_URL", "SOCIAL_AUTH_GITHUB_ENTERPRISE_KEY",
-      "SOCIAL_AUTH_GITHUB_ENTERPRISE_SECRET"), "/complete/github-enterprise/", "github_enterprise"),
-    ("ldap", "LDAP", "LDAP", "authentication", True, "fa-solid fa-sitemap", ("django_auth_ldap", "django-auth-ldap"),
-     "django_auth_ldap.backend.LDAPBackend", ("AUTH_LDAP_SERVER_URI", "AUTH_LDAP_BIND_DN", "AUTH_LDAP_USER_SEARCH"), "", "ldap"),
-    ("scim", "SCIM Provisioning", "SCIM 2.0", "provisioning", True, "fa-solid fa-users-gear", ("django_scim", "django-scim2"),
-     "django_scim", ("SCIM_SERVICE_PROVIDER",), "/scim/v2/", "scim"),
-)
-
-
-def _installed(module):
-    try:
-        return importlib.util.find_spec(module) is not None
-    except (ImportError, ValueError):
-        return False
-
 
 def provider_catalog():
     """Every provider Pro offers, with this instance's real state, sorted by name."""
-    backends = set(settings.AUTHENTICATION_BACKENDS)
-    apps = set(settings.INSTALLED_APPS)
-    providers = []
-    for key, name, protocol, kind, beta, icon, (module, package), backend, names, callback, slug in PROVIDERS:
-        configured = backend in apps if kind == "provisioning" else backend in backends
-        providers.append(Provider(
-            key=key, name=name, protocol=protocol, kind=kind, beta=beta, icon=icon, module=module, package=package,
-            backend=backend, settings_names=names, callback_path=callback, docs_slug=slug,
-            installed=_installed(module), configured=configured,
-        ))
-    return sorted(providers, key=lambda p: p.name.lower())
+    from dojo.pro.identity import providers  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    return providers.provider_catalog()
 
 
 def get_provider(key):
-    return next((p for p in provider_catalog() if p.key == key), None)
+    from dojo.pro.identity import providers  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    return providers.get_provider(key)
 
 
 def provider_settings_presence(provider):
-    """``[(setting name, is set)]`` for a provider: which settings exist, never their values."""
+    """``[(setting name, is set)]`` for a provider configured by local settings: which exist, never their values."""
     return [(name, bool(getattr(settings, name, None))) for name in provider.settings_names]
 
 
 def other_backends():
     """Authentication backends in use that are not one of Pro's providers (e.g. ModelBackend)."""
-    known = {p.backend for p in provider_catalog()}
+    from dojo.pro.identity import providers  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    known = {spec.backend for spec in providers.SPECS}
     return [b for b in settings.AUTHENTICATION_BACKENDS if b not in known]
 
 
@@ -622,7 +536,8 @@ def providers_payload():
     return {
         "providers": [{
             "key": p.key, "name": p.name, "protocol": p.protocol, "kind": p.kind, "beta": p.beta,
-            "enabled": p.enabled, "configured": p.configured, "installed": p.installed, "docs_url": p.docs_url,
+            "enabled": p.enabled, "configured": p.configured, "settings_route": p.settings_route,
+            "installed": p.installed, "docs_url": p.docs_url,
         } for p in providers],
         "configured_count": sum(1 for p in providers if p.configured),
         "enabled_count": sum(1 for p in providers if p.enabled),

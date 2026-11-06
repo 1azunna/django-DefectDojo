@@ -76,3 +76,43 @@ class MFASettings(models.Model):
 
         values = saved_mfa_settings()
         return cls(**values) if values is not None else cls(pk=None)
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["secret"],
+)
+class IdentityProviderConfig(models.Model):
+
+    """
+    One SSO provider's configuration (OIDC or an OAuth 2.0 provider), keyed by the registry key in providers.py.
+
+    ``secret`` is the client secret, encrypted with ``dojo_crypto_encrypt``. It is write-only: never rendered, never
+    in the audit trail (``exclude``), and bound to the fields it was entered for (``secret_binding``, a SHA-256 of
+    them), so it is not sent to a changed client ID or endpoint until it is entered again. ``secret_updated_at`` is
+    what the audit trail shows when it changes.
+    """
+
+    key = models.CharField(max_length=32, unique=True)
+    enabled = models.BooleanField(default=False)
+    settings = models.JSONField(default=dict, blank=True, help_text=_("Non-secret values by form field name."))
+    secret = models.TextField(blank=True, default="", editable=False,
+                              help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    secret_binding = models.CharField(max_length=64, blank=True, default="", editable=False)
+    secret_updated_at = models.DateTimeField(null=True, blank=True, editable=False)
+    claim_mapping = models.JSONField(default=list, blank=True, help_text=_('[{"claim": ..., "field": ...}]'))
+    group_mapping_enabled = models.BooleanField(default=False)
+    group_claim = models.CharField(max_length=255, blank=True, default="")
+    group_filter_regex = models.CharField(max_length=1024, blank=True, default="")
+    remove_stale_groups = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Identity Provider Configuration")
+
+    def __str__(self):
+        return f"Identity provider {self.key}"

@@ -18,7 +18,19 @@ from unittests.pro.test_governance_audit import assert_denied
 PRO_PROVIDER_KEYS = {"saml", "oidc", "google", "azuread", "okta", "keycloak", "auth0", "gitlab", "github_enterprise",
                      "ldap", "scim"}
 MODEL_BACKEND = "django.contrib.auth.backends.ModelBackend"
-GOOGLE = "social_core.backends.google.GoogleOAuth2"
+SAML = "djangosaml2.backends.Saml2Backend"
+
+
+def configure_google(*, secret, enabled=True):
+    """An enabled Google provider, saved as its settings page saves it."""
+    from dojo.caching import reset_l1_cache  # noqa: PLC0415 -- lazy import
+    from dojo.pro.identity import providers  # noqa: PLC0415 -- lazy import
+    from dojo.pro.identity.sso.services import save_provider  # noqa: PLC0415 -- lazy import
+
+    row = save_provider(providers.spec_for("google"), {"key": "client-id-123", "whitelisted_domains": "example.com"},
+                        secret=secret, enabled=enabled)
+    reset_l1_cache()
+    return row
 
 
 class LoginSettingsServiceTest(TestCase):
@@ -49,7 +61,7 @@ class LoginSettingsServiceTest(TestCase):
                 self.assertTrue(setting.env.startswith("DD_"), setting.key)
 
 
-class ProviderCatalogTest(TestCase):
+class ProviderCatalogTest(DojoTestCase):
     def test_catalog_has_pro_providers_and_none_configured_here(self):
         catalog = services.provider_catalog()
         self.assertEqual(PRO_PROVIDER_KEYS, {p.key for p in catalog})
@@ -60,18 +72,18 @@ class ProviderCatalogTest(TestCase):
     def test_payload_contract(self):
         payload = services.providers_payload()
         self.assertEqual({"providers", "configured_count", "enabled_count"}, set(payload))
-        self.assertEqual({"key", "name", "protocol", "kind", "beta", "enabled", "configured", "installed", "docs_url"},
-                         set(payload["providers"][0]))
+        self.assertEqual({"key", "name", "protocol", "kind", "beta", "enabled", "configured", "settings_route",
+                          "installed", "docs_url"}, set(payload["providers"][0]))
         scim = next(p for p in payload["providers"] if p["key"] == "scim")
         self.assertEqual(("SCIM 2.0", "provisioning", True), (scim["protocol"], scim["kind"], scim["beta"]))
 
-    @override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, GOOGLE), SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET="very-secret-value")  # noqa: S106
     def test_configured_detection_never_exposes_values(self):
+        # Google is configured on its settings page now (an IdentityProviderConfig row), not by Django settings
+        configure_google(secret="very-secret-value")  # noqa: S106
         google = services.get_provider("google")
         self.assertTrue(google.configured)
         self.assertEqual(google.installed, google.enabled)
-        self.assertEqual([("SOCIAL_AUTH_GOOGLE_OAUTH2_KEY", False), ("SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET", True)],
-                         services.provider_settings_presence(google))
+        self.assertEqual([], services.provider_settings_presence(google))
         payload = services.providers_payload()
         self.assertEqual(1, payload["configured_count"])
         self.assertNotIn("very-secret-value", json.dumps(payload))
@@ -161,13 +173,18 @@ class SettingsViewTest(DojoTestCase):
                 assert_denied(self, self.client.get(reverse(name, args=args)))
 
     def test_configured_provider_drawer_shows_presence_not_secrets(self):
+        # The drawer is kept for providers configured by local settings (SAML, LDAP, SCIM); Google has its own page
         self.client.force_login(self.admin, backend=MODEL_BACKEND)
-        with override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, GOOGLE), SOCIAL_AUTH_GOOGLE_OAUTH2_KEY="client-id-123",
-                               SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET="very-secret-value"):  # noqa: S106
+        with override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, SAML), SAML_CONFIG={"key": "very-secret-value"},
+                               SAML_ATTRIBUTE_MAPPING={"uid": "client-id-123"}):
             page = self.client.get(reverse("pro_authorization_providers")).content.decode()
-            drawer = self.client.get(reverse("pro_authorization_provider", args=["google"])).content.decode()
+            drawer = self.client.get(reverse("pro_authorization_provider", args=["saml"])).content.decode()
         self.assertIn("Manage Configuration", page)
         for body in (page, drawer):
             self.assertNotIn("very-secret-value", body)
             self.assertNotIn("client-id-123", body)
-        self.assertIn("SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET", drawer)
+        self.assertIn("SAML_CONFIG", drawer)
+        configure_google(secret="very-secret-value")  # noqa: S106
+        page = self.client.get(reverse("pro_authorization_providers")).content.decode()
+        self.assertIn(f'href="{reverse("pro_sso_oauth_settings")}?provider=google"', page)
+        self.assertNotIn("very-secret-value", page)

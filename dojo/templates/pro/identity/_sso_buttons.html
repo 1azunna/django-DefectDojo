@@ -1,0 +1,18 @@
+{% load i18n %}
+{% comment %}
+One sign-in button per enabled SSO provider (registry order). social:begin is POST-only with CSRF, so each button is a
+form. ``next`` is passed through as given; the begin view keeps it only when it stays on this site.
+{% endcomment %}
+{% if PRO_SSO_PROVIDERS %}
+    <div class="pro-sso-buttons" style="display: flex; flex-direction: column; gap: 0.5rem; margin-top: 1.25rem;" data-pro-sso-buttons>
+        {% for provider in PRO_SSO_PROVIDERS %}
+            <form method="post" action="{% url 'social:begin' provider.backend_name %}" style="margin: 0;">
+                {% csrf_token %}
+                {% if request.GET.next %}<input type="hidden" name="next" value="{{ request.GET.next }}">{% endif %}
+                <button type="submit" class="btn btn-default login-btn" style="background: var(--color-surface); color: var(--color-text); border: 1px solid var(--color-border);" data-pro-sso-provider="{{ provider.key }}">
+                    <i class="{{ provider.icon }}" aria-hidden="true"></i> {{ provider.button_label }}
+                </button>
+            </form>
+        {% endfor %}
+    </div>
+{% endif %}
