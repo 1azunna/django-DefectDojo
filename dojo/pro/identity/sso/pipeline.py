@@ -1,20 +1,19 @@
 """
 Pro's SSO pipeline steps (SOCIAL_AUTH_PIPELINE in settings.dist.py lists them between social-core's own).
 
-Linking rule (owner's decision):
+Linking rule (owner's decision: "Only link the account by email if it was existing on DefectDojo (non-SSO user)"):
 - Once linked, an identity is found by the provider's stable uid only (social-core's ``social_user``).
-- Usernames are compared under one normalization (``normalize_username``: NFKC and casefold). On a first sign-in,
-  an existing account is linked when it is the only account whose username matches the provider's username under
-  that normalization, and that username also equals it exactly (the login form compares usernames exactly). A
-  look-alike match (case or Unicode form) or more than one match is refused. The same normalization decides whether
-  a new account's username collides. A
-  username that comes from an email claim needs ``email_verified: true`` from the provider. Superuser and staff
-  accounts, inactive accounts and accounts already linked to another identity of the same provider are never linked.
-- With no account to link, one is created only when Login Settings' Create User on Successful Login is on. It gets
-  no global role, no group and no permission.
+- A username claim never links an existing account. On a first sign-in, an existing account is linked only by the
+  email the provider vouches for (``provider_email``: per provider, VERIFIED_EMAIL_FLAG must be ``true``), and only
+  when exactly one account has that email (trimmed, NFKC and casefold: ``normalize_email``) and that account is a
+  local one: active, not superuser or staff, with no association with any provider and no ``SSOIdentityTombstone``.
+  Any other match (unverified, more than one account, or an account that fails one of those) is refused.
+- With no account matching the email, one is created only when Login Settings' Create User on Successful Login is
+  on. It gets no global role, no group and no permission, and its username (the provider's username claim) may not
+  collide with an existing one under ``normalize_username`` (NFKC and casefold).
 - A session that is already signed in never links an identity to its account here.
-- An identity whose account was deleted (an ``SSOIdentityTombstone``, recorded by signals.py) is never linked by
-  username again.
+- An identity whose account was deleted (an ``SSOIdentityTombstone``, recorded by signals.py) is refused before any
+  account is looked up.
 
 Every refusal raises a social-core exception; the sign-in views turn each one into the same generic message and
 roll back everything the pipeline wrote.
@@ -31,12 +30,17 @@ logger = logging.getLogger(__name__)
 
 # Keys of the token response that the pipeline's ``response`` also carries: never claims
 TOKEN_RESPONSE_KEYS = frozenset({"access_token", "refresh_token", "id_token", "token_type", "expires_in", "scope"})
-EMAIL_CLAIMS = frozenset({"email"})
-# Where each provider's username comes from (OIDC: its claim mapping, else preferred_username)
+# Where each provider's username comes from (OIDC: its claim mapping, else preferred_username). It names a new
+# account only: it never links an existing one
 USERNAME_CLAIMS = {"google": "email", "azuread": "upn", "okta": "preferred_username",
                    "keycloak": "preferred_username", "gitlab": "username", "github_enterprise": "login",
                    "auth0": "nickname"}
 _USERNAME_CHARS = re.compile(r"[\w@.+_-]")
+# The claim that must be exactly true for the provider's ``email`` claim to link an account. Entra sends no
+# email_verified: xms_edov (email domain owner verified) is an optional claim the app registration must add. GitLab
+# and GitHub Enterprise send no flag (their verified-email lists are not read): their email never links
+VERIFIED_EMAIL_FLAG = {"oidc": "email_verified", "google": "email_verified", "okta": "email_verified",
+                       "keycloak": "email_verified", "auth0": "email_verified", "azuread": "xms_edov"}
 
 
 def sanitize_username(username):
@@ -59,6 +63,22 @@ def accounts_matching(username):
     # Python, not SQL: PostgreSQL's lower() is not casefold, and normalize() depends on the server encoding
     return [(pk, name) for pk, name in Dojo_User.objects.values_list("id", "username").iterator()
             if normalize_username(name) == target]
+
+
+def normalize_email(email):
+    """normalize_username, then trimmed."""
+    return normalize_username(email).strip()
+
+
+def accounts_with_email(email):
+    """Ids of every account whose email equals ``email`` under normalize_email."""
+    from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, app registry
+
+    target = normalize_email(email)
+    if not target:
+        return []
+    return [pk for pk, address in Dojo_User.objects.exclude(email="").values_list("id", "email").iterator()
+            if normalize_email(address) == target]
 
 
 def claims_of(backend, response):
@@ -94,7 +114,21 @@ def pro_apply_claim_mapping(backend, details, response, *args, **kwargs):
                     username_claim = claim
     elif username_claim in claims and isinstance(claims[username_claim], str):
         details["username"] = claims[username_claim]
-    return {"details": details, "pro_username_claim": username_claim}
+    return {"details": details}
+
+
+def provider_email(backend, details, response):
+    """
+    ``(email, verified)``: the provider's ``email`` claim (never another claim, such as Entra's upn) and whether its
+    VERIFIED_EMAIL_FLAG is exactly true. Auth0's validated ID token reaches the pipeline as the details only.
+    """
+    key = _key(backend)
+    source = details if key == "auth0" else claims_of(backend, response)
+    email = source.get("email")
+    if not isinstance(email, str) or not email.strip():
+        return "", False
+    flag = VERIFIED_EMAIL_FLAG.get(key)
+    return email, flag is not None and source.get(flag) is True
 
 
 def _refuse(backend, reason, code="identity_in_use"):
@@ -102,8 +136,7 @@ def _refuse(backend, reason, code="identity_in_use"):
     raise AuthAssociationError(backend, code=code, stage="pipeline")
 
 
-def pro_associate_existing_user(backend, details, response, *args, user=None, social=None, pro_username_claim="",
-                                uid=None, **kwargs):
+def pro_associate_existing_user(backend, details, response, *args, user=None, social=None, uid=None, **kwargs):
     if user is not None:
         if social is None:
             _refuse(backend, "a signed-in session cannot link an identity")
@@ -112,28 +145,23 @@ def pro_associate_existing_user(backend, details, response, *args, user=None, so
 
     if uid is not None and SSOIdentityTombstone.objects.filter(provider=backend.name, uid=str(uid)).exists():
         _refuse(backend, "the identity belonged to a deleted account", code="identity_deleted")
-    username = details.get("username") or ""
-    if not username:
-        return None
+    email, verified = provider_email(backend, details, response)
+    matches = accounts_with_email(email)
+    if not matches:
+        return None  # pro_create_user decides
     from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, app registry
 
-    matches = accounts_matching(username)
-    if not matches:
-        return None
+    if not verified:
+        _refuse(backend, "the email matches an account but the provider does not vouch for it")
     if len(matches) > 1:
-        _refuse(backend, "more than one account matches the username after normalization")
-    existing_id, existing_username = matches[0]
-    if existing_username != username:
-        _refuse(backend, "only a look-alike username (case or Unicode form) matches")
-    existing = Dojo_User.objects.get(pk=existing_id)
-    if pro_username_claim in EMAIL_CLAIMS and claims_of(backend, response).get("email_verified") is not True:
-        _refuse(backend, "the username comes from an unverified email claim")
+        _refuse(backend, "more than one account has the email")
+    existing = Dojo_User.objects.get(pk=matches[0])
     if existing.is_superuser or existing.is_staff:
         _refuse(backend, "superuser and staff accounts are never linked automatically")
     if not existing.is_active:
         _refuse(backend, "the matching account is inactive")
-    if existing.social_auth.filter(provider=backend.name).exists():
-        _refuse(backend, "the matching account is linked to another identity of this provider")
+    if existing.social_auth.exists() or SSOIdentityTombstone.objects.filter(user_id=existing.pk).exists():
+        _refuse(backend, "the matching account is not a local account (it has or had an SSO identity)")
     return {"user": existing, "is_new": False}
 
 
@@ -146,8 +174,10 @@ def pro_create_user(strategy, details, backend, *args, user=None, **kwargs):
     if not effective_login_settings().create_user:
         logger.warning("SSO sign-in with %s refused: no matching account and Create User is off", backend.name)
         raise AuthPolicyError(backend, code="authentication_disallowed", stage="pipeline")
-    username = sanitize_username(details.get("username"))
-    if not username or accounts_matching(username):
+    claimed = details.get("username")
+    username = sanitize_username(claimed)
+    # The claim as sent and the username it becomes: a look-alike of an existing account is refused either way
+    if not username or accounts_matching(username) or accounts_matching(claimed):
         _refuse(backend, "no usable username for a new account (empty, or it collides after normalization)")
     new_user = Dojo_User(username=username, email=(details.get("email") or "")[:254],
                          first_name=(details.get("first_name") or "")[:150],

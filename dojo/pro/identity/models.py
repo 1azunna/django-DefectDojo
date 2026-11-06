@@ -122,8 +122,8 @@ class SSOIdentityTombstone(models.Model):
 
     """
     An SSO identity (provider backend name and the provider's uid) whose account was deleted. Recorded when a user
-    with an association is deleted (signals.py); the SSO pipeline then never links that identity to an account by
-    username, so it cannot silently attach to another account that has, or later takes, the same username.
+    with an association is deleted (signals.py); the SSO pipeline then refuses that identity before looking up any
+    account, so it cannot silently attach to another account that has, or later takes, the same email or username.
     """
 
     provider = models.CharField(max_length=32)

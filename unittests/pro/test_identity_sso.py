@@ -39,8 +39,8 @@ from dojo.models import Dojo_User, UserContactInfo
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import mfa, providers
-from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings
-from dojo.pro.identity.sso import backends, http, services
+from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings, SSOIdentityTombstone
+from dojo.pro.identity.sso import backends, http, pipeline, services
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
@@ -643,42 +643,23 @@ class SSOSignInTest(SSOWorld):
 
     def test_existing_user_linking_rule(self):
         self.configure_oidc()
-        for username in ("sso-admin", "sso-staff", "sso-inactive"):
-            with self.subTest(username):
-                client = Client()
-                self.claims.update({"sub": f"sub-{username}", "preferred_username": username})
-                self.assert_refused(self.sign_in(client), client)
-        self.assertFalse(UserSocialAuth.objects.exists())
-        # An email-derived username needs email_verified
-        self.configure_oidc(claim_mapping=[{"claim": "email", "field": "username"}])
-        reader2 = self.make_user("reader2@example.com")
-        self.claims.update({"sub": "sub-unverified", "email": "reader2@example.com", "email_verified": False})
-        client = Client()
-        self.assert_refused(self.sign_in(client), client)
-        self.claims["email_verified"] = True
-        client = Client()
-        self.assertEqual(302, self.sign_in(client).status_code)
-        self.assertEqual(str(reader2.pk), self.signed_in_as(client))
-        # Exact username match links once; afterwards the uid decides, whatever the username claim says
-        self.configure_oidc()
-        self.claims.update({"sub": "reader-sub", "preferred_username": "sso-reader", "email_verified": False})
+        # The verified email of one local account links it once, whatever the username claim says
+        self.claims.update({"sub": "reader-sub", "preferred_username": "rita.at.idp"})
         client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
         self.assertEqual(str(self.reader.pk), self.signed_in_as(client))
-        self.claims["preferred_username"] = "sso-admin"
+        self.assertFalse(Dojo_User.objects.filter(username="rita.at.idp").exists())
+        # Afterwards the uid decides, whatever the claims say
+        self.claims.update({"preferred_username": "sso-admin", "email_verified": False})
         client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
         self.assertEqual(str(self.reader.pk), self.signed_in_as(client))
         self.assertFalse(Dojo_User.objects.get(pk=self.admin.pk).social_auth.exists())
-        # Another identity claiming the linked username is refused (no re-link by username)
-        self.claims.update({"sub": "intruder-sub", "preferred_username": "sso-reader"})
+        # Another identity with the linked account's verified email is refused: that account is an SSO account now
+        self.claims.update({"sub": "intruder-sub", "preferred_username": "sso-reader", "email_verified": True})
         client = Client()
         self.assert_refused(self.sign_in(client), client)
-        self.assertEqual({"reader-sub", "sub-unverified"}, set(UserSocialAuth.objects.values_list("uid", flat=True)))
-        # Usernames are matched exactly
-        self.claims.update({"sub": "case-sub", "preferred_username": "SSO-READER"})
-        client = Client()
-        self.assert_refused(self.sign_in(client), client)
+        self.assertEqual(["reader-sub"], list(UserSocialAuth.objects.values_list("uid", flat=True)))
 
     def test_signed_in_session_cannot_link_an_identity(self):
         self.configure_oidc()
@@ -693,7 +674,7 @@ class SSOSignInTest(SSOWorld):
 
     def test_unknown_user_created_only_when_create_user_on(self):
         self.configure_oidc()
-        self.claims.update({"sub": "new-sub", "preferred_username": "brand.new"})
+        self.claims.update({"sub": "new-sub", "preferred_username": "brand.new", "email": "brand.new@example.com"})
         self.assert_refused(self.sign_in())
         self.assertFalse(Dojo_User.objects.filter(username="brand.new").exists())
         self.login_settings(create_user=True)
@@ -713,7 +694,7 @@ class SSOSignInTest(SSOWorld):
     def test_failed_sign_in_rolls_back_account_changes(self):
         self.configure_oidc()
         self.login_settings(create_user=True)
-        self.claims.update({"sub": "rollback-sub", "preferred_username": "rolled.back"})
+        self.claims.update({"sub": "rollback-sub", "preferred_username": "rolled.back", "email": "rolled@example.com"})
 
         def fail_after_association(sender, instance, created, **kwargs):  # a test-only receiver
             if created:
@@ -841,6 +822,7 @@ class SSOLoginPolicyTest(SSOWorld):
 
         McpServiceSettings.objects.create(enabled=True)
         self.configure_oidc()
+        self.claims["preferred_username"] = "rita.at.idp"  # linked by its verified email, not by username
         registered = Client().post("/oauth/register", data=json.dumps({
             "client_name": "SSO Assistant", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]}),
@@ -865,6 +847,7 @@ class SSOLoginPolicyTest(SSOWorld):
         consent = self.client.get(response["Location"])
         self.assertEqual(200, consent.status_code)
         self.assertEqual(str(self.reader.pk), self.signed_in_as())
+        self.assertEqual(["oidc"], list(self.reader.social_auth.values_list("provider", flat=True)))
 
 
 class SSOHardeningTest(SSOWorld):
@@ -910,7 +893,7 @@ class SSOHardeningTest(SSOWorld):
             self.assertNotIn(secret, logged)
         # An unexpected error after the account was created rolls it back too
         self.idp.routes["GET", USERINFO] = self.idp_routes()["GET", USERINFO]
-        self.claims.update({"sub": "boom-sub", "preferred_username": "boom.user"})
+        self.claims.update({"sub": "boom-sub", "preferred_username": "boom.user", "email": "boom@example.com"})
 
         def fail_after_association(sender, instance, created, **kwargs):  # a test-only receiver
             if created:
@@ -938,6 +921,7 @@ class SSOHardeningTest(SSOWorld):
             "fullwidth, sanitized": fullwidth("sso") + "-" + fullwidth("reader") + "!",
         }
         users_before = Dojo_User.objects.count()
+        self.claims["email"] = None  # no email to link by: only the new account's username is in question
         for name, claimed in cases.items():
             with self.subTest(name):
                 client = Client()
@@ -945,22 +929,19 @@ class SSOHardeningTest(SSOWorld):
                 self.assert_refused(self.sign_in(client), client)
         self.assertEqual(users_before, Dojo_User.objects.count())  # no look-alike account was created
         self.assertFalse(UserSocialAuth.objects.exists())
-        # Two accounts that differ only in case: an exact claim for one of them is still ambiguous
-        self.make_user("Dana")
-        self.make_user("dana")
-        self.claims.update({"sub": "sub-dana", "preferred_username": "dana"})
-        client = Client()
-        self.assert_refused(self.sign_in(client), client)
-        self.assertFalse(UserSocialAuth.objects.exists())
-        # An exact, unambiguous match still links
+        # An exact match is refused too: a username never links an existing account
         self.claims.update({"sub": "sub-jose", "preferred_username": JOSE})
         client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(jose.social_auth.exists())
+        self.assertEqual(users_before, Dojo_User.objects.count())
+        # A username free under the normalization names the new account
+        self.claims.update({"sub": "sub-free", "preferred_username": "jose-two"})
+        client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
-        self.assertEqual(str(jose.pk), self.signed_in_as(client))
+        self.assertEqual(str(Dojo_User.objects.get(username="jose-two").pk), self.signed_in_as(client))
 
     def test_deleted_users_identity_never_relinks_by_username(self):
-        from dojo.pro.identity.models import SSOIdentityTombstone  # noqa: PLC0415 -- lazy import
-
         self.configure_oidc()
         self.claims.update({"sub": "reader-sub", "preferred_username": "sso-reader"})
         client = Client()
@@ -973,14 +954,18 @@ class SSOHardeningTest(SSOWorld):
         self.assertEqual([("oidc", "reader-sub", reader_pk, "sso-reader")],
                          list(SSOIdentityTombstone.objects.values_list("provider", "uid", "user_id", "username")))
         self.assertFalse(UserSocialAuth.objects.exists())
-        # Someone else now holds the username; the deleted user's identity must not attach to that account
-        newcomer = self.make_user("sso-reader")
+        # Someone else now holds the username and the email; the deleted user's identity must not attach to that
+        # account, and is refused before any account is looked up by email
+        newcomer = self.make_user("sso-reader", email="reader@example.com")
         client = Client()
-        self.assert_refused(self.sign_in(client), client)
+        with patch("dojo.pro.identity.sso.pipeline.accounts_with_email",
+                   wraps=pipeline.accounts_with_email) as lookup:
+            self.assert_refused(self.sign_in(client), client)
+        lookup.assert_not_called()
         self.assertFalse(UserSocialAuth.objects.exists())
         event = DiagnosticEvent.objects.get(source="sso")
         self.assertEqual("identity_deleted", event.detail["code"])
-        # Another identity of the provider with that username links as usual
+        # Another identity of the provider with that verified email links as usual
         self.claims.update({"sub": "newcomer-sub"})
         client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
@@ -1012,3 +997,148 @@ class SSOHardeningTest(SSOWorld):
             made = self.idp.urls()[calls:]
             self.assertIn(token, made)
             self.assertIn(userinfo, made)
+
+
+class SSOEmailLinkingTest(SSOWorld):
+
+    """An existing account is linked by the provider's verified email only, and only a local (non-SSO) one."""
+
+    def test_username_alone_never_links_an_existing_account(self):
+        self.configure_oidc()
+        # The username of an existing local account, with another verified email or with none
+        for name, email in {"other email": "someone@example.net", "no email": None}.items():
+            for create_user in (False, True):
+                with self.subTest(name, create_user=create_user):
+                    self.login_settings(create_user=create_user)
+                    client = Client()
+                    self.claims.update({"sub": f"sub-{name}-{create_user}", "preferred_username": "sso-reader",
+                                        "email": email})
+                    self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertEqual(1, Dojo_User.objects.filter(username="sso-reader").count())
+        # A free username with Create User on names a new account, never the existing one
+        self.claims.update({"sub": "sub-free", "preferred_username": "sso-reader-2"})
+        client = Client()
+        self.assertEqual(302, self.sign_in(client).status_code)
+        created = Dojo_User.objects.get(username="sso-reader-2")
+        self.assertEqual(str(created.pk), self.signed_in_as(client))
+        self.assertFalse(self.reader.social_auth.exists())
+
+    def test_verified_email_links_the_one_local_account(self):
+        self.configure_oidc()
+        self.claims.update({"sub": "sub-rita", "preferred_username": "rita.at.idp"})
+        response = self.sign_in()
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(str(self.reader.pk), self.signed_in_as())
+        self.assertEqual([("oidc", "sub-rita")], list(self.reader.social_auth.values_list("provider", "uid")))
+        self.assertFalse(Dojo_User.objects.filter(username="rita.at.idp").exists())
+
+    def test_unverified_email_never_links(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        for name, verified in {"false": False, "missing": None, "the string true": "true", "one": 1}.items():
+            with self.subTest(name):
+                client = Client()
+                self.claims.update({"sub": f"sub-{name}", "preferred_username": "new-" + name.replace(" ", "-"),
+                                    "email": "reader@example.com", "email_verified": verified})
+                self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        # Nor is a second account created for the email of an existing one
+        self.assertFalse(Dojo_User.objects.filter(username__startswith="new-").exists())
+
+    def test_email_of_an_account_with_any_sso_association_is_refused(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        UserSocialAuth.objects.create(user=self.reader, provider="gitlab", uid="gitlab-7")
+        self.claims.update({"sub": "oidc-sub", "preferred_username": "rita.at.idp"})
+        self.assert_refused(self.sign_in())
+        self.assertEqual(["gitlab"], list(self.reader.social_auth.values_list("provider", flat=True)))
+        # No association left, but an SSO tombstone names the account
+        UserSocialAuth.objects.all().delete()
+        SSOIdentityTombstone.objects.create(provider="gitlab", uid="gitlab-7", user_id=self.reader.pk,
+                                            username=self.reader.username)
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertFalse(Dojo_User.objects.filter(username="rita.at.idp").exists())
+
+    def test_email_matching_two_accounts_is_refused(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        self.make_user("twin-a", email="Twin@example.com")
+        self.make_user("twin-b", email="twin@example.com")
+        self.claims.update({"sub": "sub-twin", "preferred_username": "twin-c", "email": "twin@example.com"})
+        self.assert_refused(self.sign_in())
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertFalse(Dojo_User.objects.filter(username="twin-c").exists())
+
+    def test_privileged_or_inactive_account_never_linked_by_email(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        root = self.make_user("sso-root", is_superuser=True, email="sso-root@example.com")  # superuser, not staff
+        for user in (self.admin, self.staff, self.inactive):
+            Dojo_User.objects.filter(pk=user.pk).update(email=f"{user.username}@example.com")
+        for user in (self.admin, self.staff, self.inactive, root):
+            with self.subTest(user.username):
+                client = Client()
+                self.claims.update({"sub": f"sub-{user.username}", "preferred_username": f"new-{user.username}",
+                                    "email": f"{user.username}@example.com"})
+                self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertFalse(Dojo_User.objects.filter(username__startswith="new-").exists())
+
+    def test_tombstoned_identity_refused_before_email_lookup(self):
+        self.configure_oidc()
+        SSOIdentityTombstone.objects.create(provider="oidc", uid="gone-sub", user_id=None, username="gone")
+        self.claims["sub"] = "gone-sub"  # with the reader's verified email
+        with patch("dojo.pro.identity.sso.pipeline.accounts_with_email",
+                   wraps=pipeline.accounts_with_email) as lookup:
+            self.assert_refused(self.sign_in())
+            lookup.assert_not_called()
+            self.assertEqual("identity_deleted", DiagnosticEvent.objects.get(source="sso").detail["code"])
+            self.claims["sub"] = "fresh-sub"
+            client = Client()
+            self.assertEqual(302, self.sign_in(client).status_code)
+            lookup.assert_called_once()
+        self.assertEqual(str(self.reader.pk), self.signed_in_as(client))
+
+    def test_email_matches_under_one_normalization(self):
+        self.configure_oidc()
+        Dojo_User.objects.filter(pk=self.reader.pk).update(email="Reader@Example.com")
+        variants = {"case": "READER@EXAMPLE.COM", "padded": "  reader@example.com\t",
+                    "fullwidth": fullwidth("reader@example.com"), "fullwidth and case": fullwidth("Reader@EXAMPLE.com")}
+        for name, claimed in variants.items():
+            with self.subTest(name):
+                client = Client()
+                self.claims.update({"sub": f"sub-{name}", "email": claimed})
+                self.assertEqual(302, self.sign_in(client).status_code)
+                self.assertEqual(str(self.reader.pk), self.signed_in_as(client))
+                UserSocialAuth.objects.all().delete()  # a local account again for the next variant
+                Dojo_User.objects.filter(pk=self.reader.pk).update(email="Reader@Example.com")
+        # A look-alike that is another address under NFKC (Cyrillic e) is not the account
+        self.claims.update({"sub": "sub-cyrillic", "email": "r" + chr(0x0435) + "ader@example.com"})
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+
+    def test_verified_email_source_per_provider(self):
+        claims = {"email": "a@example.com", "email_verified": True, "upn": "b@example.com"}
+
+        def source(key, response, details=None):
+            backend = type("Backend", (), {"pro_key": key, "id_token": None, "name": key})()
+            return pipeline.provider_email(backend, details or {}, response)
+
+        for key in ("oidc", "google", "okta", "keycloak"):
+            self.assertEqual(("a@example.com", True), source(key, claims), key)
+            self.assertEqual(("a@example.com", False), source(key, {**claims, "email_verified": "true"}), key)
+        # Auth0: its validated ID token reaches the pipeline as the details only
+        self.assertEqual(("a@example.com", True), source("auth0", {}, {"email": "a@example.com",
+                                                                        "email_verified": True}))
+        self.assertEqual(("a@example.com", False), source("auth0", claims, {"email": "a@example.com"}))
+        # Entra: the email claim, verified only by xms_edov (email domain owner verified); upn is never used
+        self.assertEqual(("a@example.com", False), source("azuread", claims))
+        self.assertEqual(("a@example.com", True), source("azuread", {**claims, "xms_edov": True}))
+        self.assertEqual(("", False), source("azuread", {"upn": "b@example.com", "xms_edov": True}))
+        # GitLab and GitHub Enterprise send no verification flag: never verified
+        for key in ("gitlab", "github_enterprise"):
+            self.assertEqual(("a@example.com", False), source(key, claims), key)
