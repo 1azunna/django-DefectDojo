@@ -7,13 +7,14 @@ The SSO sign-in views, served as ``social:begin`` (``login/<backend>/``) and ``s
   session that is already signed in goes straight to it.
 - Both are rate-limited per client address, and complete also per provider (constants.SSO_RATE_*): over a limit,
   429 on the login page before the identity provider is called.
-- complete runs the whole pipeline in one transaction. Any social-auth failure (a refused, denied, forged or expired
-  sign-in, or a refusal of the linking rules) rolls back every account change, is recorded in Diagnostics, and sends
+- complete runs the whole pipeline in one transaction. Any failure (a refused, denied, forged or expired sign-in, a
+  refusal of the linking rules, or any other exception, whose type and stack frames are logged) rolls back every account change, is recorded in Diagnostics, and sends
   the browser to the login page with one generic message, never the provider's own error text.
 - ``auto_redirect(request)`` answers the login page while Login Settings' Auto-Redirect is on and exactly one
   provider is enabled: a page that posts to that provider's begin URL, keeping ``next``.
 """
 import logging
+import traceback
 
 from django.conf import settings
 from django.contrib import messages
@@ -113,6 +114,12 @@ def _failed(request, state, error, signed_in_before):
     return HttpResponseRedirect(f"{login_url}?{urlencode({NEXT: target})}" if target else login_url)
 
 
+def _unexpected(state, error):
+    """Log an error that is not social-auth's own: its type and stack frames, never its text or local values."""
+    logger.error("Unexpected %s during SSO sign-in with %s:\n%s", type(error).__name__, state.backend_name,
+                 "".join(traceback.format_tb(error.__traceback__)))
+
+
 @never_cache
 @require_POST
 def begin(request, backend):
@@ -130,6 +137,9 @@ def begin(request, backend):
         return social_views.auth(request, backend)
     except SocialAuthBaseException as error:
         return _failed(request, state, error, None)
+    except Exception as error:  # anything else ends the same way, never as a 500
+        _unexpected(state, error)
+        return _failed(request, state, error, None)
 
 
 @never_cache
@@ -143,6 +153,9 @@ def complete(request, backend):
         with transaction.atomic():
             return social_views.complete(request, backend)
     except SocialAuthBaseException as error:
+        return _failed(request, state, error, signed_in_before)
+    except Exception as error:  # rolled back like a refusal, never a 500
+        _unexpected(state, error)
         return _failed(request, state, error, signed_in_before)
 
 

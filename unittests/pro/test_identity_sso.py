@@ -893,3 +893,39 @@ class SSOHardeningTest(SSOWorld):
             self.assertEqual(429, self.complete(client).status_code)
             self.assertEqual(calls, len(self.idp.requests))
         self.assertFalse(DiagnosticEvent.objects.filter(source="sso").exists())  # throttled requests are not events
+
+    def test_unexpected_error_in_complete_is_generic_and_rolled_back(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        # The provider's userinfo answer is a JSON list, not an object: social-core raises AttributeError, which is
+        # not one of its own exceptions
+        self.idp.routes["GET", USERINFO] = lambda _request: ["not", "an", "object"]
+        self.begin(next_url="/product")
+        with self.assertLogs("dojo.pro.identity.sso.views", level="ERROR") as logs:
+            response = self.complete()
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(reverse("login") + "?next=%2Fproduct", response["Location"])
+        self.assertContains(self.client.get(response["Location"]), GENERIC)
+        self.assertIsNone(self.signed_in_as())
+        event = DiagnosticEvent.objects.get(source="sso")
+        self.assertEqual(("failed", "AttributeError"), (event.status, event.detail["error"]))
+        logged = "\n".join(logs.output)
+        self.assertIn("AttributeError", logged)
+        for secret in (SECRET, "idp-access-token", "idp-refresh-token", "the-code", "eyJ"):
+            self.assertNotIn(secret, logged)
+        # An unexpected error after the account was created rolls it back too
+        self.idp.routes["GET", USERINFO] = self.idp_routes()["GET", USERINFO]
+        self.claims.update({"sub": "boom-sub", "preferred_username": "boom.user"})
+
+        def fail_after_association(sender, instance, created, **kwargs):  # a test-only receiver
+            if created:
+                msg = "unexpected"
+                raise RuntimeError(msg)
+
+        post_save.connect(fail_after_association, sender=UserSocialAuth, dispatch_uid="test-sso-unexpected")
+        self.addCleanup(post_save.disconnect, sender=UserSocialAuth, dispatch_uid="test-sso-unexpected")
+        client = Client()
+        with self.assertLogs("dojo.pro.identity.sso.views", level="ERROR"):
+            self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(Dojo_User.objects.filter(username="boom.user").exists())
+        self.assertFalse(UserSocialAuth.objects.exists())
