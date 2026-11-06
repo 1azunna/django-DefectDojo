@@ -12,7 +12,7 @@ DCR_RATE_PER_ADDRESS = "10/h"
 DCR_RATE_GLOBAL = "100/h"
 DCR_RATE_GROUP = "pro.mcp_oauth.register"
 DCR_MAX_PENDING = 500  # self-registered clients not yet authorized by anyone
-# Postgres advisory transaction lock serialising the pending-client count and insert of a registration ("mcp_dcr")
+# Postgres advisory transaction lock ("mcp_dcr") serialising registration, the unused-client purge and consent
 DCR_LOCK_KEY = 0x6D63705F646372
 DCR_MAX_BODY = 16 * 1024
 DCR_MAX_REDIRECT_URIS = 10

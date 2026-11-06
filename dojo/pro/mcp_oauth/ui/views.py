@@ -13,7 +13,6 @@ import logging
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.decorators import method_decorator
@@ -179,17 +178,19 @@ class McpAuthorizationView(AuthorizationView):
 
     def form_valid(self, form):
         data = form.cleaned_data
-        application = (Application.objects.select_related("pro_mcp_client")
-                       .filter(client_id=data["client_id"]).first())
         redirect_uri = data["redirect_uri"]
-        # The form's hidden fields can be edited: never redirect an error to a URI the client did not register
-        if (application is None or not services.client_is_usable(application)
-                or services.redirect_uri_problem(redirect_uri) or not application.redirect_uri_allowed(redirect_uri)):
-            return render(self.request, self.template_name, {"invalid_request": True}, status=400)
-        if error := mcp_request_error(data.get("code_challenge_method"), (data.get("resource") or "").split(),
-                                      data.get("state"), redirect_uri):
-            return self.error_response(error, application)
-        with transaction.atomic():
+        # Under the client lock the purge cannot delete the client between this check and its code being issued
+        with services.clients_locked():
+            application = (Application.objects.select_related("pro_mcp_client")
+                           .filter(client_id=data["client_id"]).first())
+            # The form's hidden fields can be edited: never redirect an error to a URI the client did not register
+            if (application is None or not services.client_is_usable(application)
+                    or services.redirect_uri_problem(redirect_uri)
+                    or not application.redirect_uri_allowed(redirect_uri)):
+                return render(self.request, self.template_name, {"invalid_request": True}, status=400)
+            if error := mcp_request_error(data.get("code_challenge_method"), (data.get("resource") or "").split(),
+                                          data.get("state"), redirect_uri):
+                return self.error_response(error, application)
             response = super().form_valid(form)
             if data.get("allow") and self.success_url:
                 services.record_consent(self.request.user, application)

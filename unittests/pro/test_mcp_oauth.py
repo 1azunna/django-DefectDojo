@@ -670,6 +670,93 @@ class McpOAuthRegistrationTest(McpOAuthWorld):
                 self.assertEqual(200, response.status_code, (path, header))
 
 
+class McpOAuthPurgeTest(McpOAuthWorld):
+    def record_statements(self):
+        statements = []
+
+        def record(execute, sql, params, many, context):
+            statements.append(sql)
+            return execute(sql, params, many, context)
+
+        return statements, connection.execute_wrapper(record)
+
+    def first(self, statements, predicate, what, start=0):
+        index = next((i for i, sql in enumerate(statements) if i >= start and predicate(sql)), None)
+        self.assertIsNotNone(index, f"no {what} statement in {statements}")
+        return index
+
+    def new_client(self, name, *, self_registered=True):
+        return services.register_client(name=name, redirect_uris=[REDIRECT], confidential=False,
+                                        self_registered=self_registered, registered_by=self.admin).client
+
+    def test_purge_keeps_clients_that_ever_held_a_grant_token_or_consent(self):
+        past = timezone.now() - timedelta(days=1)
+        unused = self.new_client("unused")
+        with_grant = self.new_client("expired code")
+        Grant.objects.create(user=self.reader, application=with_grant.application, code=secrets.token_urlsafe(30),
+                             expires=past, redirect_uri=REDIRECT, scope="mcp:read")
+        with_access = self.new_client("expired access token")
+        self.raw_access_token(self.reader, with_access.application, resource=[metadata.resource_url()],
+                              expires_in=-3600)
+        with_refresh = self.new_client("revoked refresh token")
+        refresh = RefreshToken(user=self.reader, application=with_refresh.application, revoked=past)
+        set_token_value(refresh, secrets.token_urlsafe(30))
+        refresh.save()
+        with_consent = self.new_client("revoked consent")
+        McpAuthorization.objects.create(user=self.reader, client=with_consent, scope="mcp:read", granted_at=past,
+                                        revoked_at=past, revoked_reason="user")
+        admin_made = self.new_client("admin-made", self_registered=False)
+        # All old only now: each registration purges, and would have removed the earlier ones before their rows
+        McpClient.objects.update(created_at=timezone.now() - UNUSED_CLIENT_TTL)
+        self.assertTrue(all(c.first_authorized_at is None for c in McpClient.objects.all()))
+        statements, recording = self.record_statements()
+        with recording:
+            self.assertEqual(1, services.purge_unused_clients())
+        self.assertEqual({with_grant.pk, with_access.pk, with_refresh.pk, with_consent.pk, admin_made.pk},
+                         set(McpClient.objects.values_list("pk", flat=True)))
+        self.assertFalse(Application.objects.filter(pk=unused.application_id).exists())
+        # Lock, select and delete in one transaction, the lock first
+        lock = self.first(statements, lambda sql: "pg_advisory_xact_lock" in sql, "lock")
+        select = self.first(statements, lambda sql: sql.startswith("SELECT") and '"pro_mcp_oauth_mcpclient"' in sql,
+                            "expired-client select")
+        delete = self.first(statements, lambda sql: sql.startswith('DELETE FROM "oauth2_provider_application"'),
+                            "application delete")
+        self.assertLess(lock, select)
+        self.assertLess(select, delete)
+        self.assertTrue(statements[lock - 1].startswith("SAVEPOINT "), statements[lock - 1])
+        savepoint = statements[lock - 1].removeprefix("SAVEPOINT ")
+        self.assertLess(delete, statements.index(f"RELEASE SAVEPOINT {savepoint}"))
+
+    def test_consent_takes_the_client_lock_and_rechecks_the_client_under_it(self):
+        client_id = self.client_id()
+        self.sign_in(self.reader)
+        url = self.authorize_url(client_id)
+        page = self.client.get(url)
+        data = {k: v for k, v in page.context["form"].initial.items() if v is not None}
+        statements, recording = self.record_statements()
+        with recording:
+            response = self.client.post(url, {**data, "allow": "Authorize"})
+        self.code_from(response)
+        lock = self.first(statements, lambda sql: "pg_advisory_xact_lock" in sql, "lock")
+        recheck = self.first(statements, lambda sql: sql.startswith("SELECT") and 'FROM "oauth2_provider_application"'
+                             in sql and '"pro_mcp_oauth_mcpclient"' in sql, "client re-check")
+        grant = self.first(statements, lambda sql: sql.startswith('INSERT INTO "oauth2_provider_grant"'), "grant insert")
+        consent = self.first(statements, lambda sql: sql.startswith('INSERT INTO "pro_mcp_oauth_mcpauthorization"'),
+                             "consent insert")
+        self.assertLess(lock, recheck)
+        self.assertLess(recheck, grant)
+        self.assertTrue(statements[lock - 1].startswith("SAVEPOINT "), statements[lock - 1])
+        savepoint = statements[lock - 1].removeprefix("SAVEPOINT ")
+        self.assertLess(max(grant, consent), statements.index(f"RELEASE SAVEPOINT {savepoint}"))
+        # A client purged between the consent page and the POST is not authorized
+        other = self.client_id(client_name="purged meanwhile")
+        url = self.authorize_url(other)
+        data = {k: v for k, v in self.client.get(url).context["form"].initial.items() if v is not None}
+        Application.objects.filter(client_id=other).delete()
+        self.assertEqual(400, self.client.post(url, {**data, "allow": "Authorize"}).status_code)
+        self.assertFalse(Grant.objects.filter(application__client_id=other).exists())
+
+
 class McpOAuthPurgeTaskTest(McpOAuthWorld):
     def test_daily_task_deletes_expired_unused_clients_only(self):
         entry = settings.CELERY_BEAT_SCHEDULE["pro-mcp-oauth-purge-clients"]

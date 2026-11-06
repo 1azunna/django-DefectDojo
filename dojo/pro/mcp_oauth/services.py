@@ -5,6 +5,7 @@ The OAuth protocol itself (codes, PKCE, token issuance, rotation, hashing at res
 validators.py for what Pro adds to it.
 """
 import logging
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -110,6 +111,19 @@ def clean_redirect_uris(uris) -> list[str]:
 # Clients
 # --------------------------------------------------------------------------------------------------
 
+@contextmanager
+def clients_locked():
+    """
+    One transaction holding the DCR_LOCK_KEY advisory lock, taken before any other statement. Registration, the
+    unused-client purge and consent run under it, so a client cannot be purged between its consent and its code,
+    and concurrent registrations cannot pass the pending-client cap together. The lock is released at commit.
+    """
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [DCR_LOCK_KEY])
+        yield
+
+
 @dataclass
 class RegisteredClient:
     client: McpClient
@@ -121,16 +135,13 @@ def register_client(*, name: str, redirect_uris: list[str], confidential: bool, 
     """
     Create the django-oauth-toolkit Application (secret hashed at rest) and its McpClient row.
 
-    A self-registered client is only created while fewer than DCR_MAX_PENDING are pending. The count and the insert
-    run in one transaction that first takes DCR_LOCK_KEY, so concurrent registrations cannot pass the cap together.
-    Raises RegistrationLimitError at the cap.
+    A self-registered client is only created while fewer than DCR_MAX_PENDING are pending: the purge, the count and
+    the insert run under clients_locked(). Raises RegistrationLimitError at the cap.
     """
     redirect_uris = clean_redirect_uris(redirect_uris)
     secret = Application._meta.get_field("client_secret").default() if confidential else ""
-    with transaction.atomic():
+    with clients_locked() if self_registered else transaction.atomic():
         if self_registered:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [DCR_LOCK_KEY])
             purge_unused_clients()
             if pending_client_count() >= DCR_MAX_PENDING:
                 raise RegistrationLimitError
@@ -156,10 +167,18 @@ def register_client(*, name: str, redirect_uris: list[str], confidential: bool, 
 
 
 def unused_clients(now=None):
-    """Self-registered clients nobody authorized within UNUSED_CLIENT_TTL."""
+    """
+    Self-registered clients nobody authorized within UNUSED_CLIENT_TTL and that never held anything: a client with
+    any consent, authorization code, access token or refresh token row, live or not, is never "unused".
+    """
     now = now or timezone.now()
-    return McpClient.objects.filter(self_registered=True, first_authorized_at__isnull=True,
-                                    created_at__lte=now - UNUSED_CLIENT_TTL)
+    application = OuterRef("application_id")
+    return (McpClient.objects
+            .filter(self_registered=True, first_authorized_at__isnull=True, created_at__lte=now - UNUSED_CLIENT_TTL)
+            .exclude(Exists(McpAuthorization.objects.filter(client=OuterRef("pk"))))
+            .exclude(Exists(Grant.objects.filter(application_id=application)))
+            .exclude(Exists(AccessToken.objects.filter(application_id=application)))
+            .exclude(Exists(RefreshToken.objects.filter(application_id=application))))
 
 
 def client_is_usable(application) -> bool:
@@ -172,12 +191,16 @@ def client_is_usable(application) -> bool:
 
 
 def purge_unused_clients() -> int:
-    """Delete up to PURGE_BATCH expired self-registered clients (their Applications cascade)."""
-    ids = list(unused_clients().values_list("application_id", flat=True)[:PURGE_BATCH])
-    if not ids:
-        return 0
-    with pghistory.context(mcp_client_expired=True):
-        Application.objects.filter(pk__in=ids).delete()
+    """
+    Delete up to PURGE_BATCH unused clients (their Applications cascade). Used at registration and by the daily task;
+    the select and the delete run under clients_locked(), so no consent can authorize a client being deleted.
+    """
+    with clients_locked():
+        ids = list(unused_clients().values_list("application_id", flat=True)[:PURGE_BATCH])
+        if not ids:
+            return 0
+        with pghistory.context(mcp_client_expired=True):
+            Application.objects.filter(pk__in=ids).delete()
     logger.info("Removed %d unused self-registered MCP OAuth clients", len(ids))
     return len(ids)
 
