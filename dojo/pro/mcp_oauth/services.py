@@ -9,12 +9,14 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import pghistory
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 from oauth2_provider.models import AccessToken, Application, Grant, RefreshToken
 
 from dojo.pro.mcp_oauth.constants import (
+    DCR_LOCK_KEY,
+    DCR_MAX_PENDING,
     DCR_MAX_REDIRECT_URIS,
     DCR_MAX_URI_LENGTH,
     LOOPBACK_HOSTS,
@@ -35,6 +37,14 @@ class RegistrationError(ValueError):
         super().__init__(description)
         self.code = code
         self.description = description
+
+
+class RegistrationLimitError(RegistrationError):
+
+    """Too many self-registered clients nobody has authorized yet: try again later (HTTP 429)."""
+
+    def __init__(self):
+        super().__init__("temporarily_unavailable", "Too many unused client registrations; try again later.")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -108,10 +118,22 @@ class RegisteredClient:
 
 def register_client(*, name: str, redirect_uris: list[str], confidential: bool, self_registered: bool,
                     registered_by=None) -> RegisteredClient:
-    """Create the django-oauth-toolkit Application (secret hashed at rest) and its McpClient row."""
+    """
+    Create the django-oauth-toolkit Application (secret hashed at rest) and its McpClient row.
+
+    A self-registered client is only created while fewer than DCR_MAX_PENDING are pending. The count and the insert
+    run in one transaction that first takes DCR_LOCK_KEY, so concurrent registrations cannot pass the cap together.
+    Raises RegistrationLimitError at the cap.
+    """
     redirect_uris = clean_redirect_uris(redirect_uris)
     secret = Application._meta.get_field("client_secret").default() if confidential else ""
     with transaction.atomic():
+        if self_registered:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [DCR_LOCK_KEY])
+            purge_unused_clients()
+            if pending_client_count() >= DCR_MAX_PENDING:
+                raise RegistrationLimitError
         application = Application.objects.create(
             name=name,
             redirect_uris=" ".join(redirect_uris),

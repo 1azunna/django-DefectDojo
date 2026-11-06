@@ -32,7 +32,6 @@ from dojo.pro.mcp_oauth import metadata, services
 from dojo.pro.mcp_oauth.constants import (
     DCR_MAX_BODY,
     DCR_MAX_NAME_LENGTH,
-    DCR_MAX_PENDING,
     DCR_RATE_GLOBAL,
     DCR_RATE_GROUP,
     DCR_RATE_PER_ADDRESS,
@@ -256,12 +255,13 @@ def register(request):
         if isinstance(exc, services.RegistrationError):
             return oauth_error(exc.code, exc.description)
         return oauth_error("invalid_client_metadata", "The body must be JSON.")
-    services.purge_unused_clients()
-    if services.pending_client_count() >= DCR_MAX_PENDING:
-        return oauth_error("temporarily_unavailable", "Too many unused client registrations; try again later.",
-                           status=429)
-    registered = services.register_client(name=values["name"], redirect_uris=values["redirect_uris"],
-                                          confidential=values["confidential"], self_registered=True)
+    try:
+        registered = services.register_client(name=values["name"], redirect_uris=values["redirect_uris"],
+                                              confidential=values["confidential"], self_registered=True)
+    except services.RegistrationLimitError as exc:
+        return oauth_error(exc.code, exc.description, status=429)
+    except services.RegistrationError as exc:
+        return oauth_error(exc.code, exc.description)
     client = registered.client
     body = {
         "client_id": client.client_id,

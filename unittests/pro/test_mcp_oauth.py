@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from django.apps import apps
 from django.core.cache import cache
+from django.db import connection
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -22,7 +23,7 @@ from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import mfa
 from dojo.pro.identity.models import MFADevice
 from dojo.pro.mcp_oauth import metadata, services
-from dojo.pro.mcp_oauth.constants import UNUSED_CLIENT_TTL
+from dojo.pro.mcp_oauth.constants import DCR_MAX_PENDING, UNUSED_CLIENT_TTL
 from dojo.pro.mcp_oauth.models import McpAuthorization, McpClient
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
@@ -536,6 +537,47 @@ class McpOAuthRegistrationTest(McpOAuthWorld):
         statuses = [self.register(client_name=f"c{i}").status_code for i in range(11)]
         self.assertEqual([201] * 10 + [429], statuses)
         self.assertEqual(10, McpClient.objects.count())
+
+    def test_pending_cap_checked_under_a_lock_in_the_registering_transaction(self):
+        # DCR_MAX_PENDING - 1 pending self-registered clients, made without the service (public: no secret to hash)
+        applications = Application.objects.bulk_create([
+            Application(name=f"p{i}", redirect_uris=REDIRECT, client_type=Application.CLIENT_PUBLIC,
+                        authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE, client_secret="")
+            for i in range(DCR_MAX_PENDING - 1)])
+        McpClient.objects.bulk_create([
+            McpClient(application=application, client_id=application.client_id, name=application.name,
+                      redirect_uris=REDIRECT, self_registered=True) for application in applications])
+        statements = []
+
+        def record(execute, sql, params, many, context):
+            statements.append(sql)
+            return execute(sql, params, many, context)
+
+        def first(predicate, what):
+            index = next((i for i, sql in enumerate(statements) if predicate(sql)), None)
+            self.assertIsNotNone(index, f"no {what} statement in {statements}")
+            return index
+
+        with connection.execute_wrapper(record):
+            services.register_client(name="last", redirect_uris=[REDIRECT], confidential=False, self_registered=True)
+        lock = first(lambda sql: "pg_advisory_xact_lock" in sql, "lock")
+        count = first(lambda sql: "COUNT(" in sql and '"pro_mcp_oauth_mcpclient"' in sql, "pending count")
+        insert = first(lambda sql: sql.startswith('INSERT INTO "pro_mcp_oauth_mcpclient"'), "client insert")
+        self.assertLess(lock, count)
+        self.assertLess(count, insert)
+        # One transaction: the savepoint opened right before the lock is released only after the insert
+        self.assertTrue(statements[lock - 1].startswith("SAVEPOINT "), statements[lock - 1])
+        savepoint = statements[lock - 1].removeprefix("SAVEPOINT ")
+        self.assertLess(insert, statements.index(f"RELEASE SAVEPOINT {savepoint}"))
+        self.assertEqual(DCR_MAX_PENDING, services.pending_client_count())
+        with self.assertRaises(services.RegistrationLimitError):
+            services.register_client(name="one too many", redirect_uris=[REDIRECT], confidential=False,
+                                     self_registered=True)
+        self.assertEqual(DCR_MAX_PENDING, services.pending_client_count())
+        self.assertEqual(429, self.register(client_name="over the cap").status_code)
+        # Clients an administrator registers are not pending self-registrations and are not capped
+        services.register_client(name="admin-made", redirect_uris=[REDIRECT], confidential=False,
+                                 self_registered=False, registered_by=self.admin)
 
     def test_unused_self_registered_client_expires(self):
         client_id = self.client_id()
