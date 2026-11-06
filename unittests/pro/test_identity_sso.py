@@ -63,6 +63,14 @@ GENERIC = "Sign-in with OpenID Connect failed. Ask an administrator to check Con
 WRITES = ("INSERT", "UPDATE", "DELETE")
 
 
+JOSE = "jos" + chr(0x00E9)  # precomposed e-acute
+
+
+def fullwidth(text):
+    """The fullwidth form of ASCII letters (U+FF01..U+FF5E): NFKC maps each back to its ASCII letter."""
+    return "".join(chr(ord(ch) + 0xFEE0) if "!" <= ch <= "~" else ch for ch in text)
+
+
 def _b64(number):
     raw = number.to_bytes((number.bit_length() + 7) // 8, "big")
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
@@ -929,3 +937,36 @@ class SSOHardeningTest(SSOWorld):
             self.assert_refused(self.sign_in(client), client)
         self.assertFalse(Dojo_User.objects.filter(username="boom.user").exists())
         self.assertFalse(UserSocialAuth.objects.exists())
+
+    def test_usernames_match_under_one_normalization(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        jose = self.make_user(JOSE)  # precomposed e-acute
+        cases = {
+            "case variant": "SSO-Reader",
+            "fullwidth": fullwidth("sso") + "-" + fullwidth("reader"),
+            "combining accent": "jose" + chr(0x0301),  # e + combining acute: the same name as JOSE
+            "fullwidth and case": fullwidth("JOS") + chr(0x00C9),  # then capital E-acute
+            # Not a match as sent; the new account's username drops the "!" (sanitize_username) and then collides
+            "fullwidth, sanitized": fullwidth("sso") + "-" + fullwidth("reader") + "!",
+        }
+        users_before = Dojo_User.objects.count()
+        for name, claimed in cases.items():
+            with self.subTest(name):
+                client = Client()
+                self.claims.update({"sub": f"sub-{name}", "preferred_username": claimed})
+                self.assert_refused(self.sign_in(client), client)
+        self.assertEqual(users_before, Dojo_User.objects.count())  # no look-alike account was created
+        self.assertFalse(UserSocialAuth.objects.exists())
+        # Two accounts that differ only in case: an exact claim for one of them is still ambiguous
+        self.make_user("Dana")
+        self.make_user("dana")
+        self.claims.update({"sub": "sub-dana", "preferred_username": "dana"})
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        # An exact, unambiguous match still links
+        self.claims.update({"sub": "sub-jose", "preferred_username": JOSE})
+        client = Client()
+        self.assertEqual(302, self.sign_in(client).status_code)
+        self.assertEqual(str(jose.pk), self.signed_in_as(client))

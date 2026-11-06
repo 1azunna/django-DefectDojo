@@ -3,7 +3,11 @@ Pro's SSO pipeline steps (SOCIAL_AUTH_PIPELINE in settings.dist.py lists them be
 
 Linking rule (owner's decision):
 - Once linked, an identity is found by the provider's stable uid only (social-core's ``social_user``).
-- On a first sign-in, an existing account is linked when its username equals the provider's username exactly; a
+- Usernames are compared under one normalization (``normalize_username``: NFKC and casefold). On a first sign-in,
+  an existing account is linked when it is the only account whose username matches the provider's username under
+  that normalization, and that username also equals it exactly (the login form compares usernames exactly). A
+  look-alike match (case or Unicode form) or more than one match is refused. The same normalization decides whether
+  a new account's username collides. A
   username that comes from an email claim needs ``email_verified: true`` from the provider. Superuser and staff
   accounts, inactive accounts and accounts already linked to another identity of the same provider are never linked.
 - With no account to link, one is created only when Login Settings' Create User on Successful Login is on. It gets
@@ -15,6 +19,7 @@ roll back everything the pipeline wrote.
 """
 import logging
 import re
+import unicodedata
 
 from social_core.exceptions import AuthAssociationError, AuthPolicyError
 
@@ -35,6 +40,23 @@ _USERNAME_CHARS = re.compile(r"[\w@.+_-]")
 def sanitize_username(username):
     """Upstream's rule: keep letters, digits and @ . + _ - only."""
     return "".join(filter(_USERNAME_CHARS.match, str(username or "")))[:150]
+
+
+def normalize_username(username):
+    """NFKC, casefold, NFKC again (casefolding can leave a string that NFKC changes): stable under repetition."""
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", str(username or "")).casefold())
+
+
+def accounts_matching(username):
+    """``[(id, username)]`` of every account whose username equals ``username`` under normalize_username."""
+    from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, app registry
+
+    target = normalize_username(username)
+    if not target:
+        return []
+    # Python, not SQL: PostgreSQL's lower() is not casefold, and normalize() depends on the server encoding
+    return [(pk, name) for pk, name in Dojo_User.objects.values_list("id", "username").iterator()
+            if normalize_username(name) == target]
 
 
 def claims_of(backend, response):
@@ -89,9 +111,15 @@ def pro_associate_existing_user(backend, details, response, *args, user=None, so
         return None
     from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, app registry
 
-    existing = Dojo_User.objects.filter(username=username).first()
-    if existing is None:
+    matches = accounts_matching(username)
+    if not matches:
         return None
+    if len(matches) > 1:
+        _refuse(backend, "more than one account matches the username after normalization")
+    existing_id, existing_username = matches[0]
+    if existing_username != username:
+        _refuse(backend, "only a look-alike username (case or Unicode form) matches")
+    existing = Dojo_User.objects.get(pk=existing_id)
     if pro_username_claim in EMAIL_CLAIMS and claims_of(backend, response).get("email_verified") is not True:
         _refuse(backend, "the username comes from an unverified email claim")
     if existing.is_superuser or existing.is_staff:
@@ -113,8 +141,8 @@ def pro_create_user(strategy, details, backend, *args, user=None, **kwargs):
         logger.warning("SSO sign-in with %s refused: no matching account and Create User is off", backend.name)
         raise AuthPolicyError(backend, code="authentication_disallowed", stage="pipeline")
     username = sanitize_username(details.get("username"))
-    if not username or Dojo_User.objects.filter(username__iexact=username).exists():
-        _refuse(backend, "no usable username for a new account")
+    if not username or accounts_matching(username):
+        _refuse(backend, "no usable username for a new account (empty, or it collides after normalization)")
     new_user = Dojo_User(username=username, email=(details.get("email") or "")[:254],
                          first_name=(details.get("first_name") or "")[:150],
                          last_name=(details.get("last_name") or "")[:150],
