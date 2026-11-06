@@ -5,6 +5,8 @@ The SSO sign-in views, served as ``social:begin`` (``login/<backend>/``) and ``s
 - A provider that is not enabled is 404 at both, before social-auth runs.
 - begin is POST-only with CSRF (as social_django 7's own view). ``next`` is kept only when it stays on this site; a
   session that is already signed in goes straight to it.
+- Both are rate-limited per client address, and complete also per provider (constants.SSO_RATE_*): over a limit,
+  429 on the login page before the identity provider is called.
 - complete runs the whole pipeline in one transaction. Any social-auth failure (a refused, denied, forged or expired
   sign-in, or a refusal of the linking rules) rolls back every account change, is recorded in Diagnostics, and sends
   the browser to the login page with one generic message, never the provider's own error text.
@@ -16,6 +18,7 @@ import logging
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import logout
+from django.contrib.auth.forms import AuthenticationForm
 from django.db import transaction
 from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import render
@@ -25,10 +28,19 @@ from django.utils.translation import gettext as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
+from django_ratelimit import ALL
+from django_ratelimit.core import is_ratelimited
 from social_core.exceptions import SocialAuthBaseException
 from social_django import views as social_views
 
 from dojo.pro.identity import providers
+from dojo.pro.identity.constants import (
+    SSO_RATE_GROUP_IP,
+    SSO_RATE_GROUP_PROVIDER,
+    SSO_RATE_PER_IP,
+    SSO_RATE_PER_PROVIDER,
+    SSO_TOO_MANY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +75,22 @@ def _client_ip(request):
     return forwarded.split(",")[0].strip() or request.META.get("REMOTE_ADDR") or None
 
 
+def _throttled(request, state, *, per_provider=False):
+    """A 429 login page when this address (or, at complete, this provider) is over its limit; else None."""
+    limited = is_ratelimited(request=request, group=SSO_RATE_GROUP_IP, key="ip", rate=SSO_RATE_PER_IP, method=ALL,
+                             increment=True)
+    if per_provider:
+        limited = is_ratelimited(request=request, group=SSO_RATE_GROUP_PROVIDER,
+                                 key=lambda _group, _request: state.backend_name, rate=SSO_RATE_PER_PROVIDER,
+                                 method=ALL, increment=True) or limited
+    if not limited:
+        return None
+    logger.warning("SSO sign-in with %s rate-limited from %s", state.backend_name, request.META.get("REMOTE_ADDR"))
+    request.session[SESSION_SSO_FAILED] = True
+    messages.add_message(request, messages.ERROR, SSO_TOO_MANY, extra_tags="alert-danger")
+    return render(request, "dojo/login.html", {"form": AuthenticationForm(request)}, status=429)
+
+
 def _failed(request, state, error, signed_in_before):
     from dojo.pro.diagnostics.constants import Source, Status, Trigger  # noqa: PLC0415 -- lazy import, app registry
     from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import, app registry
@@ -89,6 +117,8 @@ def _failed(request, state, error, signed_in_before):
 @require_POST
 def begin(request, backend):
     state = _enabled_or_404(backend)
+    if (throttled := _throttled(request, state)) is not None:
+        return throttled
     target = safe_next(request, request.POST.get(NEXT, ""))
     if request.user.is_authenticated:
         return HttpResponseRedirect(target or settings.LOGIN_REDIRECT_URL)
@@ -106,6 +136,8 @@ def begin(request, backend):
 @csrf_exempt  # the provider's redirect carries no CSRF token: social-auth's state parameter is the check
 def complete(request, backend):
     state = _enabled_or_404(backend)
+    if (throttled := _throttled(request, state, per_provider=True)) is not None:
+        return throttled
     signed_in_before = request.user.pk if request.user.is_authenticated else None
     try:
         with transaction.atomic():

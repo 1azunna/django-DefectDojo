@@ -857,3 +857,39 @@ class SSOLoginPolicyTest(SSOWorld):
         consent = self.client.get(response["Location"])
         self.assertEqual(200, consent.status_code)
         self.assertEqual(str(self.reader.pk), self.signed_in_as())
+
+
+class SSOHardeningTest(SSOWorld):
+    def test_begin_and_complete_are_rate_limited_without_calling_the_idp(self):
+        self.configure_oidc()
+        with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_IP", "2/m"):
+            for _ in range(2):
+                self.assertEqual(302, self.begin(Client(REMOTE_ADDR="198.51.100.7")).status_code)
+            OIDCDiscoveryMixin.get_openid_configuration.invalidate()
+            calls = len(self.idp.requests)
+            response = self.begin(Client(REMOTE_ADDR="198.51.100.7"))
+            self.assertEqual(429, response.status_code)
+            self.assertContains(response, "Too many sign-in attempts. Wait a minute and try again.", status_code=429)
+            self.assertEqual(calls, len(self.idp.requests))  # the provider was not called
+            self.assertEqual(302, self.begin(Client(REMOTE_ADDR="198.51.100.8")).status_code)  # another address
+        # At complete: per address, and per provider whatever the address
+        with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_PROVIDER", "1/m"):
+            first, second = Client(REMOTE_ADDR="203.0.113.1"), Client(REMOTE_ADDR="203.0.113.2")
+            self.begin(second)
+            state_second = self.last_authorize_params["state"][0]
+            self.begin(first)
+            self.assertEqual(302, self.complete(first).status_code)
+            self.assertEqual(str(self.reader.pk), self.signed_in_as(first))
+            calls = len(self.idp.requests)
+            response = self.complete(second, state=state_second)
+            self.assertEqual(429, response.status_code)
+            self.assertEqual(calls, len(self.idp.requests))  # no token request
+            self.assertIsNone(self.signed_in_as(second))
+        cache.clear()
+        with patch("dojo.pro.identity.sso.views.SSO_RATE_PER_IP", "1/m"):
+            client = Client(REMOTE_ADDR="203.0.113.9")
+            self.begin(client)  # one begin: the address is at its limit
+            calls = len(self.idp.requests)
+            self.assertEqual(429, self.complete(client).status_code)
+            self.assertEqual(calls, len(self.idp.requests))
+        self.assertFalse(DiagnosticEvent.objects.filter(source="sso").exists())  # throttled requests are not events
