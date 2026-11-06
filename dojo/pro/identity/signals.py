@@ -1,8 +1,11 @@
 """Receivers of the identity app (connected in apps.py)."""
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.signals import user_logged_in
+from django.db.models import QuerySet
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
+from django.utils import timezone
 from social_django.models import UserSocialAuth
 
 from dojo.caching import invalidate_dojo_settings_cache
@@ -75,11 +78,17 @@ def mark_sso_linked_account(sender, instance, created, **kwargs):
 
 
 @receiver(pre_delete, sender=UserSocialAuth, dispatch_uid="pro_identity_sso_tombstone_association")
-def tombstone_sso_association(sender, instance, **kwargs):
+def tombstone_sso_association(sender, instance, origin=None, **kwargs):
     """
     A deleted association (disconnect, admin, ORM or queryset delete; queryset deletes send pre_delete per row) leaves
-    its identity's tombstone, inside the delete's transaction, so that identity is refused from then on.
+    its identity's tombstone, inside the delete's transaction, so that identity is refused from then on. Its account
+    is marked SSO-linked too, before the row is gone, in case the association was made without post_save
+    (bulk_create); not when the account itself is being deleted (a marker made now would outlive it).
     """
+    origin_model = origin.model if isinstance(origin, QuerySet) else type(origin)
+    if not issubclass(origin_model, get_user_model()):
+        SSOLinkedAccount.objects.get_or_create(user_id=instance.user_id, defaults={
+            "provider": instance.provider, "first_linked_at": instance.created or timezone.now()})
     username = Dojo_User.objects.filter(pk=instance.user_id).values_list("username", flat=True).first() or ""
     SSOIdentityTombstone.objects.bulk_create(
         [SSOIdentityTombstone(provider=instance.provider, uid=instance.uid, user_id=instance.user_id,

@@ -7,7 +7,7 @@ Linking rule (owner's decision: "Only link the account by email if it was existi
   email the provider vouches for (``provider_email``: per provider, VERIFIED_EMAIL_FLAG must be ``true``), and only
   when exactly one account has that email (trimmed, NFKC and casefold: ``normalize_email``) and that account is a
   local one: active, not superuser or staff, with no association with any provider and never linked to one (no
-  ``SSOLinkedAccount``: the marker outlives a deleted association).
+  ``SSOLinkedAccount``, which outlives a deleted association, and no ``SSOIdentityTombstone`` recording it).
   Any other match (unverified, more than one account, or an account that fails one of those) is refused.
 - With no account matching the email, one is created only when Login Settings' Create User on Successful Login is
   on. It gets no global role, no group and no permission, and its username (the provider's username claim) may not
@@ -164,7 +164,9 @@ def pro_associate_existing_user(backend, details, response, *args, user=None, so
         _refuse(backend, "superuser and staff accounts are never linked automatically")
     if not existing.is_active:
         _refuse(backend, "the matching account is inactive")
-    if existing.social_auth.exists() or SSOLinkedAccount.objects.filter(user_id=existing.pk).exists():
+    # The marker, and (defence in depth) a tombstone recording the account: either means it was SSO-linked once
+    if (existing.social_auth.exists() or SSOLinkedAccount.objects.filter(user_id=existing.pk).exists()
+            or SSOIdentityTombstone.objects.filter(user_id=existing.pk).exists()):
         _refuse(backend, "the matching account is not a local account (it has or had an SSO identity)")
     return {"user": existing, "is_new": False}
 

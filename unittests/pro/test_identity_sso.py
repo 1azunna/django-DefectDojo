@@ -1218,3 +1218,29 @@ class SSOEmailLinkingTest(SSOWorld):
         self.assertEqual(302, self.sign_in(client).status_code)
         self.assertEqual(str(local.pk), self.signed_in_as(client))
         self.assertTrue(SSOLinkedAccount.objects.filter(user=local, provider="oidc").exists())
+
+    def test_bulk_created_association_marks_the_account_when_deleted(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        # An association made without post_save (bulk_create): no marker yet
+        UserSocialAuth.objects.bulk_create([UserSocialAuth(user=self.reader, provider="gitlab", uid="gitlab-bulk")])
+        created = UserSocialAuth.objects.get(uid="gitlab-bulk").created
+        self.assertFalse(SSOLinkedAccount.objects.exists())
+        UserSocialAuth.objects.filter(user=self.reader).delete()
+        # A different identity with the same verified email is refused, and no account is created for it
+        self.claims.update({"sub": "other-sub", "preferred_username": "other-identity"})
+        self.assert_refused(self.sign_in())
+        self.assertFalse(UserSocialAuth.objects.exists())
+        self.assertFalse(Dojo_User.objects.filter(username="other-identity").exists())
+        self.assertEqual([("gitlab", created)], list(SSOLinkedAccount.objects.filter(user=self.reader)
+                                                     .values_list("provider", "first_linked_at")))
+        # Deleting an account with an unmarked association marks nothing (the account goes with its rows)
+        doomed = self.make_user("doomed", email="doomed@example.com")
+        doomed_pk = doomed.pk
+        UserSocialAuth.objects.bulk_create([UserSocialAuth(user=doomed, provider="oidc", uid="doomed-sub")])
+        doomed.delete()
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")  # a marker left for the deleted account fails here
+        self.assertFalse(SSOLinkedAccount.objects.filter(user_id=doomed_pk).exists())
+        self.assertTrue(SSOIdentityTombstone.objects.filter(provider="oidc", uid="doomed-sub",
+                                                            user_id=doomed_pk).exists())
