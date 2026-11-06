@@ -13,6 +13,8 @@ Linking rule (owner's decision):
 - With no account to link, one is created only when Login Settings' Create User on Successful Login is on. It gets
   no global role, no group and no permission.
 - A session that is already signed in never links an identity to its account here.
+- An identity whose account was deleted (an ``SSOIdentityTombstone``, recorded by signals.py) is never linked by
+  username again.
 
 Every refusal raises a social-core exception; the sign-in views turn each one into the same generic message and
 roll back everything the pipeline wrote.
@@ -95,17 +97,21 @@ def pro_apply_claim_mapping(backend, details, response, *args, **kwargs):
     return {"details": details, "pro_username_claim": username_claim}
 
 
-def _refuse(backend, reason):
+def _refuse(backend, reason, code="identity_in_use"):
     logger.warning("SSO sign-in with %s refused: %s", getattr(backend, "name", "?"), reason)
-    raise AuthAssociationError(backend, code="identity_in_use", stage="pipeline")
+    raise AuthAssociationError(backend, code=code, stage="pipeline")
 
 
 def pro_associate_existing_user(backend, details, response, *args, user=None, social=None, pro_username_claim="",
-                                **kwargs):
+                                uid=None, **kwargs):
     if user is not None:
         if social is None:
             _refuse(backend, "a signed-in session cannot link an identity")
         return None
+    from dojo.pro.identity.models import SSOIdentityTombstone  # noqa: PLC0415 -- lazy import, app registry
+
+    if uid is not None and SSOIdentityTombstone.objects.filter(provider=backend.name, uid=str(uid)).exists():
+        _refuse(backend, "the identity belonged to a deleted account", code="identity_deleted")
     username = details.get("username") or ""
     if not username:
         return None

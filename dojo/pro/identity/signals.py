@@ -1,12 +1,14 @@
 """Receivers of the identity app (connected in apps.py)."""
+from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
-from django.db.models.signals import post_delete, post_save
+from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
 
 from dojo.caching import invalidate_dojo_settings_cache
+from dojo.models import Dojo_User
 from dojo.pro.identity import mfa, providers
 from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
-from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings
+from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings, SSOIdentityTombstone
 
 
 @receiver(user_logged_in, dispatch_uid="pro_identity_mfa_sign_in")
@@ -38,3 +40,18 @@ def drop_mfa_stamp(sender, *, created=True, **kwargs):
 @receiver(post_delete, sender=IdentityProviderConfig, dispatch_uid="pro_identity_sso_provider_deleted")
 def drop_cached_provider_rows(sender, **kwargs):
     invalidate_dojo_settings_cache(providers.ROWS_CACHE_KEY)
+
+
+@receiver(pre_delete, sender=settings.AUTH_USER_MODEL, dispatch_uid="pro_identity_sso_tombstone_user")
+@receiver(pre_delete, sender=Dojo_User, dispatch_uid="pro_identity_sso_tombstone_dojo_user")
+def tombstone_sso_identities(sender, instance, **kwargs):
+    """
+    A deleted user's SSO identities (provider + uid) are kept as tombstones, inside the delete's transaction: the
+    pipeline never links them by username again (sso/pipeline.py). The sender is the class deleted, so both the user
+    model and its Dojo_User proxy are connected.
+    """
+    identities = list(instance.social_auth.values_list("provider", "uid"))
+    if identities:
+        SSOIdentityTombstone.objects.bulk_create(
+            [SSOIdentityTombstone(provider=provider, uid=uid, user_id=instance.pk, username=instance.username[:150])
+             for provider, uid in identities], ignore_conflicts=True)

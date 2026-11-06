@@ -970,3 +970,31 @@ class SSOHardeningTest(SSOWorld):
         client = Client()
         self.assertEqual(302, self.sign_in(client).status_code)
         self.assertEqual(str(jose.pk), self.signed_in_as(client))
+
+    def test_deleted_users_identity_never_relinks_by_username(self):
+        from dojo.pro.identity.models import SSOIdentityTombstone  # noqa: PLC0415 -- lazy import
+
+        self.configure_oidc()
+        self.claims.update({"sub": "reader-sub", "preferred_username": "sso-reader"})
+        client = Client()
+        self.assertEqual(302, self.sign_in(client).status_code)
+        reader_pk = self.reader.pk
+        self.assertEqual(str(reader_pk), self.signed_in_as(client))
+        self.make_user("sso-plain")  # no association: deleting it leaves no tombstone
+        Dojo_User.objects.get(username="sso-plain").delete()
+        Dojo_User.objects.get(pk=reader_pk).delete()
+        self.assertEqual([("oidc", "reader-sub", reader_pk, "sso-reader")],
+                         list(SSOIdentityTombstone.objects.values_list("provider", "uid", "user_id", "username")))
+        self.assertFalse(UserSocialAuth.objects.exists())
+        # Someone else now holds the username; the deleted user's identity must not attach to that account
+        newcomer = self.make_user("sso-reader")
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        self.assertFalse(UserSocialAuth.objects.exists())
+        event = DiagnosticEvent.objects.get(source="sso")
+        self.assertEqual("identity_deleted", event.detail["code"])
+        # Another identity of the provider with that username links as usual
+        self.claims.update({"sub": "newcomer-sub"})
+        client = Client()
+        self.assertEqual(302, self.sign_in(client).status_code)
+        self.assertEqual(str(newcomer.pk), self.signed_in_as(client))

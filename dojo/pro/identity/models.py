@@ -116,3 +116,25 @@ class IdentityProviderConfig(models.Model):
 
     def __str__(self):
         return f"Identity provider {self.key}"
+
+
+class SSOIdentityTombstone(models.Model):
+
+    """
+    An SSO identity (provider backend name and the provider's uid) whose account was deleted. Recorded when a user
+    with an association is deleted (signals.py); the SSO pipeline then never links that identity to an account by
+    username, so it cannot silently attach to another account that has, or later takes, the same username.
+    """
+
+    provider = models.CharField(max_length=32)
+    uid = models.CharField(max_length=255)
+    user_id = models.IntegerField(null=True, blank=True, help_text=_("The deleted account's id."))
+    username = models.CharField(max_length=150, blank=True, default="", help_text=_("The deleted account's username."))
+    deleted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("SSO Identity Tombstone")
+        constraints = [models.UniqueConstraint(fields=["provider", "uid"], name="pro_identity_sso_tombstone_unique")]
+
+    def __str__(self):
+        return f"Deleted SSO identity {self.provider}:{self.uid}"
