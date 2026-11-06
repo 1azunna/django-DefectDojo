@@ -11,6 +11,7 @@ import base64
 import json
 import socket
 import time
+from importlib import import_module
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -18,6 +19,7 @@ import jwt
 import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django.apps import apps as django_apps
 from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.core.cache import cache
@@ -39,7 +41,13 @@ from dojo.models import Dojo_User, UserContactInfo
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import mfa, providers
-from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings, SSOIdentityTombstone
+from dojo.pro.identity.models import (
+    IdentityProviderConfig,
+    MFADevice,
+    MFASettings,
+    SSOIdentityTombstone,
+    SSOLinkedAccount,
+)
 from dojo.pro.identity.sso import backends, http, pipeline, services
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
@@ -1053,10 +1061,8 @@ class SSOEmailLinkingTest(SSOWorld):
         self.claims.update({"sub": "oidc-sub", "preferred_username": "rita.at.idp"})
         self.assert_refused(self.sign_in())
         self.assertEqual(["gitlab"], list(self.reader.social_auth.values_list("provider", flat=True)))
-        # No association left, but an SSO tombstone names the account
+        # No association left: the account was SSO-linked once, so it stays out of email linking
         UserSocialAuth.objects.all().delete()
-        SSOIdentityTombstone.objects.create(provider="gitlab", uid="gitlab-7", user_id=self.reader.pk,
-                                            username=self.reader.username)
         client = Client()
         self.assert_refused(self.sign_in(client), client)
         self.assertFalse(UserSocialAuth.objects.exists())
@@ -1104,17 +1110,19 @@ class SSOEmailLinkingTest(SSOWorld):
 
     def test_email_matches_under_one_normalization(self):
         self.configure_oidc()
-        Dojo_User.objects.filter(pk=self.reader.pk).update(email="Reader@Example.com")
+        Dojo_User.objects.filter(pk=self.reader.pk).update(email="")
         variants = {"case": "READER@EXAMPLE.COM", "padded": "  reader@example.com\t",
                     "fullwidth": fullwidth("reader@example.com"), "fullwidth and case": fullwidth("Reader@EXAMPLE.com")}
         for name, claimed in variants.items():
             with self.subTest(name):
+                # A never-linked local account per variant (a linked one never links by email again)
+                local = self.make_user(f"local-{name}".replace(" ", "-"), email="Reader@Example.com")
                 client = Client()
                 self.claims.update({"sub": f"sub-{name}", "email": claimed})
                 self.assertEqual(302, self.sign_in(client).status_code)
-                self.assertEqual(str(self.reader.pk), self.signed_in_as(client))
-                UserSocialAuth.objects.all().delete()  # a local account again for the next variant
-                Dojo_User.objects.filter(pk=self.reader.pk).update(email="Reader@Example.com")
+                self.assertEqual(str(local.pk), self.signed_in_as(client))
+                local.delete()  # the only account with the email again for the next variant
+        self.make_user("local-last", email="Reader@Example.com")
         # A look-alike that is another address under NFKC (Cyrillic e) is not the account
         self.claims.update({"sub": "sub-cyrillic", "email": "r" + chr(0x0435) + "ader@example.com"})
         client = Client()
@@ -1142,3 +1150,71 @@ class SSOEmailLinkingTest(SSOWorld):
         # GitLab and GitHub Enterprise send no verification flag: never verified
         for key in ("gitlab", "github_enterprise"):
             self.assertEqual(("a@example.com", False), source(key, claims), key)
+
+    def test_account_once_sso_linked_never_links_by_email_again(self):
+        self.configure_oidc()
+        self.login_settings(create_user=True)
+        for how in ("instance delete", "queryset delete"):
+            with self.subTest(how):
+                slug = how.replace(" ", "-")
+                local = self.make_user(f"local-{slug}", email=f"{slug}@example.com")  # never linked
+                original = f"original-{slug}"
+                self.claims.update({"sub": original, "preferred_username": "rita.at.idp", "email": f"{slug}@example.com"})
+                client = Client()
+                self.assertEqual(302, self.sign_in(client).status_code)
+                self.assertEqual(str(local.pk), self.signed_in_as(client))
+                if how == "instance delete":
+                    UserSocialAuth.objects.get(user=local).delete()
+                else:
+                    UserSocialAuth.objects.filter(user=local).delete()
+                self.assertFalse(local.social_auth.exists())
+                self.assertEqual([(local.pk, local.username)], list(SSOIdentityTombstone.objects.filter(
+                    provider="oidc", uid=original).values_list("user_id", "username")))
+                # A different identity with the same verified email is refused, and no account is created for it
+                intruder = f"intruder-{slug}"
+                self.claims.update({"sub": intruder, "preferred_username": intruder})
+                client = Client()
+                self.assert_refused(self.sign_in(client), client)
+                self.assertEqual("identity_in_use", DiagnosticEvent.objects.filter(source="sso").latest("pk")
+                                 .detail["code"])
+                self.assertFalse(Dojo_User.objects.filter(username=intruder).exists())
+                # The original identity is refused by its tombstone
+                self.claims.update({"sub": original, "preferred_username": "rita.at.idp"})
+                client = Client()
+                self.assert_refused(self.sign_in(client), client)
+                self.assertEqual("identity_deleted", DiagnosticEvent.objects.filter(source="sso").latest("pk")
+                                 .detail["code"])
+                self.assertEqual(["oidc"], list(SSOLinkedAccount.objects.filter(user=local)
+                                                .values_list("provider", flat=True)))
+        self.assertFalse(UserSocialAuth.objects.exists())
+        # Tombstones cleared by hand: the account's marker still keeps it out of email linking
+        SSOIdentityTombstone.objects.all().delete()
+        self.claims.update({"sub": "after-clear", "preferred_username": "after-clear"})
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+
+    def test_backfill_marks_accounts_linked_before_the_marker_existed(self):
+        backfill = import_module("dojo.pro.identity.migrations.0005_backfill_ssolinkedaccount").mark_linked_accounts
+        # Associations made before the marker existed: no post_save, so no marker
+        UserSocialAuth.objects.bulk_create([UserSocialAuth(user=self.reader, provider="gitlab", uid="gitlab-1"),
+                                            UserSocialAuth(user=self.reader, provider="oidc", uid="oidc-1")])
+        self.assertFalse(SSOLinkedAccount.objects.exists())
+        backfill(django_apps, None)
+        backfill(django_apps, None)  # idempotent
+        first = UserSocialAuth.objects.filter(user=self.reader).order_by("created", "pk").first()
+        self.assertEqual([(self.reader.pk, first.provider, first.created)],
+                         list(SSOLinkedAccount.objects.values_list("user_id", "provider", "first_linked_at")))
+        # Its association removed, the backfilled account is still kept out of email linking
+        UserSocialAuth.objects.all().delete()
+        SSOIdentityTombstone.objects.all().delete()
+        self.configure_oidc()
+        self.claims.update({"sub": "after-backfill", "preferred_username": "rita.at.idp"})
+        client = Client()
+        self.assert_refused(self.sign_in(client), client)
+        # A never-linked local account still links by its verified email, and is marked from then on
+        local = self.make_user("never-linked", email="never.linked@example.com")
+        self.claims.update({"sub": "local-sub", "email": "never.linked@example.com"})
+        client = Client()
+        self.assertEqual(302, self.sign_in(client).status_code)
+        self.assertEqual(str(local.pk), self.signed_in_as(client))
+        self.assertTrue(SSOLinkedAccount.objects.filter(user=local, provider="oidc").exists())

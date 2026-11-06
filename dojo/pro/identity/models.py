@@ -1,5 +1,6 @@
 import pghistory
 from django.db import models
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 
@@ -121,15 +122,16 @@ class IdentityProviderConfig(models.Model):
 class SSOIdentityTombstone(models.Model):
 
     """
-    An SSO identity (provider backend name and the provider's uid) whose account was deleted. Recorded when a user
-    with an association is deleted (signals.py); the SSO pipeline then refuses that identity before looking up any
-    account, so it cannot silently attach to another account that has, or later takes, the same email or username.
+    An SSO identity (provider backend name and the provider's uid) whose association was deleted, on its own or with
+    its account. Recorded by signals.py; the SSO pipeline then refuses that identity before looking up any account,
+    so it cannot silently attach to another account that has, or later takes, the same email or username.
     """
 
     provider = models.CharField(max_length=32)
     uid = models.CharField(max_length=255)
-    user_id = models.IntegerField(null=True, blank=True, help_text=_("The deleted account's id."))
-    username = models.CharField(max_length=150, blank=True, default="", help_text=_("The deleted account's username."))
+    user_id = models.IntegerField(null=True, blank=True, help_text=_("The id of the account it was linked to."))
+    username = models.CharField(max_length=150, blank=True, default="",
+                                help_text=_("The username of the account it was linked to."))
     deleted_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -138,3 +140,23 @@ class SSOIdentityTombstone(models.Model):
 
     def __str__(self):
         return f"Deleted SSO identity {self.provider}:{self.uid}"
+
+
+class SSOLinkedAccount(models.Model):
+
+    """
+    An account that has been linked to an SSO identity at least once. Written when an association is created
+    (signals.py; migration 0005 backfills the associations made before) and kept when the association is deleted:
+    the SSO pipeline links only accounts without one by email, so an account once used through SSO never becomes a
+    "local" account again. Deleted with the account.
+    """
+
+    user = models.OneToOneField("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    provider = models.CharField(max_length=32, help_text=_("The provider of the first association."))
+    first_linked_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = _("SSO Linked Account")
+
+    def __str__(self):
+        return f"SSO-linked account {self.user_id}"

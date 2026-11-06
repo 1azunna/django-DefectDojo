@@ -3,12 +3,19 @@ from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
+from social_django.models import UserSocialAuth
 
 from dojo.caching import invalidate_dojo_settings_cache
 from dojo.models import Dojo_User
 from dojo.pro.identity import mfa, providers
 from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
-from dojo.pro.identity.models import IdentityProviderConfig, MFADevice, MFASettings, SSOIdentityTombstone
+from dojo.pro.identity.models import (
+    IdentityProviderConfig,
+    MFADevice,
+    MFASettings,
+    SSOIdentityTombstone,
+    SSOLinkedAccount,
+)
 
 
 @receiver(user_logged_in, dispatch_uid="pro_identity_mfa_sign_in")
@@ -47,7 +54,7 @@ def drop_cached_provider_rows(sender, **kwargs):
 def tombstone_sso_identities(sender, instance, **kwargs):
     """
     A deleted user's SSO identities (provider + uid) are kept as tombstones, inside the delete's transaction: the
-    pipeline never links them by username again (sso/pipeline.py). The sender is the class deleted, so both the user
+    pipeline refuses them before looking up any account (sso/pipeline.py). The sender is the class deleted, so both the user
     model and its Dojo_User proxy are connected.
     """
     identities = list(instance.social_auth.values_list("provider", "uid"))
@@ -55,3 +62,25 @@ def tombstone_sso_identities(sender, instance, **kwargs):
         SSOIdentityTombstone.objects.bulk_create(
             [SSOIdentityTombstone(provider=provider, uid=uid, user_id=instance.pk, username=instance.username[:150])
              for provider, uid in identities], ignore_conflicts=True)
+
+
+@receiver(post_save, sender=UserSocialAuth, dispatch_uid="pro_identity_sso_linked_account")
+def mark_sso_linked_account(sender, instance, created, **kwargs):
+    """
+    An account given an association is marked SSO-linked for good (SSOLinkedAccount, kept when the association is
+    deleted): the pipeline never links it by email again. The first association's provider is kept.
+    """
+    if created:
+        SSOLinkedAccount.objects.get_or_create(user_id=instance.user_id, defaults={"provider": instance.provider})
+
+
+@receiver(pre_delete, sender=UserSocialAuth, dispatch_uid="pro_identity_sso_tombstone_association")
+def tombstone_sso_association(sender, instance, **kwargs):
+    """
+    A deleted association (disconnect, admin, ORM or queryset delete; queryset deletes send pre_delete per row) leaves
+    its identity's tombstone, inside the delete's transaction, so that identity is refused from then on.
+    """
+    username = Dojo_User.objects.filter(pk=instance.user_id).values_list("username", flat=True).first() or ""
+    SSOIdentityTombstone.objects.bulk_create(
+        [SSOIdentityTombstone(provider=instance.provider, uid=instance.uid, user_id=instance.user_id,
+                              username=username[:150])], ignore_conflicts=True)
