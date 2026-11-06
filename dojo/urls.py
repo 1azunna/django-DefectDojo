@@ -263,6 +263,7 @@ if hasattr(settings, "PRELOAD_URL_PATTERNS"):
 urlpatterns += [
     # action history (audit-log page) — defined in dojo/auditlog/ui/urls.py
     re_path(r"^", include("dojo.auditlog.ui.urls")),
+    re_path(r"^", include("dojo.pro.mcp_oauth.wellknown_urls")),  # Pro: MCP OAuth metadata at the origin root (RFC 9728/8414)
     re_path(r"^{}".format(get_system_setting("url_prefix")), include(ur)),
 
     # drf-spectacular = OpenAPI3

@@ -5,10 +5,12 @@ Security model
 --------------
 * Off by default; an instance superuser turns it on from the MCP Service page. While it is off the endpoint
   answers 404 to everyone.
-* Authentication is the user's REST API token only (no session, no basic auth), so a cross-site request
+* Authentication is a bearer credential only (no session, no basic auth), so a cross-site request
   cannot ride a browser session and the endpoint needs no CSRF exemption of its own (DRF exempts token-only
-  views because they carry no ambient credentials). The token is read from the Authorization header in any of
-  the forms Pro accepts: "Token <key>", "Bearer <key>", "Bearer Token <key>" or the bare key.
+  views because they carry no ambient credentials). Two kinds are accepted, both in the Authorization header:
+  an MCP OAuth access token ("Bearer <token>", issued by dojo.pro.mcp_oauth for this resource only), and the
+  user's REST API token in any of the forms Pro accepts: "Token <key>", "Bearer <key>", "Bearer Token <key>"
+  or the bare key. A 401 carries the RFC 9728 challenge that leads a client to the OAuth metadata.
 * Every tool is read-only and scoped by ``get_authorized_*`` for the token's user, so an assistant sees
   exactly what the user sees in the UI.
 * An Origin header, when a browser sends one, must be this site (DNS rebinding protection).
@@ -48,6 +50,8 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.pro.connectors.models import McpServiceSettings
 from dojo.pro.explorer.rootcauses import root_causes
+from dojo.pro.mcp_oauth.authentication import InsufficientScope, McpOAuthAuthentication
+from dojo.pro.mcp_oauth.metadata import www_authenticate
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.remediation.constants import ActionStatus, ActionType
 from dojo.pro.remediation.queries import authorized_actions
@@ -723,11 +727,12 @@ class McpTokenAuthentication(ExpiringTokenAuthentication):
         return self.authenticate_credentials(parts[-1])
 
     def authenticate_header(self, request):
-        return 'Bearer realm="DefectDojo MCP"'
+        return www_authenticate()
 
 
 class McpEndpoint(APIView):
-    authentication_classes = (McpTokenAuthentication,)
+    # OAuth first: a bearer value that is not an OAuth access token falls through to the REST API token
+    authentication_classes = (McpOAuthAuthentication, McpTokenAuthentication)
     permission_classes = (IsAuthenticated,)
     renderer_classes = (JSONRenderer,)
     parser_classes = ()  # the body is read as JSON-RPC below
@@ -742,6 +747,12 @@ class McpEndpoint(APIView):
             msg = "Origin not allowed"
             raise exceptions.PermissionDenied(msg)
         super().initial(request, *args, **kwargs)
+
+    def handle_exception(self, exc):
+        response = super().handle_exception(exc)
+        if isinstance(exc, InsufficientScope):
+            response["WWW-Authenticate"] = www_authenticate("insufficient_scope")
+        return response
 
     def get(self, request, *args, **kwargs):
         # No server-initiated stream is offered (Streamable HTTP lets a server answer 405 here)

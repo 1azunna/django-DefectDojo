@@ -48,6 +48,8 @@ from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector, Up
 from dojo.pro.connectors.queries import connector_operations, connector_records, connector_tiles
 from dojo.pro.connectors.registry import catalog, get_spec
 from dojo.pro.connectors.ui.forms import AddFindingsForm, AddRecordForm, RecordForm, UpstreamConnectorForm
+from dojo.pro.mcp_oauth import metadata as mcp_oauth_metadata
+from dojo.pro.mcp_oauth.ui.views import management_context as mcp_oauth_context
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
 from dojo.utils import add_breadcrumb
@@ -518,15 +520,16 @@ def mcp_service(request):
         settings_row.save()
         messages.success(request, _("MCP Service Enabled") if settings_row.enabled else _("MCP Service Disabled"))
         return redirect("pro_mcp_service")
-    base_url = request.build_absolute_uri("/").rstrip("/")
-    add_breadcrumb(title=_("MCP Service"), top_level=True, request=request)
+    add_breadcrumb(title=_("DefectDojo MCP Service"), top_level=True, request=request)
     return render(request, "pro/connectors/mcp_service.html", {
         "enabled": mcp_enabled(),
-        "base_url": base_url,
-        "mcp_url": request.build_absolute_uri(reverse("pro_mcp_endpoint")),
+        # The canonical address (SITE_URL + URL_PREFIX): the audience every MCP OAuth token is bound to
+        "mcp_url": mcp_oauth_metadata.resource_url(),
+        "mcp_api_url": mcp_oauth_metadata.endpoint("api/v2/mcp/"),
         "has_token": Token.objects.filter(user=request.user).exists(),
         "api_key_url": reverse("api_v2_key"),
         "tokens_enabled": bool(getattr(settings, "API_TOKENS_ENABLED", True)),
         "tools": TOOLS,
         "can_toggle": request.user.is_superuser,
+        **mcp_oauth_context(request.user),
     })

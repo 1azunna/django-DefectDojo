@@ -1,0 +1,52 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}mcp-oauth-authorize{% endblock %}
+{% block pro_icon %}fa-solid fa-plug-circle-check{% endblock %}
+{% block pro_title %}{% trans "Authorize MCP Client" %}{% endblock %}
+{% block pro_subtitle %}{% trans "An AI assistant asks to read DefectDojo as you through the MCP service." %}{% endblock %}
+{% block pro_content %}
+<div class="max-w-2xl flex flex-col gap-4">
+{% if break_glass %}
+    <div class="dd-alert dd-alert--danger" id="pro-mcp-consent-break-glass"><i class="fa-solid fa-ban" aria-hidden="true"></i>
+        <p class="m-0">{% trans "This session was signed in with the break-glass password form while password sign-in is turned off. It cannot approve MCP clients. Sign in through the instance's normal sign-in method to authorize one." %}</p></div>
+{% elif invalid_request %}
+    <div class="dd-alert dd-alert--danger"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <p class="m-0">{% trans "This authorization request is not valid. Start again from the MCP client." %}</p></div>
+{% elif error %}
+    <div class="dd-alert dd-alert--danger" id="pro-mcp-consent-error"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <p class="m-0">{% trans "The MCP client sent an authorization request that cannot be accepted:" %} <code class="font-mono">{{ error.error }}</code>{% if error.description %}: {{ error.description }}{% endif %}</p></div>
+{% else %}
+<section class="dd-card" aria-labelledby="pro-mcp-consent-title">
+    <header class="dd-card__header">
+        <div>
+            <h2 class="dd-card__title" id="pro-mcp-consent-title">
+                {% if application.name %}{{ application.name }}{% else %}{% trans "Unnamed client" %}{% endif %}
+                {% if client.self_registered %}<span class="dd-tag dd-tag--warn" id="pro-mcp-consent-self-registered">{% trans "self-registered" %}</span>{% else %}<span class="dd-tag dd-tag--ok">{% trans "registered by an administrator" %}</span>{% endif %}
+            </h2>
+            {% if client.self_registered %}<p class="dd-card__subtitle">{% trans "This client registered itself and chose its own name. DefectDojo has not verified who runs it: only approve a client you are setting up right now." %}</p>{% endif %}
+        </div>
+    </header>
+    <div class="dd-card__body flex flex-col gap-3">
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 m-0">
+            <dt class="font-semibold">{% trans "Signed in as" %}</dt><dd class="m-0">{{ request.user.username }}</dd>
+            <dt class="font-semibold">{% trans "Sends you back to" %}</dt><dd class="m-0"><code class="font-mono break-all" id="pro-mcp-consent-redirect-host">{{ redirect_host }}</code></dd>
+            <dt class="font-semibold">{% trans "Access" %}</dt>
+            <dd class="m-0">{% for scope in scopes %}<code class="font-mono">{{ scope }}</code>{% endfor %}: {% trans "read-only use of every MCP tool, seeing exactly the findings, assets and organizations you can see in DefectDojo." %}</dd>
+            <dt class="font-semibold">{% trans "MCP server" %}</dt><dd class="m-0"><code class="font-mono break-all">{{ mcp_url }}</code></dd>
+        </dl>
+        {% if loopback %}
+        <div class="dd-alert dd-alert--warn" id="pro-mcp-consent-loopback"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <p class="m-0">{% trans "The access is handed to a program on this computer (a loopback address). Any program running on it could be that program: approve only if you just started the sign-in from an MCP client here." %}</p></div>
+        {% endif %}
+        <p class="m-0 text-sm text-text-muted">{% trans "The client receives a token that expires after an hour and is renewed for up to 30 days. Revoke it at any time from My MCP Clients." %}</p>
+        <form method="post" class="flex flex-wrap gap-2 m-0" id="pro-mcp-consent-form">
+            {% csrf_token %}
+            {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+            <button type="submit" class="dd-btn dd-btn--primary" name="allow" value="Authorize" id="pro-mcp-consent-allow"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Authorize" %}</button>
+            <button type="submit" class="dd-btn dd-btn--outlined" id="pro-mcp-consent-deny">{% trans "Deny" %}</button>
+        </form>
+    </div>
+</section>
+{% endif %}
+</div>
+{% endblock %}

@@ -23,7 +23,11 @@ urlpatterns = [
     path("import", views.add_findings, name="pro_add_findings"),
     path("import/options", views.add_findings_options, name="pro_add_findings_options"),
     path("ai/mcp-service", views.mcp_service, name="pro_mcp_service"),
-    # Token-authenticated (no session): served under api/v2/, which the login middleware leaves to DRF
-    path("api/v2/mcp/", McpEndpoint.as_view(), name="pro_mcp_endpoint"),
+    # Token-authenticated (no session). <base>/mcp is the anchored Pro: LOGIN_EXEMPT_URLS line in settings.dist.py;
+    # both slash forms are routed because APPEND_SLASH would redirect a POST to the missing one.
+    path("mcp", McpEndpoint.as_view(), name="pro_mcp_endpoint"),
+    path("mcp/", McpEndpoint.as_view()),
+    # The earlier address, kept for clients already configured with it (api/v2/ is left to DRF by the middleware)
+    path("api/v2/mcp/", McpEndpoint.as_view(), name="pro_mcp_endpoint_api"),
     path("api/v2/mcp", McpEndpoint.as_view()),
 ]

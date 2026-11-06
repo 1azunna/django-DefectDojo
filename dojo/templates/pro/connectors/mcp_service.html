@@ -2,7 +2,7 @@
 {% load i18n static %}
 {% block pro_page_key %}connectors-mcp-service{% endblock %}
 {% block pro_icon %}fa-solid fa-plug{% endblock %}
-{% block pro_title %}{% trans "MCP Service" %}{% endblock %}
+{% block pro_title %}{% trans "DefectDojo MCP Service" %}{% endblock %}
 {% block pro_subtitle %}{% trans "Let AI assistants read DefectDojo through the Model Context Protocol." %}{% endblock %}
 {% block pro_content %}
 <div class="flex flex-col gap-4">
@@ -47,7 +47,11 @@
             <span class="font-semibold">{% trans "Server URL" %}</span>
             <div class="flex flex-wrap items-center gap-2"><code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-mcp-url">{{ mcp_url }}</code>
                 <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-mcp-url" data-copied="{% trans 'Copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy" %}</button></div>
+            <span class="text-sm text-text-muted" id="pro-mcp-api-url">{% blocktrans with url=mcp_api_url %}Also served at {{ url }} for existing clients.{% endblocktrans %}</span>
         </div>
+        <h3 class="font-semibold text-base m-0 mt-2">{% trans "Sign In With OAuth" %}</h3>
+        <p class="m-0">{% blocktrans with url=mcp_url %}Clients that support MCP authorization need only the Server URL: they register themselves, open DefectDojo's sign-in page and ask you to approve them. Approve only a client you are setting up yourself. The access is read-only, lasts an hour and is renewed for up to 30 days, and works at {{ url }} only, never on the REST API.{% endblocktrans %}
+            <a href="{% url 'pro_mcp_my_clients' %}">{% trans "My MCP Clients" %}</a></p>
         <h3 class="font-semibold text-base m-0 mt-2">{% trans "Recommended Option" %}</h3>
         <p class="m-0">{% trans "Give the AI provider your REST API token in an Authorization header. Providers structure the header differently; these forms all work:" %}</p>
         <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border overflow-x-auto">Authorization: Bearer 0123456789abcdef0123456789abcdef01234567
@@ -60,6 +64,52 @@ Authorization: 0123456789abcdef0123456789abcdef01234567</pre>
         <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Not available in this edition: the token is only accepted in the Authorization header, never in a prompt or a tool argument, so it never has to be pasted into a conversation. Use a provider that supports custom headers." %}</p></div>
     </div>
 </section>
+
+<section class="dd-card" aria-labelledby="pro-mcp-authorizations-title">
+    <div class="dd-card__header"><div><h2 class="dd-card__title" id="pro-mcp-authorizations-title">{% trans "Authorized MCP Clients" %}</h2>
+        <p class="dd-card__subtitle">{% if show_all_authorizations %}{% trans "Every user's OAuth approvals. Revoking ends the client's tokens at once." %}{% else %}{% trans "The clients you approved. Revoking ends the client's tokens at once." %}{% endif %}</p></div></div>
+    <div class="dd-card__body">{% include "pro/mcp_oauth/_authorizations.html" with show_user=show_all_authorizations %}</div>
+</section>
+
+{% if mcp_clients is not None %}
+<section class="dd-card" aria-labelledby="pro-mcp-clients-title">
+    <div class="dd-card__header"><div><h2 class="dd-card__title" id="pro-mcp-clients-title">{% trans "Registered MCP Clients" %}</h2>
+        <p class="dd-card__subtitle">{% blocktrans with url=oauth_issuer %}OAuth clients of the authorization server {{ url }}. Self-registered clients chose their own names; one nobody approves within 24 hours is removed.{% endblocktrans %}</p></div></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if mcp_clients %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" id="pro-mcp-clients">
+                <thead><tr><th scope="col">{% trans "Client" %}</th><th scope="col">{% trans "Client ID" %}</th><th scope="col">{% trans "Redirect URIs" %}</th><th scope="col">{% trans "Registered" %}</th><th scope="col">{% trans "Approvals" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                <tbody>{% for client in mcp_clients %}<tr>
+                    <td>{{ client.name|default:"—" }} {% if client.self_registered %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "self-registered" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "pre-registered" %}</span>{% endif %}{% if client.confidential %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "confidential" %}</span>{% endif %}</td>
+                    <td><code class="font-mono text-sm break-all">{{ client.client_id }}</code></td>
+                    <td><code class="font-mono text-sm break-all">{{ client.redirect_uris }}</code></td>
+                    <td class="whitespace-nowrap">{{ client.created_at|date:"DATETIME_FORMAT" }}{% if client.registered_by %}<br><span class="text-sm text-text-muted">{{ client.registered_by.username }}</span>{% endif %}</td>
+                    <td>{{ client.live_authorizations }}</td>
+                    <td class="text-right"><form method="post" action="{% url 'pro_mcp_client_delete' client.pk %}" class="m-0">{% csrf_token %}
+                        <button type="submit" class="dd-btn dd-btn--danger dd-btn--sm"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</button></form></td>
+                </tr>{% endfor %}</tbody>
+            </table>
+        </div>
+        {% else %}<p class="m-0 text-text-muted">{% trans "No MCP client is registered." %}</p>{% endif %}
+        <form method="post" action="{% url 'pro_mcp_client_new' %}" class="flex flex-col gap-3 max-w-2xl" id="pro-mcp-client-form">
+            {% csrf_token %}
+            <h3 class="font-semibold text-base m-0">{% trans "Register a Client" %}</h3>
+            {% for field in client_form %}
+            <div class="flex flex-col gap-1">
+                {% if field.field.widget.input_type == "checkbox" %}
+                <label class="flex items-center gap-2 font-medium">{{ field }} {{ field.label }}</label>
+                {% else %}
+                <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+                {% endif %}
+                {% if field.help_text %}<span class="text-xs text-text-muted">{{ field.help_text }}</span>{% endif %}
+            </div>
+            {% endfor %}
+            <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Register Client" %}</button></div>
+        </form>
+    </div>
+</section>
+{% endif %}
 
 <section class="dd-card" aria-labelledby="pro-mcp-tools-title">
     <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-tools-title">{% trans "Available Tools" %}</h2>

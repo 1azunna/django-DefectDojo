@@ -1,0 +1,13 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}mcp-oauth-my-clients{% endblock %}
+{% block pro_icon %}fa-solid fa-plug{% endblock %}
+{% block pro_title %}{% trans "My MCP Clients" %}{% endblock %}
+{% block pro_subtitle %}{% trans "AI assistants you allowed to read DefectDojo as you through the MCP service." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-mcp-my-clients-title">
+    <div class="dd-card__header"><div><h2 class="dd-card__title" id="pro-mcp-my-clients-title">{% trans "Authorized MCP Clients" %}</h2>
+        <p class="dd-card__subtitle">{% trans "Revoking ends the client's access at once. Changing your password or losing your MFA device also revokes every client." %}</p></div></div>
+    <div class="dd-card__body">{% include "pro/mcp_oauth/_authorizations.html" with show_user=False next_page="mine" %}</div>
+</section>
+{% endblock %}

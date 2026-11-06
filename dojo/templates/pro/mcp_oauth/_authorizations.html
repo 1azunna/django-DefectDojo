@@ -1,0 +1,31 @@
+{% load i18n %}
+{% if authorizations %}
+<div class="dd-table-wrap">
+    <table class="dd-table" id="pro-mcp-authorizations">
+        <thead><tr>
+            {% if show_user %}<th scope="col">{% trans "User" %}</th>{% endif %}
+            <th scope="col">{% trans "Client" %}</th>
+            <th scope="col">{% trans "Redirect" %}</th>
+            <th scope="col">{% trans "Authorized" %}</th>
+            <th scope="col">{% trans "Tokens" %}</th>
+            <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+        </tr></thead>
+        <tbody>{% for authorization in authorizations %}<tr>
+            {% if show_user %}<td>{{ authorization.user.username }}</td>{% endif %}
+            <td>{{ authorization.client.name|default:authorization.client.client_id }}
+                {% if authorization.client.self_registered %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "self-registered" %}</span>{% endif %}</td>
+            <td><code class="font-mono text-sm break-all">{% for uri in authorization.client.redirect_uris.split %}{{ uri }}{% if not forloop.last %} {% endif %}{% endfor %}</code></td>
+            <td class="whitespace-nowrap">{{ authorization.granted_at|date:"DATETIME_FORMAT" }}</td>
+            <td>{% if authorization.has_live_token %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "None live" %}</span>{% endif %}</td>
+            <td class="text-right">
+                <form method="post" action="{% url 'pro_mcp_authorization_revoke' authorization.pk %}" class="m-0">
+                    {% csrf_token %}{% if next_page %}<input type="hidden" name="next" value="{{ next_page }}">{% endif %}
+                    <button type="submit" class="dd-btn dd-btn--danger dd-btn--sm"><i class="fa-solid fa-ban" aria-hidden="true"></i> {% trans "Revoke" %}</button>
+                </form>
+            </td>
+        </tr>{% endfor %}</tbody>
+    </table>
+</div>
+{% else %}
+<p class="m-0 text-text-muted" id="pro-mcp-authorizations-empty">{% trans "No MCP client is authorized." %}</p>
+{% endif %}

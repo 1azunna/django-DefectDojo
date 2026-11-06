@@ -1,0 +1,26 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}mcp-oauth-client-created{% endblock %}
+{% block pro_icon %}fa-solid fa-plug{% endblock %}
+{% block pro_title %}{% trans "MCP Client Registered" %}{% endblock %}
+{% block pro_subtitle %}{{ client.name }}{% endblock %}
+{% block pro_content %}
+<section class="dd-card max-w-3xl" aria-labelledby="pro-mcp-client-created-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-client-created-title">{% trans "Client credentials" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 m-0">
+            <dt class="font-semibold">{% trans "Client ID" %}</dt><dd class="m-0"><code class="font-mono break-all" id="pro-mcp-client-id">{{ client.client_id }}</code></dd>
+            {% if client_secret %}<dt class="font-semibold">{% trans "Client Secret" %}</dt><dd class="m-0"><code class="font-mono break-all" id="pro-mcp-client-secret">{{ client_secret }}</code></dd>{% endif %}
+            <dt class="font-semibold">{% trans "Authorization server" %}</dt><dd class="m-0"><code class="font-mono break-all">{{ issuer }}</code></dd>
+            <dt class="font-semibold">{% trans "MCP server" %}</dt><dd class="m-0"><code class="font-mono break-all">{{ mcp_url }}</code></dd>
+        </dl>
+        {% if client_secret %}
+        <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <p class="m-0">{% trans "Copy the client secret now: it is stored hashed and is never shown again." %}</p></div>
+        {% else %}
+        <p class="m-0 text-sm text-text-muted">{% trans "A public client: it has no secret and proves itself with PKCE." %}</p>
+        {% endif %}
+        <p class="m-0"><a class="dd-btn dd-btn--outlined" href="{% url 'pro_mcp_service' %}">{% trans "Back to the MCP Service" %}</a></p>
+    </div>
+</section>
+{% endblock %}

@@ -628,6 +628,12 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}password_reset/",
     rf"^{URL_PREFIX}forgot_username",
     rf"^{URL_PREFIX}reset/",
+    rf"^(?:{URL_PREFIX})?\.well-known/oauth-protected-resource(?:/{URL_PREFIX}mcp)?/?$",  # Pro: MCP OAuth metadata (RFC 9728)
+    rf"^(?:{URL_PREFIX})?\.well-known/oauth-authorization-server(?:/{URL_PREFIX.rstrip('/')})?/?$",  # Pro: MCP OAuth metadata (RFC 8414)
+    rf"^{URL_PREFIX}oauth/token/?$",  # Pro: MCP OAuth token endpoint (client authentication only)
+    rf"^{URL_PREFIX}oauth/revoke/?$",  # Pro: MCP OAuth token revocation (client authentication only)
+    rf"^{URL_PREFIX}oauth/register/?$",  # Pro: MCP OAuth Dynamic Client Registration (rate-limited)
+    rf"^{URL_PREFIX}mcp/?$",  # Pro: MCP endpoint (REST API token or MCP OAuth token only)
 )
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -819,6 +825,39 @@ REST_FRAMEWORK = {
 if API_TOKENS_ENABLED:
     REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"] += ("dojo.user.authentication.ExpiringTokenAuthentication",)
 
+# Pro: MCP OAuth 2.1 authorization server (dojo/pro/mcp_oauth). Its tokens are accepted by the MCP endpoint only and are
+# never added to REST_FRAMEWORK's authentication classes.
+OAUTH2_PROVIDER = {
+    "OAUTH2_VALIDATOR_CLASS": "dojo.pro.mcp_oauth.validators.McpOAuth2Validator",
+    "SCOPES": {"mcp:read": "Read-only use of the DefectDojo MCP tools"},
+    "DEFAULT_SCOPES": ["mcp:read"],
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 3600,
+    # A refresh token dies this long after its access token expires: 30 days from issue in all
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 30 * 24 * 3600 - 3600,
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,
+    "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
+    "PKCE_REQUIRED": True,
+    "REQUEST_APPROVAL_PROMPT": "force",
+    "ALLOWED_REDIRECT_URI_SCHEMES": ["https", "http"],  # http only on loopback (RFC 8252), checked by the validator
+    "ALLOW_LOCALHOST_LOOPBACK": True,
+    "ALLOW_URI_WILDCARDS": False,
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_ACCESS_TOKEN_TRANSPORT": True,
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,  # access and refresh tokens are stored as SHA-256 checksums only
+    "COMPLIANT_BCP_RFC9700_REFRESH_TOKEN": True,
+    "COMPLIANT_BCP_RFC9700_REDIRECT_URI_MATCHING": True,
+    "OAUTH2_RESPONSE_TYPES_SUPPORTED": ["code"],
+    "OAUTH2_GRANT_TYPES_SUPPORTED": ["authorization_code", "refresh_token"],
+    "OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED": ["none", "client_secret_post", "client_secret_basic"],
+}
+# Pro: DOT's Application is swappable; migrations that point at it resolve this setting by name (DOT's default model)
+OAUTH2_PROVIDER_APPLICATION_MODEL = "oauth2_provider.Application"
+
 SPECTACULAR_SETTINGS = {
     "TITLE": "DefectDojo API v2",
     "DESCRIPTION": "DefectDojo - Open Source vulnerability Management made easy. Prefetch related parameters/responses not yet in the schema.",
@@ -931,6 +970,8 @@ INSTALLED_APPS = (
     "dojo.pro.identity",  # Pro: MFA (#32)
     "dojo.pro.reporting",
     "dojo.pro.sensei",  # Pro: Sensei + AI (#34)
+    "oauth2_provider",  # Pro: MCP OAuth 2.1 authorization server (django-oauth-toolkit)
+    "dojo.pro.mcp_oauth",  # Pro: MCP OAuth
     "watson",
     "imagekit",
     "multiselectfield",

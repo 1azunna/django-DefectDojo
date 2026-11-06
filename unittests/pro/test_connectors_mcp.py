@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 from dojo.models import Finding, Test_Type
 from dojo.pro.connectors import mcp
 from dojo.pro.connectors.models import McpServiceSettings
+from dojo.pro.mcp_oauth import metadata as mcp_oauth_metadata
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.remediation import services as remediation_services
 from dojo.pro.remediation.constants import ActionStatus
@@ -177,6 +178,71 @@ class McpPageTest(ProWorldMixin, DojoTestCase):
         self.client.post(reverse("pro_mcp_service"), {"enabled": "false"})
         self.assertFalse(McpServiceSettings.load().enabled)
         self.assertEqual(1, McpServiceSettings.objects.count())
+
+
+class McpProPathTest(ProWorldMixin, DojoTestCase):
+
+    """The endpoint at <base>/mcp (ai-sensei.md "MCP endpoint at /mcp and page parity"), with api/v2/mcp/ kept."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.reader_token = Token.objects.create(user=cls.reader)
+
+    def setUp(self):
+        super().setUp()
+        McpServiceSettings.objects.create(enabled=True)
+
+    def initialize(self, path, client=None, **headers):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
+        return (client or APIClient()).post(path, data=json.dumps(body), content_type="application/json", **headers)
+
+    def test_pro_path_serves_initialize(self):
+        self.assertEqual("/mcp", reverse("pro_mcp_endpoint"))
+        for path in ("/mcp", "/mcp/"):
+            response = self.initialize(path, HTTP_AUTHORIZATION=f"Token {self.reader_token.key}")
+            self.assertEqual(200, response.status_code, path)
+            self.assertEqual("2025-06-18", response.json()["result"]["protocolVersion"])
+
+    def test_pro_path_without_token_is_401_not_redirect(self):
+        for path in ("/mcp", "/mcp/"):
+            response = self.initialize(path)
+            self.assertEqual(401, response.status_code, path)
+            self.assertIn("resource_metadata=", response["WWW-Authenticate"])
+
+    def test_pro_path_disabled_is_404(self):
+        McpServiceSettings.objects.update(enabled=False)
+        self.assertEqual(404, self.initialize("/mcp", HTTP_AUTHORIZATION=f"Token {self.reader_token.key}")
+                         .status_code)
+
+    def test_pro_path_rejects_session_only(self):
+        self.client.force_login(self.reader)
+        self.assertEqual(401, self.initialize("/mcp", client=self.client).status_code)
+
+    def test_pro_path_get_and_cross_site(self):
+        auth = {"HTTP_AUTHORIZATION": f"Token {self.reader_token.key}"}
+        self.assertEqual(405, APIClient().get("/mcp", **auth).status_code)
+        self.assertEqual(403, self.initialize("/mcp", HTTP_ORIGIN="https://evil.example", **auth).status_code)
+
+    def test_api_v2_alias_still_served(self):
+        self.assertEqual("/api/v2/mcp/", reverse("pro_mcp_endpoint_api"))
+        response = self.initialize(reverse("pro_mcp_endpoint_api"),
+                                   HTTP_AUTHORIZATION=f"Token {self.reader_token.key}")
+        self.assertEqual(200, response.status_code)
+
+    def test_exemption_is_anchored(self):
+        for path in ("/mcpx", "/mcp/extra"):
+            response = self.client.get(path)
+            self.assertEqual(302, response.status_code, path)
+            self.assertTrue(response["Location"].startswith(reverse("login")), path)
+
+    def test_page_shows_pro_path(self):
+        self.client.force_login(self.reader)
+        response = self.client.get(reverse("pro_mcp_service"))
+        self.assertContains(response, "DefectDojo MCP Service")
+        self.assertContains(response, f'id="pro-mcp-url">{mcp_oauth_metadata.resource_url()}<')
+        self.assertContains(response, f"Also served at {mcp_oauth_metadata.endpoint('api/v2/mcp/')} for existing "
+                                      "clients.")
 
 
 class McpToolsMixin:
