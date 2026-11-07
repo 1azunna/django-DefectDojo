@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 @app.task
-def snapshot_posture_ledger():
+def snapshot_posture_ledger(**kwargs):
     started = timezone.now()
     clock = time.monotonic()
     try:
