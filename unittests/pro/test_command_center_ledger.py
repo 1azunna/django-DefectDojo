@@ -105,7 +105,7 @@ class PostureLedgerTest(CommandCenterWorld, DojoTestCase):
 
         self.assertEqual(snapshot_posture_ledger(), 2)
         self.assertEqual(PostureLedgerDay.objects.filter(date=self.today, reconstructed=False).count(), 2)
-        event =DiagnosticEvent.objects.filter(operation="posture snapshot").latest("id")
+        event = DiagnosticEvent.objects.filter(operation="posture snapshot").latest("id")
         self.assertEqual(event.status, "success")
         self.assertIn("2 asset rows", event.summary)
 
