@@ -98,7 +98,7 @@
         <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sso-validate-title">{% trans "Validation Results" %}</h2></header>
         <div class="dd-card__body"><ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-result-list aria-live="polite"></ul></div>
     </section>
-    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% blocktrans with name=spec.name %}{{ name }} Login Attempts are not recorded on this instance yet: failed sign-ins are listed under Connect › Diagnostics.{% endblocktrans %}</div></div>
+    {% if spec.key == "oidc" %}{% include "pro/identity/_login_attempts.html" with backend=spec.key name="OIDC" %}{% else %}{% include "pro/identity/_login_attempts.html" with backend=spec.key name=spec.name %}{% endif %}
 </div>
 {% endblock %}
 {% block pro_scripts %}

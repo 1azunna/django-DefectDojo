@@ -5,6 +5,7 @@
  *   and a secret (entered or saved) are there, and Validate Config (posts the form, renders the checks with
  *   textContent; nothing is saved).
  * - Auto-Redirect: submits the sign-in form of the single enabled provider.
+ * - Login Attempts card: see the second block below.
  */
 (function () {
     "use strict";
@@ -112,4 +113,126 @@
                 validateButton.disabled = false;
             });
     });
+}());
+
+/*
+ * Login Attempts card (pro/identity/_login_attempts.html) on a provider page: fetches pro_login_attempts a page at a
+ * time, fills every cell with textContent, and turns the debug capture on or off (pro_login_attempts_capture).
+ */
+(function () {
+    "use strict";
+    var card = document.querySelector("[data-pro-login-attempts]");
+    if (!card || !window.DDPro) { return; }
+    var backend = card.getAttribute("data-backend");
+    var pageSize = parseInt(card.getAttribute("data-page-size"), 10) || 25;
+    var rows = card.querySelector("[data-pro-login-attempts-rows]");
+    var empty = card.querySelector("[data-pro-login-attempts-empty]");
+    var errorLine = card.querySelector("[data-pro-login-attempts-error]");
+    var pager = card.querySelector("[data-pro-login-attempts-pager]");
+    var range = card.querySelector("[data-pro-login-attempts-range]");
+    var prev = card.querySelector("[data-pro-login-attempts-prev]");
+    var next = card.querySelector("[data-pro-login-attempts-next]");
+    var capture = card.querySelector("[data-pro-login-attempts-capture]");
+    var expires = card.querySelector("[data-pro-login-attempts-expires]");
+    var labels = {};
+    var template = card.querySelector("[data-pro-login-attempts-labels]");
+    Array.prototype.forEach.call(template.content.querySelectorAll("[data-label]"), function (node) {
+        labels[node.getAttribute("data-label")] = node.textContent;
+    });
+    var offset = 0;
+    var EM_DASH = "—";
+
+    function cell(text) {
+        var td = document.createElement("td");
+        td.textContent = text === undefined || text === null || text === "" ? EM_DASH : String(text);
+        return td;
+    }
+
+    function timeCell(iso) {
+        var td = document.createElement("td");
+        td.className = "whitespace-nowrap";
+        var date = new Date(iso);
+        var time = document.createElement("time");
+        time.setAttribute("datetime", iso);
+        time.title = isNaN(date.getTime()) ? iso : date.toLocaleString();
+        time.textContent = DDPro.fmt.relative(iso);
+        td.appendChild(time);
+        return td;
+    }
+
+    function outcomeCell(outcome) {
+        var td = document.createElement("td");
+        var tag = document.createElement("span");
+        tag.className = "dd-tag dd-tag--sm " + (outcome === "success" ? "dd-tag--ok" : "dd-tag--danger");
+        tag.textContent = labels[outcome] || outcome;
+        td.appendChild(tag);
+        return td;
+    }
+
+    function errorCell(attempt) {
+        var td = cell(attempt.error);
+        if (attempt.details) {
+            var details = document.createElement("details");
+            var summary = document.createElement("summary");
+            summary.className = "text-sm text-text-muted cursor-pointer";
+            summary.textContent = labels.details;
+            var pre = document.createElement("pre");
+            pre.className = "text-xs whitespace-pre-wrap break-all m-0";
+            pre.textContent = JSON.stringify(attempt.details, null, 2);
+            details.append(summary, pre);
+            td.appendChild(details);
+        }
+        return td;
+    }
+
+    function showCapture(state) {
+        capture.checked = !!(state && state.enabled);
+        expires.hidden = !capture.checked || !state.expires_at;
+        expires.textContent = expires.hidden ? "" : labels.until + " " + new Date(state.expires_at).toLocaleTimeString();
+    }
+
+    function render(data) {
+        rows.textContent = "";
+        (data.results || []).forEach(function (attempt) {
+            var tr = document.createElement("tr");
+            tr.append(timeCell(attempt.timestamp), outcomeCell(attempt.outcome),
+                cell(attempt.user ? attempt.user.username : attempt.username), cell(attempt.ip), errorCell(attempt));
+            rows.appendChild(tr);
+        });
+        var count = data.count || 0;
+        empty.hidden = count > 0;
+        pager.hidden = count <= pageSize;
+        range.textContent = (count ? offset + 1 : 0) + "–" + Math.min(offset + pageSize, count) + " " + labels.of + " " + count;
+        prev.disabled = offset === 0;
+        next.disabled = offset + pageSize >= count;
+        showCapture(data.debug_capture);
+    }
+
+    function load() {
+        errorLine.hidden = true;
+        var url = card.getAttribute("data-url") + "?" + new URLSearchParams({ backend: backend, limit: pageSize, offset: offset });
+        return DDPro.fetchJSON(url).then(render).catch(function (error) {
+            errorLine.textContent = error.message;
+            errorLine.hidden = false;
+        });
+    }
+
+    card.querySelector("[data-pro-login-attempts-refresh]").addEventListener("click", load);
+    prev.addEventListener("click", function () { offset = Math.max(0, offset - pageSize); load(); });
+    next.addEventListener("click", function () { offset += pageSize; load(); });
+    capture.addEventListener("change", function () {
+        var body = new FormData();
+        body.append("backend", backend);
+        body.append("enabled", capture.checked ? "true" : "false");
+        capture.disabled = true;
+        DDPro.fetchJSON(card.getAttribute("data-capture-url"), { method: "POST", body: body })
+            .then(function (data) { showCapture(data.debug_capture); })
+            .catch(function (error) {
+                capture.checked = !capture.checked;
+                errorLine.textContent = error.message;
+                errorLine.hidden = false;
+            })
+            .finally(function () { capture.disabled = false; });
+    });
+    load();
 }());

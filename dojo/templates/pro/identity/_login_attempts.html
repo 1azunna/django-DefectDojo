@@ -1,0 +1,36 @@
+{% load i18n %}
+{# The Login Attempts card of a provider page: rows come from pro_login_attempts, rendered by identity.js #}
+<section class="dd-card" aria-labelledby="pro-login-attempts-title" data-pro-login-attempts data-backend="{{ backend }}" data-url="{% url 'pro_login_attempts' %}" data-capture-url="{% url 'pro_login_attempts_capture' %}" data-page-size="25">
+    <header class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-login-attempts-title">{% blocktrans %}{{ name }} Login Attempts{% endblocktrans %}</h2>
+        <div class="dd-card__actions flex items-center gap-3">
+            <label class="flex items-center gap-2 text-sm font-medium m-0">
+                <input type="checkbox" class="dd-checkbox" data-pro-login-attempts-capture>
+                {% if backend == "saml" %}{% trans "Capture raw responses" %}{% else %}{% trans "Capture callback details" %}{% endif %}
+                <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'For the next hour, keep the details of each sign-in attempt (the provider’s claims or the callback’s parameters, without codes, tokens or secrets) so a failing configuration can be diagnosed. They are deleted once the capture has ended.' %}" aria-hidden="true"></i>
+            </label>
+            <span class="text-xs text-text-muted" data-pro-login-attempts-expires hidden></span>
+            <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-login-attempts-refresh title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+        </div>
+    </header>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Time" %}</th><th scope="col">{% trans "Outcome" %}</th><th scope="col">{% trans "User" %}</th><th scope="col">{% trans "IP" %}</th><th scope="col">{% trans "Error" %}</th></tr></thead>
+                <tbody data-pro-login-attempts-rows aria-live="polite"></tbody>
+            </table>
+        </div>
+        <p class="m-0 text-text-muted" data-pro-login-attempts-empty hidden>{% trans "No SSO login attempts recorded yet." %}</p>
+        <p class="m-0 text-sm" style="color: var(--dd-danger);" role="alert" data-pro-login-attempts-error hidden></p>
+        <div class="flex items-center justify-end gap-2 text-sm text-text-muted" data-pro-login-attempts-pager hidden>
+            <span data-pro-login-attempts-range></span>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-login-attempts-prev aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-login-attempts-next aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+        </div>
+    </div>
+    <template data-pro-login-attempts-labels>
+        <span data-label="success">{% trans "Success" %}</span><span data-label="failure">{% trans "Failure" %}</span>
+        <span data-label="details">{% trans "Details" %}</span><span data-label="of">{% trans "of" %}</span>
+        <span data-label="until">{% trans "Capturing until" %}</span>
+    </template>
+</section>

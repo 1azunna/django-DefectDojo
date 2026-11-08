@@ -1,4 +1,7 @@
-"""SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract and Validate Config. Superusers."""
+"""
+SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract, Validate Config and the Login
+Attempts card's data and capture switch. Superusers.
+"""
 from functools import wraps
 
 from django.contrib import messages
@@ -9,7 +12,8 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.pro.identity import providers
+from dojo.pro.identity import ledger, providers
+from dojo.pro.identity.constants import ATTEMPTS_MAX_PAGE_SIZE, ATTEMPTS_PAGE_SIZE
 from dojo.pro.identity.sso import services, validate
 from dojo.pro.identity.ui.forms import ClaimMappingFormSet, ProviderSettingsForm
 from dojo.utils import add_breadcrumb
@@ -123,3 +127,39 @@ def validate_settings(request, key):
             label = form.fields[name].label
             result["checks"].insert(0, {"check": str(label), "status": validate.ERROR, "message": " ".join(errors)})
     return JsonResponse(result)
+
+
+def _ledger_backend(value):
+    """A registry key, or None (unknown or missing)."""
+    return value if providers.spec_for(value or "") is not None else None
+
+
+def _count(value, default):
+    try:
+        number = int(value) if value not in {None, ""} else default
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+@require_GET
+@_superuser_required
+def login_attempts(request):
+    """Pro's ``login_attempts`` contract: ``?backend=`` (a registry key, required), ``limit`` (at most 100), ``offset``."""
+    backend = _ledger_backend(request.GET.get("backend"))
+    limit = _count(request.GET.get("limit"), ATTEMPTS_PAGE_SIZE)
+    offset = _count(request.GET.get("offset"), 0)
+    if backend is None or limit is None or offset is None:
+        return JsonResponse({"error": _("Unknown sign-in provider, or an invalid limit or offset.")}, status=400)
+    return JsonResponse(ledger.attempts_payload(backend, min(limit, ATTEMPTS_MAX_PAGE_SIZE), offset))
+
+
+@require_POST
+@_superuser_required
+def login_attempts_capture(request):
+    """Turn the provider's debug capture on (for an hour) or off: ``backend`` and ``enabled`` ("true" / "false")."""
+    backend = _ledger_backend(request.POST.get("backend"))
+    enabled = request.POST.get("enabled")
+    if backend is None or enabled not in {"true", "false"}:
+        return JsonResponse({"error": _("Unknown sign-in provider, or enabled is not true or false.")}, status=400)
+    return JsonResponse({"debug_capture": ledger.set_capture(backend, enabled == "true", request.user)})

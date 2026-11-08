@@ -34,7 +34,7 @@ from django_ratelimit.core import is_ratelimited
 from social_core.exceptions import SocialAuthBaseException
 from social_django import views as social_views
 
-from dojo.pro.identity import providers
+from dojo.pro.identity import ledger, providers
 from dojo.pro.identity.constants import (
     SSO_RATE_GROUP_IP,
     SSO_RATE_GROUP_PROVIDER,
@@ -71,11 +71,6 @@ def failure_message(state):
     return message % {"provider": state.name}
 
 
-def _client_ip(request):
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    return forwarded.split(",")[0].strip() or request.META.get("REMOTE_ADDR") or None
-
-
 def _throttled(request, state, *, per_provider=False):
     """
     A 429 login page when this address is over its limit (or, at complete, over its limit for this provider); else
@@ -97,18 +92,17 @@ def _throttled(request, state, *, per_provider=False):
 
 
 def _failed(request, state, error, signed_in_before):
-    from dojo.pro.diagnostics.constants import Source, Status, Trigger  # noqa: PLC0415 -- lazy import, app registry
-    from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import, app registry
-
     code = getattr(error, "code", "") or type(error).__name__
     stage = getattr(error, "stage", "") or ""
     # Never the exception text: it can carry the provider's own error description
     logger.warning("SSO sign-in with %s failed: %s (code=%s, stage=%s)", state.backend_name, type(error).__name__,
                    code, stage)
-    record_event(source=Source.SSO, operation="login", status=Status.FAILED, provider=state.name,
-                 summary=f"Sign-in with {state.name} failed ({code})", trigger=Trigger.UI,
-                 detail={"backend": state.backend_name, "code": code, "stage": stage, "error": type(error).__name__},
-                 remote_ip=_client_ip(request))
+    facts = {"code": code, "stage": stage, "error": type(error).__name__}
+    # The ledger row and the Diagnostics event. The callback's parameters are details: kept only during a capture,
+    # without the authorization code, state and other credentials (ledger.clean_details)
+    ledger.record_login_attempt(request, state.key, "failure", error=code,
+                                details={**facts, "callback": {**request.GET.dict(), **request.POST.dict()}},
+                                diagnostic={"backend_name": state.backend_name, **facts})
     if request.user.is_authenticated and request.user.pk != signed_in_before:
         logout(request)  # the account changes were rolled back: never keep a session for them
     request.session[SESSION_SSO_FAILED] = True

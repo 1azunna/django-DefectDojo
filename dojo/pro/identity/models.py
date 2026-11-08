@@ -160,3 +160,50 @@ class SSOLinkedAccount(models.Model):
 
     def __str__(self):
         return f"SSO-linked account {self.user_id}"
+
+
+class LoginAttempt(models.Model):
+
+    """
+    One sign-in attempt through a provider (ledger.py writes it; the provider page's Login Attempts card lists it).
+    ``backend`` is the registry key (``oidc``, ``saml``, ``ldap`` or an OAuth key). ``username`` is the one the
+    attempt asserted. ``details`` is kept only while a ``DebugCapture`` is on for the backend, redacted, and cleared
+    by the daily purge once that capture has expired.
+    """
+
+    SUCCESS = "success"
+    FAILURE = "failure"
+    OUTCOMES = ((SUCCESS, _("Success")), (FAILURE, _("Failure")))
+
+    timestamp = models.DateTimeField(default=timezone.now)
+    backend = models.CharField(max_length=32)
+    outcome = models.CharField(max_length=16, choices=OUTCOMES)
+    user = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    username = models.CharField(max_length=150, blank=True, default="")
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=512, blank=True, default="")
+    error = models.TextField(blank=True, default="")
+    details = models.JSONField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("Login Attempt")
+        indexes = [models.Index(fields=["backend", "timestamp"], name="pro_identity_attempt_backend")]
+
+    def __str__(self):
+        return f"{self.backend} {self.outcome} at {self.timestamp:%Y-%m-%d %H:%M:%S}"
+
+
+class DebugCapture(models.Model):
+
+    """While ``expires_at`` is in the future, sign-in attempts of ``backend`` keep their (redacted) details."""
+
+    backend = models.CharField(max_length=32, unique=True)
+    expires_at = models.DateTimeField()
+    enabled_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Debug Capture")
+
+    def __str__(self):
+        return f"Debug capture of {self.backend}"

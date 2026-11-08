@@ -1290,6 +1290,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.mcp_oauth.tasks.purge_expired_clients",
         "schedule": crontab(hour=5, minute=0),
     },
+    "pro-identity-purge-login-attempts": {
+        "task": "dojo.pro.identity.tasks.purge_login_attempts",
+        "schedule": crontab(hour=5, minute=15),
+    },
 })
 
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,

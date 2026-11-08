@@ -21,4 +21,6 @@ urlpatterns = [
     path("settings/oidc/initial", sso_views.oidc_settings_data, name="pro_sso_oidc_settings_data"),
     path("settings/oauth", sso_views.oauth_settings, name="pro_sso_oauth_settings"),
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
+    path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
+    path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),
 ]

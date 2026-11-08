@@ -200,6 +200,12 @@ def pro_sync_groups(backend, *args, user=None, **kwargs):
     return
 
 
-def pro_record_success(backend, *args, user=None, **kwargs):
-    # The Login attempt ledger is not built on this instance; the sign-in is logged only
-    logger.info("SSO sign-in with %s for user %s", backend.name, getattr(user, "pk", None))
+def pro_record_success(backend, *args, user=None, response=None, uid=None, is_new=False, **kwargs):
+    """
+    The successful attempt in the ledger. Its details (the uid and the provider's claims, never a token) are kept
+    only while the provider's debug capture is on (ledger.record_login_attempt).
+    """
+    from dojo.pro.identity import ledger  # noqa: PLC0415 -- lazy import, app registry
+
+    ledger.record_login_attempt(backend.strategy.request, _key(backend) or backend.name, "success", user=user,
+                                details={"uid": uid, "is_new": bool(is_new), "claims": claims_of(backend, response)})

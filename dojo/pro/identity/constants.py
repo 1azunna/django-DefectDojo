@@ -43,3 +43,11 @@ SSO_RATE_PER_PROVIDER = "10/m"  # per provider and client address
 SSO_RATE_GROUP_IP = "pro.identity.sso.ip"
 SSO_RATE_GROUP_PROVIDER = "pro.identity.sso.provider"
 SSO_TOO_MANY = _("Too many sign-in attempts. Wait a minute and try again.")
+
+# Login attempt ledger (ledger.py): how long a debug capture stays on, how long attempts are kept, and the page sizes
+# of the Login Attempts card
+CAPTURE_MINUTES = 60
+ATTEMPT_RETENTION_DAYS = 90
+ATTEMPTS_PAGE_SIZE = 25
+ATTEMPTS_MAX_PAGE_SIZE = 100
+PURGE_BATCH = 5000
