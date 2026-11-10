@@ -23,6 +23,7 @@ Locations fix all three by introducing a **base `Location` object** with a typed
 - **Dependency Locations** — software libraries identified by [Package URL (pURL)](https://github.com/package-url/purl-spec), used to model SBOM contents.
 - **[Source Code Locations](/asset_modelling/locations/pro__source_code_locations/)** — where a static-analysis finding lives in source, identified by file path and line number. Scan-managed, and the substrate for [tracking findings as their code moves](/triage_findings/finding_deduplication/pro__location_drift_matching/).
 - **[Container Image Locations](/asset_modelling/locations/pro__container_image_locations/)**: the container image a finding was found in, identified by registry, repository and digest, together with the assets that run it and the repository that built it. Scan-managed, behind its own flag.
+- **[Domain, IP Address and Certificate Locations](/asset_modelling/locations/pro__attack_surface_locations/)**: the DNS names, IP addresses and TLS certificates that make up an organization's internet-facing attack surface. Scan-managed, behind the **External Asset Discovery** flag.
 - **Host Locations**: a machine identified by its name (a system name, NetBIOS name or DNS name), stored exactly as the scanner reports it. Scan-managed. Qualys VMDR imports create one from each finding's Asset Name, and the Qualys connector creates one from each host's DNS or NetBIOS name when **Create Endpoints From Hosts** is on. The host's IP addresses stay URL Locations beside it.
 
 Cloud provider resource IDs (AWS ARN, Azure Resource ID, GCP Full Resource Name) arrive as Cloud Resource locations from cloud posture scans, and from asset connectors when **Connector Location Inventory** is on. **Cloud Resources** under **Explore > Attack Surface** in the sidebar lists them. Container images arrive as [Container Image Locations](/asset_modelling/locations/pro__container_image_locations/).
@@ -46,6 +47,20 @@ Locations are not directly attached to Assets or Findings. Instead, two **Refere
 
 - **Asset References** — relationships the Location has to Assets (e.g. `libFoo` is *owned by* Asset 6, *used by* Asset 9). Each reference carries a status (`Active` or `Mitigated`) and an optional **relationship** ("Used By" or "Owned By").
 - **Finding References** — relationships the Location has to Findings. Each reference carries a richer status (`Active`, `Mitigated`, `False Positive`, `Risk Accepted`, `Out of Scope`) plus the auditor and audit time.
+
+#### Which Test reported a Location
+
+A Finding Reference also records the Test that reported the Location. There is one reference for each Location, Finding and Test, and each has its own status. Usually all of a Finding's references come from the Finding's own Test. When more than one Test reports the same Location on one Finding, each Test gets its own reference.
+
+Reimport only changes references that belong to the Test being reimported. If Test B no longer reports a Location, Test B's reference to it is set to `Mitigated`, and a reference from Test A to the same Location stays as it is.
+
+To show one status for a Location on a Finding, DefectDojo combines its references:
+
+1. If any reference is `False Positive`, `Risk Accepted` or `Out of Scope` (checked in that order), the Location has that status. A status someone set by hand always wins over a scan result.
+2. Otherwise the Location is `Active` if any Test still reports it.
+3. Otherwise it is `Mitigated`.
+
+When you upgrade, every existing reference is assigned to its Finding's Test. A reference added through the API or the UI belongs to the Finding's own Test.
 
 This separation is what allows a library to exist on an Asset *without* needing a Finding — a missing capability in the old Components model.
 
@@ -76,7 +91,8 @@ Existing parsers have been updated to emit Location data when the feature flag i
 
 ## Where to Go Next
 
-- **Enable the feature** — turn Locations on yourself from the [Feature Flags page](/admin/feature_flags/pro__feature_flags/); no Support request is required.
-- **Migrate from Endpoints** — see [Migrating from Endpoints](../pro__migrating_from_endpoints) for what the migration preserves, and how the legacy Endpoint API behaves afterward.
-- **Day-to-day URL workflows** — see [Working with URLs](../pro__working_with_urls).
-- **SBOMs and dependencies** — see [Working with SBOMs](../pro__working_with_sboms).
+- **Enable the feature**: turn Locations on yourself from the [Feature Flags page](/admin/feature_flags/pro__feature_flags/); no Support request is required.
+- **Migrate from Endpoints**: see [Migrating from Endpoints](../pro__migrating_from_endpoints) for what the migration preserves, and how the legacy Endpoint API behaves afterward.
+- **Day-to-day URL workflows**: see [Working with URLs](../pro__working_with_urls).
+- **See an Asset's Locations on a map**: see [Location Map](../pro__location_map).
+- **SBOMs and dependencies**: see [Working with SBOMs](../pro__working_with_sboms).

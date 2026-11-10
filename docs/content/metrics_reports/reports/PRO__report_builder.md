@@ -85,7 +85,15 @@ The difference is presentation: a **Tabular** block lays the records out as a ta
 
 Fields render in the order they are listed. Selecting a field adds it to the end of the list, and the **Fields** section of the block editor shows the selection as a numbered list you can rearrange: drag a field by its handle, or use the arrow buttons to move it up or down. Removing a field from that list deselects it. Columns in a Tabular block, and the label and value pairs in a Detail block, follow this order when the report is generated.
 
+In a Detail block, a markdown field with content takes the full width of the page, and the other fields sit two to a row. Screenshots in a markdown field, such as those added to a Finding's **Steps to Reproduce**, scale down to fit the page, and code blocks wrap. A record too tall for one page continues on the next page. A Tabular block scales each screenshot to the width of its column, so use a Detail block when readers need to read the screenshots.
+
+On the Organization, Asset, Engagement, Test and Finding entities, the **Fields** and **Order By** pickers list their fields under the same headings as that entity's list page uses for **Add Filter**, in the same order: on Finding, for example, Finding, Threat Intel, Asset, Engagement and Test, Dates and People. A search in the **Fields** picker shows only the headings that still hold a matching field. The headings only arrange the picker: the numbered list under it, and the generated report, keep the order you set. The other entities list their fields without headings.
+
+The records are sorted by the block's **Order By** field, in the **Order Direction** you choose. A block saved with a sort field its entity no longer offers (one renamed since the block was built, say) is generated unsorted rather than failing the report, and the server log names the block and the field.
+
 When Locations are enabled, each of the Organization, Asset, Engagement, Test, and Finding entities offers a **Location Count** field. An Asset counts the locations it references directly and a Finding counts the locations attached to it. An Organization rolls up the distinct locations across its Assets, and an Engagement or Test counts the distinct locations touched by its Findings, so a host shared by several findings counts once. The counts respect the viewer's permissions, so a user who can only see some Assets in an Organization sees only those Assets' locations in its count.
+
+The Finding entity additionally offers a **Locations** field that names the affected systems rather than counting them: each Finding's row lists the values of its Locations, comma-separated and in a stable order. This is the column to pick when a report has to pair each Finding with its vulnerable hosts, such as a per-Test findings table handed to a platform team for patching. Like the counts, it only names Locations the viewer has permission to see.
 
 ### Reporting which Assets a location belongs to
 
@@ -221,7 +229,9 @@ A Generated Report moves through these statuses as it is built:
 | Pending | The report has been requested and is queued. |
 | Processing | The report is being assembled. |
 | Completed | The report is ready to download. |
-| Failed | The report could not be generated. The Generated Reports list shows why, under the status. |
+| Failed | The report could not be generated. The Generated Reports list shows why, under the status, in the language of the person who requested the report. |
+
+A reason names what the report itself could not do: a variable it was not given, a finding that no longer exists or is no longer visible, a Block that could not be built (named, with its own reason), or a report that ran past the generation time limit (about nine minutes), which suggests a narrower filter or fewer Blocks and, for a PDF or HTML report, a data format (CSV, Excel or JSON) instead. A failure the report cannot explain, such as a database or storage error, reads "An unexpected error occurred. The server log has the details." and the full error goes to the server log rather than to the page.
 
 > **🔑 Important:** Reporting is on by default. A superuser can turn it on or off from **Settings > Feature Flags** (see [Feature Flags](/admin/feature_flags/pro__feature_flags/)). Viewing respects DefectDojo's role-based access control (RBAC): users only ever see data they are authorized to view, even inside a report.
 
@@ -231,7 +241,9 @@ You can build this in the UI (below) or automate it with the [API](../report-bui
 
 The **Generated Reports** list is open to anyone who can view generated reports, either through a global role or through a role on any Organization (every built-in role includes it). An Organization Reader who runs a **Quick Export** from a Findings list finds the stored report there afterwards. Everyone sees the reports they requested themselves. A report somebody else requested appears only when the viewer could see everything that report could show, because a report is rendered with the access of the person who requested it. Deleting a Generated Report needs a global role.
 
-**Templates**, **Blocks** and **Themes** are shared across every Organization, so their pages, and the matching entries under **Reporting** in the sidebar, need a global role. A user whose access comes only from an Organization role sees **Generated Reports** alone under **Reporting**.
+**Templates**, **Blocks** and **Themes** are owned either by the instance or by a group (see [Group ownership](#group-ownership)). The Report Builder's **Templates**, **Blocks** and **Themes** pages, and the matching entries under **Reporting** in the sidebar, need a global role. A member of a group whose membership role carries **Report Template View** finds the group's templates, blocks and themes on the **Report Templates** tab of the group's page. A user whose access comes only from an Organization role sees **Generated Reports** alone under **Reporting**.
+
+A group's report schedule runs as the group's automation identity, so the reports it generates are requested by that identity. Members of the group hold the same access the identity holds, so they can read those reports in **Generated Reports**.
 
 ### Report retention
 
@@ -265,6 +277,62 @@ A variable is filled in from wherever the report is generated:
 A report can only be about a finding or asset its requester is allowed to see. A generation that is missing a variable its Template uses is refused with a message naming it, rather than silently reporting on everything. A Template preview shows tokens as written and shows a placeholder in place of any Block that filters on a variable.
 
 The CSV, Excel and JSON formats read the same Blocks, so an export of a Template with variables is scoped exactly as its PDF. Widget Blocks are not part of those exports, but a Template's variables are one set whatever the format, so an export still asks for a variable that only a Widget Block uses.
+
+## Group ownership
+
+Templates, Blocks, Themes and report schedules can belong to a group instead of to the whole instance. A group's members then build and run their own reports without seeing, or being able to change, another group's.
+
+Group Ownership is a beta feature and is off by default. A superuser turns it on under **Settings > Feature Flags**. While it is off, every template, block, theme and schedule behaves as an instance one.
+
+> **🔑 Important:** The built-in Writer, Maintainer and Owner roles carry Report Template Add, Edit and Delete. Once Group Ownership is on, every member who holds one of those roles in a Group can create and change templates, blocks, themes and report schedules for that Group, and share them. Before turning it on, review which Groups give their members those roles.
+
+### Ownership tiers
+
+| Tier | Owner | Who can see it |
+|---|---|---|
+| **Group** | A group | Members of the group whose membership role carries **Report Template View**, and anyone holding **Report Template View** as a global role |
+| **Shared** | A group | Everyone above, plus members of the chosen groups whose membership role carries **Report Template View**. They can read and use it but not change it. |
+| **Everyone** | A group | Anyone who holds **Report Template View** through any role |
+| **Instance** | No group | The same people who could see it before Group Ownership existed |
+
+Every template, block, theme and schedule that existed before Group Ownership is an Instance one, and stays one until someone transfers it.
+
+The **Report Template** permissions sit in the **Group Content** table of a role. Held as a global role, they apply to every template, block, theme and schedule. Held as a group membership role, they apply to that group's. The built-in **Maintainer** role already carries **Report Template View**, **Add**, **Edit** and **Delete**, so a group member whose membership role is Maintainer can manage the group's templates without any further setup. See [Group Content permissions](/admin/user_management/pro__custom_rbac_roles/#group-content-permissions).
+
+### Creating, sharing and moving
+
+* **Owned By**, on the new Template, Block and Theme forms, chooses the owner: a group where your membership role carries **Report Template Add**, or **Instance** if you hold **Report Template Add** as a global role. With one choice it is already selected. **New** on a group's **Report Templates** tab selects that group.
+* The **Templates**, **Blocks** and **Themes** lists have an **Owner** column (the group, **Instance**, or **Unowned** for something whose group was deleted) and a **Scope** filter: **My Groups**, **Shared With Me**, **Everyone** and **Instance**.
+* **Share**, in a row's menu, sets **Visible To**: **Group** (the owning group only), **Specific Groups** (the owning group plus groups you choose, which can read but not change it), or **Everyone**. Sharing with everyone needs **Report Template Edit** as a global role.
+* **Transfer**, in the same menu, moves it to another group or to the instance. You need **Report Template Edit** on it and **Report Template Add** where it is going. Sharing starts over after a transfer.
+* **Duplicate** asks where the copy goes (**Owned By**), starting on the original's owner when you can create there. For an item another group shared with you, pick one of your own groups.
+* An **Unowned** item cannot be shared. Transfer it to a group or the instance first.
+
+A Template can only use Blocks and a Theme that whoever saves it can see: the group's own, those shared with one of their groups or with everyone, and Instance ones. Adding a Block or Theme you cannot see is refused, and the message names it. Blocks and a Theme already on the Template stay when their owner stops sharing them or when the Template is transferred, so the Template can still be saved.
+
+### Report schedules
+
+A report schedule belongs to the owner of its Template. A schedule on a group's Template is the group's schedule, and it can only use that group's Templates. It runs as the group's automation identity, not as the person who created it, so:
+
+* its reports carry the group's data, the Organizations and Assets the group has been granted;
+* it keeps running when the person who created it leaves; and
+* the group's members can read the reports it generates.
+
+The group's page lists its schedules on its **Schedules** tab.
+
+Who can change a schedule depends on its owner:
+
+| Action | A group's schedule | An instance schedule |
+|---|---|---|
+| Create | **Report Template Edit** in the group (through the membership role or a global role) and membership of the group | Permission to run the Template |
+| Change (cadence, format, filters, pause or resume) | **Report Template Edit** in the group and membership of the group | Its creator only |
+| Delete | **Report Template Edit** in the group, or the global permission to delete generated reports | Its creator, or someone holding the global permission to delete generated reports |
+
+Membership is required to create or change a group's schedule because the schedule acts with the group's access.
+
+### Unowned items
+
+Deleting a group does not delete what it owned. Its templates, blocks and themes are hidden from everyone except superusers and holders of **Report Template View** as a global role, and its schedules stop running. They wait under **Settings > Groups > Unowned Content**, which also lists report schedules whose creator was deleted or deactivated. Anyone holding **Report Template Edit** as a global role can open that page, select rows, and **Transfer** them to a group or to the instance in one step. A schedule moves into a group only once its Template is that group's, so transfer the Template first.
 
 ## Building a report in the UI
 
@@ -305,6 +373,8 @@ With your Blocks ready, build a Template. The Templates list shows your saved Te
 ![Templates list](images/pro_report_templates_list.png)
 
 In the Template editor, you select a Theme and arrange the Blocks in the order they should appear. The example below sequences Cover Page → Executive Intro → Open Findings → KEV → Page Break → Asset Inventory. Use **Add Existing Block** to reuse a Block you already built, or **Add New Block** to create one on the spot, and use the drag handles to reorder. Remember that the same Block can appear more than once — a single page-break Block can be inserted between several sections.
+
+The trash icon on a Block's row takes it out of this Template only; the Block itself stays, and other Templates that use it are unchanged. It needs the permission that saves the Template: **Report Template Edit** for an existing Template, **Report Template Add** for a new one. **Add Existing Block** needs the same permission. **Add New Block** also creates a Block, so it needs **Report Template Add** as well. Deleting a whole Template or Block needs **Report Template Delete**.
 
 ![Template editor](images/pro_report_template_new.png)
 
