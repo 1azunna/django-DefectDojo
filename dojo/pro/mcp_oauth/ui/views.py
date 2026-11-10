@@ -28,6 +28,7 @@ from oauth2_provider.views import AuthorizationView, RevokeTokenView, TokenView
 from oauthlib.oauth2.rfc6749 import errors
 
 from dojo.pro.connectors.mcp import mcp_enabled
+from dojo.pro.identity import ledger
 from dojo.pro.mcp_oauth import metadata, services
 from dojo.pro.mcp_oauth.constants import (
     DCR_MAX_BODY,
@@ -134,6 +135,21 @@ class McpAuthorizationView(AuthorizationView):
             return render(request, self.template_name, {"break_glass": True}, status=403)
         return None
 
+    @staticmethod
+    def record_consent(request, outcome, application=None, error=""):
+        """
+        A consent POST in the login attempt ledger (kind mcp_consent): the registered client's id and name only (a
+        posted client_id nobody registered is not stored), never a code, token or the request's other parameters.
+        """
+        if application is None:
+            application = Application.objects.select_related("pro_mcp_client").filter(
+                client_id=str(request.POST.get("client_id", ""))[:255]).first()
+        client = None
+        if application is not None:
+            mcp_client = getattr(application, "pro_mcp_client", None)
+            client = (application.client_id, (mcp_client.name if mcp_client is not None else "") or application.name)
+        ledger.record_sign_in(request, "mcp_consent", "mcp", outcome, user=request.user, error=error, client=client)
+
     def get(self, request, *args, **kwargs):
         # django-oauth-toolkit's get() can grant without a POST (skip_authorization, approval_prompt=auto); this one
         # only validates and shows the consent form.
@@ -173,6 +189,7 @@ class McpAuthorizationView(AuthorizationView):
 
     def post(self, request, *args, **kwargs):
         if refusal := self.consent_refusal(request):
+            self.record_consent(request, "failure", error="break_glass_session")
             return refusal
         return super().post(request, *args, **kwargs)
 
@@ -187,14 +204,20 @@ class McpAuthorizationView(AuthorizationView):
             if (application is None or not services.client_is_usable(application)
                     or services.redirect_uri_problem(redirect_uri)
                     or not application.redirect_uri_allowed(redirect_uri)):
+                self.record_consent(self.request, "failure", application, error="invalid_request")
                 return render(self.request, self.template_name, {"invalid_request": True}, status=400)
             if error := mcp_request_error(data.get("code_challenge_method"), (data.get("resource") or "").split(),
                                           data.get("state"), redirect_uri):
+                self.record_consent(self.request, "failure", application, error="invalid_request")
                 return self.error_response(error, application)
             response = super().form_valid(form)
             if data.get("allow") and self.success_url:
                 services.record_consent(self.request.user, application)
                 logger.info("User %s authorized MCP OAuth client %s", self.request.user.pk, application.client_id)
+                self.record_consent(self.request, "success", application)
+            else:  # denied by the user, or django-oauth-toolkit refused the request
+                self.record_consent(self.request, "failure", application,
+                                    error="invalid_request" if data.get("allow") else "access_denied")
         return response
 
 

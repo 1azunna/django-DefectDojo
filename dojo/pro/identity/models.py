@@ -165,9 +165,12 @@ class SSOLinkedAccount(models.Model):
 class LoginAttempt(models.Model):
 
     """
-    One sign-in attempt through a provider (ledger.py writes it; the provider page's Login Attempts card lists it).
-    ``backend`` is the registry key (``oidc``, ``saml``, ``ldap`` or an OAuth key). ``username`` is the one the
-    attempt asserted. ``ip`` is REMOTE_ADDR; ``forwarded_for`` is the first X-Forwarded-For entry when it is an IP
+    One sign-in attempt (ledger.py writes it; the provider page's Login Attempts card lists a provider's ``sso`` rows,
+    the Login Settings page's card every kind). ``kind`` is how the user signed in; ``backend`` is, for ``sso``, the
+    registry key (``oidc``, ``saml``, ``ldap`` or an OAuth key), and for the other kinds the route or factor:
+    ``login`` / ``admin`` (password, break-glass), ``totp`` / ``recovery_code`` (mfa), ``api-token-auth``,
+    ``mcp`` (the MCP OAuth consent, with the registered client's ``client_id`` and ``client_name``). ``username`` is
+    the account's; a failed attempt naming no account stores none (``unknown_account``), so typed text is never kept. ``ip`` is REMOTE_ADDR; ``forwarded_for`` is the first X-Forwarded-For entry when it is an IP
     address, as the client sent it (client-supplied, never used for filtering or security). ``details`` is kept only while a ``DebugCapture`` is on for the backend, redacted, and cleared
     by the daily purge once that capture has expired.
     """
@@ -175,12 +178,24 @@ class LoginAttempt(models.Model):
     SUCCESS = "success"
     FAILURE = "failure"
     OUTCOMES = ((SUCCESS, _("Success")), (FAILURE, _("Failure")))
+    SSO = "sso"
+    PASSWORD = "password"  # noqa: S105 -- a kind, not a password
+    BREAK_GLASS = "break_glass"
+    MFA = "mfa"
+    API_TOKEN = "api_token"  # noqa: S105 -- a kind, not a token
+    MCP_CONSENT = "mcp_consent"
+    KINDS = ((SSO, _("SSO")), (PASSWORD, _("Password")), (BREAK_GLASS, _("Break-glass")), (MFA, _("MFA")),
+             (API_TOKEN, _("API token")), (MCP_CONSENT, _("MCP consent")))
 
     timestamp = models.DateTimeField(default=timezone.now)
+    kind = models.CharField(max_length=16, choices=KINDS, default=SSO)
     backend = models.CharField(max_length=32)
     outcome = models.CharField(max_length=16, choices=OUTCOMES)
     user = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     username = models.CharField(max_length=150, blank=True, default="")
+    unknown_account = models.BooleanField(default=False)
+    client_id = models.CharField(max_length=255, blank=True, default="")
+    client_name = models.CharField(max_length=255, blank=True, default="")
     ip = models.GenericIPAddressField(null=True, blank=True)
     forwarded_for = models.CharField(max_length=45, null=True, blank=True)  # null: no valid address was sent
     user_agent = models.CharField(max_length=512, blank=True, default="")
@@ -189,10 +204,11 @@ class LoginAttempt(models.Model):
 
     class Meta:
         verbose_name = _("Login Attempt")
-        indexes = [models.Index(fields=["backend", "timestamp"], name="pro_identity_attempt_backend")]
+        indexes = [models.Index(fields=["backend", "timestamp"], name="pro_identity_attempt_backend"),
+                   models.Index(fields=["kind", "timestamp"], name="pro_identity_attempt_kind")]
 
     def __str__(self):
-        return f"{self.backend} {self.outcome} at {self.timestamp:%Y-%m-%d %H:%M:%S}"
+        return f"{self.kind} {self.backend} {self.outcome} at {self.timestamp:%Y-%m-%d %H:%M:%S}"
 
 
 class DebugCapture(models.Model):

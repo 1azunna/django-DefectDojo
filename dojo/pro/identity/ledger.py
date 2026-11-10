@@ -1,6 +1,7 @@
 """
-The login attempt ledger: one ``LoginAttempt`` row per sign-in attempt through a provider, listed on that provider's
-settings page (Login Attempts card).
+The login attempt ledger: one ``LoginAttempt`` row per sign-in attempt. ``sso`` rows (a provider's) are listed on that
+provider's settings page (Login Attempts card); every kind (password, break-glass, MFA, api-token-auth, MCP consent:
+owner's decision) on the Login Settings page.
 
 - ``record_login_attempt`` never raises and runs in its own savepoint, so a failed write neither breaks the sign-in
   nor poisons the transaction it runs in (SSO complete runs the pipeline in one). It is one INSERT, plus one SELECT
@@ -8,6 +9,10 @@ settings page (Login Attempts card).
 - ``details`` are stored only while a debug capture is on for the backend, and then without callback secrets
   (authorization code, state, nonce, SAML messages: ``CALLBACK_SECRETS``) and passed through Diagnostics' ``redact``.
   The daily purge (tasks.py) clears them once the capture has expired.
+- ``record_sign_in`` is the writer of the other kinds. Given the typed username instead of the account, it links the
+  account of that exact username, and otherwise stores no username at all (``unknown_account``): a typo, another
+  user's name or a password pasted into the username field never reaches the ledger. Passwords, codes and tokens are
+  never passed to it. Only ``sso`` failures go to Diagnostics (its sources are the integrations).
 - ``client_ip`` is REMOTE_ADDR, the address the sign-in rate limits key on (django-ratelimit's "ip" key), and the
   only address the ledger filters on. X-Forwarded-For is the client's to set, so it is kept beside it, never in its
   place: ``forwarded_for`` is the first entry when it is an IP address (owner's decision: store both), shown and
@@ -113,25 +118,28 @@ def _record_failure_event(request, backend, error, diagnostic):
 
 
 def record_login_attempt(request, backend, outcome, user=None, username="", error="", details=None, *,
-                         diagnostic=None):
+                         diagnostic=None, kind="sso", unknown_account=False, client=None):
     """
-    Record one attempt (``outcome`` "success" or "failure"); a failure also goes to Diagnostics, with ``diagnostic``
-    added to the event's detail. Never raises: returns the row, or None when it could not be written (logged).
+    Record one attempt (``outcome`` "success" or "failure"); an ``sso`` failure also goes to Diagnostics, with
+    ``diagnostic`` added to the event's detail. ``client`` is a registered MCP client's ``(client_id, name)``.
+    Never raises: returns the row, or None when it could not be written (logged).
     """
     from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import, app registry
 
     attempt = None
     try:
+        client_id, client_name = client or ("", "")
         with transaction.atomic():
             stored = clean_details(details) if details is not None and _active_capture(backend) is not None else None
             attempt = LoginAttempt.objects.create(
-                backend=str(backend)[:32], outcome=outcome, user=user,
+                kind=kind, backend=str(backend)[:32], outcome=outcome, user=user,
                 username=str(username or (user.get_username() if user is not None else ""))[:150],
-                ip=client_ip(request), forwarded_for=forwarded_for(request), user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:512],
-                error=str(error or ""), details=stored)
+                unknown_account=unknown_account, client_id=str(client_id)[:255], client_name=str(client_name)[:255],
+                ip=client_ip(request), forwarded_for=forwarded_for(request),
+                user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:512], error=str(error or ""), details=stored)
     except Exception:
         logger.exception("Could not record the %s login attempt with %s", outcome, backend)
-    if outcome == LoginAttempt.FAILURE:
+    if outcome == LoginAttempt.FAILURE and kind == LoginAttempt.SSO:
         try:
             _record_failure_event(request, backend, error, diagnostic)
         except Exception:
@@ -139,14 +147,39 @@ def record_login_attempt(request, backend, outcome, user=None, username="", erro
     return attempt
 
 
+def account_for(username):
+    """The account whose username is exactly ``username``, or None."""
+    from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, app registry
+
+    return Dojo_User.objects.filter(username=str(username or "")[:150]).first() if username else None
+
+
+def record_sign_in(request, kind, backend, outcome, *, user=None, typed_username=None, error="", client=None):
+    """
+    Record an attempt of a kind other than ``sso``. Without ``user``, ``typed_username`` is looked up: the account it
+    names is linked, and when there is none the row says ``unknown_account`` and keeps no username. Never raises.
+    """
+    try:
+        if user is None:
+            user = account_for(typed_username)
+        return record_login_attempt(request, backend, outcome, user=user, error=error, kind=kind,
+                                    unknown_account=user is None, client=client)
+    except Exception:
+        logger.exception("Could not record the %s %s attempt", outcome, kind)
+        return None
+
+
 def _row(attempt):
     return {
         "id": attempt.id,
         "timestamp": attempt.timestamp.isoformat(),
+        "kind": attempt.kind,
         "backend": attempt.backend,
         "outcome": attempt.outcome,
         "user": {"id": attempt.user.id, "username": attempt.user.username} if attempt.user is not None else None,
         "username": attempt.username,
+        "unknown_account": attempt.unknown_account,
+        "client": {"id": attempt.client_id, "name": attempt.client_name} if attempt.client_id else None,
         "ip": attempt.ip or "",
         "forwarded_for_client_supplied": attempt.forwarded_for or "",
         "error": attempt.error,
@@ -161,12 +194,27 @@ def attempts_payload(backend, limit, offset, ip=None):
     """
     from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import, app registry
 
-    attempts = LoginAttempt.objects.filter(backend=backend)
+    attempts = LoginAttempt.objects.filter(kind=LoginAttempt.SSO, backend=backend)
     if ip is not None:
         attempts = attempts.filter(ip=ip)
+    return {**_page(attempts, limit, offset), "debug_capture": capture_state(backend)}
+
+
+def all_attempts_payload(kind, limit, offset, ip=None):
+    """The Login Settings card's data: attempts of every kind (or of ``kind``), newest first. Two queries."""
+    from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import, app registry
+
+    attempts = LoginAttempt.objects.all()
+    if kind is not None:
+        attempts = attempts.filter(kind=kind)
+    if ip is not None:
+        attempts = attempts.filter(ip=ip)
+    return _page(attempts, limit, offset)
+
+
+def _page(attempts, limit, offset):
     page = attempts.select_related("user").order_by("-timestamp", "-id")[offset:offset + limit]
-    return {"results": [_row(attempt) for attempt in page], "count": attempts.count(),
-            "debug_capture": capture_state(backend)}
+    return {"results": [_row(attempt) for attempt in page], "count": attempts.count()}
 
 
 def purge_attempts(now=None):

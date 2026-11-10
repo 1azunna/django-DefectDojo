@@ -5,7 +5,7 @@
  *   and a secret (entered or saved) are there, and Validate Config (posts the form, renders the checks with
  *   textContent; nothing is saved).
  * - Auto-Redirect: submits the sign-in form of the single enabled provider.
- * - Login Attempts card: see the second block below.
+ * - Login Attempts card: see the second block below; the Login Settings page's card (every kind): the third.
  */
 (function () {
     "use strict";
@@ -235,5 +235,104 @@
             })
             .finally(function () { capture.disabled = false; });
     });
+    load();
+}());
+
+/*
+ * Login Attempts card of the Login Settings page (pro/governance/_login_attempts.html): every kind of sign-in from
+ * pro_login_attempts_all, a page at a time, filtered by kind; every cell filled with textContent.
+ */
+(function () {
+    "use strict";
+    var card = document.querySelector("[data-pro-login-attempts-all]");
+    if (!card || !window.DDPro) { return; }
+    var pageSize = parseInt(card.getAttribute("data-page-size"), 10) || 25;
+    var rows = card.querySelector("[data-pro-login-attempts-rows]");
+    var empty = card.querySelector("[data-pro-login-attempts-empty]");
+    var errorLine = card.querySelector("[data-pro-login-attempts-error]");
+    var pager = card.querySelector("[data-pro-login-attempts-pager]");
+    var range = card.querySelector("[data-pro-login-attempts-range]");
+    var prev = card.querySelector("[data-pro-login-attempts-prev]");
+    var next = card.querySelector("[data-pro-login-attempts-next]");
+    var kindFilter = card.querySelector("[data-pro-login-attempts-kind]");
+    var labels = {};
+    Array.prototype.forEach.call(card.querySelector("[data-pro-login-attempts-labels]").content
+        .querySelectorAll("[data-label]"), function (node) {
+        labels[node.getAttribute("data-label")] = node.textContent;
+    });
+    var offset = 0;
+    var EM_DASH = "—";
+
+    function cell(text) {
+        var td = document.createElement("td");
+        td.textContent = text === undefined || text === null || text === "" ? EM_DASH : String(text);
+        return td;
+    }
+
+    function timeCell(iso) {
+        var td = document.createElement("td");
+        td.className = "whitespace-nowrap";
+        var date = new Date(iso);
+        var time = document.createElement("time");
+        time.setAttribute("datetime", iso);
+        time.title = isNaN(date.getTime()) ? iso : date.toLocaleString();
+        time.textContent = DDPro.fmt.relative(iso);
+        td.appendChild(time);
+        return td;
+    }
+
+    function outcomeCell(outcome) {
+        var td = document.createElement("td");
+        var tag = document.createElement("span");
+        tag.className = "dd-tag dd-tag--sm " + (outcome === "success" ? "dd-tag--ok" : "dd-tag--danger");
+        tag.textContent = labels[outcome] || outcome;
+        td.appendChild(tag);
+        return td;
+    }
+
+    function userCell(attempt) {
+        if (attempt.user) { return cell(attempt.user.username); }
+        var td = cell(attempt.unknown_account ? labels.unknown : attempt.username);
+        if (attempt.unknown_account) { td.className = "text-text-muted"; }
+        return td;
+    }
+
+    function methodCell(attempt) {
+        if (attempt.client) { return cell(attempt.client.name ? attempt.client.name + " (" + attempt.client.id + ")" : attempt.client.id); }
+        return cell(attempt.backend);
+    }
+
+    function render(data) {
+        rows.textContent = "";
+        (data.results || []).forEach(function (attempt) {
+            var tr = document.createElement("tr");
+            tr.append(timeCell(attempt.timestamp), cell(labels["kind-" + attempt.kind] || attempt.kind),
+                outcomeCell(attempt.outcome), userCell(attempt), methodCell(attempt), cell(attempt.ip),
+                cell(attempt.forwarded_for_client_supplied), cell(attempt.error));
+            rows.appendChild(tr);
+        });
+        var count = data.count || 0;
+        empty.hidden = count > 0;
+        pager.hidden = count <= pageSize;
+        range.textContent = (count ? offset + 1 : 0) + "–" + Math.min(offset + pageSize, count) + " " + labels.of + " " + count;
+        prev.disabled = offset === 0;
+        next.disabled = offset + pageSize >= count;
+    }
+
+    function load() {
+        errorLine.hidden = true;
+        var params = { limit: pageSize, offset: offset };
+        if (kindFilter.value) { params.kind = kindFilter.value; }
+        return DDPro.fetchJSON(card.getAttribute("data-url") + "?" + new URLSearchParams(params)).then(render)
+            .catch(function (error) {
+                errorLine.textContent = error.message;
+                errorLine.hidden = false;
+            });
+    }
+
+    card.querySelector("[data-pro-login-attempts-refresh]").addEventListener("click", load);
+    kindFilter.addEventListener("change", function () { offset = 0; load(); });
+    prev.addEventListener("click", function () { offset = Math.max(0, offset - pageSize); load(); });
+    next.addEventListener("click", function () { offset += pageSize; load(); });
     load();
 }());

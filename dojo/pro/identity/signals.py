@@ -1,7 +1,7 @@
 """Receivers of the identity app (connected in apps.py)."""
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.contrib.auth.signals import user_logged_in
+from django.contrib.auth.signals import user_logged_in, user_login_failed
 from django.db.models import QuerySet
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
@@ -10,7 +10,7 @@ from social_django.models import UserSocialAuth
 
 from dojo.caching import invalidate_dojo_settings_cache
 from dojo.models import Dojo_User
-from dojo.pro.identity import mfa, providers
+from dojo.pro.identity import mfa, providers, sign_ins
 from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
 from dojo.pro.identity.models import (
     IdentityProviderConfig,
@@ -29,6 +29,18 @@ def start_mfa_session(sender, request, user, **kwargs):
     """
     if request is not None and hasattr(request, "session"):
         mfa.start_session(request, user, sign_in=True)
+
+
+@receiver(user_logged_in, dispatch_uid="pro_identity_ledger_signed_in")
+def record_signed_in(sender, request, user, **kwargs):
+    """A password or break-glass sign-in, in the login attempt ledger (sign_ins.py; never raises)."""
+    sign_ins.signed_in(request, user)
+
+
+@receiver(user_login_failed, dispatch_uid="pro_identity_ledger_sign_in_failed")
+def record_sign_in_failed(sender, credentials, request=None, **kwargs):
+    """Wrong credentials at a password sign-in view or api-token-auth, in the ledger. Django cleanses ``credentials``."""
+    sign_ins.sign_in_failed(request, credentials)
 
 
 @receiver(post_save, sender=MFASettings, dispatch_uid="pro_identity_mfa_settings_saved")

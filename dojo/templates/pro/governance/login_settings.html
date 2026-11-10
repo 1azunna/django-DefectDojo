@@ -123,4 +123,9 @@
         </div>
     </section>
 </div>
+
+<div class="mt-4">{% include "pro/governance/_login_attempts.html" with kinds=attempt_kinds %}</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
 {% endblock %}

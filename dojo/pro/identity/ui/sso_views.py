@@ -1,6 +1,6 @@
 """
-SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract, Validate Config and the Login
-Attempts card's data and capture switch. Superusers.
+SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract, Validate Config, the Login Attempts
+card's data and capture switch, and the data of the Login Settings page's Login Attempts card (every kind). Superusers.
 """
 import ipaddress
 from functools import wraps
@@ -15,6 +15,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from dojo.pro.identity import ledger, providers
 from dojo.pro.identity.constants import ATTEMPTS_MAX_PAGE_SIZE, ATTEMPTS_PAGE_SIZE
+from dojo.pro.identity.models import LoginAttempt
 from dojo.pro.identity.sso import services, validate
 from dojo.pro.identity.ui.forms import ClaimMappingFormSet, ProviderSettingsForm
 from dojo.utils import add_breadcrumb
@@ -168,6 +169,22 @@ def login_attempts(request):
         return JsonResponse({"error": _("Unknown sign-in provider, or an invalid limit, offset or IP address.")},
                             status=400)
     return JsonResponse(ledger.attempts_payload(backend, min(limit, ATTEMPTS_MAX_PAGE_SIZE), offset, ip=ip))
+
+
+@require_GET
+@_superuser_required
+def all_login_attempts(request):
+    """
+    The Login Settings page's Login Attempts card: ``{results, count}`` of every kind, or of ``?kind=`` (a
+    LoginAttempt kind), with ``ip`` (REMOTE_ADDR), ``limit`` (at most 100) and ``offset`` as above.
+    """
+    kind = request.GET.get("kind") or None
+    limit = _count(request.GET.get("limit"), ATTEMPTS_PAGE_SIZE)
+    offset = _count(request.GET.get("offset"), 0)
+    ip_ok, ip = _address(request.GET.get("ip"))
+    if (kind is not None and kind not in dict(LoginAttempt.KINDS)) or limit is None or offset is None or not ip_ok:
+        return JsonResponse({"error": _("Unknown kind, or an invalid limit, offset or IP address.")}, status=400)
+    return JsonResponse(ledger.all_attempts_payload(kind, min(limit, ATTEMPTS_MAX_PAGE_SIZE), offset, ip=ip))
 
 
 @require_POST

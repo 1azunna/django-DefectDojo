@@ -23,4 +23,5 @@ urlpatterns = [
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),
+    path("settings/login/login-attempts/all", sso_views.all_login_attempts, name="pro_login_attempts_all"),
 ]

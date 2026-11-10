@@ -1,0 +1,38 @@
+{% load i18n %}
+{# The Login Settings page's Login Attempts card: every kind of sign-in, from pro_login_attempts_all, rendered by identity.js #}
+<section class="dd-card" aria-labelledby="pro-login-attempts-all-title" data-pro-login-attempts-all data-url="{% url 'pro_login_attempts_all' %}" data-page-size="25">
+    <header class="dd-card__header">
+        <div>
+            <h2 class="dd-card__title" id="pro-login-attempts-all-title">{% trans "Login Attempts" %}</h2>
+            <p class="dd-card__subtitle">{% trans "Every sign-in attempt: password, break-glass, SSO, MFA, API token and MCP consent. A failed attempt naming no account keeps no username. Kept for 90 days." %}</p>
+        </div>
+        <div class="dd-card__actions flex items-center gap-3">
+            <label class="flex items-center gap-2 text-sm font-medium m-0" for="pro-login-attempts-kind">{% trans "Kind" %}</label>
+            <select class="dd-select dd-select--sm" id="pro-login-attempts-kind" data-pro-login-attempts-kind>
+                <option value="">{% trans "All" %}</option>
+                {% for value, label in kinds %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+            <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-login-attempts-refresh title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+        </div>
+    </header>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Time" %}</th><th scope="col">{% trans "Kind" %}</th><th scope="col">{% trans "Outcome" %}</th><th scope="col">{% trans "User" %}</th><th scope="col">{% trans "Method" %}</th><th scope="col">{% trans "IP" %}</th><th scope="col" title="{% trans 'The first X-Forwarded-For address the client sent. Anyone can set it: the IP column (the connecting address) is the one to trust.' %}">{% trans "Forwarded for (client-supplied)" %}</th><th scope="col">{% trans "Error" %}</th></tr></thead>
+                <tbody data-pro-login-attempts-rows aria-live="polite"></tbody>
+            </table>
+        </div>
+        <p class="m-0 text-text-muted" data-pro-login-attempts-empty hidden>{% trans "No login attempts recorded yet." %}</p>
+        <p class="m-0 text-sm" style="color: var(--dd-danger);" role="alert" data-pro-login-attempts-error hidden></p>
+        <div class="flex items-center justify-end gap-2 text-sm text-text-muted" data-pro-login-attempts-pager hidden>
+            <span data-pro-login-attempts-range></span>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-login-attempts-prev aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+            <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-login-attempts-next aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+        </div>
+    </div>
+    <template data-pro-login-attempts-labels>
+        <span data-label="success">{% trans "Success" %}</span><span data-label="failure">{% trans "Failure" %}</span>
+        <span data-label="unknown">{% trans "Unknown account" %}</span><span data-label="of">{% trans "of" %}</span>
+        {% for value, label in kinds %}<span data-label="kind-{{ value }}">{{ label }}</span>{% endfor %}
+    </template>
+</section>

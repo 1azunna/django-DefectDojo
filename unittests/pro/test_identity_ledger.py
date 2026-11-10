@@ -65,8 +65,9 @@ class LedgerTest(SSOWorld):
         self.assertEqual(2, data["count"])  # the other provider's attempt is not listed
         self.assertEqual({"enabled": False, "expires_at": None}, data["debug_capture"])
         newest, oldest = data["results"]
-        self.assertEqual({"id", "timestamp", "backend", "outcome", "user", "username", "ip",
-                          "forwarded_for_client_supplied", "error", "details"}, set(newest))
+        self.assertEqual({"id", "timestamp", "kind", "backend", "outcome", "user", "username", "unknown_account",
+                          "client", "ip", "forwarded_for_client_supplied", "error", "details"}, set(newest))
+        self.assertEqual(("sso", False, None), (newest["kind"], newest["unknown_account"], newest["client"]))
         self.assertEqual(("oidc", "success", {"id": self.reader.id, "username": "sso-reader"}, "sso-reader",
                           CLIENT_ADDRESS, "", None),
                          (newest["backend"], newest["outcome"], newest["user"], newest["username"], newest["ip"],

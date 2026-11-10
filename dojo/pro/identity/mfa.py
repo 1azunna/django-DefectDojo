@@ -193,6 +193,11 @@ def consume_recovery_code(user, code):
     ).update(used_at=timezone.now()) == 1
 
 
+def factor_of(code):
+    """The factor a submitted code is shaped as, for the login attempt ledger: "totp" or "recovery_code"."""
+    return "totp" if _six_digits(code) is not None else "recovery_code"
+
+
 def device_for(user):
     return MFADevice.objects.filter(user=user).first()
 

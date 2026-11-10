@@ -18,6 +18,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext as _
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django_ratelimit.exceptions import Ratelimited
 from rest_framework import exceptions as drf_exceptions
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
@@ -25,7 +26,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from dojo.models import Dojo_User
-from dojo.pro.identity import mfa
+from dojo.pro.identity import ledger, mfa
 from dojo.pro.identity.constants import (
     CHALLENGE,
     MAX_CHALLENGE_FAILURES,
@@ -221,14 +222,23 @@ def mfa_challenge(request):
     error = None
     if request.method == "POST":
         user = request.user
-        if mfa.rate_limited(request, user):
+        factor = mfa.factor_of(request.POST.get("code", ""))  # the ledger keeps the factor, never the code
+        try:
+            limited = mfa.rate_limited(request, user)
+        except Ratelimited:
+            ledger.record_sign_in(request, "mfa", factor, "failure", user=user, error="rate_limited")
+            raise
+        if limited:
+            ledger.record_sign_in(request, "mfa", factor, "failure", user=user, error="rate_limited")
             error = TOO_MANY
         elif form.is_valid() and mfa.verify_second_factor(user, form.cleaned_data["code"]):
             target = _next_url(request)
             mfa.mark_verified(request)
             logger.info("MFA challenge passed by user %s", user.pk)
+            ledger.record_sign_in(request, "mfa", factor, "success", user=user)
             return redirect(target)
         else:
+            ledger.record_sign_in(request, "mfa", factor, "failure", user=user, error="wrong_code")
             failures = request.session.get(SESSION_FAILURES, 0) + 1
             request.session[SESSION_FAILURES] = failures
             logger.warning("Wrong MFA code %s of %s for user %s from %s", failures, MAX_CHALLENGE_FAILURES, user.pk,

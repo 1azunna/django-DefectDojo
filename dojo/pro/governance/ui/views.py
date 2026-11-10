@@ -244,6 +244,7 @@ def usage_records(request):
 @_superuser_required
 def login_settings(request):
     """Two forms by prefix: ``login`` (the saved Login Settings) and ``policy`` (the password policy)."""
+    from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import
     from dojo.system_settings.models import System_Settings  # noqa: PLC0415 -- lazy import
 
     posted = None
@@ -286,6 +287,7 @@ def login_settings(request):
         "session_settings": services.session_settings(),
         "protection_settings": services.protection_settings(),
         "api_token_settings": services.api_token_settings(),
+        "attempt_kinds": LoginAttempt.KINDS,
     })
 
 
