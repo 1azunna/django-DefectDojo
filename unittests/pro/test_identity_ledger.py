@@ -7,6 +7,7 @@ resolver, every socket connect refused and recorded), so no test reaches the net
 """
 import json
 from datetime import timedelta
+from pathlib import Path
 
 from django.db import connection
 from django.db.models.signals import pre_save
@@ -15,6 +16,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
+import dojo
 from dojo.models import Dojo_User
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.identity import ledger
@@ -25,6 +27,9 @@ from unittests.pro.test_identity_sso import WRITES, SSOWorld
 
 CLIENT_ADDRESS = "198.51.100.7"
 SPOOFED_ADDRESS = "203.0.113.9"
+FORWARDED = f"{SPOOFED_ADDRESS}, 10.0.0.1"
+FORWARDED_LABEL = "Forwarded for (client-supplied)"
+IDENTITY_JS = Path(dojo.__file__).parent / "static" / "dojo" / "js" / "pro" / "identity.js"  # the source, not collectstatic's copy
 
 
 def writes_in(ctx):
@@ -60,8 +65,8 @@ class LedgerTest(SSOWorld):
         self.assertEqual(2, data["count"])  # the other provider's attempt is not listed
         self.assertEqual({"enabled": False, "expires_at": None}, data["debug_capture"])
         newest, oldest = data["results"]
-        self.assertEqual({"id", "timestamp", "backend", "outcome", "user", "username", "ip", "error", "details"},
-                         set(newest))
+        self.assertEqual({"id", "timestamp", "backend", "outcome", "user", "username", "ip",
+                          "forwarded_for_client_supplied", "error", "details"}, set(newest))
         self.assertEqual(("oidc", "success", {"id": self.reader.id, "username": "sso-reader"}, "sso-reader",
                           CLIENT_ADDRESS, "", None),
                          (newest["backend"], newest["outcome"], newest["user"], newest["username"], newest["ip"],
@@ -152,7 +157,7 @@ class LedgerTest(SSOWorld):
     def test_failure_also_records_diagnostic_event(self):
         self.configure_oidc()
         self.login_settings(create_user=False)
-        browser = Client(REMOTE_ADDR=CLIENT_ADDRESS, HTTP_X_FORWARDED_FOR=SPOOFED_ADDRESS)
+        browser = Client(REMOTE_ADDR=CLIENT_ADDRESS, HTTP_X_FORWARDED_FOR=FORWARDED)
         # An account nobody has: refused (Create User off). The asserted username is not stored
         self.claims.update({"sub": "unknown-sub", "preferred_username": "nobody-here", "email": "nobody@example.com"})
         self.assert_refused(self.sign_in(browser), browser)
@@ -165,6 +170,10 @@ class LedgerTest(SSOWorld):
                          (event.status, event.operation, event.provider, event.remote_ip))
         self.assertEqual(("oidc", "authentication_disallowed"), (event.detail["backend"], event.detail["code"]))
         self.assertNotIn("nobody", json.dumps(event.detail) + event.summary)
+        # The forwarded address is kept beside REMOTE_ADDR, both labelled, in the row and the event
+        self.assertEqual(SPOOFED_ADDRESS, attempt.forwarded_for)
+        self.assertEqual((CLIENT_ADDRESS, SPOOFED_ADDRESS),
+                         (event.detail["remote_addr"], event.detail["forwarded_for_client_supplied"]))
         # A refusal by the provider, then a successful sign-in: one row each, the success with its account
         self.claims.update({"sub": "idp-sub-1", "preferred_username": "sso-reader", "email": "reader@example.com"})
         self.begin(browser)
@@ -284,3 +293,51 @@ class LedgerTest(SSOWorld):
         self.assertEqual("2001:db8::1", ledger.client_ip(self.request("2001:db8::1")))
         self.assertIsNone(ledger.client_ip(self.request("not-an-address")))
         self.assertIsNone(ledger.record_login_attempt(self.request("not-an-address"), "oidc", "failure").ip)
+
+    def test_forwarded_for_stored_as_client_supplied(self):
+        attempt = ledger.record_login_attempt(self.request(HTTP_X_FORWARDED_FOR=FORWARDED), "oidc", "failure",
+                                              error="access_denied")
+        attempt.refresh_from_db()
+        self.assertEqual((CLIENT_ADDRESS, SPOOFED_ADDRESS), (attempt.ip, attempt.forwarded_for))
+        event = DiagnosticEvent.objects.get()
+        self.assertEqual(CLIENT_ADDRESS, event.remote_ip)
+        self.assertEqual((CLIENT_ADDRESS, SPOOFED_ADDRESS),
+                         (event.detail["remote_addr"], event.detail["forwarded_for_client_supplied"]))
+        # Anything but an IP address as the first entry is not stored
+        for header in ("", "garbage", f"{SPOOFED_ADDRESS}:443", " , 198.51.100.8", "fe80::1%eth0", "1" * 46,
+                       "<script>alert(1)</script>", "2001:db8::" + "1" * 5000, "x" * 10000 + ", 198.51.100.8"):
+            self.assertIsNone(ledger.forwarded_for(self.request(HTTP_X_FORWARDED_FOR=header)), header[:60])
+            self.assertIsNone(ledger.record_login_attempt(self.request(HTTP_X_FORWARDED_FOR=header), "oidc",
+                                                          "success", user=self.reader).forwarded_for, header[:60])
+        self.assertIsNone(ledger.forwarded_for(self.request()))
+        self.assertEqual("2001:db8::5", ledger.forwarded_for(self.request(HTTP_X_FORWARDED_FOR=" 2001:DB8::5 , 1.1.1.1")))
+        # The data contract labels it client-supplied
+        self.client.force_login(self.admin)
+        row = self.client.get(self.attempts_url()).json()["results"][-1]
+        self.assertEqual((attempt.id, CLIENT_ADDRESS, SPOOFED_ADDRESS),
+                         (row["id"], row["ip"], row["forwarded_for_client_supplied"]))
+        self.assertNotIn("forwarded_for", row)
+
+    def test_ip_filter_uses_the_main_address_only(self):
+        proxied = ledger.record_login_attempt(self.request(HTTP_X_FORWARDED_FOR=FORWARDED), "oidc", "failure")
+        direct = ledger.record_login_attempt(self.request(SPOOFED_ADDRESS), "oidc", "failure")
+        self.client.force_login(self.admin)
+
+        def ids(address):
+            response = self.client.get(self.attempts_url(ip=address))
+            self.assertEqual(200, response.status_code)
+            return [row["id"] for row in response.json()["results"]]
+
+        self.assertEqual([direct.id], ids(SPOOFED_ADDRESS))
+        self.assertEqual([proxied.id], ids(CLIENT_ADDRESS))
+        self.assertEqual([], ids("10.0.0.1"))
+        self.assertEqual(400, self.client.get(self.attempts_url(ip="not-an-address")).status_code)
+
+    def test_card_shows_forwarded_for_as_client_supplied(self):
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("pro_sso_oidc_settings")), FORWARDED_LABEL)
+        script = IDENTITY_JS.read_text()
+        card = script[script.index(" * Login Attempts card ("):]  # the card's block, the last in the file
+        self.assertIn("cell(attempt.forwarded_for_client_supplied)", card)
+        self.assertNotIn("innerHTML", card)
+        self.assertNotIn("insertAdjacentHTML", card)

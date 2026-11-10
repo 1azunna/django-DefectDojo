@@ -167,7 +167,8 @@ class LoginAttempt(models.Model):
     """
     One sign-in attempt through a provider (ledger.py writes it; the provider page's Login Attempts card lists it).
     ``backend`` is the registry key (``oidc``, ``saml``, ``ldap`` or an OAuth key). ``username`` is the one the
-    attempt asserted. ``details`` is kept only while a ``DebugCapture`` is on for the backend, redacted, and cleared
+    attempt asserted. ``ip`` is REMOTE_ADDR; ``forwarded_for`` is the first X-Forwarded-For entry when it is an IP
+    address, as the client sent it (client-supplied, never used for filtering or security). ``details`` is kept only while a ``DebugCapture`` is on for the backend, redacted, and cleared
     by the daily purge once that capture has expired.
     """
 
@@ -181,6 +182,7 @@ class LoginAttempt(models.Model):
     user = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     username = models.CharField(max_length=150, blank=True, default="")
     ip = models.GenericIPAddressField(null=True, blank=True)
+    forwarded_for = models.CharField(max_length=45, null=True, blank=True)  # null: no valid address was sent
     user_agent = models.CharField(max_length=512, blank=True, default="")
     error = models.TextField(blank=True, default="")
     details = models.JSONField(null=True, blank=True)

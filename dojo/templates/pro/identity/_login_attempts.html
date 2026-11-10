@@ -16,7 +16,7 @@
     <div class="dd-card__body flex flex-col gap-3">
         <div class="dd-table-wrap">
             <table class="dd-table">
-                <thead><tr><th scope="col">{% trans "Time" %}</th><th scope="col">{% trans "Outcome" %}</th><th scope="col">{% trans "User" %}</th><th scope="col">{% trans "IP" %}</th><th scope="col">{% trans "Error" %}</th></tr></thead>
+                <thead><tr><th scope="col">{% trans "Time" %}</th><th scope="col">{% trans "Outcome" %}</th><th scope="col">{% trans "User" %}</th><th scope="col">{% trans "IP" %}</th><th scope="col" title="{% trans 'The first X-Forwarded-For address the client sent. Anyone can set it: the IP column (the connecting address) is the one to trust.' %}">{% trans "Forwarded for (client-supplied)" %}</th><th scope="col">{% trans "Error" %}</th></tr></thead>
                 <tbody data-pro-login-attempts-rows aria-live="polite"></tbody>
             </table>
         </div>

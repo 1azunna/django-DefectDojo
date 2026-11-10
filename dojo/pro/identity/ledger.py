@@ -8,9 +8,10 @@ settings page (Login Attempts card).
 - ``details`` are stored only while a debug capture is on for the backend, and then without callback secrets
   (authorization code, state, nonce, SAML messages: ``CALLBACK_SECRETS``) and passed through Diagnostics' ``redact``.
   The daily purge (tasks.py) clears them once the capture has expired.
-- ``client_ip`` is REMOTE_ADDR, the address the sign-in rate limits key on (django-ratelimit's "ip" key).
-  X-Forwarded-For is the client's to set, so a ledger that trusted it would record whatever address an attacker
-  claims.
+- ``client_ip`` is REMOTE_ADDR, the address the sign-in rate limits key on (django-ratelimit's "ip" key), and the
+  only address the ledger filters on. X-Forwarded-For is the client's to set, so it is kept beside it, never in its
+  place: ``forwarded_for`` is the first entry when it is an IP address (owner's decision: store both), shown and
+  returned labelled client-supplied.
 """
 import ipaddress
 import logging
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 # Callback parameters that are credentials although Diagnostics' redact keeps them (it drops tokens and secrets)
 CALLBACK_SECRETS = frozenset({"code", "state", "nonce", "samlresponse", "samlrequest", "assertion", "ticket"})
 _DIAGNOSTIC_SOURCE = {"saml": "saml", "ldap": "ldap", "scim": "scim"}  # every other provider: "sso"
+FORWARDED_MAX_LENGTH = 45  # the longest IPv6 text form (IPv4-mapped)
 
 
 def client_ip(request):
@@ -34,6 +36,21 @@ def client_ip(request):
     address = (getattr(request, "META", None) or {}).get("REMOTE_ADDR") or ""
     try:
         return str(ipaddress.ip_address(address.strip()))
+    except ValueError:
+        return None
+
+
+def forwarded_for(request):
+    """
+    The first X-Forwarded-For entry, trimmed, when it is an IP address of at most FORWARDED_MAX_LENGTH characters
+    (normalised), else None. Client-supplied: for display only.
+    """
+    header = (getattr(request, "META", None) or {}).get("HTTP_X_FORWARDED_FOR") or ""
+    first = header.split(",", 1)[0].strip()
+    if not first or len(first) > FORWARDED_MAX_LENGTH or "%" in first:  # "%": an IPv6 zone, not an address
+        return None
+    try:
+        return str(ipaddress.ip_address(first))
     except ValueError:
         return None
 
@@ -86,11 +103,13 @@ def _record_failure_event(request, backend, error, diagnostic):
 
     spec = providers.spec_for(backend)
     name = spec.name if spec is not None else backend
+    addresses = {"remote_addr": client_ip(request), "forwarded_for_client_supplied": forwarded_for(request)}
     with transaction.atomic():  # record_event never raises; the savepoint keeps a failed INSERT contained
         record_event(source=_DIAGNOSTIC_SOURCE.get(backend, "sso"), operation="login", status=Status.FAILED,
                      provider=name, summary=f"Sign-in with {name} failed ({error})" if error else
                      f"Sign-in with {name} failed", trigger=Trigger.UI,
-                     detail={"backend": backend, **(diagnostic or {})}, remote_ip=client_ip(request))
+                     detail={"backend": backend, **(diagnostic or {}), **addresses},
+                     remote_ip=addresses["remote_addr"])
 
 
 def record_login_attempt(request, backend, outcome, user=None, username="", error="", details=None, *,
@@ -108,7 +127,7 @@ def record_login_attempt(request, backend, outcome, user=None, username="", erro
             attempt = LoginAttempt.objects.create(
                 backend=str(backend)[:32], outcome=outcome, user=user,
                 username=str(username or (user.get_username() if user is not None else ""))[:150],
-                ip=client_ip(request), user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:512],
+                ip=client_ip(request), forwarded_for=forwarded_for(request), user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:512],
                 error=str(error or ""), details=stored)
     except Exception:
         logger.exception("Could not record the %s login attempt with %s", outcome, backend)
@@ -129,16 +148,22 @@ def _row(attempt):
         "user": {"id": attempt.user.id, "username": attempt.user.username} if attempt.user is not None else None,
         "username": attempt.username,
         "ip": attempt.ip or "",
+        "forwarded_for_client_supplied": attempt.forwarded_for or "",
         "error": attempt.error,
         "details": attempt.details,
     }
 
 
-def attempts_payload(backend, limit, offset):
-    """Pro's ``login_attempts`` contract for one backend, newest first. Three queries whatever the page size."""
+def attempts_payload(backend, limit, offset, ip=None):
+    """
+    Pro's ``login_attempts`` contract for one backend, newest first, optionally of one REMOTE_ADDR (``ip``; the
+    forwarded value is never matched). Three queries whatever the page size.
+    """
     from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import, app registry
 
     attempts = LoginAttempt.objects.filter(backend=backend)
+    if ip is not None:
+        attempts = attempts.filter(ip=ip)
     page = attempts.select_related("user").order_by("-timestamp", "-id")[offset:offset + limit]
     return {"results": [_row(attempt) for attempt in page], "count": attempts.count(),
             "debug_capture": capture_state(backend)}

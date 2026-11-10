@@ -196,7 +196,8 @@
         (data.results || []).forEach(function (attempt) {
             var tr = document.createElement("tr");
             tr.append(timeCell(attempt.timestamp), outcomeCell(attempt.outcome),
-                cell(attempt.user ? attempt.user.username : attempt.username), cell(attempt.ip), errorCell(attempt));
+                cell(attempt.user ? attempt.user.username : attempt.username), cell(attempt.ip),
+                cell(attempt.forwarded_for_client_supplied), errorCell(attempt));
             rows.appendChild(tr);
         });
         var count = data.count || 0;

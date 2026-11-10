@@ -2,6 +2,7 @@
 SSO provider settings pages (OIDC, the OAuth 2.0 providers), their data contract, Validate Config and the Login
 Attempts card's data and capture switch. Superusers.
 """
+import ipaddress
 from functools import wraps
 
 from django.contrib import messages
@@ -134,6 +135,16 @@ def _ledger_backend(value):
     return value if providers.spec_for(value or "") is not None else None
 
 
+def _address(value):
+    """``(ok, address)``: no ``ip`` given is (True, None); an invalid one is (False, None)."""
+    if value in {None, ""}:
+        return True, None
+    try:
+        return True, str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return False, None
+
+
 def _count(value, default):
     try:
         number = int(value) if value not in {None, ""} else default
@@ -145,13 +156,18 @@ def _count(value, default):
 @require_GET
 @_superuser_required
 def login_attempts(request):
-    """Pro's ``login_attempts`` contract: ``?backend=`` (a registry key, required), ``limit`` (at most 100), ``offset``."""
+    """
+    Pro's ``login_attempts`` contract: ``?backend=`` (a registry key, required), ``limit`` (at most 100), ``offset``,
+    and ``ip`` (optional: attempts from that REMOTE_ADDR).
+    """
     backend = _ledger_backend(request.GET.get("backend"))
     limit = _count(request.GET.get("limit"), ATTEMPTS_PAGE_SIZE)
     offset = _count(request.GET.get("offset"), 0)
-    if backend is None or limit is None or offset is None:
-        return JsonResponse({"error": _("Unknown sign-in provider, or an invalid limit or offset.")}, status=400)
-    return JsonResponse(ledger.attempts_payload(backend, min(limit, ATTEMPTS_MAX_PAGE_SIZE), offset))
+    ip_ok, ip = _address(request.GET.get("ip"))
+    if backend is None or limit is None or offset is None or not ip_ok:
+        return JsonResponse({"error": _("Unknown sign-in provider, or an invalid limit, offset or IP address.")},
+                            status=400)
+    return JsonResponse(ledger.attempts_payload(backend, min(limit, ATTEMPTS_MAX_PAGE_SIZE), offset, ip=ip))
 
 
 @require_POST
