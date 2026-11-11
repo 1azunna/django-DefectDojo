@@ -47,8 +47,11 @@
  *     "true"|"false" overrides), options render lazily above 200, optgroups and disabled options are kept.
  *     DDPro.select.enhance(select, { search })   enhance one select; returns its instance
  *     DDPro.select.refresh(select) / .destroy(select) / .get(select) / .enhanceAll(rootNode)
- *     Opt out: data-dd-native on a select or an ancestor, <html data-dd-native-selects>, or set
- *     DDPro.select = { auto: false } before core.js loads.
+ *     data-dd-creatable (or { creatable: true }): typing a new value and pressing Enter, Tab or comma adds it.
+ *     jQuery .chosen() and .select2() calls get the Pro select (placeholder and tags options honoured);
+ *     Tagulous tag pickers keep select2, recognised by the quotedTags option Tagulous passes.
+ *     Opt out: data-dd-native on a select or an ancestor, <html data-dd-native-selects>, or
+ *     DDPro.select.auto = false before DOMContentLoaded (the shims then call the real plugins).
  *
  * Events: document dispatches CustomEvent 'dd:themechange' with detail { theme, pref }.
  */
@@ -498,6 +501,7 @@
         this.select = select;
         this.multiple = select.multiple;
         this.id = 'dd-listbox-' + (++listboxSeq);
+        this.creatable = opts.creatable !== undefined ? !!opts.creatable : select.hasAttribute('data-dd-creatable');
         var searchAttr = select.getAttribute('data-dd-search');
         this.searchMode = opts.search !== undefined ? opts.search : (searchAttr === 'true' ? true : (searchAttr === 'false' ? false : 'auto'));
         this.query = '';
@@ -645,6 +649,7 @@
     };
 
     Listbox.prototype.wantsSearch = function () {
+        if (this.creatable) { return true; }
         if (this.searchMode !== 'auto') { return !!this.searchMode; }
         return this.select.options.length > SEARCH_MIN;
     };
@@ -663,9 +668,10 @@
                 header.appendChild(this.allEl);
             }
             var box = el('label', 'dd-listbox-panel__search');
+            var hint = this.creatable ? (this.select.getAttribute('data-dd-create-placeholder') || 'Search or add') : 'Search';
             this.searchEl = el('input', '', {
                 type: 'text', role: 'searchbox', autocomplete: 'off', 'aria-controls': this.id + '-list',
-                'aria-label': 'Search', placeholder: 'Search'
+                'aria-label': hint, placeholder: hint
             });
             box.appendChild(this.searchEl);
             box.appendChild(icon('fa-solid fa-magnifying-glass'));
@@ -843,6 +849,21 @@
         this.sync();
     };
 
+    // Creatable lists (tags): a typed value with no exact match becomes a new, selected option.
+    Listbox.prototype.create = function () {
+        var text = (this.searchEl ? this.searchEl.value : '').trim().replace(/,+$/, '').trim();
+        if (!text) { return false; }
+        var select = this.select;
+        var existing = Array.prototype.find.call(select.options, function (o) { return o.text.toLowerCase() === text.toLowerCase(); });
+        if (existing) { existing.selected = true; } else { select.add(new Option(text, text, true, true)); }
+        fire(select);
+        this.searchEl.value = '';
+        this.query = '';
+        this.sync();
+        if (!this.multiple) { this.close(true); }
+        return true;
+    };
+
     Listbox.prototype.typeahead = function (ch) {
         var now = Date.now();
         this.typed = now - this.typedAt > 500 ? ch : this.typed + ch;
@@ -886,22 +907,30 @@
             case 'PageUp': e.preventDefault(); this.setActive(this.nextEnabled(Math.max(this.active - 9, 1), -1), true); return;
             case 'Home': if (inSearch) { return; } e.preventDefault(); this.setActive(this.nextEnabled(-1, 1), true); return;
             case 'End': if (inSearch) { return; } e.preventDefault(); this.setActive(this.nextEnabled(this.view.length, -1), true); return;
-            case 'Enter': e.preventDefault(); if (this.active >= 0) { this.choose(this.active); } return;
+            case 'Enter':
+                e.preventDefault();
+                if (inSearch && this.creatable && (this.active < 0 || this.view[this.active].option.text.toLowerCase() !== this.query.trim().toLowerCase()) && this.create()) { return; }
+                if (this.active >= 0) { this.choose(this.active); }
+                return;
             case 'Escape': e.preventDefault(); e.stopPropagation(); this.close(true); return;
-            case 'Tab': if (inSearch) { e.preventDefault(); } this.close(inSearch); return;
+            case 'Tab':
+                if (inSearch) { e.preventDefault(); if (this.creatable && this.create() && this.multiple) { return; } }
+                this.close(inSearch);
+                return;
             case ' ':
                 if (inSearch) { return; }
                 e.preventDefault();
                 if (this.active >= 0) { this.choose(this.active); }
                 return;
         }
+        if (key === ',' && inSearch && this.creatable) { e.preventDefault(); this.create(); return; }
         if (printable && !inSearch) { e.preventDefault(); this.typeahead(key); }
     };
 
     function panelHost(trigger) {
-        // A modal <dialog> renders in the top layer and a Bootstrap modal traps focus, so the panel
-        // lives inside them; everywhere else it is appended to <body>.
-        return trigger.closest('dialog[open], .modal') || document.body;
+        // An open <dialog> or [popover] renders in the top layer (and a popover light-dismisses on outside
+        // clicks), and a Bootstrap modal traps focus, so the panel lives inside them; elsewhere in <body>.
+        return trigger.closest('dialog[open], [popover], .modal') || document.body;
     }
 
     Listbox.prototype.position = function () {
@@ -968,7 +997,14 @@
     };
 
     function enhance(select, opts) {
-        if (skipSelect(select)) { return listboxes.get(select) || null; }
+        var existing = listboxes.get(select);
+        if (existing && opts) {
+            if (opts.creatable !== undefined) { existing.creatable = !!opts.creatable; }
+            if (opts.search !== undefined) { existing.searchMode = opts.search; }
+            existing.sync();
+            return existing;
+        }
+        if (skipSelect(select)) { return existing || null; }
         var lb = new Listbox(select, opts);
         listboxes.set(select, lb);
         return lb;
@@ -1042,6 +1078,53 @@
         });
     }
 
+    // chosen and select2 are replaced by the Pro select: their jQuery plugins become thin shims that
+    // enhance the select (and honour its placeholder) instead. Tagulous tag pickers still use select2,
+    // recognised by the quotedTags option Tagulous always passes, and so does any select2 already set up.
+    function shimPlugin($, name) {
+        var current;
+        function wrap(real) {
+            if (!real || real.__ddShim) { return real; }
+            var shim = function (arg) {
+                var first = this[0];
+                var owned = first && first.classList && first.classList.contains('select2-hidden-accessible');
+                if (DDPro.select.auto === false || (name === 'select2' && (owned || (arg && typeof arg === 'object' && arg.quotedTags)))) {
+                    return real.apply(this, arguments);
+                }
+                if (typeof arg === 'string') {
+                    if (arg === 'destroy') { this.each(function () { DDPro.select.destroy(this); }); }
+                    return this;
+                }
+                var o = arg || {};
+                var placeholder = o.placeholder_text_multiple || o.placeholder_text_single || o.placeholder;
+                this.each(function () {
+                    if (this.tagName !== 'SELECT') { return; }
+                    if (typeof placeholder === 'string' && placeholder && !this.hasAttribute('data-placeholder')) { this.setAttribute('data-placeholder', placeholder); }
+                    enhance(this, { creatable: !!o.tags });
+                });
+                return this;
+            };
+            Object.setPrototypeOf(shim, real); // statics such as select2.amd and select2.defaults stay reachable
+            shim.__ddShim = true;
+            return shim;
+        }
+        current = wrap($.fn[name]);
+        Object.defineProperty($.fn, name, {
+            configurable: true,
+            get: function () { return current; },
+            set: function (v) { current = wrap(v); }
+        });
+    }
+
+    function installShims() {
+        var $ = window.jQuery;
+        if (!$ || !$.fn || $.fn.__ddSelectShims) { return; }
+        $.fn.__ddSelectShims = true;
+        shimPlugin($, 'chosen');
+        shimPlugin($, 'select2');
+        $(document).on('chosen:updated', 'select', function () { DDPro.select.refresh(this); });
+    }
+
     DDPro.select = {
         auto: DDPro.select && DDPro.select.auto === false ? false : true,
         enhance: enhance,
@@ -1049,6 +1132,7 @@
         get: function (select) { return listboxes.get(select) || null; },
         refresh: function (select) { var lb = listboxes.get(select); if (lb) { lb.sync(); } },
         destroy: function (select) { var lb = listboxes.get(select); if (lb) { lb.destroy(); } },
+        installShims: installShims,
         start: function () {
             if (DDPro.select.__started) { return; }
             DDPro.select.__started = true;
@@ -1058,6 +1142,8 @@
             document.addEventListener('htmx:afterSwap', function (e) { enhanceAll(e.detail && e.detail.target || e.target); });
         }
     };
+    // Installed now, before the pages' jQuery ready handlers call .chosen() / .select2().
+    installShims();
 
     /* ---------------- treemap layout (squarified) ---------------- */
 

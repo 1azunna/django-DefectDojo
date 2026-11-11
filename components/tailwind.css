@@ -2686,8 +2686,6 @@ html.dojo-dark :where(input:not([type="checkbox"]):not([type="radio"]):not([type
 html.dojo-dark .form-control,
 html.dojo-dark .filters :is(select, textarea, input),
 html.dojo-dark .dojo-filter-set :is(.form-control, .filter-form-control, select),
-html.dojo-dark .dojo-filter-set .select2-container--default .select2-selection--multiple,
-html.dojo-dark .dojo-filter-set .select2-container--default .select2-selection--single,
 html.dojo-dark div.dt-container div.dt-length select,
 html.dojo-dark div.dt-container div.dt-search input {
   background-color: var(--dd-field-bg); color: var(--dd-text); border-color: var(--dd-field-border);
@@ -2795,3 +2793,79 @@ html.dojo-dark [style*="background-color:#DADCE2"], html.dojo-dark [style*="back
 }
 html.dojo-dark #base-content h2:not([class]) { background-color: transparent; border-bottom-color: var(--dd-line); }
 html.dojo-dark form.biweekly-metrics :is(select, input) { background-color: var(--dd-field-bg); color: var(--dd-text); border-color: var(--dd-field-border); }
+
+/* Font Awesome regular. base.html loads only the solid and brands faces, so every fa-regular icon
+   (the Pro demo's clear and chip-remove fa-circle-xmark among them) fell back to the solid glyph. */
+@font-face {
+  font-family: "Font Awesome 6 Free"; font-style: normal; font-weight: 400; font-display: block;
+  src: url("../../fontawesomefree/webfonts/fa-regular-400.woff2") format("woff2"), url("../../fontawesomefree/webfonts/fa-regular-400.ttf") format("truetype");
+}
+.fa-regular, .far { font-weight: 400; }
+
+/* Tagulous tag pickers keep select2 (Tagulous drives it); they are styled as the Pro demo's InputTags /
+   AutoComplete: a 38px field with 32px removable chips, and the Pro select's overlay and options. select2's
+   own stylesheet loads after this one, hence the html prefix and no layer. */
+html .select2-container--default .select2-selection--multiple,
+html .select2-container--default .select2-selection--single {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 2.375rem; box-sizing: border-box; padding: 2px;
+  background: var(--dd-listbox-bg); color: var(--dd-listbox-text); border: 1px solid var(--dd-listbox-border); border-radius: 6px;
+  box-shadow: var(--dd-listbox-shadow); outline: 1px solid transparent; outline-offset: 2px; cursor: text;
+  transition: border-color .2s, outline-color .2s;
+}
+html .select2-container--default .select2-selection--multiple:hover { border-color: var(--dd-listbox-border-hover); }
+html .select2-container--default.select2-container--focus .select2-selection--multiple,
+html .select2-container--default.select2-container--open .select2-selection--multiple,
+html .select2-container--default.select2-container--focus .select2-selection--single,
+html .select2-container--default.select2-container--open .select2-selection--single {
+  border-color: var(--dd-listbox-focus); outline-color: var(--dd-listbox-focus); box-shadow: none;
+}
+html .select2-container--default .select2-selection--multiple .select2-selection__rendered {
+  display: contents; margin: 0; padding: 0; list-style: none;
+}
+html .select2-container--default .select2-selection--multiple .select2-selection__choice {
+  display: inline-flex; flex-direction: row-reverse; align-items: center; gap: .5rem; max-width: 100%; height: 2rem; box-sizing: border-box;
+  margin: 0; padding: 0 .5rem 0 .75rem; border: 0; border-radius: 6px; font-size: .875rem; line-height: 1;
+  background: var(--dd-listbox-chip-bg); color: var(--dd-listbox-chip-text);
+}
+html .select2-container--default .select2-selection--multiple .select2-selection__choice__display { padding: 0; cursor: default; }
+html .select2-container--default .select2-selection--multiple .select2-selection__choice__remove {
+  position: static; display: inline-flex; align-items: center; height: auto; margin: 0; padding: 0; border: 0; background: transparent;
+  color: inherit; font-size: 0; cursor: pointer;
+}
+html .select2-container--default .select2-selection--multiple .select2-selection__choice__remove::before {
+  content: "\f057"; font-family: "Font Awesome 6 Free"; font-weight: 400; font-size: 1rem; line-height: 1;
+}
+html .select2-container--default .select2-selection--multiple .select2-selection__choice__remove:hover,
+html .select2-container--default .select2-selection--multiple .select2-selection__choice__remove:focus { background: transparent; color: var(--dd-listbox-text); outline: none; }
+html .select2-container--default .select2-selection--multiple .select2-selection__clear { margin: 0 .5rem 0 auto; padding: 0; color: var(--dd-listbox-icon); background: transparent; border: 0; }
+html .select2-container--default .select2-search--inline { flex: 1 1 6rem; min-width: 6rem; }
+html .select2-container--default .select2-search--inline .select2-search__field {
+  width: 100% !important; height: 2rem; margin: 0; padding: 0 .625rem; font: inherit; font-size: 1rem; line-height: 2rem;
+  color: var(--dd-listbox-text); background: transparent; border: 0; box-shadow: none; resize: none; vertical-align: middle;
+}
+html .select2-container--default .select2-search--inline .select2-search__field::placeholder { color: var(--dd-listbox-placeholder); opacity: 1; }
+html .select2-container--default.select2-container--disabled .select2-selection--multiple { background: var(--dd-listbox-disabled-bg); color: var(--dd-listbox-disabled-text); }
+html .select2-container .select2-dropdown {
+  margin-top: 2px; overflow: hidden; background: var(--dd-listbox-overlay-bg); color: var(--dd-listbox-overlay-text);
+  border: 1px solid var(--dd-listbox-overlay-border); border-radius: 6px; box-shadow: var(--dd-listbox-overlay-shadow);
+}
+html .select2-container .select2-dropdown--above { margin-top: -2px; }
+html .select2-container--default .select2-results > .select2-results__options {
+  max-height: 14rem; margin: 0; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+}
+html .select2-container--default .select2-results__option {
+  min-height: 2.25rem; box-sizing: border-box; padding: .5rem .75rem; border-radius: 4px; line-height: 1.25rem;
+  color: var(--dd-listbox-overlay-text); background: transparent;
+}
+html .select2-container--default .select2-results__option--selected,
+html .select2-container--default .select2-results__option[aria-selected="true"] {
+  background: var(--dd-listbox-option-selected-bg); color: var(--dd-listbox-option-selected-text);
+}
+html .select2-container--default .select2-results__option--highlighted.select2-results__option--selectable,
+html .select2-container--default .select2-results__option--highlighted[aria-selected] {
+  background: var(--dd-listbox-option-focus-bg); color: var(--dd-listbox-option-focus-text);
+}
+html .select2-container--default .select2-results__option--highlighted.select2-results__option--selected {
+  background: var(--dd-listbox-option-selected-focus-bg); color: var(--dd-listbox-option-selected-focus-text);
+}
+html .select2-container--default .select2-results__message { color: var(--dd-listbox-overlay-text); }

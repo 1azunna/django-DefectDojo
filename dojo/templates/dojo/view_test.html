@@ -1551,21 +1551,11 @@
                 i.toggleClass('fa-chevron-up').toggleClass('fa-chevron-down');
             })
 
-          $(".chosen-select").chosen({
-            'placeholder_text_multiple': 'Select or add some tags...',
-            'no_results_text': "Tag not found, press TAB key to add."
-            });
-
-          $(".search-field").find("input").on("keydown", function (evt) {
-            var stroke;
-            stroke = (_ref = evt.which) != null ? _ref : evt.keyCode;
-                if (stroke == 9) { // 9 = tab key
-                    var o = new Option($(this).val(), $(this).val(), true, true);
-                    $('#tag_choices').append(o);
-                    $('#tag_choices').trigger('chosen:updated');
-                    $('#tag_choices').focus();
-                }
-            });
+          {# Pro: the Pro select replaces chosen; a new tag is typed and added with Enter, Tab or comma #}
+          $(".chosen-select").each(function () {
+            this.setAttribute('data-placeholder', 'Select or add some tags...');
+            DDPro.select.enhance(this, { creatable: true });
+          });
         });
         var checkbox_count = 0;
         function check_checked_finding()

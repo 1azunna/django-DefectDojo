@@ -76,10 +76,10 @@
                 if (id) {
                     var label = $("label[for=" + id + "]");
                     if (label && label.html()){
-                        $(this).chosen({
-                            'placeholder_text_multiple': label.html().replace(':', "..."),
-                            'width': '200px !important'
-                        });
+                        {# Pro: the Pro select replaces chosen #}
+                        this.setAttribute('data-placeholder', label.text().replace(':', '...'));
+                        this.style.width = '200px';
+                        DDPro.select.enhance(this, {});
                     }
                 }
             });
