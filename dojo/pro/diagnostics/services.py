@@ -40,10 +40,12 @@ import re
 from datetime import datetime
 from itertools import pairwise
 
+from django.db import transaction
 from django.db.models import Model
 from django.utils import timezone
 
 from dojo.pro.diagnostics.constants import DEFAULT_SEVERITY_FOR_STATUS, Severity, Source, Status, Trigger
+from dojo.pro.safe_logging import log_error
 
 logger = logging.getLogger(__name__)
 
@@ -157,23 +159,26 @@ def record_event(*, source, operation, status, summary, provider="", severity=No
         duration_ms = None
         if started_at and finished_at:
             duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
-        event = DiagnosticEvent.objects.create(
-            source=source, provider=str(provider or "")[:255], operation=str(operation or "")[:100],
-            status=status, severity=severity, trigger=trigger,
-            summary=clean_summary[:MAX_SUMMARY], detail_message=clean_message[:MAX_DETAIL_MESSAGE],
-            detail=clean_detail, redaction_applied=applied_detail or applied_summary or applied_message,
-            actor_id=_pk(actor), product_id=_pk(product), remote_ip=remote_ip or None,
-            object_model=related_object._meta.label if isinstance(related_object, Model) else "",
-            object_id=related_object.pk if isinstance(related_object, Model) else None,
-            object_label=_label(related_object) if isinstance(related_object, Model) else "",
-            config_label=str(config_label or "")[:255], config_id=config_id,
-            external_reference=str(external_reference or "")[:255], correlation_id=str(correlation_id or "")[:64],
-            origin_model=origin._meta.label if isinstance(origin, Model) else "",
-            origin_id=origin.pk if isinstance(origin, Model) else None,
-            started_at=started_at, finished_at=finished_at, duration_ms=duration_ms,
-        )
+        # Its own savepoint: a failed INSERT never leaves the caller's transaction unusable
+        with transaction.atomic():
+            event = DiagnosticEvent.objects.create(
+                source=source, provider=str(provider or "")[:255], operation=str(operation or "")[:100],
+                status=status, severity=severity, trigger=trigger,
+                summary=clean_summary[:MAX_SUMMARY], detail_message=clean_message[:MAX_DETAIL_MESSAGE],
+                detail=clean_detail, redaction_applied=applied_detail or applied_summary or applied_message,
+                actor_id=_pk(actor), product_id=_pk(product), remote_ip=remote_ip or None,
+                object_model=related_object._meta.label if isinstance(related_object, Model) else "",
+                object_id=related_object.pk if isinstance(related_object, Model) else None,
+                object_label=_label(related_object) if isinstance(related_object, Model) else "",
+                config_label=str(config_label or "")[:255], config_id=config_id,
+                external_reference=str(external_reference or "")[:255], correlation_id=str(correlation_id or "")[:64],
+                origin_model=origin._meta.label if isinstance(origin, Model) else "",
+                origin_id=origin.pk if isinstance(origin, Model) else None,
+                started_at=started_at, finished_at=finished_at, duration_ms=duration_ms,
+            )
     except Exception:
-        logger.exception("Could not record diagnostic event %s/%s", source, operation)
+        # Never the exception's text: a failed INSERT's message lists the row (summary, detail, address)
+        log_error(logger, "Could not record diagnostic event %s/%s", source, operation)
         return None
     return event
 

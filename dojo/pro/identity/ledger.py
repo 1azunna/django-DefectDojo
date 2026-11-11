@@ -20,8 +20,6 @@ owner's decision) on the Login Settings page.
 """
 import ipaddress
 import logging
-import sys
-import traceback
 from datetime import timedelta
 
 from django.db import transaction
@@ -29,6 +27,7 @@ from django.utils import timezone
 
 from dojo.pro.identity import providers
 from dojo.pro.identity.constants import ATTEMPT_RETENTION_DAYS, CAPTURE_MINUTES, PURGE_BATCH
+from dojo.pro.safe_logging import log_error
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +38,8 @@ FORWARDED_MAX_LENGTH = 45  # the longest IPv6 text form (IPv4-mapped)
 
 
 def log_failure(message, *args):
-    """
-    Log a failed ledger or Diagnostics write from inside an ``except``: the exception's type and stack frames, never
-    its text, which can carry the row (PostgreSQL's "Failing row contains (...)": usernames, addresses, user agents).
-    """
-    error = sys.exc_info()[1]
-    logger.error(message + ": %s\n%s", *args, type(error).__name__,
-                 "".join(traceback.format_tb(error.__traceback__)) if error is not None else "")
+    """Log a failed ledger or Diagnostics write from inside an ``except``, without the exception's text."""
+    log_error(logger, message, *args)
 
 
 def client_ip(request):

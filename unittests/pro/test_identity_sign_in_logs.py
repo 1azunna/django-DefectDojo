@@ -15,9 +15,12 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from django.db.models.signals import pre_save
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.urls import reverse
 
+from dojo.pro.diagnostics.models import DiagnosticEvent
+from dojo.pro.diagnostics.services import record_event
+from dojo.pro.identity import ledger
 from dojo.pro.identity.models import LoginAttempt
 from unittests.pro.test_governance_login_settings_edit import PASSWORD, LoginSettingsWorld
 from unittests.pro.test_identity_ledger_sign_ins import PASTED_SECRET, TOKEN_URL, WRONG_PASSWORD, NoNetwork
@@ -201,3 +204,45 @@ class McpConsentLogTest(LogAssertions, McpOAuthWorld):
                                                              "allow": "Authorize"})
         code = parse_qs(urlsplit(granted["Location"]).query)["code"][0]
         self.assert_not_logged(records, code, self.verifier, PASTED_SECRET, PASSWORD)
+
+
+MARKER = "marker-user-in-failing-row"
+
+
+class DiagnosticsWriteFailureLogTest(NoNetwork, LogAssertions, LoginSettingsWorld):
+
+    """
+    record_event swallows its INSERT's failure (Diagnostics never breaks the flow it records), so its own log line is
+    the only one: it must not carry PostgreSQL's "Failing row contains (...)", which holds the row's values.
+    """
+
+    def fail_diagnostic_inserts(self):
+        def no_status(sender, instance, **kwargs):  # a NOT NULL violation: the message lists the whole row
+            instance.status = None
+
+        pre_save.connect(no_status, sender=DiagnosticEvent, weak=False, dispatch_uid="test-diagnostics-row")
+        self.addCleanup(pre_save.disconnect, sender=DiagnosticEvent, dispatch_uid="test-diagnostics-row")
+
+    def assert_logged_safely(self, records):
+        found = [r for r in records if r.name == "dojo.pro.diagnostics.services"]
+        self.assertEqual(["ERROR"], [r.levelname for r in found])
+        self.assertIn("IntegrityError", record_text(found[0]))
+        self.assert_not_logged(records, MARKER, "Failing row", "198.51.100.7")
+        self.assertFalse(DiagnosticEvent.objects.exists())
+
+    def test_record_event_failure_logs_no_row_values(self):
+        self.fail_diagnostic_inserts()
+        with captured_logs() as records:
+            self.assertIsNone(record_event(source="sso", operation="login", status="failed",
+                                           summary=f"Sign-in of {MARKER} failed", detail={"user": MARKER},
+                                           remote_ip="198.51.100.7"))
+        self.assert_logged_safely(records)
+
+    def test_ledger_failure_event_logs_no_row_values(self):
+        self.fail_diagnostic_inserts()
+        request = RequestFactory().get("/", REMOTE_ADDR="198.51.100.7", HTTP_USER_AGENT=MARKER)
+        with captured_logs() as records:
+            attempt = ledger.record_login_attempt(request, "oidc", "failure", error="access_denied",
+                                                  diagnostic={"note": MARKER})
+        self.assertIsNotNone(attempt)  # the ledger row is written; only its Diagnostics event failed
+        self.assert_logged_safely(records)
