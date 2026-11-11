@@ -39,6 +39,17 @@
  * DDPro.toast(text, severity = 'info', { timeout })   bottom-right toast; text is set with textContent.
  * DDPro.csrfToken()
  *
+ * DDPro.select   Pro select / listbox over native <select> elements (shell.js starts it on every page).
+ *     The native select stays the source of truth: hidden, it keeps its name, required and value, and a
+ *     choice fires bubbling 'input' and 'change' events on it. Programmatic writes (value, selectedIndex,
+ *     option.selected, jQuery .val()), added options, disabled/required changes, form resets, htmx swaps
+ *     and new selects are picked up automatically. A search box appears above 10 options (data-dd-search=
+ *     "true"|"false" overrides), options render lazily above 200, optgroups and disabled options are kept.
+ *     DDPro.select.enhance(select, { search })   enhance one select; returns its instance
+ *     DDPro.select.refresh(select) / .destroy(select) / .get(select) / .enhanceAll(rootNode)
+ *     Opt out: data-dd-native on a select or an ancestor, <html data-dd-native-selects>, or set
+ *     DDPro.select = { auto: false } before core.js loads.
+ *
  * Events: document dispatches CustomEvent 'dd:themechange' with detail { theme, pref }.
  */
 (function () {
@@ -396,6 +407,656 @@
             if (drawerReturnFocus && drawerReturnFocus.focus) { drawerReturnFocus.focus(); }
         },
         isOpen: function () { return !!(drawerEl && !drawerEl.hidden && drawerEl.classList.contains('is-open')); }
+    };
+
+    /* ---------------- select / listbox ---------------- */
+
+    // A Pro-style select (PrimeVue Select / checkbox Listbox) layered over a native <select>, which
+    // stays in the form as the source of truth: it keeps its name, value and validation, and every
+    // choice is written to it and announced with bubbling 'input' and 'change' events.
+    var SEARCH_MIN = 10;      // a search box above this many options
+    var LAZY_MIN = 200;       // render options in chunks above this many matches
+    var LAZY_CHUNK = 100;
+    var listboxes = new WeakMap();
+    var listboxSeq = 0;
+    var openListbox = null;
+    var dirty = new Set();
+    var flushQueued = false;
+
+    function el(tag, cls, attrs) {
+        var node = document.createElement(tag);
+        if (cls) { node.className = cls; }
+        if (attrs) { Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); }); }
+        return node;
+    }
+
+    function icon(cls) { return el('i', cls, { 'aria-hidden': 'true' }); }
+
+    function fire(select) {
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function queueSync(select) {
+        if (!listboxes.has(select)) { return; }
+        dirty.add(select);
+        if (flushQueued) { return; }
+        flushQueued = true;
+        Promise.resolve().then(function () {
+            flushQueued = false;
+            var batch = Array.from(dirty);
+            dirty.clear();
+            batch.forEach(function (s) { var lb = listboxes.get(s); if (lb) { lb.sync(); } });
+        });
+    }
+
+    function ownerSelect(node) {
+        while (node && node.nodeType === 1) {
+            if (node.tagName === 'SELECT') { return node; }
+            node = node.parentNode;
+        }
+        return null;
+    }
+
+    // Programmatic writes (select.value = x, jQuery .val(x), option.selected = true) fire no event,
+    // so the setters are wrapped to resynchronise the enhanced control.
+    function hookSetter(proto, prop, toSelect) {
+        var d = Object.getOwnPropertyDescriptor(proto, prop);
+        if (!d || !d.set || !d.configurable) { return; }
+        Object.defineProperty(proto, prop, {
+            configurable: true,
+            enumerable: d.enumerable,
+            get: d.get,
+            set: function (v) { d.set.call(this, v); var s = toSelect(this); if (s) { queueSync(s); } }
+        });
+    }
+    if (window.HTMLSelectElement && window.HTMLOptionElement) {
+        hookSetter(HTMLSelectElement.prototype, 'value', function (s) { return s; });
+        hookSetter(HTMLSelectElement.prototype, 'selectedIndex', function (s) { return s; });
+        hookSetter(HTMLOptionElement.prototype, 'selected', function (o) { return ownerSelect(o.parentNode); });
+    }
+
+    function skipSelect(select) {
+        if (!select || select.tagName !== 'SELECT' || listboxes.has(select)) { return true; }
+        if (!select.isConnected || select.closest('[data-dd-native], template, .flatpickr-calendar, .dd-listbox-panel')) { return true; }
+        // select2 (Tagulous tag pickers) and chosen own these; a script-hidden select is managed by its page.
+        if (select.classList.contains('select2-hidden-accessible') || select.hidden || select.style.display === 'none') { return true; }
+        if (!select.multiple && select.size > 1) { return true; }
+        var next = select.nextElementSibling;
+        return !!(next && next.classList && next.classList.contains('chosen-container'));
+    }
+
+    function labelText(select) {
+        var aria = select.getAttribute('aria-label') || select.getAttribute('data-placeholder') || select.title;
+        if (aria) { return aria; }
+        var lab = select.labels && select.labels[0];
+        return lab ? lab.textContent.trim() : (select.name || '').replace(/[_-]+/g, ' ');
+    }
+
+    function Listbox(select, opts) {
+        opts = opts || {};
+        this.select = select;
+        this.multiple = select.multiple;
+        this.id = 'dd-listbox-' + (++listboxSeq);
+        var searchAttr = select.getAttribute('data-dd-search');
+        this.searchMode = opts.search !== undefined ? opts.search : (searchAttr === 'true' ? true : (searchAttr === 'false' ? false : 'auto'));
+        this.query = '';
+        this.active = -1;
+        this.view = [];
+        this.rows = [];
+        this.rendered = 0;
+        this.typed = '';
+        this.typedAt = 0;
+        this.saved = { tabindex: select.getAttribute('tabindex'), ariaHidden: select.getAttribute('aria-hidden') };
+        this.build();
+        this.sync();
+    }
+
+    Listbox.prototype.build = function () {
+        var self = this;
+        var select = this.select;
+        var cs = getComputedStyle(select);
+        var width = select.offsetWidth;
+        var wrap = this.wrap = el('div', 'dd-listbox' + (this.multiple ? ' dd-listbox--multiple' : ''));
+        var inlineWidth = select.style.width;
+        if (inlineWidth && inlineWidth !== 'auto') {
+            wrap.style.width = inlineWidth;
+        } else if (!inlineWidth && (/(^|\s)(form-control|dd-select|filter-form-control)(\s|$)/.test(select.className) || cs.display === 'block')) {
+            wrap.classList.add('dd-listbox--block');
+        } else if (width) {
+            // PrimeVue's inline Select sizes to its value; the native width is the floor.
+            wrap.style.minWidth = width + 'px';
+        }
+        if (/(^|\s)(dd-select--sm|input-sm|form-control-sm)(\s|$)/.test(select.className)) { wrap.classList.add('dd-listbox--sm'); }
+        ['minWidth', 'maxWidth'].forEach(function (k) { if (select.style[k]) { wrap.style[k] = select.style[k]; } });
+
+        var trigger = this.trigger = el('div', 'dd-listbox__trigger', {
+            role: 'combobox', tabindex: '0', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-controls': this.id + '-list'
+        });
+        var labels = select.labels ? Array.prototype.slice.call(select.labels) : [];
+        if (labels.length) {
+            trigger.setAttribute('aria-labelledby', labels.map(function (l) {
+                if (!l.id) { l.id = self.id + '-label-' + Math.random().toString(36).slice(2, 7); }
+                return l.id;
+            }).join(' '));
+        } else {
+            trigger.setAttribute('aria-label', labelText(select));
+        }
+        if (select.title) { trigger.title = select.title; }
+        this.valueEl = el('span', 'dd-listbox__value');
+        this.clearEl = icon('fa-regular fa-circle-xmark dd-listbox__clear');
+        this.clearEl.hidden = true;
+        var dd = el('span', 'dd-listbox__dropdown', { 'aria-hidden': 'true' });
+        dd.appendChild(icon('fa-solid fa-chevron-down'));
+        trigger.appendChild(this.valueEl);
+        trigger.appendChild(this.clearEl);
+        trigger.appendChild(dd);
+        wrap.appendChild(trigger);
+        this.errorEl = el('span', 'dd-listbox__error', { id: this.id + '-error', role: 'alert' });
+        this.errorEl.hidden = true;
+        wrap.appendChild(this.errorEl);
+
+        select.parentNode.insertBefore(wrap, select.nextSibling);
+        select.classList.add('dd-listbox-native');
+        select.setAttribute('tabindex', '-1');
+        select.setAttribute('aria-hidden', 'true');
+
+        trigger.addEventListener('click', function (e) {
+            if (self.disabled) { return; }
+            if (e.target === self.clearEl) { e.stopPropagation(); self.clear(); return; }
+            var chip = e.target.closest('.dd-listbox__chip-remove');
+            if (chip) {
+                e.stopPropagation();
+                var opt = select.options[Number(chip.getAttribute('data-index'))];
+                if (opt && !opt.disabled) { opt.selected = false; fire(select); self.sync(); }
+                return;
+            }
+            if (self.isOpen()) { self.close(true); } else { self.open(); }
+        });
+        trigger.addEventListener('keydown', function (e) { self.onKey(e, false); });
+        this.onSelectFocus = function () { if (!self.disabled) { trigger.focus(); } };
+        select.addEventListener('focus', this.onSelectFocus);
+    };
+
+    Listbox.prototype.isOpen = function () { return openListbox === this; };
+
+    Listbox.prototype.sync = function () {
+        var select = this.select;
+        if (!select.isConnected) { this.destroy(); return; }
+        if (select.multiple !== this.multiple) { var s = select; this.destroy(); enhance(s); return; }
+        this.disabled = select.disabled || !!select.closest('fieldset:disabled');
+        this.wrap.classList.toggle('is-disabled', this.disabled);
+        this.trigger.setAttribute('tabindex', this.disabled ? '-1' : '0');
+        this.trigger.setAttribute('aria-disabled', this.disabled ? 'true' : 'false');
+        if (select.required) { this.trigger.setAttribute('aria-required', 'true'); } else { this.trigger.removeAttribute('aria-required'); }
+        var value = this.valueEl;
+        value.replaceChildren();
+        var placeholder = select.getAttribute('data-placeholder') || select.getAttribute('placeholder') || '';
+        if (this.multiple) {
+            var chosen = Array.prototype.filter.call(select.options, function (o) { return o.selected; });
+            value.classList.toggle('is-placeholder', !chosen.length);
+            if (!chosen.length) { value.textContent = placeholder || ' '; }
+            chosen.forEach(function (o) {
+                var chip = el('span', 'dd-listbox__chip');
+                var label = el('span', 'dd-listbox__chip-label');
+                label.textContent = o.text;
+                chip.appendChild(label);
+                if (!o.disabled) {
+                    var x = icon('fa-regular fa-circle-xmark dd-listbox__chip-remove');
+                    x.setAttribute('data-index', String(o.index));
+                    chip.appendChild(x);
+                }
+                value.appendChild(chip);
+            });
+            this.clearEl.hidden = true;
+        } else {
+            var opt = select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
+            var empty = !opt || opt.value === '';
+            value.textContent = opt ? (opt.text || placeholder || ' ') : (placeholder || ' ');
+            value.classList.toggle('is-placeholder', empty);
+            var hasBlank = Array.prototype.some.call(select.options, function (o) { return o.value === '' && !o.disabled; });
+            this.clearEl.hidden = empty || select.required || !hasBlank || this.disabled;
+        }
+        if (!select.validity || select.validity.valid) { this.setError(''); }
+        if (this.isOpen()) { this.render(true); }
+    };
+
+    Listbox.prototype.setError = function (message) {
+        this.wrap.classList.toggle('is-invalid', !!message);
+        this.errorEl.textContent = message || '';
+        this.errorEl.hidden = !message;
+        if (message) {
+            this.trigger.setAttribute('aria-invalid', 'true');
+            this.trigger.setAttribute('aria-describedby', this.errorEl.id);
+        } else {
+            this.trigger.removeAttribute('aria-invalid');
+            this.trigger.removeAttribute('aria-describedby');
+        }
+    };
+
+    Listbox.prototype.clear = function () {
+        var select = this.select;
+        var blank = Array.prototype.find.call(select.options, function (o) { return o.value === '' && !o.disabled; });
+        if (!blank || blank.selected) { return; }
+        blank.selected = true;
+        fire(select);
+        this.sync();
+        this.trigger.focus();
+    };
+
+    Listbox.prototype.wantsSearch = function () {
+        if (this.searchMode !== 'auto') { return !!this.searchMode; }
+        return this.select.options.length > SEARCH_MIN;
+    };
+
+    Listbox.prototype.buildPanel = function () {
+        var self = this;
+        var panel = this.panel = el('div', 'dd-listbox-panel' + (this.multiple ? ' dd-listbox-panel--multiple' : ''));
+        panel.hidden = true;
+        if (this.wantsSearch()) {
+            var header = el('div', 'dd-listbox-panel__header');
+            if (this.multiple) {
+                this.allEl = el('span', 'dd-listbox__checkbox', { role: 'checkbox', 'aria-checked': 'false', 'aria-label': 'Select all' });
+                this.allEl.appendChild(icon('fa-solid fa-check'));
+                this.allEl.addEventListener('mousedown', function (e) { e.preventDefault(); });
+                this.allEl.addEventListener('click', function () { self.toggleAll(); });
+                header.appendChild(this.allEl);
+            }
+            var box = el('label', 'dd-listbox-panel__search');
+            this.searchEl = el('input', '', {
+                type: 'text', role: 'searchbox', autocomplete: 'off', 'aria-controls': this.id + '-list',
+                'aria-label': 'Search', placeholder: 'Search'
+            });
+            box.appendChild(this.searchEl);
+            box.appendChild(icon('fa-solid fa-magnifying-glass'));
+            header.appendChild(box);
+            panel.appendChild(header);
+            this.searchEl.addEventListener('input', function () { self.query = self.searchEl.value; self.render(false); });
+            this.searchEl.addEventListener('keydown', function (e) { self.onKey(e, true); });
+        }
+        var scroller = this.scroller = el('div', 'dd-listbox-panel__scroller');
+        this.listEl = el('ul', 'dd-listbox__list', { role: 'listbox', id: this.id + '-list', tabindex: '-1' });
+        if (this.multiple) { this.listEl.setAttribute('aria-multiselectable', 'true'); }
+        if (this.trigger.getAttribute('aria-labelledby')) { this.listEl.setAttribute('aria-labelledby', this.trigger.getAttribute('aria-labelledby')); }
+        scroller.appendChild(this.listEl);
+        panel.appendChild(scroller);
+        panel.addEventListener('mousedown', function (e) { if (e.target !== self.searchEl) { e.preventDefault(); } });
+        this.listEl.addEventListener('click', function (e) {
+            var li = e.target.closest('.dd-listbox__option');
+            if (li) { self.choose(Number(li.getAttribute('data-view'))); }
+        });
+        this.listEl.addEventListener('mousemove', function (e) {
+            var li = e.target.closest('.dd-listbox__option');
+            if (li) { var i = Number(li.getAttribute('data-view')); if (i !== self.active) { self.setActive(i, false); } }
+        });
+        scroller.addEventListener('scroll', function () {
+            if (self.rendered < self.rows.length && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 72) {
+                self.renderMore(self.rendered + LAZY_CHUNK);
+            }
+        });
+    };
+
+    Listbox.prototype.model = function () {
+        var q = this.query.trim().toLowerCase();
+        var rows = [];
+        var view = [];
+        var lastGroup = null;
+        Array.prototype.forEach.call(this.select.options, function (o) {
+            var text = o.text;
+            if (q && text.toLowerCase().indexOf(q) === -1) { return; }
+            var group = o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
+            if (group !== lastGroup) {
+                lastGroup = group;
+                if (group) { rows.push({ group: group.label }); }
+            }
+            var disabled = o.disabled || !!(group && group.disabled);
+            rows.push({ option: o, view: view.length, disabled: disabled });
+            view.push({ option: o, row: rows.length - 1, disabled: disabled });
+        });
+        this.rows = rows;
+        this.view = view;
+    };
+
+    Listbox.prototype.render = function (keepActive) {
+        var prevOption = keepActive && this.view[this.active] ? this.view[this.active].option : null;
+        this.model();
+        this.listEl.replaceChildren();
+        this.rendered = 0;
+        if (!this.view.length) {
+            var empty = el('li', 'dd-listbox__empty', { role: 'option', 'aria-disabled': 'true' });
+            empty.textContent = 'No results found';
+            this.listEl.appendChild(empty);
+            this.setActive(-1, false);
+            this.syncAll();
+            return;
+        }
+        this.renderMore(this.rows.length > LAZY_MIN ? LAZY_CHUNK : this.rows.length);
+        var idx = -1;
+        if (prevOption) { idx = this.view.findIndex(function (v) { return v.option === prevOption; }); }
+        if (idx === -1 && !this.query) { idx = this.view.findIndex(function (v) { return v.option.selected && !v.disabled; }); }
+        if (idx === -1) { idx = this.nextEnabled(-1, 1); }
+        this.setActive(idx, true);
+        this.syncAll();
+    };
+
+    Listbox.prototype.renderMore = function (upto) {
+        var self = this;
+        var end = Math.min(upto, this.rows.length);
+        var frag = document.createDocumentFragment();
+        for (var r = this.rendered; r < end; r++) {
+            var row = this.rows[r];
+            if (row.group !== undefined) {
+                var g = el('li', 'dd-listbox__group', { role: 'presentation' });
+                g.textContent = row.group;
+                frag.appendChild(g);
+                continue;
+            }
+            var o = row.option;
+            var li = el('li', 'dd-listbox__option', {
+                role: 'option', id: self.id + '-opt-' + o.index, 'data-view': String(row.view),
+                'aria-selected': o.selected ? 'true' : 'false'
+            });
+            if (row.disabled) { li.classList.add('is-disabled'); li.setAttribute('aria-disabled', 'true'); }
+            if (o.selected) { li.classList.add('is-selected'); }
+            if (self.multiple) {
+                var box = el('span', 'dd-listbox__checkbox', { 'aria-hidden': 'true' });
+                box.appendChild(icon('fa-solid fa-check'));
+                li.appendChild(box);
+            }
+            var label = el('span', 'dd-listbox__option-label');
+            label.textContent = o.text;
+            if (o.text.length > 40) { li.title = o.text; }
+            li.appendChild(label);
+            frag.appendChild(li);
+        }
+        this.listEl.appendChild(frag);
+        this.rendered = end;
+    };
+
+    Listbox.prototype.rowEl = function (viewIndex) {
+        var v = this.view[viewIndex];
+        if (!v) { return null; }
+        if (v.row >= this.rendered) { this.renderMore(v.row + LAZY_CHUNK); }
+        return this.listEl.querySelector('[data-view="' + viewIndex + '"]');
+    };
+
+    Listbox.prototype.nextEnabled = function (from, step) {
+        for (var i = from + step; i >= 0 && i < this.view.length; i += step) {
+            if (!this.view[i].disabled) { return i; }
+        }
+        return from;
+    };
+
+    Listbox.prototype.focusEl = function () { return this.searchEl && this.panel && !this.panel.hidden ? this.searchEl : this.trigger; };
+
+    Listbox.prototype.setActive = function (i, scroll) {
+        var prev = this.listEl.querySelector('.dd-listbox__option.is-focused');
+        if (prev) { prev.classList.remove('is-focused'); }
+        this.active = i;
+        var li = i >= 0 ? this.rowEl(i) : null;
+        [this.trigger, this.searchEl].forEach(function (n) { if (n) { n.removeAttribute('aria-activedescendant'); } });
+        if (!li) { return; }
+        li.classList.add('is-focused');
+        this.focusEl().setAttribute('aria-activedescendant', li.id);
+        if (scroll) {
+            var sc = this.scroller;
+            if (li.offsetTop < sc.scrollTop) { sc.scrollTop = li.offsetTop - 4; } else if (li.offsetTop + li.offsetHeight > sc.scrollTop + sc.clientHeight) {
+                sc.scrollTop = li.offsetTop + li.offsetHeight - sc.clientHeight + 4;
+            }
+        }
+    };
+
+    Listbox.prototype.syncAll = function () {
+        if (!this.allEl) { return; }
+        var enabled = this.view.filter(function (v) { return !v.disabled; });
+        var on = enabled.filter(function (v) { return v.option.selected; }).length;
+        var all = enabled.length > 0 && on === enabled.length;
+        this.allEl.classList.toggle('is-checked', all);
+        this.allEl.classList.toggle('is-mixed', on > 0 && !all);
+        this.allEl.setAttribute('aria-checked', all ? 'true' : (on ? 'mixed' : 'false'));
+        this.allEl.replaceChildren(icon(on > 0 && !all ? 'fa-solid fa-minus' : 'fa-solid fa-check'));
+    };
+
+    Listbox.prototype.toggleAll = function () {
+        var enabled = this.view.filter(function (v) { return !v.disabled; });
+        var target = !enabled.every(function (v) { return v.option.selected; });
+        enabled.forEach(function (v) { v.option.selected = target; });
+        fire(this.select);
+        this.sync();
+    };
+
+    Listbox.prototype.choose = function (i) {
+        var v = this.view[i];
+        if (!v || v.disabled) { return; }
+        var select = this.select;
+        if (this.multiple) {
+            v.option.selected = !v.option.selected;
+            fire(select);
+            this.sync();
+            this.setActive(i, false);
+            return;
+        }
+        var changed = !v.option.selected;
+        select.selectedIndex = v.option.index;
+        this.close(true);
+        if (changed) { fire(select); }
+        this.sync();
+    };
+
+    Listbox.prototype.typeahead = function (ch) {
+        var now = Date.now();
+        this.typed = now - this.typedAt > 500 ? ch : this.typed + ch;
+        this.typedAt = now;
+        var q = this.typed.toLowerCase();
+        var n = this.view.length;
+        var start = this.typed.length === 1 ? this.active + 1 : Math.max(this.active, 0);
+        for (var k = 0; k < n; k++) {
+            var i = (start + k) % n;
+            var v = this.view[i];
+            if (!v.disabled && v.option.text.trim().toLowerCase().indexOf(q) === 0) { this.setActive(i, true); return; }
+        }
+    };
+
+    Listbox.prototype.onKey = function (e, inSearch) {
+        if (this.disabled || e.isComposing) { return; }
+        var key = e.key;
+        var open = this.isOpen();
+        var printable = key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+        if (!open) {
+            if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Enter' || key === ' ' || key === 'Home' || key === 'End') {
+                e.preventDefault();
+                this.open();
+                if (key === 'Home') { this.setActive(this.nextEnabled(-1, 1), true); }
+                if (key === 'End') { this.setActive(this.nextEnabled(this.view.length, -1), true); }
+            } else if (printable) {
+                e.preventDefault();
+                this.open();
+                if (this.searchEl) { this.searchEl.value = key; this.query = key; this.render(false); } else { this.typeahead(key); }
+            }
+            return;
+        }
+        switch (key) {
+            case 'ArrowDown': e.preventDefault(); this.setActive(this.nextEnabled(this.active, 1), true); return;
+            case 'ArrowUp':
+                e.preventDefault();
+                if (e.altKey) { if (!this.multiple && this.active >= 0) { this.choose(this.active); } else { this.close(true); } return; }
+                this.setActive(this.nextEnabled(this.active, -1), true);
+                return;
+            case 'PageDown': e.preventDefault(); this.setActive(this.nextEnabled(Math.min(this.active + 9, this.view.length - 2), 1), true); return;
+            case 'PageUp': e.preventDefault(); this.setActive(this.nextEnabled(Math.max(this.active - 9, 1), -1), true); return;
+            case 'Home': if (inSearch) { return; } e.preventDefault(); this.setActive(this.nextEnabled(-1, 1), true); return;
+            case 'End': if (inSearch) { return; } e.preventDefault(); this.setActive(this.nextEnabled(this.view.length, -1), true); return;
+            case 'Enter': e.preventDefault(); if (this.active >= 0) { this.choose(this.active); } return;
+            case 'Escape': e.preventDefault(); e.stopPropagation(); this.close(true); return;
+            case 'Tab': if (inSearch) { e.preventDefault(); } this.close(inSearch); return;
+            case ' ':
+                if (inSearch) { return; }
+                e.preventDefault();
+                if (this.active >= 0) { this.choose(this.active); }
+                return;
+        }
+        if (printable && !inSearch) { e.preventDefault(); this.typeahead(key); }
+    };
+
+    function panelHost(trigger) {
+        // A modal <dialog> renders in the top layer and a Bootstrap modal traps focus, so the panel
+        // lives inside them; everywhere else it is appended to <body>.
+        return trigger.closest('dialog[open], .modal') || document.body;
+    }
+
+    Listbox.prototype.position = function () {
+        var panel = this.panel;
+        var r = this.trigger.getBoundingClientRect();
+        var vw = document.documentElement.clientWidth;
+        var vh = window.innerHeight;
+        panel.style.minWidth = r.width + 'px';
+        panel.style.left = '0px';
+        panel.style.top = '0px';
+        // Fixed positioning resolves against a transformed ancestor, so measure the actual origin.
+        var origin = panel.getBoundingClientRect();
+        var w = panel.offsetWidth;
+        var h = panel.offsetHeight;
+        var left = Math.max(8, Math.min(r.left, vw - w - 8));
+        var below = vh - r.bottom;
+        var top = (below < h + 8 && r.top > below) ? r.top - h - 2 : r.bottom + 2;
+        panel.style.left = (left - origin.left) + 'px';
+        panel.style.top = (top - origin.top) + 'px';
+    };
+
+    Listbox.prototype.open = function () {
+        if (this.disabled || this.isOpen()) { return; }
+        if (openListbox) { openListbox.close(false); }
+        if (!this.panel || (!!this.searchEl !== this.wantsSearch())) {
+            if (this.panel) { this.panel.remove(); }
+            this.searchEl = null;
+            this.allEl = null;
+            this.buildPanel();
+        }
+        var host = panelHost(this.trigger);
+        if (this.panel.parentNode !== host) { host.appendChild(this.panel); }
+        openListbox = this;
+        this.query = '';
+        if (this.searchEl) { this.searchEl.value = ''; }
+        this.panel.hidden = false;
+        this.render(false);
+        this.position();
+        this.wrap.classList.add('is-open');
+        this.trigger.setAttribute('aria-expanded', 'true');
+        if (this.searchEl) { this.searchEl.focus({ preventScroll: true }); this.setActive(this.active, true); }
+    };
+
+    Listbox.prototype.close = function (returnFocus) {
+        if (!this.isOpen()) { return; }
+        openListbox = null;
+        this.panel.hidden = true;
+        this.wrap.classList.remove('is-open');
+        this.trigger.setAttribute('aria-expanded', 'false');
+        this.trigger.removeAttribute('aria-activedescendant');
+        if (returnFocus) { this.trigger.focus({ preventScroll: true }); }
+    };
+
+    Listbox.prototype.destroy = function () {
+        if (this.isOpen()) { this.close(false); }
+        if (this.panel) { this.panel.remove(); }
+        this.wrap.remove();
+        var s = this.select;
+        s.classList.remove('dd-listbox-native');
+        if (this.saved.tabindex === null) { s.removeAttribute('tabindex'); } else { s.setAttribute('tabindex', this.saved.tabindex); }
+        if (this.saved.ariaHidden === null) { s.removeAttribute('aria-hidden'); } else { s.setAttribute('aria-hidden', this.saved.ariaHidden); }
+        s.removeEventListener('focus', this.onSelectFocus);
+        listboxes.delete(s);
+    };
+
+    function enhance(select, opts) {
+        if (skipSelect(select)) { return listboxes.get(select) || null; }
+        var lb = new Listbox(select, opts);
+        listboxes.set(select, lb);
+        return lb;
+    }
+
+    function enhanceAll(rootNode) {
+        if (DDPro.select.auto === false || !rootNode) { return; }
+        if (rootNode.tagName === 'SELECT') { enhance(rootNode); return; }
+        if (rootNode.querySelectorAll) { rootNode.querySelectorAll('select').forEach(function (s) { enhance(s); }); }
+    }
+
+    document.addEventListener('mousedown', function (e) {
+        if (openListbox && !openListbox.wrap.contains(e.target) && !openListbox.panel.contains(e.target)) { openListbox.close(false); }
+    }, true);
+    document.addEventListener('focusin', function (e) {
+        if (openListbox && !openListbox.wrap.contains(e.target) && !openListbox.panel.contains(e.target)) { openListbox.close(false); }
+    });
+    window.addEventListener('resize', function () { if (openListbox) { openListbox.position(); } });
+    window.addEventListener('scroll', function (e) {
+        if (!openListbox || openListbox.panel.contains(e.target)) { return; }
+        var r = openListbox.trigger.getBoundingClientRect();
+        if (r.bottom < 0 || r.top > window.innerHeight) { openListbox.close(false); } else { openListbox.position(); }
+    }, true);
+
+    // Constraint validation: the hidden select cannot show the browser's bubble, so the first invalid
+    // one in a submit attempt takes focus on its trigger and shows the message under it.
+    var invalidFocused = false;
+    document.addEventListener('invalid', function (e) {
+        var lb = listboxes.get(e.target);
+        if (!lb) { return; }
+        e.preventDefault();
+        lb.setError(e.target.validationMessage);
+        if (!invalidFocused) {
+            invalidFocused = true;
+            lb.trigger.focus();
+            setTimeout(function () { invalidFocused = false; }, 0);
+        }
+    }, true);
+    document.addEventListener('change', function (e) { if (listboxes.has(e.target)) { queueSync(e.target); } }, true);
+    document.addEventListener('reset', function (e) {
+        setTimeout(function () { e.target.querySelectorAll && e.target.querySelectorAll('select').forEach(queueSync); }, 0);
+    }, true);
+
+    function observe() {
+        if (!window.MutationObserver) { return; }
+        new MutationObserver(function (records) {
+            records.forEach(function (rec) {
+                var t = rec.target;
+                if (t.nodeType === 1 && t.closest('.dd-listbox, .dd-listbox-panel')) { return; }
+                var owner = ownerSelect(t);
+                if (owner) {
+                    if (rec.attributeName === 'data-dd-native' || rec.attributeName === 'hidden') {
+                        var lb = listboxes.get(owner);
+                        if (lb && (owner.hasAttribute('data-dd-native') || owner.hidden)) { lb.destroy(); return; }
+                        if (!lb) { enhanceAll(owner); }
+                        return;
+                    }
+                    queueSync(owner);
+                    if (rec.type !== 'childList' || owner !== t) { return; }
+                }
+                rec.addedNodes.forEach(function (n) { if (n.nodeType === 1) { enhanceAll(n); } });
+                rec.removedNodes.forEach(function (n) {
+                    if (n.nodeType !== 1) { return; }
+                    var gone = n.tagName === 'SELECT' ? [n] : (n.querySelectorAll ? Array.from(n.querySelectorAll('select')) : []);
+                    gone.forEach(function (s) { var lb = listboxes.get(s); if (lb && !s.isConnected) { lb.destroy(); } });
+                });
+            });
+        }).observe(document.documentElement, {
+            childList: true, subtree: true, attributes: true,
+            attributeFilter: ['disabled', 'required', 'multiple', 'hidden', 'label', 'data-dd-native']
+        });
+    }
+
+    DDPro.select = {
+        auto: DDPro.select && DDPro.select.auto === false ? false : true,
+        enhance: enhance,
+        enhanceAll: enhanceAll,
+        get: function (select) { return listboxes.get(select) || null; },
+        refresh: function (select) { var lb = listboxes.get(select); if (lb) { lb.sync(); } },
+        destroy: function (select) { var lb = listboxes.get(select); if (lb) { lb.destroy(); } },
+        start: function () {
+            if (DDPro.select.__started) { return; }
+            DDPro.select.__started = true;
+            if (DDPro.select.auto === false || root.hasAttribute('data-dd-native-selects')) { DDPro.select.auto = false; return; }
+            enhanceAll(document.body);
+            observe();
+            document.addEventListener('htmx:afterSwap', function (e) { enhanceAll(e.detail && e.detail.target || e.target); });
+        }
     };
 
     /* ---------------- treemap layout (squarified) ---------------- */

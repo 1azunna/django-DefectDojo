@@ -9,6 +9,8 @@
  *
  * window.DDShell: { prefs, savePrefs(patch), togglePin(key), isPinned(key), navEntry(key),
  *                   navIndex, toast(text, severity, opts), isEditableTarget(event) }
+ *
+ * Also starts DDPro.select (pro/core.js), which enhances every native <select> on the page.
  */
 (function () {
     'use strict';
@@ -570,6 +572,12 @@
         var close = e.target.closest('[data-dd-toast-close]');
         if (close) { dismiss(close.closest('.dd-toast')); }
     });
+
+    /* ---------------- Pro select for every native <select> ---------------- */
+
+    // After the page's own ready handlers, so a page can still set DDPro.select.auto = false.
+    function startSelects() { if (window.DDPro && window.DDPro.select) { window.DDPro.select.start(); } }
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', startSelects); } else { startSelects(); }
 
     var initial = document.getElementById('dd-toasts');
     if (initial) {
