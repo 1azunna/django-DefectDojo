@@ -1983,6 +1983,10 @@ input[type="radio"] {
     transition: border-color .2s, outline-color .2s, box-shadow .2s;
   }
   .dd-listbox__trigger:hover { border-color: var(--dd-listbox-border-hover); }
+  /* Clicks land on the trigger itself, never on its text: WebKit starts Tab / Shift+Tab from the clicked node,
+     and from a child of the trigger Shift+Tab would just land on the trigger again. */
+  .dd-listbox__value, .dd-listbox__dropdown, .dd-listbox__chip { pointer-events: none; }
+  .dd-listbox__chip-remove, .dd-listbox__clear { pointer-events: auto; }
   .dd-listbox__trigger:focus, .dd-listbox.is-open .dd-listbox__trigger {
     border-color: var(--dd-listbox-focus); outline: 1px solid var(--dd-listbox-focus); outline-offset: 2px; box-shadow: none;
   }

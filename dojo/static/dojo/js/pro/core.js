@@ -914,17 +914,12 @@
                 return;
             case 'Escape': e.preventDefault(); e.stopPropagation(); this.close(true); return;
             case 'Tab':
-                // Tab never traps: the popup closes and focus moves on from the trigger. The search field
-                // lives in the popup, outside the page's tab order, so from there focus is moved explicitly
-                // (after committing a value typed into a creatable list).
-                if (inSearch) {
-                    e.preventDefault();
-                    if (this.creatable) { this.create(); }
-                    this.close(false);
-                    this.focusNext(e.shiftKey);
-                    return;
-                }
-                this.close(false);
+                // Tab never traps and is never prevented: the popup closes and, from the search field (which
+                // lives in the popup, outside the page's tab order), focus returns to the trigger during this
+                // keydown, so the browser's own Tab / Shift+Tab continues from the trigger in true tab order.
+                // A value typed into a creatable list is committed first.
+                if (inSearch && this.creatable) { this.create(); }
+                this.close(inSearch);
                 return;
             case ' ':
                 if (inSearch) { return; }
@@ -934,21 +929,6 @@
         }
         if (key === ',' && inSearch && this.creatable) { e.preventDefault(); this.create(); return; }
         if (printable && !inSearch) { e.preventDefault(); this.typeahead(key); }
-    };
-
-    var TABBABLE = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, iframe, summary, ' +
-        '[contenteditable=""], [contenteditable="true"], [tabindex]';
-
-    // The next (or previous) element in the page's tab order after the trigger, inside an open modal
-    // <dialog> when the trigger is in one.
-    Listbox.prototype.focusNext = function (backward) {
-        var scope = this.trigger.closest('dialog[open]') || document;
-        var list = Array.prototype.filter.call(scope.querySelectorAll(TABBABLE), function (n) {
-            if (n.disabled || n.tabIndex < 0 || n.closest('[inert], .dd-listbox-panel')) { return false; }
-            return n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
-        });
-        var target = list[list.indexOf(this.trigger) + (backward ? -1 : 1)];
-        (target || this.trigger).focus();
     };
 
     function panelHost(trigger) {
