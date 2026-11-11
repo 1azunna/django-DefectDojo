@@ -159,6 +159,8 @@ env = environ.FileAwareEnv(
     DD_DATABASE_PORT=(int, 3306),
     DD_DATABASE_USER=(str, "defectdojo"),
     DD_SECRET_KEY=(str, ""),
+    # Older secret keys, comma separated, kept readable while DD_SECRET_KEY changes
+    DD_SECRET_KEY_FALLBACKS=(list, []),
     DD_CREDENTIAL_AES_256_KEY=(str, "."),
     DD_DATA_UPLOAD_MAX_MEMORY_SIZE=(int, 8388608),  # Max post size set to 8mb
     DD_DATA_UPLOAD_MAX_NUMBER_FIELDS=(int, 10240),  # Max number of GET/POST parameters in a request
@@ -382,6 +384,7 @@ ALLOWED_HOSTS = tuple(env.list("DD_ALLOWED_HOSTS", default=["localhost", "127.0.
 
 # Raises django's ImproperlyConfigured exception if SECRET_KEY not in os.environ
 SECRET_KEY = env("DD_SECRET_KEY")
+SECRET_KEY_FALLBACKS = env("DD_SECRET_KEY_FALLBACKS")
 
 # Default cache backend (django.core.cache). Redis when DD_CACHE_URL is set,
 # else per-process LocMemCache. General framework caching only; the singleton
@@ -636,6 +639,34 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}mcp/?$",  # Pro: MCP endpoint (REST API token or MCP OAuth token only)
     rf"^{URL_PREFIX}(?:login|complete)/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO begin and callback under URL_PREFIX
 )
+
+# Unsafe requests that still pass while read-only mode is on: sign-in and System Settings,
+# so a superuser can always turn the mode off again.
+READ_ONLY_MODE_EXEMPT_URLS = (
+    rf"^{URL_PREFIX}login$",
+    rf"^{URL_PREFIX}logout$",
+    r"complete/",
+    r"oauth2/idpresponse",
+    rf"^{URL_PREFIX}password_reset/",
+    rf"^{URL_PREFIX}reset/",
+    rf"^{URL_PREFIX}forgot_username",
+    rf"^{URL_PREFIX}change_password$",
+    rf"^{URL_PREFIX}api/v2/api-token-auth/",
+    rf"^{URL_PREFIX}system_settings$",
+    rf"^{URL_PREFIX}api/v2/system_settings/",
+    rf"^{URL_PREFIX}(?:api/v2/)?mcp/?$",  # Pro: MCP endpoint (its tools are read-only)
+    rf"^{URL_PREFIX}oauth/(?:token|revoke|register)/?$",  # Pro: MCP OAuth token, revocation and client registration
+    rf"^{URL_PREFIX}login/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO sign-in start
+    rf"^{URL_PREFIX}complete/[^/]+/?$",  # Pro: SSO callback under URL_PREFIX
+)
+
+# Inbound webhooks blocked by read-only mode get a 503 with Retry-After instead of a redirect.
+# A sender reads a redirect as delivered and drops the event, but it retries a 503.
+READ_ONLY_MODE_RETRY_URLS = (
+    rf"^{URL_PREFIX}webhook/",
+    rf"^{URL_PREFIX}jira/webhook/",
+)
+READ_ONLY_MODE_RETRY_AFTER_SECONDS = 300
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -1049,6 +1080,7 @@ DJANGO_MIDDLEWARE_CLASSES = [
     "dojo.pro.identity.middleware.MFAMiddleware",  # Pro: MFA (#32), must stay before LoginRequiredMiddleware
     "dojo.middleware.LoginRequiredMiddleware",
     "dojo.pro.governance.middleware.LoginSettingsMiddleware",  # Pro: editable Login Settings (#33)
+    "dojo.middleware.ReadOnlyModeMiddleware",
     "dojo.middleware.AdditionalHeaderMiddleware",
     "crum.CurrentRequestUserMiddleware",
     "dojo.authorization.middleware.AuthorizationMiddleware",
@@ -2437,6 +2469,7 @@ VULNERABILITY_URLS = {
     "SOPHOS-SA-": "https://www.sophos.com/en-us/security-advisories/",  # e.g. https://www.sophos.com/en-us/security-advisories/sophos-sa-20250411-taegis-agent-lpe
     "SSA:": "https://vulners.com/slackware/",  # e.g. https://www.tenable.com/plugins/nessus/240171 --> https://vulners.com/slackware/SSA-2025-169-02
     "SSA-": "https://vulners.com/slackware/",  # e.g. https://vulners.com/slackware/SSA-2025-074-01
+    "SSB-": "https://productcert.siemens.com/productcert/html/",  # e.g. https://productcert.siemens.com/productcert/html/ssb-091449.html
     "SP-": "https://advisory.splunk.com/advisories/",  # e.g. https://advisory.splunk.com/advisories/SP-CAAANR7
     "SUSE-SU-": "https://www.suse.com/support/update/announcement/",  # e.g. https://www.suse.com/support/update/announcement/2024/suse-su-20244196-1
     "SVD-": "https://advisory.splunk.com/advisories/",  # e.g. https://advisory.splunk.com/advisories/SVD-2025-0103

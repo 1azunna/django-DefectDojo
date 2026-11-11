@@ -66,7 +66,7 @@ Role names must be unique, and the check ignores case: if `Triage Lead` exists, 
 
 ![The permission grid in the role form](images/pro_role_permission_grid.png)
 
-Permissions are grouped into three tables plus a checklist.
+Permissions are grouped into five tables plus a checklist.
 
 **Object Permissions** apply to the Organizations and Assets the role is assigned to, and to everything nested under them.
 
@@ -99,15 +99,42 @@ Permissions are grouped into three tables plus a checklist.
 | Organization Group, Asset Group | View, Add, Add Owner, Edit, Delete |
 | Organization Member, Asset Member, Group Member | Manage, Add Owner, Delete |
 
+**Group Content** covers the things a group can own: Triage Engine rules, and Report Builder templates, blocks, themes and report schedules. These permissions mean two things, depending on how the role is held. **Held as a Global Role, they apply to every rule and report template. Held as a group membership role, they apply to that group's rules and report templates.**
+
+| Row | Available actions |
+| --- | --- |
+| Rule | View, Add, Edit, Delete |
+| Webhook Nodes, Messaging Nodes, Ticket Nodes, Report Nodes, Scan Nodes, Sensor Nodes, AI Nodes (nested under Rule) | Granted or not |
+| Report Template | View, Add, Edit, Delete |
+
+While the **Group Ownership** feature flag is off, there is no Group Content table: **Rule** and **Report Template** (with the node family rows) sit under **Global Feature Permissions**, because a group membership role grants nothing on them then.
+
+See [Group Content permissions](#group-content-permissions) for what each one allows and how to give a group its own rules.
+
 **Global Feature Permissions** gate instance-wide Pro features rather than individual Organizations or Assets, so **they only take effect when the role is held as a Global Role**. Granting them on a role that is only used as an Asset membership has no effect.
 
 | Row | Available actions |
 | --- | --- |
-| Report Template | View, Add, Edit, Delete |
 | Generated Report | View, Add, Delete |
-| Connector, Sensei, Asset Hierarchy, Version Manager, Tuner, Universal Parser, Rule, Integration | View, Edit |
+| Connector, Sensei, Asset Hierarchy, Version Manager, Tuner, Universal Parser, Integration | View, Edit |
 | Mitigation Policy | Edit |
 | Audit Log, Metering | View |
+
+**Configuration Permissions** open settings pages and instance-wide catalogs. Like the Global Feature Permissions, **they only take effect when the role is held as a Global Role**, and **only a Superuser can grant them**: a Global Owner can edit a custom role, but not add a row of this table to it, clone a role that carries one, or set such a role as a Global Role. The built-in roles carry none of them.
+
+| Row | Available actions |
+| --- | --- |
+| Users, Finding Templates, Note Types, Tool Types, Tool Configurations, SLA Configurations, Language Types, CI/CD Infrastructure, Jira Instances, Questionnaires, Prioritization Engines, Asset Platforms, Asset Lifecycles, Asset Origins | View, Add, Edit, Delete |
+| Groups | View, Add |
+| Environments, Regulations | Add, Edit, Delete |
+| Test Types | Add, Edit |
+| Questions | View, Add, Edit |
+| GitHub Configurations | View, Add, Delete |
+| Scheduling Service Schedules | View, Edit, Delete |
+| PSIRT | View, Edit |
+| Announcement, Login Banner | Edit |
+
+A row whose feature is turned off on your instance (Jira, GitHub, questionnaires, the Scheduling Service, PSIRT) is still listed, with a note that the grant has no effect until the feature is enabled. The [Configuration Permission Chart](../user_permission_chart/#configuration-permission-chart) says what each action opens.
 
 **Additional Permissions** is a checklist of capabilities that don't fit a View/Add/Edit/Delete shape:
 
@@ -130,7 +157,9 @@ Permissions are grouped into three tables plus a checklist.
 | A green ✔ (read-only view) | Granted. |
 | A red ✘ (read-only view) | Not granted. |
 
-In each row, the leftmost permission (**View**, or **Manage** on member rows) gates the rest of the row. You have to grant it before the other cells in that row become available, because a role cannot meaningfully edit or delete what it cannot see. Clearing the gate clears the rest of the row with it.
+In each row of the Object, Group & Member, Group Content and Global Feature tables, the leftmost permission (**View**, or **Manage** on member rows) gates the rest of the row. You have to grant it before the other cells in that row become available, because a role cannot meaningfully edit or delete what it cannot see. Clearing the gate clears the rest of the row with it. The node family rows nested under **Rule** are gated the same way, by **Rule > View**.
+
+The **Configuration Permissions** table has no gate. Each cell is its own grant, so a role can carry **Add** on Users without **View**, and clearing one cell leaves the rest of the row as it is.
 
 ## Editing, cloning, and deleting
 
@@ -148,8 +177,8 @@ Custom roles appear in every role dropdown, alongside the built-ins:
 
 | Where | How |
 | --- | --- |
-| **Global Role on a user** | The **Global Role** field on the user's form. Superusers only. See [Set a User's permissions](../set_user_permissions/). |
-| **Global Role on a group** | The **Global Role** field on the group's form. See [Share permissions: User Groups](../create_user_group/). |
+| **Global Role on a user** | The **Global Roles** field on the user's form; a user may hold several, and they add up. Superusers only. See [Set a User's permissions](../set_user_permissions/). |
+| **Global Role on a group** | The **Global Roles** field on the group's form. See [Share permissions: User Groups](../create_user_group/). |
 | **Organization or Asset membership** | The Permissions dialog on the Organization or Asset, for both users and groups. See [Set Permissions in Pro](../pro_permissions_overhaul/). |
 | **Default group role** | **Default group role** in System Settings, applied to newly created users. See [Manage default permissions](../about_perms_and_roles/#manage-default-permissions). |
 | **Role within a group** | The role dropdown on a group's member list. This dropdown only offers roles that grant at least one Group permission, so a role with no Group permissions will not appear there. |
@@ -158,6 +187,54 @@ Two constraints are worth knowing:
 
 * **Owner-tier is reserved.** A custom role can never be an owner-tier role. Only the built-in Owner is, so only it carries the implicit power to manage other Owners.
 * **Granting the Owner role to someone else still requires the matching Add Owner permission**, whether you do it on an Organization, an Asset, or a Group.
+
+## Group Content permissions
+
+A group can own Triage Engine rules and Report Builder templates, blocks, themes and report schedules (see [Group ownership for rules](/automation/triage_engine/sharing_and_versions/#group-ownership) and [for reports](/metrics_reports/reports/report-builder/#group-ownership)). The **Group Content** table holds the permissions for that content, and where they apply depends on how the role is held:
+
+* **As a Global Role**, they apply to every item of the type: every rule, or every template, block, theme and schedule, whoever owns it.
+* **As a group membership role** (the role a user holds in a group), they apply to that group's items only, the same way an Asset role applies to that Asset only.
+
+Group membership roles count only while the **Group Ownership** feature flag is on (it is off by default). The built-in Writer, Maintainer and Owner roles already carry Report Template Add, Edit and Delete, so turning the flag on lets every member who holds one of them in a Group author that Group's Report Builder content. The built-in roles carry no Rule permissions.
+
+| Permission | Allows |
+| --- | --- |
+| **Rule View** | Seeing rules, their runs and deliveries |
+| **Rule Add** | Creating rules |
+| **Rule Edit** | Changing, enabling, running, sharing and transferring rules |
+| **Rule Delete** | Deleting rules |
+| **Webhook Nodes** | Placing **Call a Webhook** in a rule |
+| **Messaging Nodes** | Placing the Slack, Microsoft Teams, email and SNS nodes in a rule |
+| **Ticket Nodes** | Placing the Jira and Downstream Connector ticket nodes in a rule |
+| **Report Nodes** | Placing **Generate a Report** in a rule |
+| **Scan Nodes** | Placing **Launch DAST Scan** in a rule |
+| **Sensor Nodes** | Placing **Send a Sensor Command** in a rule |
+| **AI Nodes** | Placing AI nodes and **Request Triage** in a rule |
+| **Report Template View, Add, Edit, Delete** | The same, for templates, blocks, themes and report schedules |
+
+Changing what a group's rule or report schedule does also needs membership of the owning group, because it runs with the group's access. A global **Rule Edit** does not let someone outside the group change the group's rules. Deleting one does not need membership. Rules owned by the instance stay owner-only: only the person a rule runs as (or a superuser) can change it.
+
+The node family permissions decide which nodes an author may place in a rule: the palette hides the others, and saving or enabling a rule that contains one is refused. Upgrading gave all seven to every role that already held **Rule Edit**, so existing rules keep working until you remove a family from a role. See [Node family permissions](/automation/triage_engine/building_rules/#node-family-permissions).
+
+### Report templates work out of the box
+
+The built-in **Maintainer** role carries **Report Template View**, **Add**, **Edit** and **Delete**. A user whose role in a group is Maintainer can therefore create and manage that group's templates, blocks, themes and schedules with no further setup.
+
+### Give a group its own rules
+
+No built-in role carries the **Rule** permissions, so a group cannot own rules until an administrator creates a role that does and gives it to the group's members. This is deliberate: every instance knows exactly which of its roles can manage rules, because it made them.
+
+1. Go to **Settings > Users & Permissions > Roles**.
+2. Open the **⋮** menu on **Maintainer** and choose **Clone Role**.
+3. Open the copy's **⋮** menu and choose **Edit Role**. Give it a name such as **Rule Maintainer**.
+4. In the **Group Content** table, grant **Rule View**, **Rule Add**, **Rule Edit** and **Rule Delete**.
+5. Under **Rule**, grant the node families the group's rules may use. Leave out any family the group should not use, such as **Webhook Nodes** if its rules should not send data to arbitrary addresses, or **AI Nodes** if they should not spend model tokens.
+6. Save the role.
+7. Open the group under **Settings > Users & Permissions > Groups**, go to the **Members** tab, and set the new role as the role of each member who should manage the group's rules.
+
+Those members can now create rules owned by the group (from the group page's **Rules** tab, or with **Owned By** on **New Rule**) and change the group's rules. The rules run as the group's automation identity, with the group's access, not with the access of the person who wrote them. Members holding a role without the Rule permissions do not see the group's rules.
+
+Do not assign a role carrying the Rule permissions as a **Global Role** unless you mean it: held globally, it applies to every rule on the instance.
 
 ## What a custom Global Role unlocks
 
@@ -169,6 +246,32 @@ Parts of the UI are gated on a minimum Global Role rather than on an individual 
 * **Owner can never be earned this way.** Role management, and everything else gated on the Owner Global Role, stays with superusers and the built-in Owner.
 
 Coverage has to be complete, which occasionally surprises people. A role cloned from Maintainer earns the Maintainer tier. Rebuild Maintainer's permissions by hand, miss one, and the role lands on the Writer tier instead. If a custom Global Role is missing UI you expected, compare it against the built-in tier in the [Action permission charts](../user_permission_chart/).
+
+## Configuration Permissions
+
+A user's Configuration Permissions are the union of what their own Global Roles carry and what the Global Roles of their Groups carry. The **Configuration Permissions** card on a User page or a Group page lists the result and is read-only. To grant a settings page to someone:
+
+1. Create a role for the settings pages (for example **Users Manager**), or open one that already carries them.
+2. Enable the rows you want in the **Configuration Permissions** table and save.
+3. Add the role under **Global Roles** on the **Edit User** form, beside the Global Role the user already holds, or under a Group's Global Roles on the **Edit Group** form, so every member holds it.
+
+Global Roles add up, so the role that opens the settings pages sits beside **Reader** or **Maintainer** rather than replacing it. One **Users Manager** role can serve every user who needs that page, whatever else they hold.
+
+Upgrading from a version where Configuration Permissions were set on the User and Group pages creates these roles for you: for every distinct set of Configuration Permissions someone held, one custom role carrying exactly that set, named after the areas it covers, such as **Users Manager** or **Configuration Viewer**, with a description listing them. Every user and every group that held the set gets that role added to their Global Roles, inactive users included, so a user who is reactivated later finds their access in place; the Global Role they had before (Reader, Maintainer, Owner, or none) is left exactly as it was. Superusers are the exception: they already hold every permission, so no role is created from a superuser's own Configuration Permissions, and removing their superuser status later leaves them only the roles they were given. A Group a superuser belongs to is still converted for its other members. The roles are ordinary custom roles: rename them, merge them, or give several holders one role, as you prefer. The old per-user and per-group permission forms no longer change anything and say so.
+
+An instance with its own authentication backend (a subclass of Django's `ModelBackend` named in `AUTHENTICATION_BACKENDS`) must give that class the `RoleAwarePermissionsMixin` from `pro.authorization.backends`, or `manage.py check` refuses to start: without it the backend would keep answering settings-page checks from the old per-user rows.
+
+## Seeing what a user or group holds
+
+Because Global Roles add up, the permissions someone actually holds can come from several roles at once, some of them through a Group. The **Permissions** column on the **All Users** and **All Groups** tables shows the result. Select **View** on a row to open the permission grid for that user or group, read-only:
+
+* Each Global Role the user or group holds is listed above the grid with a letter (**A**, **B**, **C** and on), and with how it is held: **Assigned directly**, or **Through group** followed by the group's name.
+* Every granted permission shows the letter of each role that grants it, side by side, so a permission that three roles grant shows three letters. Hovering it names every role behind it, and the group a role comes through.
+* An empty box is a permission none of the roles grant.
+
+The grid covers Global Roles only. A role held on a single Organization or Asset applies to that record alone and is listed on its Permissions dialog instead. A superuser holds every permission whatever roles they have, so their dialog says so instead of drawing the grid. An inactive user's dialog notes that none of the permissions apply until the user is reactivated.
+
+The column is offered to superusers and Global Owners, the same people who can read and assign Global Roles.
 
 ## Role history
 

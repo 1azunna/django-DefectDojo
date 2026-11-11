@@ -8,25 +8,26 @@ import logging
 
 from dojo.celery import app
 from dojo.pro.connectors import services
+from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
 
 
-@app.task
+@app.task(base=ProTask)
 def run_operation(operation_id, **kwargs):
     """Run one queued discovery or sync (queued by ``services.request_operation``)."""
     op = services.execute_operation(operation_id)
     return {"operation": operation_id, "status": op.status if op else "skipped"}
 
 
-@app.task
+@app.task(base=ProTask)
 def dispatch_due_connectors(**kwargs):
     """Queue the scheduled discoveries and syncs whose time has come."""
     queued = services.dispatch_due()
     return {"queued": [op.id for op in queued]}
 
 
-@app.task
+@app.task(base=ProTask)
 def close_remapped_findings(finding_ids, user_id, record_id, **kwargs):
     """Close active findings of tests remapped via Start Fresh."""
     import crum  # noqa: PLC0415

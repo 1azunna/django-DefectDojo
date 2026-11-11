@@ -7,11 +7,12 @@ Beat entry this app needs (CELERY_BEAT_SCHEDULE):
 import logging
 
 from dojo.celery import app
+from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
 
 
-@app.task
+@app.task(base=ProTask)
 def purge_expired_clients(**kwargs):
     """Delete self-registered clients nobody authorized within UNUSED_CLIENT_TTL, batch by batch (beat: daily)."""
     from dojo.pro.mcp_oauth import services  # noqa: PLC0415 -- app registry

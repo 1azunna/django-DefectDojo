@@ -415,6 +415,30 @@ At minimum, set:
 >   enabled: false
 > ```
 
+> **TLS to the external Redis.** For a Redis or Valkey that requires TLS (for
+> example ElastiCache with in-transit encryption), set
+> `celery.broker.scheme: "rediss"`.
+
+> **Django's cache uses the same external Redis, on database 1.** With
+> `celery.broker.external: true` and a `redis` or `rediss` scheme, the chart
+> sets `DD_CACHE_URL` to the broker's scheme, host and port on database 1
+> (Celery uses database 0). Login and MFA rate limiting depend on this cache.
+> Give DefectDojo its own Redis, or at least its own database 1: the
+> initializer Job clears the cache with FLUSHDB on every install and upgrade,
+> which wipes anything else stored in that database.
+> Over `rediss`, the cache client verifies the Redis certificate against the
+> image's public root CAs. If your Redis certificate comes from a private CA,
+> or you want the cache on a different Redis, set the URL yourself; your value
+> replaces the chart's:
+>
+> ```yaml
+> config:
+>   extra:
+>     # With django.uwsgi.certificates enabled for that CA, the combined
+>     # bundle below is already mounted on every pod that reads DD_CACHE_URL.
+>     DD_CACHE_URL: "rediss://my-redis.example.com:6379/1?ssl_ca_certs=/etc/ssl/dojo/ca-bundle.crt"
+> ```
+
 > **WARNING — `dojo.secureCookies` must be `false` on OpenShift/ROSA.** When
 > using OpenShift Routes with edge TLS termination, `secureCookies: true`
 > (the default in `template.yaml`) causes redirect loops and broken login.
@@ -1332,16 +1356,19 @@ django:
                            # overhead), so raising scanMaxFileSize just works.
                            # Set an integer to override.
     performance:
-      processes: 2         # concurrent imports per pod = processes x threads
+      processes: 2             # concurrent imports per pod = processes x threads
       threads: 4
+      reloadOnRss: 800         # MB: replace a worker after a request leaves it above this
+      evilReloadOnRss: 2560    # MB: kill a worker mid-request above this (see below)
+      workerReloadMercy: 120   # seconds a reloading worker's running imports get
     resources:
       requests:
         cpu: "100m"
         memory: "512Mi"
       limits:
         memory: "4Gi"
-    terminationGracePeriodSeconds: 60   # raise toward 1800 to let in-flight
-                                        # imports finish on rollouts/drains
+    terminationGracePeriodSeconds: 600  # how long running imports get to finish
+                                        # when the pod stops
     autoscaling:
       enabled: false       # scale importers on their own CPU signal
     horizontalpodautoscaler:
@@ -1356,9 +1383,28 @@ Operational notes:
   ReadWriteMany-capable storage to schedule freely across nodes. The chart's
   storage backends (`efs`, `filestore`, `gcsfuse`, `nfs`, and the default RWX
   media PVC) all qualify; a ReadWriteOnce PVC does not.
-- Importer autoscaling is off by default because a scale-down evicts whatever
-  import that pod is running once `terminationGracePeriodSeconds` expires.
-  If you enable it, raise the grace period so in-flight imports can finish.
+- When an importer pod stops (a rollout, a scale-in, a node drain), it stops
+  taking new imports and lets the ones it is running finish, for up to
+  `terminationGracePeriodSeconds`. The count includes the 20-second preStop
+  wait. An idle pod still stops right away. Imports can run for up to 30
+  minutes; raise the value toward 1800 if yours run longer than about 10
+  minutes. A cluster autoscaler scale-down waits at most 10 minutes whatever
+  the value. Before 3.4.300 a stopping pod cut off its running imports at once.
+- Importer autoscaling is off by default. If you enable it, a scale-down stops
+  an importer the same way, so keep the grace period above your longest import.
+- `evilReloadOnRss` is a safety limit: when one uwsgi worker's memory passes it,
+  uwsgi kills that worker within about a second, and every import it is running
+  (up to `threads` of them) fails with a 502. Kubernetes shows no OOMKill or
+  restart for it; the importer's log says `EVIL RELOAD`. If large imports fail
+  this way, raise it, keeping `processes x evilReloadOnRss` below
+  `resources.limits.memory` with room to spare.
+- `reloadOnRss` retires a worker after an import leaves it above the limit. The
+  worker stops taking imports, but the ones still running on its other threads
+  get only `workerReloadMercy` seconds (120 by default) before uwsgi kills it;
+  the log says `NO MERCY` and those imports fail with a 502. If your imports run
+  longer than that, raise `workerReloadMercy` toward 1770. It does not change
+  `evilReloadOnRss`, which kills at once. The web pool has the same three
+  settings under `django.uwsgi.performance`.
 - A PodDisruptionBudget (`podDisruptionBudget.djangoImport`) protects the
   importer pool during voluntary disruptions whenever more than one importer
   runs.
@@ -1606,6 +1652,132 @@ ALB).
 
 ---
 
+## Service Mesh (Istio)
+
+The chart runs under Istio sidecar injection, including with `STRICT` mutual
+TLS, with three changes to its defaults. Apply them on a non-production release
+first.
+
+**1. Move the components off group 1337.** The django, nginx, celery,
+integrators, ddorch, ddorch-workers and initializer containers run with group
+`1337` by default, and so do the init containers of the django and
+django-import pods, which take the image's default group. Istio's sidecar does
+not capture traffic from that group (it is the proxy's own), so under `STRICT`
+their calls bypass the mesh and are refused. Give each a different primary
+group. `fsGroup` stays `1337`, so access to the shared media volume is
+unchanged:
+
+```yaml
+securityContext:
+  django:
+    runAsGroup: 1001
+  celery:
+    runAsGroup: 1001
+  integrators:
+    runAsGroup: 1001
+  ddorch:
+    runAsGroup: 1001
+  ddorchWorkers:
+    runAsGroup: 1001
+  initializer:
+    runAsGroup: 1001
+  nginx:
+    runAsGroup: 101
+  # Init containers that run as the app user (wait-for-postgresql and others).
+  initContainers:
+    runAsGroup: 1001
+```
+
+**2. Use native sidecars.** With a classic sidecar, a pod that runs to
+completion (the initializer Job, the `helm test` pods, the certificate
+generator) never finishes, because the proxy keeps running after the main
+container exits. Init containers are affected too: once their traffic is
+captured (step 1), they start before a classic proxy is up and cannot reach
+the database. Native sidecars (Kubernetes 1.29 or later) start before the init
+containers and stop with the pod. Turn them on mesh-wide in your Istio
+installation, or per pod with the chart's annotations:
+
+```yaml
+# Every Deployment and the initializer Job.
+commonAnnotations:
+  sidecar.istio.io/nativeSidecar: "true"
+jobs:
+  # The helm test pods.
+  tests:
+    podAnnotations:
+      sidecar.istio.io/nativeSidecar: "true"
+  # The certificate generator, when certificates.generation.enabled is true.
+  certificateGeneration:
+    podAnnotations:
+      sidecar.istio.io/nativeSidecar: "true"
+```
+
+**3. Let the mesh through the NetworkPolicies.** Point
+`networkPolicy.ingressSource` at your Istio ingress gateway instead of an
+ingress controller (see
+[Ingress controller access](#ingress-controller-access-502-bad-gateway)). The
+`standard` profile allows all egress, so the sidecars reach istiod. With the
+`aggressive` profile, add an egress rule to istiod (port 15012 by default),
+for example through `extraManifests`.
+
+Changing the initializer's group or annotations changes its pod template,
+which Kubernetes does not allow while the Job exists. Apply these values with a
+chart version upgrade, which gives the Job a new name, or delete the completed
+initializer Job first.
+
+---
+
+## Read-Only Root Filesystem
+
+Every DefectDojo container can run with `readOnlyRootFilesystem: true`, for
+clusters that require it on all workloads. It is off by default. Turn it on per
+component, and give the containers a writable `/tmp`, where the application
+writes temp files such as scan uploads and connector exports:
+
+```yaml
+securityContext:
+  # An emptyDir at /tmp on every container that has none of its own.
+  tmpVolume:
+    enabled: true
+    # sizeLimit: "2Gi"   # optional; a pod that writes past it is evicted
+  django:
+    readOnlyRootFilesystem: true
+  nginx:
+    readOnlyRootFilesystem: true
+  celery:
+    readOnlyRootFilesystem: true
+  connectors:
+    readOnlyRootFilesystem: true
+  integrators:
+    readOnlyRootFilesystem: true
+  ddorch:
+    readOnlyRootFilesystem: true
+  ddorchWorkers:
+    readOnlyRootFilesystem: true
+  mcpServer:
+    readOnlyRootFilesystem: true
+  initializer:
+    readOnlyRootFilesystem: true
+  goDojoPro:
+    readOnlyRootFilesystem: true
+  sensei:
+    readOnlyRootFilesystem: true
+  oscal-validator:
+    readOnlyRootFilesystem: true
+```
+
+The `django` key also covers the django-import pods and the `helm test` pods.
+Init containers and the webhook gateway are read-only already. The bundled
+PostgreSQL and Redis (for evaluation installs) and the certificate generator
+Job (for test environments) are not covered.
+
+Turning these on restarts the pods. No volume claim or file ownership changes.
+The initializer Job has the same caveat as in
+[Service Mesh (Istio)](#service-mesh-istio): apply with a chart version
+upgrade, or delete the completed Job first.
+
+---
+
 ## Upgrading
 
 The recommended upgrade path pulls the chart directly from the DefectDojo
@@ -1802,8 +1974,8 @@ images:
     tag: "<version>"
   redis:
     registry: "my-registry.example.com"
-    repository: "defectdojo/redis"
-    tag: "7.2.4"
+    repository: "defectdojo/valkey"
+    tag: "7.2.11-alpine"
 ```
 
 ### Image pull secrets for private registries
@@ -2277,6 +2449,7 @@ template includes commented examples for:
 
 | Date       | Version | Changes                                                              |
 |------------|---------|----------------------------------------------------------------------|
+| 2026-11-04 | after 3.5.0 | New [Service Mesh (Istio)](#service-mesh-istio) section (moving components off group 1337, native sidecars, NetworkPolicies) with the new `jobs.tests.podAnnotations`, `jobs.certificateGeneration.podAnnotations` and `securityContext.initContainers.runAsGroup`; new [Read-Only Root Filesystem](#read-only-root-filesystem) section with the new `securityContext.tmpVolume` and `securityContext.nginx.readOnlyRootFilesystem`. All off by default; default renders are unchanged |
 | 2026-09-16 | 3.3.200+ | Remove the PSIRT Advisory Engine section. DefectDojo Pro 3.3.0 replaced the sidecar with PSIRT 2.0 inside the main application, and the chart no longer ships the component. Drop `psirt:` (and `vpa.components.psirt`, `egress.proxy.components.psirt`) from overrides; the chart rejects the nested keys as unknown components. Carry an existing sidecar database into PSIRT 2.0 with `manage.py psirt_import_legacy` |
 | 2026-07-09 | 3.1.0   | Add optional PSIRT Advisory Engine (`psirt.enabled`): served under `/psirt/` via the nginx sidecar, dedicated database via `psirt.databaseUrl`, secret pinning guidance, network policy rules, BYO hooks |
 | 2026-04-17 | 2.57.1  | Document `ddorch` + `ddorch-workers` (new orchestrator pair that replaces kairos/rulesengine/hatchet-integrators); add `ddorch.tls.rootCa/cert/key` `--set-file` flags to pre-flight and deploy commands; new ddorch mTLS certificates section with SAN requirements; mcp-server listed in expected pods; PDBs added for ddorch (singleton) and ddorch-workers; ArgoCD prerequisites note about ddorch cert delivery; update Hatchet warning to reflect worker consolidation |

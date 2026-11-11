@@ -16,11 +16,12 @@ from dojo.celery import app
 from dojo.pro.command_center import ledger
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
 
 
-@app.task
+@app.task(base=ProTask)
 def snapshot_posture_ledger(**kwargs):
     started = timezone.now()
     clock = time.monotonic()
