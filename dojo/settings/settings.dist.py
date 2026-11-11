@@ -654,6 +654,9 @@ READ_ONLY_MODE_EXEMPT_URLS = (
     rf"^{URL_PREFIX}api/v2/api-token-auth/",
     rf"^{URL_PREFIX}system_settings$",
     rf"^{URL_PREFIX}api/v2/system_settings/",
+    rf"^{URL_PREFIX}(?:api/v2/)?mcp/?$",  # Pro: MCP endpoint (its tools are read-only)
+    rf"^{URL_PREFIX}oauth/(?:token|revoke|register)/?$",  # Pro: MCP OAuth token, revocation and client registration
+    rf"^{URL_PREFIX}complete/",  # Pro: SSO callback under URL_PREFIX
 )
 
 # Inbound webhooks blocked by read-only mode get a 503 with Retry-After instead of a redirect.
