@@ -20,6 +20,7 @@ from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.prioritization import enrichment, services
 from dojo.pro.prioritization import reachability as reach
+from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def schedule_product_recalculation(product_id):
                               force_async=True)
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_product_task(product_id, **kwargs):
     cache.delete(_product_key(product_id))
     _recently_scheduled.pop(product_id, None)
@@ -70,7 +71,7 @@ def recalculate_product_task(product_id, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_products_task(product_ids, **kwargs):
     """Asset engine changes and engine delete: rescore the assets, then regroup those whose priorities changed."""
     stats = {}
@@ -81,12 +82,12 @@ def recalculate_products_task(product_ids, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_findings(finding_ids, **kwargs):
     return services.recalculate_finding_ids(finding_ids)
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_engine(engine_id, trigger=Trigger.UI, **kwargs):
     from dojo.pro.prioritization.models import PrioritizationEngine  # noqa: PLC0415 -- app registry
 
@@ -115,7 +116,7 @@ def recalculate_engine(engine_id, trigger=Trigger.UI, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_all(trigger=Trigger.SCHEDULED, **kwargs):
     """Nightly safety net and the backfill behind ``manage.py pro_recalculate_priority``."""
     from dojo.pro.prioritization.models import PrioritizationEngine  # noqa: PLC0415 -- app registry
@@ -131,14 +132,14 @@ def recalculate_all(trigger=Trigger.SCHEDULED, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def recalculate_reachability(finding_ids, **kwargs):
     """After an API verdict: resolve the findings' clusters, then rescore every finding whose input changed."""
     changed = reach.resolve_for(finding_ids)
     return services.recalculate_finding_ids({*finding_ids, *changed})
 
 
-@app.task
+@app.task(base=ProTask)
 def sweep_reachability(trigger=Trigger.SCHEDULED, **kwargs):
     """Daily: remove scanner and API verdicts not re-asserted within the staleness window, then re-resolve."""
     started = timezone.now()
@@ -153,7 +154,7 @@ def sweep_reachability(trigger=Trigger.SCHEDULED, **kwargs):
     return {"swept": len(swept), "resolved_changed": len(changed)}
 
 
-@app.task
+@app.task(base=ProTask)
 def process_import(finding_ids, *, test_id=None, scan_type="", reimport=False, reachability=None, **kwargs):
     """
     After an import: store the scanner's reachability verdicts and resolve them, project the registry's
@@ -197,7 +198,7 @@ def _stamp(config, source, *, ok, records=None, detail="", when=None):
                                f"{source}_last_success_at", f"{source}_last_records"])
 
 
-@app.task
+@app.task(base=ProTask)
 def sync_enrichment(trigger=Trigger.SCHEDULED, **kwargs):
     """
     Download the enabled feeds, update the registry, project onto findings, rescore what changed.

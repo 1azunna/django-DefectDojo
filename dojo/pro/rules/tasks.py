@@ -21,6 +21,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Finding, Test
 from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.read_only import ProTask
 from dojo.pro.rules import egress, services
 from dojo.pro.rules.constants import (
     DISPATCH_STALL_HOURS,
@@ -41,7 +42,7 @@ from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
 logger = logging.getLogger(__name__)
 
 
-@app.task
+@app.task(base=ProTask)
 def run_rule_task(rule_id, trigger="manual", event=None, triggered_by_id=None, waits=0, **kwargs):
     """Run one rule. When the rule already has a run in progress this run queues behind it."""
     event = event or {}
@@ -83,7 +84,7 @@ def event_finding_ids(rule, payload):
     return None
 
 
-@app.task
+@app.task(base=ProTask)
 def run_rules_for_import(payload, **kwargs):
     """Fan an import out to every enabled rule whose trigger it wakes (one run task per rule)."""
     rules = list(Rule.objects.filter(enabled=True, trigger_type__in=(FINDING_TRIGGER, IMPORT_TRIGGER)).only(
@@ -109,7 +110,7 @@ def run_rules_for_import(payload, **kwargs):
     return started
 
 
-@app.task
+@app.task(base=ProTask)
 def run_rules_for_changes(payload, **kwargs):
     """Fan finding changes out to enabled rules matching the event."""
     from dojo.pro.rules.graph import scoped_product_ids  # noqa: PLC0415
@@ -231,7 +232,7 @@ def run_rules_for_changes(payload, **kwargs):
     return started
 
 
-@app.task
+@app.task(base=ProTask)
 def sweep_pending_rule_events(**kwargs):
     """Delete gates older than 5 minutes, and dispatch run_rules_for_changes for keys with pending rows > 5 min."""
     from dojo.pro.rules.models import (  # noqa: PLC0415
@@ -271,7 +272,7 @@ def redispatch_pending_deliveries():
     return dispatched
 
 
-@app.task
+@app.task(base=ProTask)
 def schedule_tick(**kwargs):
     """Every 15 minutes: start each enabled scheduled rule whose slot has come, and book its next slot."""
     try:
@@ -298,7 +299,7 @@ def schedule_tick(**kwargs):
     return started
 
 
-@app.task
+@app.task(base=ProTask)
 def dispatch_delivery(delivery_id, **kwargs):
     """Send one live delivery; retry with backoff up to max_attempts, then mark it dead."""
     with transaction.atomic():
@@ -342,7 +343,7 @@ def _finish(delivery, status, error, *, sent=False):
     delivery.save(update_fields=fields)
 
 
-@app.task
+@app.task(base=ProTask)
 def sweep_stalled_deliveries(**kwargs):
     now = timezone.now()
     threshold = now - timedelta(hours=DISPATCH_STALL_HOURS)
@@ -365,7 +366,7 @@ def sweep_stalled_deliveries(**kwargs):
     return count
 
 
-@app.task
+@app.task(base=ProTask)
 def prune_rule_history(**kwargs):
     """Delete runs (with their node traces) and deliveries older than the retention window."""
     cutoff = timezone.now() - timedelta(days=RETENTION_DAYS)

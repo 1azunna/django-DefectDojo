@@ -13,12 +13,13 @@ from django.utils.dateparse import parse_datetime
 from dojo.celery import app
 from dojo.pro.diagnostics.constants import RETENTION_DAYS, Source, Status
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
 PURGE_BATCH = 5000
 
 
-@app.task
+@app.task(base=ProTask)
 def purge_diagnostic_events(retention_days=RETENTION_DAYS, **kwargs):
     """Delete events older than the retention window, in batches (beat: daily)."""
     from dojo.pro.diagnostics.models import DiagnosticEvent  # noqa: PLC0415 -- app registry
@@ -34,7 +35,7 @@ def purge_diagnostic_events(retention_days=RETENTION_DAYS, **kwargs):
     return deleted
 
 
-@app.task
+@app.task(base=ProTask)
 def record_import_event(*, test_id, product_id, reimport, user_id, counts, trigger, test_import_id=None,
                         started_at=None, finished_at=None, **kwargs):
     """Pro's "Import completed: N created, N closed, N reactivated, N untouched" event for one landed scan."""

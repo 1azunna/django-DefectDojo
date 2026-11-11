@@ -16,6 +16,7 @@ from dojo.celery import app
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.read_only import ProTask
 from dojo.pro.remediation import services
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ def schedule_product_regroup(product_id):
     return dojo_dispatch_task(regroup_product_task, product_id, countdown=PRODUCT_DEBOUNCE_SECONDS, force_async=True)
 
 
-@app.task
+@app.task(base=ProTask)
 def regroup_product_task(product_id, **kwargs):
     cache.delete(_product_key(product_id))
     _recently_scheduled.pop(product_id, None)
@@ -63,7 +64,7 @@ def regroup_product_task(product_id, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def regroup_products(product_ids, trigger=Trigger.AUTO, **kwargs):
     started = timezone.now()
     actor = get_current_user()
@@ -82,7 +83,7 @@ def regroup_products(product_ids, trigger=Trigger.AUTO, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def regroup_all(trigger=Trigger.SCHEDULED, **kwargs):
     """Nightly safety net, "Regroup Now" and ``manage.py regroup_remediation_actions``."""
     started = timezone.now()
@@ -102,7 +103,7 @@ def regroup_all(trigger=Trigger.SCHEDULED, **kwargs):
     return stats
 
 
-@app.task
+@app.task(base=ProTask)
 def send_due_date_alerts(**kwargs):
     """Daily: due-date alerts for open actions (see ``services.due_date_alerts``)."""
     started = timezone.now()
