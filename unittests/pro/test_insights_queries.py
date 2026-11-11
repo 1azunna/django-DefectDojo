@@ -1,6 +1,8 @@
 """Insights query layer: authorization scoping, filters, bucketing and the numbers each chart serves."""
 from datetime import timedelta
 from decimal import Decimal
+from time import monotonic
+from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser
 from django.http import QueryDict
@@ -39,6 +41,13 @@ class InsightsWorldMixin(ProWorldMixin):
          Medium closed by reimport (found T-8, fixed T-1, no SLA)
       C: Critical active (T-200: outside a 90-day range)
     """
+
+    def setUp(self):
+        super().setUp()
+        # The MFA stamp is read at sign-in and then at most once per STAMP_TTL_SECONDS (10 s) per process: a test
+        # signed in for longer would make whichever request crosses the interval run one more query. The clock of
+        # dojo.pro.identity.mfa is pinned, so query counts never depend on how long the test has run.
+        self.enterContext(patch("dojo.pro.identity.mfa.monotonic", return_value=monotonic()))
 
     @classmethod
     def build_insights_world(cls):
