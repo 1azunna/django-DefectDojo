@@ -24,7 +24,7 @@ from oauth2_provider.models import Application
 from rest_framework.authtoken.models import Token
 
 import dojo
-from dojo.models import UserContactInfo
+from dojo.models import System_Settings, UserContactInfo
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import ledger
@@ -35,6 +35,7 @@ from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_governance_login_settings_edit import PASSWORD, LoginSettingsWorld
 from unittests.pro.test_identity_mfa import MFAWorld, totp_code
 from unittests.pro.test_mcp_oauth import McpOAuthWorld
+from unittests.pro.test_read_only_mcp import set_read_only_mode
 
 # What a user might type into the username field by mistake: their password
 PASTED_SECRET = "Tr0ub4dor&3-pasted-into-username"
@@ -478,3 +479,44 @@ class LoginSettingsCardTest(NoNetwork, LoginSettingsWorld):
                 s.strip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in q["sql"].split(";"))]
             self.assertEqual([], writes, url)
         self.assertEqual(6, LoginAttempt.objects.count())
+
+
+@override_settings(RATE_LIMITER_RATE="100/m", RATE_LIMITER_BLOCK=False)
+class ReadOnlyModeLedgerTest(NoNetwork, MFAWorld):
+
+    """
+    Sign-in attempts are auth-lifecycle writes, like the session, MFA's used time step and api-token-auth's token:
+    upstream's ReadOnlyModeMiddleware lets the sign-in paths through, so the ledger keeps recording them.
+    """
+
+    def test_sign_ins_are_recorded_while_read_only(self):
+        secret, _codes = self.enrol(self.reader)
+        set_read_only_mode(enabled=True)
+        self.assertEqual(302, self.client.post(reverse("login"), {"username": "mfa-other",
+                                                                  "password": PASSWORD}).status_code)
+        self.client.logout()
+        self.assertEqual(200, self.client.post(reverse("login"), {"username": "mfa-other",
+                                                                  "password": WRONG_PASSWORD}).status_code)
+        self.assertEqual(200, self.client.post(TOKEN_URL, {"username": "mfa-other", "password": PASSWORD}).status_code)
+        self.client.post(reverse("login"), {"username": "mfa-reader", "password": PASSWORD})
+        self.assertEqual(302, self.client.post(reverse("pro_mfa_challenge"), {"code": totp_code(secret)}).status_code)
+        other, reader = (self.other.id, "mfa-other", False), (self.reader.id, "mfa-reader", False)
+        self.assertEqual([("password", "login", "success", *other, ""),
+                          ("password", "login", "failure", *other, "invalid_credentials"),
+                          ("api_token", "api-token-auth", "success", *other, ""),
+                          ("password", "login", "success", *reader, ""),
+                          ("mfa", "totp", "success", *reader, "")], rows())
+        self.assertTrue(System_Settings.objects.get(no_cache=True).read_only_mode)
+
+
+class ReadOnlyModeConsentLedgerTest(McpOAuthWorld):
+    def test_consent_post_refused_by_read_only_mode_writes_no_row(self):
+        client_id = self.client_id()
+        self.sign_in(self.reader)
+        url = self.authorize_url(client_id)
+        data = {k: v for k, v in self.client.get(url).context["form"].initial.items() if v is not None}
+        set_read_only_mode(enabled=True)
+        response = self.client.post(url, {**data, "allow": "Authorize"})
+        self.assertNotIn("code=", response.get("Location", ""))
+        # Refused by ReadOnlyModeMiddleware before the consent view: no consent was attempted, none is recorded
+        self.assertEqual(["password"], list(LoginAttempt.objects.values_list("kind", flat=True)))

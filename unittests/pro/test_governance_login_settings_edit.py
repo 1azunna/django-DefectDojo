@@ -289,10 +289,12 @@ class LoginPageTest(LoginSettingsWorld):
         self.assertEqual(2, len(logs.records))
         refused, allowed = logs.records
         self.assertEqual(("WARNING", "INFO"), (refused.levelname, allowed.levelname))
-        self.assertIn("refused", refused.getMessage())
-        self.assertIn("ls-staff", refused.getMessage())
-        self.assertIn("ls-admin", allowed.getMessage())
-        self.assertNotIn(PASSWORD, " ".join(r.getMessage() for r in logs.records))
+        self.assertIn("refused (not_superuser)", refused.getMessage())
+        # The account's id, never the typed username (it may be a password pasted into the wrong field)
+        self.assertIn(f"user {self.staff.pk}", refused.getMessage())
+        self.assertIn(f"user {self.admin.pk}", allowed.getMessage())
+        for value in (PASSWORD, "ls-staff", "ls-admin"):
+            self.assertNotIn(value, " ".join(r.getMessage() for r in logs.records))
 
     def test_fields_hidden_but_force_login_form_shows_them(self):
         self.save_row(show_login_fields=False)

@@ -26,7 +26,7 @@ def _never_raises(receiver):
         try:
             receiver(*args, **kwargs)
         except Exception:
-            ledger.logger.exception("Could not record a sign-in attempt")
+            ledger.log_failure("Could not record a sign-in attempt")
     return wrapped
 
 

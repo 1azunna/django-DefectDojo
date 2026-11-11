@@ -56,12 +56,20 @@ def break_glass_refusal(request):
     return None if user.is_active and user.is_superuser else NOT_SUPERUSER
 
 
-def record_refusal(request, kind, error):
-    """A refused password sign-in in the login attempt ledger (never raises; no username unless it names an account)."""
+def record_refusal(request, kind, error, user=None):
+    """
+    A refused password sign-in in the login attempt ledger (never raises). ``user`` is the account the typed username
+    names, if already looked up; otherwise it is looked up, and an unknown username is not stored.
+    """
     from dojo.pro.identity import ledger, sign_ins  # noqa: PLC0415 -- lazy import, import cycle
 
-    ledger.record_sign_in(request, kind, sign_ins.password_route(request) or "login", "failure",
-                          typed_username=request.POST.get("username", ""), error=error)
+    ledger.record_sign_in(request, kind, sign_ins.password_route(request) or "login", "failure", user=user,
+                          typed_username=None if user is not None else request.POST.get("username", ""), error=error)
+
+
+def account_label(user):
+    """How a log line names the account of a sign-in attempt: its id, never the typed username (it may be a password)."""
+    return f"user {user.pk}" if user is not None else "an unknown account"
 
 
 def refusal(request):
@@ -113,17 +121,25 @@ class LoginSettingsMiddleware:
 
     @staticmethod
     def break_glass(request):
-        username = request.POST.get("username", "")[:150]
+        """
+        Logs the outcome, the reason code, whether the account exists, its id and REMOTE_ADDR: never the typed
+        username, which may be a password pasted into the wrong field.
+        """
+        from dojo.pro.identity import ledger  # noqa: PLC0415 -- lazy import, import cycle
+
         address = request.META.get("REMOTE_ADDR")
         try:
             refused = break_glass_refusal(request)
         except Ratelimited:
-            logger.warning("Break-glass password sign-in rate-limited for %r from %s", username, address)
-            record_refusal(request, "break_glass", RATE_LIMITED)
+            user = ledger.account_for(request.POST.get("username", ""))
+            logger.warning("Break-glass password sign-in rate-limited for %s from %s", account_label(user), address)
+            record_refusal(request, "break_glass", RATE_LIMITED, user)
             raise
+        user = ledger.account_for(request.POST.get("username", ""))
         if refused is None:  # the sign-in itself is recorded by the ledger's user_logged_in receiver
-            logger.info("Break-glass password sign-in allowed for superuser %r from %s", username, address)
+            logger.info("Break-glass password sign-in allowed for superuser %s from %s", account_label(user), address)
             return None
-        logger.warning("Break-glass password sign-in refused for %r from %s", username, address)
-        record_refusal(request, "break_glass", refused)
+        logger.warning("Break-glass password sign-in refused (%s) for %s from %s", refused, account_label(user),
+                       address)
+        record_refusal(request, "break_glass", refused, user)
         return refusal(request)

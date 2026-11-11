@@ -20,6 +20,8 @@ owner's decision) on the Login Settings page.
 """
 import ipaddress
 import logging
+import sys
+import traceback
 from datetime import timedelta
 
 from django.db import transaction
@@ -34,6 +36,16 @@ logger = logging.getLogger(__name__)
 CALLBACK_SECRETS = frozenset({"code", "state", "nonce", "samlresponse", "samlrequest", "assertion", "ticket"})
 _DIAGNOSTIC_SOURCE = {"saml": "saml", "ldap": "ldap", "scim": "scim"}  # every other provider: "sso"
 FORWARDED_MAX_LENGTH = 45  # the longest IPv6 text form (IPv4-mapped)
+
+
+def log_failure(message, *args):
+    """
+    Log a failed ledger or Diagnostics write from inside an ``except``: the exception's type and stack frames, never
+    its text, which can carry the row (PostgreSQL's "Failing row contains (...)": usernames, addresses, user agents).
+    """
+    error = sys.exc_info()[1]
+    logger.error(message + ": %s\n%s", *args, type(error).__name__,
+                 "".join(traceback.format_tb(error.__traceback__)) if error is not None else "")
 
 
 def client_ip(request):
@@ -138,12 +150,12 @@ def record_login_attempt(request, backend, outcome, user=None, username="", erro
                 ip=client_ip(request), forwarded_for=forwarded_for(request),
                 user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:512], error=str(error or ""), details=stored)
     except Exception:
-        logger.exception("Could not record the %s login attempt with %s", outcome, backend)
+        log_failure("Could not record the %s login attempt with %s", outcome, backend)
     if outcome == LoginAttempt.FAILURE and kind == LoginAttempt.SSO:
         try:
             _record_failure_event(request, backend, error, diagnostic)
         except Exception:
-            logger.exception("Could not record the failed login with %s in Diagnostics", backend)
+            log_failure("Could not record the failed login with %s in Diagnostics", backend)
     return attempt
 
 
@@ -165,7 +177,7 @@ def record_sign_in(request, kind, backend, outcome, *, user=None, typed_username
         return record_login_attempt(request, backend, outcome, user=user, error=error, kind=kind,
                                     unknown_account=user is None, client=client)
     except Exception:
-        logger.exception("Could not record the %s %s attempt", outcome, kind)
+        log_failure("Could not record the %s %s attempt", outcome, kind)
         return None
 
 
