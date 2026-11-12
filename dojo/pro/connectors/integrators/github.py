@@ -49,6 +49,12 @@ LIST_PAGES = 3
 # GitHub's limits: an issue title of 256 characters, a body of 65,536
 TITLE_MAX = 256
 BODY_MAX = 65536
+# The only permissions a GitHub App installation token asks for (POST /app/installations/{id}/access_tokens): ticketing
+# writes issues and their comments, reads repository metadata and adds items to an organization's Projects. GitHub has no
+# installation permission for projects owned by a user account, so an App cannot ticket into one.
+TICKETING_PERMISSIONS = {"issues": "write", "metadata": "read", "organization_projects": "write"}
+PERMISSION_LABELS = {"issues": _("Issues"), "metadata": _("Metadata"), "organization_projects": _("Organization projects")}
+_PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
 _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _GHE_COM = re.compile(r"^[a-z0-9-]+\.ghe\.com$")
 
@@ -173,6 +179,19 @@ def load_app_private_key(pem: str):
     return key
 
 
+def permission_text(permissions) -> str:
+    """The labels and levels, e.g. Issues (write), of ``permissions`` in TICKETING_PERMISSIONS order."""
+    return ", ".join(f"{PERMISSION_LABELS[name]} ({permissions[name]})" for name in TICKETING_PERMISSIONS
+                     if name in permissions)
+
+
+def missing_permissions(granted) -> dict:
+    """The TICKETING_PERMISSIONS that an installation's ``permissions`` do not grant at the level ticketing needs."""
+    granted = granted if isinstance(granted, dict) else {}
+    return {name: level for name, level in TICKETING_PERMISSIONS.items()
+            if _PERMISSION_LEVELS.get(str(granted.get(name) or ""), 0) < _PERMISSION_LEVELS[level]}
+
+
 def app_jwt(credential: AppCredential, *, now: float | None = None) -> str:
     """The App's JWT: RS256, issued 60 s in the past (clock drift), valid 9 minutes (GitHub allows 10)."""
     import jwt  # noqa: PLC0415 -- only GitHub App connectors need it
@@ -186,8 +205,9 @@ class GitHubIssuesClient:
 
     """
     One client per push. With a token (``token``) every request carries it. With a GitHub App (``app``) the
-    client mints the App's JWT, exchanges it for an installation token limited to ``repository`` (when given)
-    and sends that; the JWT itself is sent only to ``/app`` endpoints of the connector's API origin.
+    client mints the App's JWT, exchanges it for an installation token limited to ``repository`` and to
+    TICKETING_PERMISSIONS and sends that (no repository, no token); the JWT itself is sent only to ``/app``
+    endpoints of the connector's API origin.
     """
 
     def __init__(self, *, location: str, token: str | None = None, app: AppCredential | None = None,
@@ -227,14 +247,28 @@ class GitHubIssuesClient:
         return self._token
 
     def _mint_installation_token(self) -> None:
-        body = {"repositories": [self._repository]} if self._repository else None
+        if not self._repository:
+            # An installation-wide token would reach every repository the App is installed on
+            raise VendorError(code="app_unscoped", message=_(
+                "A GitHub App token is only requested for a mapping's repository."), error_type="dojo")
+        body = {"repositories": [self._repository], "permissions": TICKETING_PERMISSIONS}
+        not_found = _("GitHub did not find the App installation, or the repository is not one it can access.")
         try:
             data, _r = self.request("POST", f"/app/installations/{int(self._app.installation_id)}/access_tokens",
                                     json=body, as_app=True)
         except StaleVendorIdsError as exc:
-            raise VendorError(code="installation_not_found", message=_(
-                "GitHub did not find the App installation, or the repository is not one it can access."),
-                original=exc.original) from None
+            raise VendorError(code="installation_not_found", message=not_found, original=exc.original) from None
+        except VendorError as exc:
+            # GitHub answers 422 for a permission the installation lacks, and for a repository it cannot access
+            detail = str(exc.original).lower()
+            if exc.code == "validation_failed" and "permission" in detail:
+                raise VendorError(code="app_permission_missing", message=_(
+                    "The GitHub App installation does not grant every permission ticketing needs: %(permissions)s. "
+                    "Test Connection lists the missing ones.") % {"permissions": permission_text(TICKETING_PERMISSIONS)},
+                    original=exc.original) from None
+            if exc.code == "validation_failed" and "repositor" in detail:
+                raise VendorError(code="installation_not_found", message=not_found, original=exc.original) from None
+            raise
         except ValueError:
             raise VendorError(code="installation_not_found", message=_("The Installation ID must be a number."),
                               error_type="dojo") from None
@@ -419,6 +453,32 @@ class GitHubIssuesClient:
     def add_comment(self, repo: str, number: str, body: str) -> None:
         self.request("POST", f"{self._repo_path(repo)}/issues/{int(number)}/comments", json={"body": body[:BODY_MAX]},
                      mutation=True)
+
+    def check_app(self) -> dict:
+        """
+        Test Connection for a GitHub App, with the App's JWT only (GET /app, GET /app/installations/{id}): its bot
+        login, the installation's account type and the TICKETING_PERMISSIONS it lacks. Only when the client has a
+        repository and nothing is missing is an installation token minted, scoped as for a push.
+        """
+        data, _r = self.request("GET", "/app", as_app=True)
+        slug = (data or {}).get("slug") if isinstance(data, dict) else None
+        if not slug:
+            raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))
+        try:
+            installation, _r = self.request("GET", f"/app/installations/{int(self._app.installation_id)}", as_app=True)
+        except StaleVendorIdsError as exc:
+            raise VendorError(code="installation_not_found", message=_("GitHub did not find the App installation."),
+                              original=exc.original) from None
+        except ValueError:
+            raise VendorError(code="installation_not_found", message=_("The Installation ID must be a number."),
+                              error_type="dojo") from None
+        if not isinstance(installation, dict):
+            raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))
+        missing = missing_permissions(installation.get("permissions"))
+        if not missing and self._repository:
+            self._access_token()
+        return {"login": f"{slug}[bot]", "missing": missing,
+                "account_type": str((installation.get("account") or {}).get("type") or "")}
 
     def token_login(self) -> str:
         """The login that the token's issues are written by: the user, or the App's bot (<slug>[bot])."""

@@ -175,9 +175,30 @@ def push_downstream_test(self, test_id, finding_ids, done=0, **kwargs):
     return {"test": test_id, "results": results}
 
 
+def _test_app_connection(services_downstream, connector) -> dict:
+    from django.utils.translation import gettext as _  # noqa: PLC0415
+
+    from dojo.pro.connectors.integrators.github import permission_text  # noqa: PLC0415
+
+    repository = next((str((m.identifiers or {}).get("repository_name") or "").strip()
+                       for m in connector.mappings.order_by("id") if (m.identifiers or {}).get("repository_name")), "")
+    check = services_downstream.client_for(connector, repository=repository).check_app()
+    if not check["missing"]:
+        return {"ok": True, "login": check["login"]}
+    message = _("Connected as %(login)s, but the installation does not grant %(permissions)s.") % {
+        "login": check["login"], "permissions": permission_text(check["missing"])}
+    if check["account_type"] == "User" and "organization_projects" in check["missing"]:
+        message += " " + _("GitHub has no App permission for projects owned by a user account: use a Personal "
+                           "Access Token for this connector.")
+    return {"ok": False, "code": "app_permission_missing", "login": check["login"], "message": message}
+
+
 @app.task(base=ProTask)
 def test_downstream_connection(connector_id, **kwargs):
-    """Pro's "Test connection": one authenticated GET as the token's user; the result is stored on the connector."""
+    """
+    Pro's "Test connection": one authenticated GET as the token's user, or for a GitHub App its JWT-only checks (and
+    a token scoped to the first mapping's repository); the result is stored on the connector.
+    """
     from django.utils import timezone  # noqa: PLC0415
 
     from dojo.pro.connectors import services_downstream  # noqa: PLC0415
@@ -188,8 +209,10 @@ def test_downstream_connection(connector_id, **kwargs):
     if connector is None:
         return None
     try:
-        login = services_downstream.client_for(connector).token_login()
-        result = {"ok": True, "login": login}
+        if connector.uses_app:
+            result = _test_app_connection(services_downstream, connector)
+        else:
+            result = {"ok": True, "login": services_downstream.client_for(connector).token_login()}
     except (VendorError, RetryLater) as exc:
         result = {"ok": False, "code": exc.code, "message": str(exc.message)}
     result["at"] = timezone.now().isoformat()

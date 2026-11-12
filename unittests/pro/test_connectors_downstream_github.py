@@ -913,6 +913,7 @@ class GitHubResponseCapTest(GitHubTicketingWorld):
 
 APP_ID, INSTALLATION_ID, APP_SLUG = "424242", "77", "dojo-app"
 INSTALLATION_TOKEN = "ghs_installationtokenmintedforonerepo00001"
+TICKETING_PERMISSIONS = {"issues": "write", "metadata": "read", "organization_projects": "write"}
 
 
 class GitHubAppCredentialTest(GitHubTicketingWorld):
@@ -947,11 +948,30 @@ class GitHubAppCredentialTest(GitHubTicketingWorld):
             return f"JWT claims {claims!r}"
         return None
 
-    def mint(self, *, repositories=(gh.REPO,), status=201):
+    def mint(self, *, status=201, body=None):
+        # Every installation token names the mapping's repository and only the permissions ticketing needs
         return {"method": "POST", "url": f"{gh.API}/app/installations/{INSTALLATION_ID}/access_tokens",
-                "auth": self.jwt_check, "json": {"repositories": list(repositories)} if repositories else None,
-                "status": status, "body": {"token": INSTALLATION_TOKEN, "expires_at": "2099-01-01T00:00:00Z"}
-                if status == 201 else {"message": "Not Found"}}
+                "auth": self.jwt_check, "json": {"repositories": [gh.REPO], "permissions": TICKETING_PERMISSIONS},
+                "status": status, "body": body or ({"token": INSTALLATION_TOKEN, "expires_at": "2099-01-01T00:00:00Z"}
+                                                   if status == 201 else {"message": "Not Found"})}
+
+    def app(self):
+        return {"method": "GET", "url": f"{gh.API}/app", "auth": self.jwt_check, "body": {"slug": APP_SLUG}}
+
+    def installation(self, permissions, *, account_type="Organization"):
+        return {"method": "GET", "url": f"{gh.API}/app/installations/{INSTALLATION_ID}", "auth": self.jwt_check,
+                "body": {"id": int(INSTALLATION_ID), "app_slug": APP_SLUG, "permissions": permissions,
+                         "account": {"login": gh.OWNER, "type": account_type}}}
+
+    def connection_test(self, entries):
+        transport = gh.GitHubTransport(entries)
+        with transport.installed():
+            result = tasks.test_downstream_connection.run(self.connector.id)
+        transport.assert_complete(self)
+        mints = [r for r in transport.requests if r["url"].endswith("/access_tokens")]
+        self.assertTrue(all(r["json"] and r["json"].get("repositories") == [gh.REPO] for r in mints),
+                        f"an installation token was minted without the repository: {mints!r}")
+        return result, mints
 
     @staticmethod
     def as_installation(entries):
@@ -1001,14 +1021,60 @@ class GitHubAppCredentialTest(GitHubTicketingWorld):
         self.assertNotIn("PRIVATE KEY", error.user_message + error.original_message)
         self.assertFalse(DownstreamTicket.objects.exists())
 
-    def test_test_connection_names_the_apps_bot(self):
-        transport = gh.GitHubTransport([
-            {"method": "GET", "url": f"{gh.API}/app", "auth": self.jwt_check, "body": {"slug": APP_SLUG}},
-            self.mint(repositories=())])
-        with transport.installed():
-            result = tasks.test_downstream_connection.run(self.connector.id)
+    def test_installation_token_carries_only_the_ticketing_permissions(self):
+        finding = self.finding("Critical")
+        _result, transport = self.push(finding, [self.mint(), *self.as_installation(self.create_table(finding))])
+        self.assertEqual({"repositories": [gh.REPO],
+                          "permissions": {"issues": "write", "metadata": "read", "organization_projects": "write"}},
+                         transport.requests[0]["json"])
+
+    def test_installation_lacking_a_permission_records_an_error_and_sends_nothing_else(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([self.mint(status=422, body={
+            "message": "The permissions requested are not granted to this installation.",
+            "documentation_url": "https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app"})])
+        with transport.installed(), self.assertRaises(VendorError):
+            services_downstream.push(finding, self.mapping)
         transport.assert_complete(self)
+        error = DownstreamError.objects.get()
+        self.assertEqual("app_permission_missing", error.code)
+        for permission in ("Issues (write)", "Metadata (read)", "Organization projects (write)"):
+            self.assertIn(permission, error.user_message)
+        self.assertFalse(DownstreamTicket.objects.exists())
+
+    def test_installation_token_is_never_minted_without_a_repository(self):
+        client = services_downstream.client_for(self.connector)
+        transport = gh.GitHubTransport([])
+        with transport.installed(), self.assertRaises(VendorError) as raised:
+            client.graphql("query { viewer { login } }", {})
+        self.assertEqual("app_unscoped", raised.exception.code)
+        self.assertEqual([], transport.requests)
+
+    def test_test_connection_names_the_apps_bot_with_the_app_jwt_and_a_scoped_token(self):
+        granted = {"issues": "write", "metadata": "read", "organization_projects": "admin", "contents": "read"}
+        result, mints = self.connection_test([self.app(), self.installation(granted), self.mint()])
         self.assertEqual((True, f"{APP_SLUG}[bot]"), (result["ok"], result["login"]))
+        self.assertEqual(1, len(mints))
+
+    def test_test_connection_without_a_mapping_mints_no_token(self):
+        IssueTrackerMapping.objects.filter(connector=self.connector).delete()
+        granted = {"issues": "write", "metadata": "read", "organization_projects": "write"}
+        result, mints = self.connection_test([self.app(), self.installation(granted)])
+        self.assertEqual((True, f"{APP_SLUG}[bot]", []), (result["ok"], result["login"], mints))
+
+    def test_test_connection_reports_the_missing_permissions(self):
+        result, mints = self.connection_test([self.app(), self.installation({"issues": "read", "metadata": "read"})])
+        self.assertEqual((False, "app_permission_missing", f"{APP_SLUG}[bot]", []),
+                         (result["ok"], result["code"], result["login"], mints))
+        self.assertIn("Issues (write)", result["message"])
+        self.assertIn("Organization projects (write)", result["message"])
+        self.assertNotIn("Metadata", result["message"])
+
+    def test_test_connection_on_a_user_account_says_apps_cannot_reach_its_projects(self):
+        result, mints = self.connection_test([self.app(), self.installation(
+            {"issues": "write", "metadata": "read"}, account_type="User")])
+        self.assertEqual((False, "app_permission_missing", []), (result["ok"], result["code"], mints))
+        self.assertIn("user account", result["message"])
 
     def test_form_stores_the_app_key_encrypted_and_never_renders_it(self):
         self.client.force_login(self.admin)
