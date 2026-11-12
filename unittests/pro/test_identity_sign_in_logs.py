@@ -16,7 +16,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import authenticate, get_user_model
-from django.contrib.auth.signals import user_login_failed
+from django.contrib.auth.signals import user_logged_out, user_login_failed
 from django.db import DatabaseError
 from django.db.models.signals import pre_save
 from django.test import RequestFactory, override_settings
@@ -26,6 +26,7 @@ from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.identity import ledger
 from dojo.pro.identity.models import LoginAttempt
+from dojo.utils import log_user_login
 from unittests.pro.test_governance_login_settings_edit import PASSWORD, LoginSettingsWorld
 from unittests.pro.test_identity_ledger_sign_ins import PASTED_SECRET, TOKEN_URL, WRONG_PASSWORD, NoNetwork
 from unittests.pro.test_identity_mfa import MFAWorld, totp_code
@@ -282,6 +283,31 @@ class OSSSignInLogTest(NoNetwork, LoginSettingsWorld):
             user_login_failed.send(sender=__name__, credentials={"username": "ls-reader", "password": "*" * 20},
                                    request=request)
         self.assertEqual([], self.receiver_records(records, "log_user_login_failed"))
+
+    def test_authenticate_without_a_request_logs_ip_none_and_does_not_raise(self):
+        # authenticate() with no request sends user_login_failed with request=None
+        with captured_logs() as records:
+            with self.assertLogs(OSS_SIGN_IN_LOGGER, "WARNING"):
+                self.assertIsNone(authenticate(username="ls-reader", password=WRONG_PASSWORD))
+            with self.assertLogs(OSS_SIGN_IN_LOGGER, "ERROR"):
+                self.assertIsNone(authenticate(password=WRONG_PASSWORD))
+            with self.assertNoLogs(OSS_SIGN_IN_LOGGER, "DEBUG"):
+                self.assertIsNone(authenticate(username=PASTED_SECRET, password=WRONG_PASSWORD))
+        self.assertEqual([f"login failed for user id: {self.reader.pk} via ip: None",
+                          "login failed because of missing username via ip: None"],
+                         [r.getMessage() for r in self.receiver_records(records, "log_user_login_failed")])
+        self.assert_in_no_record(records, "ls-reader", PASTED_SECRET, WRONG_PASSWORD)
+
+    def test_login_receiver_and_logged_out_without_a_request_log_ip_none(self):
+        with captured_logs() as records:
+            # the receiver itself: login() always has a request, and single_session's user_logged_in receiver needs it
+            log_user_login(sender=type(self.reader), request=None, user=self.reader)
+            user_logged_out.send(sender=type(self.reader), request=None, user=self.reader)
+            user_logged_out.send(sender=None, request=None, user=None)
+        self.assertEqual([f"login user id: {self.reader.pk} via ip: None"],
+                         [r.getMessage() for r in self.receiver_records(records, "log_user_login")])
+        self.assertEqual(["logout user: ls-reader via ip: None", "logout user: <anonymous> via ip: None"],
+                         [r.getMessage() for r in self.receiver_records(records, "log_user_logout")])
 
 
 MARKER = "marker-user-in-failing-row"

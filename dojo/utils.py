@@ -2112,7 +2112,8 @@ def log_user_login(sender, request, user, **kwargs):
     # to cover more complex cases:
     # http://stackoverflow.com/questions/4581789/how-do-i-get-user-ip-address-in-django
 
-    logger.info("login user id: %s via ip: %s", user.pk, request.META.get("REMOTE_ADDR"))  # Pro: the id, not the username
+    ip = request.META.get("REMOTE_ADDR") if request is not None else None  # Pro: request may be None
+    logger.info("login user id: %s via ip: %s", user.pk, ip)  # Pro: the id, not the username
 
 
 @receiver(user_logged_out)
@@ -2123,13 +2124,15 @@ def log_user_logout(sender, request, user, **kwargs):
     # (POST /saml2/ls/) whose Django session has already expired -- djangosaml2 still calls
     # auth.logout(request), so the signal fires with no user. Guard so logout cannot 500.
     username = user.username if user is not None else "<anonymous>"
-    logger.info("logout user: %s via ip: %s", username, request.META.get("REMOTE_ADDR"))
+    ip = request.META.get("REMOTE_ADDR") if request is not None else None  # Pro: request may be None
+    logger.info("logout user: %s via ip: %s", username, ip)  # Pro: ip
 
 
 @receiver(user_login_failed)
 def log_user_login_failed(sender, credentials, request, **kwargs):
 
     # Pro: never log the typed username (it may be a pasted password): log an existing account by id, else nothing
+    ip = request.META.get("REMOTE_ADDR") if request is not None else None  # Pro: authenticate() without a request
     user_model = get_user_model()  # Pro: the account lookup ModelBackend.authenticate makes
     username = credentials.get("username")  # Pro:
     if username is None:  # Pro:
@@ -2140,9 +2143,9 @@ def log_user_login_failed(sender, credentials, request, **kwargs):
                 user = user_model._default_manager.get_by_natural_key(username)  # Pro:
         except (user_model.DoesNotExist, user_model.MultipleObjectsReturned, DatabaseError, TypeError, ValueError):  # Pro:
             return  # Pro: unknown account (or the lookup failed): log nothing
-        logger.warning("login failed for user id: %s via ip: %s", user.pk, request.META["REMOTE_ADDR"])  # Pro:
+        logger.warning("login failed for user id: %s via ip: %s", user.pk, ip)  # Pro:
     else:
-        logger.error("login failed because of missing username via ip: %s", request.META["REMOTE_ADDR"])
+        logger.error("login failed because of missing username via ip: %s", ip)  # Pro: ip
 
 
 def get_password_requirements_string():
