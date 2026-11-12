@@ -409,6 +409,8 @@ class DownstreamTicket(models.Model):
     state = models.CharField(max_length=8, choices=TicketState.choices, blank=True, default="")
     last_severity_option = models.CharField(max_length=255, blank=True, default="")
     last_status_option = models.CharField(max_length=255, blank=True, default="")
+    # The random nonce of the issue's hidden marker, stored when the ticket is claimed, before the issue is created
+    marker_nonce = models.CharField(max_length=64, blank=True, default="", editable=False)
     content_hash = models.CharField(max_length=64, blank=True, default="")
     posted_note_ids = models.JSONField(default=list, blank=True)
     pending_since = models.DateTimeField(null=True, blank=True)

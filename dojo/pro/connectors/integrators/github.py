@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 import requests
@@ -123,6 +124,21 @@ def check_location(location: str, policy: egress.EgressPolicy | None = None) -> 
     except (SSRFError, egress.EgressConfigError) as exc:
         raise VendorError(code="egress_refused", message=_("The Location is not allowed: %(reason)s") % {"reason": exc}) from exc
     return parsed
+
+
+def _created_at(issue: dict):
+    try:
+        return datetime.strptime(str(issue.get("created_at") or ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _is_marked(issue, marker: str, creator: str, not_before) -> bool:
+    if not isinstance(issue, dict) or issue.get("pull_request") or marker not in str(issue.get("body") or ""):
+        return False
+    author = str((issue.get("user") or {}).get("login") or "")
+    created = _created_at(issue)
+    return author.casefold() == creator.casefold() and created is not None and created >= not_before
 
 
 class GitHubIssuesClient:
@@ -309,21 +325,25 @@ class GitHubIssuesClient:
             raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))
         return str(login)
 
-    def find_marked_issue(self, repo: str, marker: str, *, since, creator: str) -> dict | None:
-        """The issue whose body carries ``marker`` among those ``creator`` touched since ``since`` (3 pages)."""
+    def find_marked_issues(self, repo: str, marker: str, *, since, creator: str, created_after) -> list[dict]:
+        """
+        The issues (3 pages at most) whose body carries ``marker``, written by ``creator`` (the token's user) and
+        created at or after ``created_after``. GitHub's own ``creator`` filter is checked again on every issue.
+        """
         url = f"{self._repo_path(repo)}/issues"
         params = {"state": "all", "creator": creator, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "sort": "created", "direction": "asc", "per_page": 100}
+        not_before = created_after.replace(microsecond=0)
+        matches = []
         for _page in range(LIST_PAGES):
             data, response = self.request("GET", url, params=params)
-            for issue in data if isinstance(data, list) else []:
-                if isinstance(issue, dict) and not issue.get("pull_request") and marker in str(issue.get("body") or ""):
-                    return self._issue(issue)
+            matches.extend(self._issue(issue) for issue in (data if isinstance(data, list) else [])
+                           if _is_marked(issue, marker, creator, not_before))
             next_url = (response.links or {}).get("next", {}).get("url")
             if not next_url:
-                return None
+                break
             url, params = next_url, None
-        return None
+        return matches
 
     def add_item(self, project_id: str, content_id: str) -> str:
         data = self.graphql(ADD_ITEM_MUTATION, {"project": project_id, "content": content_id}, mutation=True)

@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import secrets
 from datetime import datetime, timedelta
-from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import transaction
@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LABEL = "defectdojo"
 ADOPT_WINDOW = timedelta(minutes=5)
+# 32 random bytes (256 bits), URL-safe base64
+MARKER_NONCE_BYTES = 32
 # GitHub's issue state and state_reason for each finding status (owner decision D1.3)
 STATE_FOR_STATUS = {
     TicketStatus.ACTIVE: (TicketState.OPEN, "reopened"),
@@ -132,10 +134,16 @@ def _site_url(path: str) -> str:
     return settings.SITE_URL.rstrip("/") + path
 
 
-def marker(mapping: IssueTrackerMapping, *, finding_id=None, group_id=None) -> str:
-    host = urlsplit(settings.SITE_URL).hostname or "defectdojo"
-    kind, obj_id = ("finding_group", group_id) if group_id else ("finding", finding_id)
-    return f"<!-- defectdojo:{host}:mapping:{mapping.id}:{kind}:{obj_id} -->"
+def marker(ticket: DownstreamTicket) -> str:
+    """
+    The hidden marker of a ticket's issue: the claim's random nonce, stored before the issue is created. Nothing
+    public (site, mapping or finding ids) goes into it, so nobody can plant an issue that a retry would adopt.
+    """
+    return f"<!-- defectdojo:{ticket.marker_nonce} -->"
+
+
+def new_nonce() -> str:
+    return secrets.token_urlsafe(MARKER_NONCE_BYTES)
 
 
 def severity_label(severity: str) -> str:
@@ -148,7 +156,7 @@ def _section(title, text):
     return [f"### {title}", "", text, ""] if text else []
 
 
-def ticket_content(mapping: IssueTrackerMapping, finding, group=None) -> tuple[str, str, list[str]]:
+def ticket_content(ticket: DownstreamTicket, finding, group=None) -> tuple[str, str, list[str]]:
     severity = _severity(group or finding)
     if group is not None:
         title = group.name
@@ -174,7 +182,7 @@ def ticket_content(mapping: IssueTrackerMapping, finding, group=None) -> tuple[s
         lines += _section(_("Impact"), finding.impact)
         lines += _section(_("References"), finding.references)
         lines.append(f"[{_('View in DefectDojo')}]({_site_url(reverse('view_finding', args=(finding.id,)))})")
-    lines += ["", marker(mapping, finding_id=finding.id, group_id=group.id if group else None)]
+    lines += ["", marker(ticket)]
     return title, "\n".join(lines), [DEFAULT_LABEL, severity_label(severity)]
 
 
@@ -248,9 +256,13 @@ def _claim(mapping, finding, group, *, allow_create):
         if ticket is None:
             if not allow_create:
                 return None, False
-            return DownstreamTicket.objects.create(mapping=mapping, pending_since=timezone.now(), **target), True
+            return DownstreamTicket.objects.create(mapping=mapping, pending_since=timezone.now(),
+                                                   marker_nonce=new_nonce(), **target), True
         if not ticket.external_id and not allow_create:
             return None, False
+        if not ticket.external_id and not ticket.marker_nonce:
+            ticket.marker_nonce = new_nonce()
+            ticket.save(update_fields=["marker_nonce"])
         return ticket, False
 
 
@@ -282,15 +294,20 @@ def _push(client, finding, group, mapping, *, allow_create, allow_update):
     if ticket is None:
         return {"operation": "skipped", "ticket": None}
     repo = cache["repository"]
-    title, body, labels = ticket_content(mapping, finding, group)
+    title, body, labels = ticket_content(ticket, finding, group)
     digest = _content_hash(title, body, labels)
     operation = "updated"
     if not ticket.external_id:
         issue = None
         if not claimed and ticket.pending_since:
-            issue = client.find_marked_issue(repo, marker(mapping, finding_id=finding.id,
-                                                          group_id=group.id if group else None),
-                                             since=ticket.pending_since - ADOPT_WINDOW, creator=client.token_login())
+            # Only the token's own issue, created after this claim, carrying this claim's nonce; never a guess
+            matches = client.find_marked_issues(repo, marker(ticket), since=ticket.pending_since - ADOPT_WINDOW,
+                                                creator=client.token_login(), created_after=ticket.pending_since)
+            if len(matches) > 1:
+                raise VendorError(code="adopt_ambiguous", message=_(
+                    "Several issues carry this finding's marker, so none was linked. Link the right one by hand or "
+                    "delete the others."), original=", ".join(f"#{m['number']}" for m in matches))
+            issue = matches[0] if matches else None
         if issue is None:
             reserve_create(mapping.connector_id)
             issue = client.create_issue(repo, title=title, body=body, labels=labels)

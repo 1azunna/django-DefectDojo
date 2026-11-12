@@ -81,7 +81,8 @@ class GitHubTicketingWorld(ProWorldMixin, DojoTestCase):
         return self.make_finding(self.test_a, severity, title=f"{severity} SQL injection", **fields)
 
     def marker(self, finding):
-        return services_downstream.marker(self.mapping, finding_id=finding.id)
+        """The hidden marker of the finding's claim, read when called (the claim holds the nonce)."""
+        return services_downstream.marker(DownstreamTicket.objects.get(mapping=self.mapping, finding=finding))
 
     def push(self, finding, expected, **kwargs):
         transport = gh.GitHubTransport(expected)
@@ -95,7 +96,7 @@ class GitHubTicketingWorld(ProWorldMixin, DojoTestCase):
         severity_option = severity_option or gh.PRIORITY_OPTIONS[SEVERITY[finding.severity.lower()]]
         return [*([gh.resolve()] if resolve else []),
                 gh.create_issue(title=finding.title, labels=["defectdojo", f"security / {finding.severity}"],
-                                marker=self.marker(finding)),
+                                marker=lambda: self.marker(finding)),
                 gh.add_item(),
                 gh.set_option("F_PRIORITY", severity_option),
                 gh.set_option("F_STATUS", status_option)]
@@ -208,28 +209,85 @@ class GitHubPushTest(GitHubTicketingWorld):
         self.assertNotIn(("POST", gh.ISSUES), transport.methods())
         self.assertEqual(1, DownstreamTicket.objects.filter(finding=finding).count())
 
-    def test_crash_after_issue_create_adopts_marked_issue(self):
-        finding = self.finding("Critical")
-        # GitHub created the issue, but the answer never arrived
-        transport = gh.GitHubTransport([gh.resolve(), gh.create_issue(raise_=requests.ConnectionError("connection reset"))])
+    def lose_create(self, finding, *, resolve=True):
+        """The first push: GitHub created the issue, but the answer never arrived. Returns the claim."""
+        transport = gh.GitHubTransport([*([gh.resolve()] if resolve else []),
+                                        gh.create_issue(raise_=requests.ConnectionError("reset"))])
         with transport.installed(), self.assertRaises(RetryLater):
             services_downstream.push(finding, self.mapping)
         transport.assert_complete(self)
         claim = DownstreamTicket.objects.get(finding=finding)
         self.assertEqual("", claim.external_id)
         self.assertIsNotNone(claim.pending_since)
+        return claim
+
+    def listing(self, claim, issues):
         since = (claim.pending_since - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        listed = [{"number": 11, "node_id": "I_11", "body": "another issue", "html_url": "x"},
-                  {"number": 12, "node_id": "I_12", "state": "open", "body": f"text\n{self.marker(finding)}",
-                   "html_url": f"https://github.com/{gh.OWNER}/{gh.REPO}/issues/12"}]
+        return [{"method": "GET", "url": f"{gh.API}/user", "body": {"login": "dojo-bot"}},
+                {"method": "GET", "url": gh.ISSUES, "body": issues,
+                 "params": {"state": "all", "creator": "dojo-bot", "since": since, "sort": "created",
+                            "direction": "asc", "per_page": 100}}]
+
+    @staticmethod
+    def listed(number, body, *, login="dojo-bot", created=None):
+        created = created or timezone.now() + timedelta(seconds=1)
+        return {"number": number, "node_id": f"I_{number}", "state": "open", "body": body,
+                "user": {"login": login}, "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "html_url": f"https://github.com/{gh.OWNER}/{gh.REPO}/issues/{number}"}
+
+    def test_crash_after_issue_create_adopts_marked_issue(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        listed = [self.listed(11, "another issue"), self.listed(12, f"text\n{self.marker(finding)}")]
         _result, retry = self.push(finding, [
-            {"method": "GET", "url": f"{gh.API}/user", "body": {"login": "dojo-bot"}},
-            {"method": "GET", "url": gh.ISSUES, "body": listed,
-             "params": {"state": "all", "creator": "dojo-bot", "since": since, "sort": "created", "direction": "asc",
-                        "per_page": 100}},
+            *self.listing(claim, listed),
             gh.add_item(), gh.patch_content(), gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
         self.assertNotIn(("POST", gh.ISSUES), retry.methods())
         self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_planted_predictable_marker_is_not_adopted(self):
+        from urllib.parse import urlsplit  # noqa: PLC0415
+
+        from django.conf import settings  # noqa: PLC0415
+
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        # Built from public facts only (site host, mapping id, finding id), as the first build's marker was
+        host = urlsplit(settings.SITE_URL).hostname or "defectdojo"
+        planted = f"<!-- defectdojo:{host}:mapping:{self.mapping.id}:finding:{finding.id} -->"
+        listed = [self.listed(66, f"planted\n{planted}")]
+        self.push(finding, [*self.listing(claim, listed), gh.create_issue(), gh.add_item(),
+                            gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_marked_issue_by_another_author_or_from_before_the_claim_is_not_adopted(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        marker = self.marker(finding)
+        listed = [self.listed(70, marker, login="someone-else"),
+                  self.listed(71, marker, created=claim.pending_since - timedelta(minutes=2))]
+        self.push(finding, [*self.listing(claim, listed), gh.create_issue(), gh.add_item(),
+                            gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_several_marked_issues_adopt_none_and_record_an_error(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        marker = self.marker(finding)
+        transport = gh.GitHubTransport(self.listing(claim, [self.listed(12, marker), self.listed(13, marker)]))
+        with transport.installed(), self.assertRaises(VendorError):
+            services_downstream.push(finding, self.mapping)
+        transport.assert_complete(self)
+        self.assertEqual("", DownstreamTicket.objects.get(finding=finding).external_id)
+        self.assertEqual("adopt_ambiguous", DownstreamError.objects.get().code)
+
+    def test_claim_stores_an_unguessable_nonce_before_the_create(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        self.assertGreaterEqual(len(claim.marker_nonce), 22)  # token_urlsafe: >= 128 bits
+        self.assertIn(claim.marker_nonce, self.marker(finding))
+        other = self.lose_create(self.finding("High"), resolve=False)
+        self.assertNotEqual(claim.marker_nonce, other.marker_nonce)
 
     def test_grouped_finding_pushes_its_group_ticket(self):
         from dojo.models import Finding_Group  # noqa: PLC0415
@@ -237,8 +295,8 @@ class GitHubPushTest(GitHubTicketingWorld):
         finding = self.finding("Critical")
         group = Finding_Group.objects.create(name="SQLi group", test=self.test_a, creator=self.admin)
         group.findings.add(finding)
-        self.push(finding, [gh.resolve(), gh.create_issue(title="SQLi group",
-                                                          marker=services_downstream.marker(self.mapping, group_id=group.id)),
+        group_marker = lambda: services_downstream.marker(DownstreamTicket.objects.get(finding_group=group))  # noqa: E731
+        self.push(finding, [gh.resolve(), gh.create_issue(title="SQLi group", marker=group_marker),
                             gh.add_item(), gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
         self.assertTrue(DownstreamTicket.objects.filter(finding_group=group, finding=None).exists())
 
@@ -390,7 +448,8 @@ class GitHubEgressTest(GitHubTicketingWorld):
                                          "headers": {"Link": '<https://evil.example/repos/acme/app/issues?page=2>; '
                                                              'rel="next"'}}])
         with transport.installed(), self.assertRaises(VendorError) as caught:
-            client.find_marked_issue(gh.REPO, "<!-- m -->", since=timezone.now(), creator="dojo-bot")
+            client.find_marked_issues(gh.REPO, "<!-- m -->", since=timezone.now(), creator="dojo-bot",
+                                      created_after=timezone.now())
         transport.assert_complete(self)
         self.assertEqual("cross_origin", caught.exception.code)
         self.assertEqual([gh.ISSUES], [r["url"] for r in transport.requests])

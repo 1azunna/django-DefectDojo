@@ -62,7 +62,7 @@ def create_issue(*, number=12, title=None, labels=None, marker=None, url=ISSUES,
             return f"create: title {payload.get('title')!r}"
         if labels is not None and payload.get("labels") != labels:
             return f"create: labels {payload.get('labels')!r}"
-        if marker is not None and marker not in payload.get("body", ""):
+        if marker is not None and (marker() if callable(marker) else marker) not in payload.get("body", ""):
             return "create: the body has no marker"
         return None
     entry = {"method": "POST", "url": url, "json": check, "status": 201,
