@@ -284,6 +284,35 @@ class GitHubPushTest(GitHubTicketingWorld):
         self.assertEqual("", DownstreamTicket.objects.get(finding=finding).external_id)
         self.assertEqual("adopt_ambiguous", DownstreamError.objects.get().code)
 
+    def claim_in_mid_second(self, claim):
+        """Move the claim to half a second into its second; return that second (GitHub's created_at precision)."""
+        second = claim.pending_since.replace(microsecond=0)
+        DownstreamTicket.objects.filter(pk=claim.pk).update(pending_since=second + timedelta(milliseconds=500))
+        claim.refresh_from_db()
+        return second
+
+    def test_issue_in_the_claims_second_without_the_nonce_is_not_adopted(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        second = self.claim_in_mid_second(claim)
+        other_nonce = services_downstream.new_nonce()
+        listed = [self.listed(80, f"<!-- defectdojo:{other_nonce} -->", created=second)]
+        self.push(finding, [*self.listing(claim, listed), gh.create_issue(), gh.add_item(),
+                            gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_issue_with_the_nonce_created_in_the_claims_second_is_adopted(self):
+        finding = self.finding("Critical")
+        claim = self.lose_create(finding)
+        # GitHub stamps whole seconds: the issue reads as created before the claim's 500 ms, in the same second
+        second = self.claim_in_mid_second(claim)
+        listed = [self.listed(81, f"text\n{self.marker(finding)}", created=second)]
+        _result, retry = self.push(finding, [
+            *self.listing(claim, listed), gh.add_item(content="I_81"), gh.patch_content(number=81),
+            gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertNotIn(("POST", gh.ISSUES), retry.methods())
+        self.assertEqual("81", DownstreamTicket.objects.get(finding=finding).external_id)
+
     def test_claim_stores_an_unguessable_nonce_before_the_create(self):
         finding = self.finding("Critical")
         claim = self.lose_create(finding)

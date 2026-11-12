@@ -443,6 +443,11 @@ class GitHubIssuesClient:
         url = f"{self._repo_path(repo)}/issues"
         params = {"state": "all", "creator": creator, "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "sort": "created", "direction": "asc", "per_page": 100}
+        # The nonce decides, not the time. It is generated and stored when the ticket is claimed, before the create
+        # call, and is never shown, logged, queued or sent anywhere but in the issue body itself, so no issue created
+        # before the claim can carry it. The creation time is defence in depth only, compared at GitHub's one-second
+        # precision: flooring the claim time keeps a legitimate create in the claim's own second, and an earlier
+        # issue in that second still needs the nonce.
         not_before = created_after.replace(microsecond=0)
         matches = []
         for _page in range(LIST_PAGES):
