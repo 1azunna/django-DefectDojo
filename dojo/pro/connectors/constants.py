@@ -133,3 +133,51 @@ DELETE_PERMISSION = "pro_connectors.delete_upstreamconnector"
 
 # Shown in the Tool Configuration that backs every connector, so the OSS pages explain where it came from.
 MANAGED_DESCRIPTION = "Managed by Upstream Connectors. The secret is stored encrypted by the connector."
+
+
+# --------------------------------------------------------------------------------------------------
+# Downstream ticketing (Pro's issue tracker mappings and assignments)
+# --------------------------------------------------------------------------------------------------
+
+class AssignmentConfig(models.TextChoices):
+    NO_AUTO_FEATURE = "NO_AUTO_FEATURE", _("Only Explicitly Publish Changes to Target")
+    AUTO_ADD_LINK = "AUTO_ADD_LINK", _("Automatically Link New Finding to Target")
+    AUTO_EDIT_LINK = "AUTO_EDIT_LINK", _("Automatically Update Existing Link on Finding Edit")
+    AUTO_ADD_AND_EDIT_LINK = "AUTO_ADD_AND_EDIT_LINK", _("Automatically Link New and Update Existing Link on Finding "
+                                                         "Edit")
+
+
+AUTO_CREATE_CONFIGS = (AssignmentConfig.AUTO_ADD_LINK, AssignmentConfig.AUTO_ADD_AND_EDIT_LINK)
+AUTO_UPDATE_CONFIGS = (AssignmentConfig.AUTO_EDIT_LINK, AssignmentConfig.AUTO_ADD_AND_EDIT_LINK)
+
+
+class DownstreamErrorType(models.TextChoices):
+    BROKER = "broker", _("Broker")
+    DOJO = "dojo", _("DefectDojo")
+    INTERNAL = "internal", _("Internal")
+    VENDOR = "vendor", _("Vendor")
+    EMPTY = "", _("Empty")
+
+
+class TicketState(models.TextChoices):
+    OPEN = "open", _("Open")
+    CLOSED = "closed", _("Closed")
+
+
+# The finding's ticket status, in the order OSS Jira decides it (false positive, risk accepted, mitigated, active)
+class TicketStatus(models.TextChoices):
+    ACTIVE = "active", _("Active")
+    CLOSED = "closed", _("Closed")
+    FALSE_POSITIVE = "false_positive", _("False Positive")
+    RISK_ACCEPTED = "risk_accepted", _("Risk Accepted")
+
+
+SEVERITY_KEYS = ("info", "low", "medium", "high", "critical")
+STATUS_KEYS = tuple(choice.value for choice in TicketStatus)
+DOWNSTREAM_ERROR_MESSAGE_MAX = 4096
+# A resolved vendor mapping (project, field and option ids) is reused for this long.
+VENDOR_CACHE_TTL = timedelta(hours=24)
+DOWNSTREAM_VIEW_PERMISSION = "pro_connectors.view_downstreamconnector"
+DOWNSTREAM_ADD_PERMISSION = "pro_connectors.add_downstreamconnector"
+DOWNSTREAM_CHANGE_PERMISSION = "pro_connectors.change_downstreamconnector"
+DOWNSTREAM_DELETE_PERMISSION = "pro_connectors.delete_downstreamconnector"

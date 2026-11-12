@@ -37,6 +37,7 @@ class Channel(models.TextChoices):
     SLACK = "slack", _("Slack")
     MSTEAMS = "msteams", _("Microsoft Teams")
     JIRA = "jira", _("Jira")
+    DOWNSTREAM = "downstream", _("Downstream Connector")
 
 
 class Fidelity(models.TextChoices):
@@ -121,4 +122,5 @@ CHANNEL_FOR_NODE = {
     "notify.slack": Channel.SLACK,
     "notify.msteams": Channel.MSTEAMS,
     "ticket.jira": Channel.JIRA,
+    "ticket.downstream": Channel.DOWNSTREAM,
 }

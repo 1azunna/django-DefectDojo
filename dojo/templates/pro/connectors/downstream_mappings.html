@@ -1,0 +1,110 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream-mappings{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Ticket Routing: All Mappings & Assignments" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.display_name label=connector.label %}{{ name }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+{% if not enabled %}
+<div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Downstream Connectors are turned off, so nothing is sent." %}</p></div>
+{% endif %}
+
+<section class="dd-card dd-card--small" aria-labelledby="pro-ds-connector-title">
+    <div class="flex flex-wrap items-center gap-4">
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+            <h2 class="text-base font-bold m-0" id="pro-ds-connector-title">{{ connector.label }}{% if not connector.enabled %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</h2>
+            <p class="text-sm m-0"><span class="text-text-muted">{% trans "Location" %}:</span> <span class="font-mono">{{ connector.location }}</span></p>
+            <p class="text-sm m-0">{% if connector.has_token %}<i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "Token Stored" %}{% else %}<i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-danger);" aria-hidden="true"></i> {% trans "No Token Stored" %}{% endif %}</p>
+            {% if last_test %}<p class="text-sm m-0" data-last-test>{% if last_test.ok %}<i class="fa-solid fa-circle-check" style="color: var(--dd-ok);" aria-hidden="true"></i> {% blocktrans with login=last_test.login %}Connected as {{ login }}.{% endblocktrans %}{% else %}<i class="fa-solid fa-circle-xmark" style="color: var(--dd-danger);" aria-hidden="true"></i> {{ last_test.message }}{% endif %}</p>{% endif %}
+        </div>
+        {% if can_change %}
+        <div class="ml-auto flex flex-wrap gap-2">
+            <form method="post" action="{% url 'pro_connectors_downstream_test' spec.key connector.id %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined">{% trans "Test Connection" %}</button></form>
+            <form method="post" action="{% url 'pro_connectors_downstream_toggle' spec.key connector.id %}">{% csrf_token %}<input type="hidden" name="enabled" value="{% if connector.enabled %}false{% else %}true{% endif %}"><button type="submit" class="dd-btn dd-btn--outlined">{% if connector.enabled %}{% trans "Disable" %}{% else %}{% trans "Enable" %}{% endif %}</button></form>
+            <a class="dd-btn dd-btn--outlined" href="{% url 'pro_connectors_downstream_edit' spec.key connector.id %}">{% trans "Edit Connector" %}</a>
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-ds-mappings-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-ds-mappings-title">{% trans "Issue Tracker Mappings" %}</h2>
+        {% if can_change %}<div class="dd-card__actions"><a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_downstream_mapping_new' spec.key connector.id %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Issue Tracker Mapping" %}</a></div>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if mappings %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Label" %}</th><th scope="col">{% trans "Total Assignments" %}</th><th scope="col">{% trans "Assets Assigned" %}</th><th scope="col">{% trans "Engagements Assigned" %}</th><th scope="col">{% trans "Linked Tickets" %}</th><th scope="col">{% trans "Total Errors" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+            <tbody>
+            {% for mapping in mappings %}
+                <tr>
+                    <td>{{ mapping.label }}<div class="text-xs text-text-muted font-mono">{% for key, value in mapping.identifiers.items %}{{ value }}{% if not forloop.last %} · {% endif %}{% endfor %}</div></td>
+                    <td>{{ mapping.n_assignments }}</td><td>{{ mapping.n_assets }}</td><td>{{ mapping.n_engagements }}</td><td>{{ mapping.n_tickets }}</td>
+                    <td>{% if mapping.n_errors %}<span class="dd-tag dd-tag--sm dd-tag--danger">{{ mapping.n_errors }}</span>{% else %}0{% endif %}</td>
+                    <td class="text-right whitespace-nowrap">{% if can_change %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_connectors_downstream_mapping_edit' spec.key connector.id mapping.id %}">{% trans "Edit" %}</a>
+                        <form method="post" action="{% url 'pro_connectors_downstream_mapping_delete' spec.key connector.id mapping.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this mapping and its assignments?" %}');">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger dd-btn--sm">{% trans "Delete" %}</button></form>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}<p class="m-0 text-text-muted">{% trans "No issue tracker mappings found." %}</p>{% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-ds-assignments-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-ds-assignments-title">{% trans "Issue Tracker Assignments" %}</h2>
+        {% if can_change and mappings %}<div class="dd-card__actions"><a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_downstream_assignment_new' spec.key connector.id %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Issue Tracker Assignment" %}</a></div>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if assignments %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Issue Tracker Mapping" %}</th><th scope="col">{% trans "Assigned To" %}</th><th scope="col">{% trans "Configuration" %}</th><th scope="col">{% trans "Minimum Severity" %}</th><th scope="col">{% trans "Active Findings Only" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+            <tbody>
+            {% for assignment in assignments %}
+                <tr>
+                    <td>{{ assignment.mapping.label }}</td>
+                    <td>{% if assignment.engagement %}<span class="text-text-muted">{% trans "Engagement" %}:</span> <a href="{% url 'view_engagement' assignment.engagement.id %}">{{ assignment.engagement.product.name }} / {{ assignment.engagement.name }}</a>{% else %}<span class="text-text-muted">{% trans "Asset" %}:</span> <a href="{% url 'view_product' assignment.product.id %}">{{ assignment.product.name }}</a>{% endif %}</td>
+                    <td>{{ assignment.get_config_display }}</td>
+                    <td>{{ assignment.minimum_severity|default:_("All Severities") }}</td>
+                    <td>{{ assignment.active_only|yesno:_("Yes,No") }}</td>
+                    <td class="text-right whitespace-nowrap">{% if can_change %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_connectors_downstream_assignment_edit' spec.key connector.id assignment.id %}">{% trans "Edit" %}</a>
+                        <form method="post" action="{% url 'pro_connectors_downstream_assignment_delete' spec.key connector.id assignment.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this assignment?" %}');">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger dd-btn--sm">{% trans "Delete" %}</button></form>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}<p class="m-0 text-text-muted">{% trans "No issue tracker assignments found." %}</p>{% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-ds-errors-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-ds-errors-title">{% trans "Errors" %}</h2>
+        <form method="get" class="dd-card__actions">
+            <label class="dd-input-icon" style="width: 16rem;"><span class="sr-only">{% trans "Search by message" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" name="q" value="{{ search }}" class="dd-input dd-input--sm" placeholder="{% trans 'Search by message' %}"></label>
+        </form>
+    </div>
+    <div class="dd-card__body">
+        {% if errors %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Error Type" %}</th><th scope="col">{% trans "Error Code" %}</th><th scope="col">{% trans "Message" %}</th><th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Timestamp" %}</th></tr></thead>
+            <tbody>
+            {% for error in errors %}
+                <tr>
+                    <td>{{ error.get_error_type_display }}</td>
+                    <td class="font-mono text-sm">{{ error.code }}</td>
+                    <td>{{ error.user_message }}{% if error.original_message %}<details class="text-xs text-text-muted"><summary class="cursor-pointer">{% trans "Details" %}</summary><pre class="whitespace-pre-wrap m-0">{{ error.original_message }}</pre></details>{% endif %}</td>
+                    <td>{% if error.finding %}<a href="{% url 'view_finding' error.finding.id %}">{{ error.finding.title }}</a>{% elif error.finding_group %}{{ error.finding_group.name }}{% else %}—{% endif %}</td>
+                    <td class="whitespace-nowrap">{{ error.timestamp|date:"DATETIME_FORMAT" }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% else %}<p class="m-0 text-text-muted">{% trans "No integrator errors found." %}</p>{% endif %}
+    </div>
+</section>
+</div>
+{% endblock %}

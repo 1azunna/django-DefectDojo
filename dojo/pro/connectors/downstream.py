@@ -3,8 +3,10 @@ Downstream connectors: Pro's catalog of the services DefectDojo pushes to, backe
 
 Jira (``JIRA_Instance`` / ``JIRA_Project`` / ``JIRA_Issue``), the Slack, Microsoft Teams and email notification
 channels (System Settings) and notification webhooks (``Notification_Webhooks``) are live: their tiles show
-the real configuration and link to the OSS pages that change it. Every other service of Pro's catalog is listed
-as not available in this edition. Nothing here contacts a service or stores anything.
+the real configuration and link to the OSS pages that change it. The integrators of ``downstream_registry``
+(GitHub) are Pro's own: their tiles list the configured ``DownstreamConnector`` rows and link to the Pro pages.
+Every other service of Pro's catalog is listed as not available in this edition. Nothing here contacts a service or
+stores anything.
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ from django.utils.translation import gettext_lazy as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.connectors.downstream_registry import BY_TYPE
+from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
 from dojo.product.queries import get_authorized_products
 from dojo.system_settings.models import System_Settings
 
@@ -41,6 +45,7 @@ class Entry:
     configure_url_name: str | None = None
     superuser_only: bool = False
     oss_only: bool = False
+    configure_args: tuple = ()
 
     @property
     def available(self) -> bool:
@@ -51,7 +56,8 @@ CATALOG: tuple[Entry, ...] = (
     Entry("azure-devops", "Azure DevOps", TICKETING, "fa-brands fa-microsoft"),
     Entry("bitbucket", "Bitbucket", TICKETING, "fa-brands fa-bitbucket"),
     Entry("freshservice", "Freshservice", TICKETING),
-    Entry("github", "GitHub", TICKETING, "fa-brands fa-github"),
+    Entry("github", "GitHub", TICKETING, "fa-brands fa-github", configure_url_name="pro_connectors_downstream_new",
+          configure_args=("github",)),
     Entry("gitlab", "GitLab Boards", TICKETING, "fa-brands fa-gitlab"),
     Entry("jira", "Jira", TICKETING, "fa-brands fa-jira", configure_url_name="add_jira"),
     Entry("linear", "Linear", TICKETING),
@@ -229,9 +235,54 @@ def _messaging(settings: System_Settings, user) -> list[Configured]:
     return result
 
 
+def _integrators(user) -> list[Configured]:
+    connectors = list(DownstreamConnector.objects.filter(integration_type__in=list(BY_TYPE)).annotate(
+        n_mappings=Count("mappings", distinct=True),
+        n_assignments=Count("mappings__assignments", distinct=True),
+        n_tickets=Count("mappings__tickets", filter=~Q(mappings__tickets__external_id=""), distinct=True),
+        n_errors=Count("mappings__errors", distinct=True)).order_by("label", "id"))
+    if not connectors:
+        return []
+    switched_on = DownstreamSettings.load().enabled
+    can_edit = user.is_superuser or user.is_staff
+    result = []
+    for connector in connectors:
+        spec = BY_TYPE[connector.integration_type]
+        lines = [
+            Line(_plural(connector.n_mappings, _("%(count)s Issue Tracker Mapping"),
+                         _("%(count)s Issue Tracker Mappings")), "fa-solid fa-diagram-project",
+                 "" if connector.n_mappings else "warn"),
+            Line(_plural(connector.n_assignments, _("%(count)s Assignment"), _("%(count)s Assignments")),
+                 "fa-solid fa-link", "" if connector.n_assignments else "warn"),
+            Line(_plural(connector.n_tickets, _("%(count)s Linked Ticket"), _("%(count)s Linked Tickets")),
+                 "fa-solid fa-ticket"),
+        ]
+        if connector.n_errors:
+            lines.append(Line(_plural(connector.n_errors, _("%(count)s Error"), _("%(count)s Errors")),
+                              "fa-solid fa-triangle-exclamation", "danger"))
+        if not connector.has_token:
+            lines.insert(0, Line(_("No Token Stored"), "fa-solid fa-triangle-exclamation", "danger"))
+        if not connector.enabled:
+            lines.insert(0, Line(_("Connector Disabled"), "fa-solid fa-circle-pause", "warn"))
+        if not switched_on:
+            lines.insert(0, Line(_("Downstream Connectors Are Turned Off"), "fa-solid fa-triangle-exclamation",
+                                 "warn", _("Nothing is sent to any downstream connector until they are turned on.")))
+        menu = [MenuItem(_("Manage Mappings"), reverse("pro_connectors_downstream_mappings",
+                                                       args=[spec.key, connector.id]), "fa-solid fa-diagram-project")]
+        if can_edit:
+            menu.append(MenuItem(_("Edit Configuration"), reverse("pro_connectors_downstream_edit",
+                                                                  args=[spec.key, connector.id]), "fa-solid fa-pencil"))
+        result.append(Configured(
+            entry=ENTRIES[spec.key], label=connector.label,
+            description=_("Pushes findings to %(host)s as %(name)s issues.") % {
+                "host": _host(connector.location), "name": spec.display_name},
+            lines=lines, menu=menu))
+    return result
+
+
 def configured_connectors(user) -> list[Configured]:
     settings = System_Settings.objects.get()
-    return [*_jira(settings, user), *_messaging(settings, user)]
+    return [*_jira(settings, user), *_integrators(user), *_messaging(settings, user)]
 
 
 def catalog_groups(user) -> list[tuple[object, list[dict]]]:
@@ -241,7 +292,7 @@ def catalog_groups(user) -> list[tuple[object, list[dict]]]:
         for entry in sorted((e for e in CATALOG if e.category == category), key=lambda e: e.display_name.lower()):
             can_configure = entry.available and (user.is_superuser or not entry.superuser_only)
             rows.append({"entry": entry, "can_configure": can_configure,
-                         "url": reverse(entry.configure_url_name) if can_configure else ""})
+                         "url": reverse(entry.configure_url_name, args=entry.configure_args) if can_configure else ""})
         groups.append((category, rows))
     return groups
 

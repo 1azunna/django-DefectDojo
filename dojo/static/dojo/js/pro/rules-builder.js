@@ -431,6 +431,8 @@
             if (!conns.length) {
                 return field(schema.label, el('p', { className: 'pro-rules-help', text: 'No connection configured for this channel.' }));
             }
+            // The first connection is the one shown, so it is the one saved until another is picked
+            if (!value && !readOnly) { config[key] = conns[0].value; }
             return field(schema.label, selectEl(conns, value || (conns[0] && conns[0].value), function (s) {
                 config[key] = s.value; changed(true);
             }), schema.help);

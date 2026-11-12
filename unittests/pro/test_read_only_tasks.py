@@ -83,6 +83,9 @@ class ReadOnlyTaskGuardTest(ReadOnlyTaskWorld):
         return {
             "dojo.pro.connectors.tasks.run_operation": ((1,), {}),
             "dojo.pro.connectors.tasks.close_remapped_findings": ((ids, self.admin.id, 1), {}),
+            "dojo.pro.connectors.tasks.push_downstream": ((self.finding.id,), {}),
+            "dojo.pro.connectors.tasks.push_downstream_test": ((self.test_a.id, ids), {}),
+            "dojo.pro.connectors.tasks.test_downstream_connection": ((1,), {}),
             "dojo.pro.reporting.tasks.generate_report_task": ((1,), {}),
             "dojo.pro.prioritization.tasks.recalculate_product_task": ((self.asset_a.id,), {}),
             "dojo.pro.prioritization.tasks.recalculate_products_task": (([self.asset_a.id],), {}),

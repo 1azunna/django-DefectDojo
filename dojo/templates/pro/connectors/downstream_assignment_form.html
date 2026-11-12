@@ -1,0 +1,24 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream-assignment-form{% endblock %}
+{% block pro_icon %}fa-solid fa-link{% endblock %}
+{% block pro_title %}{% if assignment %}{% trans "Edit Issue Tracker Assignment" %}{% else %}{% trans "New Issue Tracker Assignment" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.display_name label=connector.label %}{{ name }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Issue Tracker Assignment' %}">
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-4" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>{% endif %}
+            {% with field=form.mapping %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.config %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <p class="text-sm text-text-muted m-0">{% trans "Assign the mapping to one asset or one engagement. An engagement's assignment wins over its asset's." %}</p>
+            {% with field=form.product %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.engagement %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.minimum_severity %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.active_only %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

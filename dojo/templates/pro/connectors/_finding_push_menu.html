@@ -1,0 +1,10 @@
+{% load i18n static authorization_tags pro_connectors %}{% comment %}
+Pro: "Push to Connector" in the finding page's menu (one include in dojo/view_finding.html). Context: finding.
+{% endcomment %}{% pro_downstream_configured as downstream_configured %}{% if downstream_configured and finding|has_object_permission:"edit" %}
+<li role="presentation">
+    <a href="#" data-pro-push-findings="{{ finding.id }}" data-pro-push-url="{% url 'pro_connectors_downstream_push' %}">
+        <i class="fa-solid fa-cloud-arrow-up"></i> {% trans "Push to Connector" %}
+    </a>
+</li>
+<script src="{% static 'dojo/js/pro/downstream-push.js' %}" defer></script>
+{% endif %}

@@ -94,6 +94,7 @@
                                     <form method="post" action="{% url 'touch_finding' finding.id %}">{% csrf_token %}</form>
                                 </li>
                             {% endif %}
+                            {% include "pro/connectors/_finding_push_menu.html" %}{# Pro: Push to Connector #}
                             <li role="separator" class="divider"></li>
                             {% if "add"|has_global_permission %}
                                 <li role="presentation">

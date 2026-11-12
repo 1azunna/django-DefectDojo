@@ -13,6 +13,15 @@ An upstream connector reuses the OSS integration models instead of duplicating t
 ``UpstreamOperation``  one discovery or sync run (queued, running, finished) with its errors.
 ``UpstreamOperationImport`` one record's import within a sync, linked to the OSS ``Test_Import`` it produced.
 ``McpServiceSettings`` singleton: whether the read-only MCP endpoint answers.
+
+Downstream ticketing (generic, so every ticketing integrator of ``downstream_registry`` reuses it):
+
+``DownstreamSettings``      singleton: the global "Downstream Connectors" on/off switch.
+``DownstreamConnector``     one configured integrator instance: type, label, location, encrypted token.
+``IssueTrackerMapping``     where tickets go (identifiers) and how severity and status map to the vendor's fields.
+``IssueTrackerAssignment``  which asset or engagement a mapping serves, and whether pushes are automatic.
+``DownstreamTicket``        the link between a finding (or finding group) and its vendor ticket.
+``DownstreamError``         one failed push, shown in the mapping's errors table.
 """
 from __future__ import annotations
 
@@ -26,13 +35,16 @@ from django.utils.translation import gettext_lazy as _
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
+    AssignmentConfig,
     ConnectorType,
+    DownstreamErrorType,
     Engine,
     OperationStatus,
     OperationTrigger,
     OperationType,
     RecordKind,
     RecordState,
+    TicketState,
 )
 
 
@@ -285,3 +297,152 @@ class McpServiceSettings(models.Model):
     def load(cls):
         """The singleton, unsaved when it was never configured (GET handlers must not write)."""
         return cls.objects.order_by("id").first() or cls(enabled=False)
+
+
+class DownstreamSettings(models.Model):
+    enabled = models.BooleanField(default=True, verbose_name=_("Downstream Connectors"),
+                                  help_text=_("When off, nothing is sent to any downstream connector."))
+    updated = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("downstream connector settings")
+        verbose_name_plural = _("downstream connector settings")
+
+    def __str__(self):
+        return f"Downstream connectors ({'on' if self.enabled else 'off'})"
+
+    @classmethod
+    def load(cls):
+        """The singleton, unsaved when it was never configured (GET handlers must not write)."""
+        return cls.objects.order_by("id").first() or cls(enabled=True)
+
+
+class DownstreamConnector(models.Model):
+    integration_type = models.CharField(max_length=16, verbose_name=_("Connector Type"))
+    label = models.CharField(max_length=255, verbose_name=_("Instance Label"))
+    location = models.CharField(max_length=255, verbose_name=_("Location"))
+    secret = models.TextField(blank=True, default="", editable=False,
+                              help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    vendor_details = models.JSONField(default=dict, blank=True)
+    enabled = models.BooleanField(default=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("label", "id")
+        constraints = [
+            models.UniqueConstraint(fields=("integration_type", "label"), name="pro_connectors_downstream_unique_label"),
+        ]
+
+    def __str__(self):
+        return f"{self.integration_type}: {self.label}"
+
+    @property
+    def has_token(self):
+        return bool(self.secret)
+
+
+class IssueTrackerMapping(models.Model):
+    connector = models.ForeignKey(DownstreamConnector, on_delete=models.CASCADE, related_name="mappings")
+    label = models.CharField(max_length=255, verbose_name=_("Issue Tracker Mapping Label"))
+    identifiers = models.JSONField(default=dict, blank=True)
+    severity_mapping = models.JSONField(default=dict, blank=True)
+    status_mapping = models.JSONField(default=dict, blank=True)
+    push_notes = models.BooleanField(default=False, verbose_name=_("Push Notes as Comments"))
+    # The vendor's ids for the identifiers and the mapped fields and options, cleared whenever the mapping is saved.
+    vendor_cache = models.JSONField(default=dict, blank=True, editable=False)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("label", "id")
+        constraints = [
+            models.UniqueConstraint(fields=("connector", "label"), name="pro_connectors_mapping_unique_label"),
+        ]
+
+    def __str__(self):
+        return self.label
+
+
+class IssueTrackerAssignment(models.Model):
+    mapping = models.ForeignKey(IssueTrackerMapping, on_delete=models.CASCADE, related_name="assignments")
+    product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    engagement = models.ForeignKey("dojo.Engagement", null=True, blank=True, on_delete=models.CASCADE,
+                                   related_name="+")
+    config = models.CharField(max_length=32, choices=AssignmentConfig.choices,
+                              default=AssignmentConfig.NO_AUTO_FEATURE, verbose_name=_("Configuration"))
+    minimum_severity = models.CharField(max_length=16, blank=True, default="", choices=MINIMUM_SEVERITY_CHOICES,
+                                        verbose_name=_("Minimum Severity"))
+    active_only = models.BooleanField(default=False, verbose_name=_("Active Findings Only"))
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(product__isnull=False, engagement__isnull=True)
+                           | models.Q(product__isnull=True, engagement__isnull=False)),
+                name="pro_connectors_assignment_one_target"),
+            models.UniqueConstraint(fields=("mapping", "product"), condition=models.Q(product__isnull=False),
+                                    name="pro_connectors_assignment_unique_product"),
+            models.UniqueConstraint(fields=("mapping", "engagement"), condition=models.Q(engagement__isnull=False),
+                                    name="pro_connectors_assignment_unique_engagement"),
+        ]
+
+    def __str__(self):
+        return f"{self.mapping} -> {self.engagement or self.product}"
+
+
+class DownstreamTicket(models.Model):
+    mapping = models.ForeignKey(IssueTrackerMapping, on_delete=models.PROTECT, related_name="tickets")
+    finding = models.ForeignKey("dojo.Finding", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    finding_group = models.ForeignKey("dojo.Finding_Group", null=True, blank=True, on_delete=models.CASCADE,
+                                      related_name="+")
+    external_id = models.CharField(max_length=64, blank=True, default="")
+    external_node_id = models.CharField(max_length=100, blank=True, default="")
+    item_id = models.CharField(max_length=100, blank=True, default="")
+    url = models.URLField(max_length=500, blank=True, default="")
+    state = models.CharField(max_length=8, choices=TicketState.choices, blank=True, default="")
+    last_severity_option = models.CharField(max_length=255, blank=True, default="")
+    last_status_option = models.CharField(max_length=255, blank=True, default="")
+    content_hash = models.CharField(max_length=64, blank=True, default="")
+    posted_note_ids = models.JSONField(default=list, blank=True)
+    pending_since = models.DateTimeField(null=True, blank=True)
+    last_pushed_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.UniqueConstraint(fields=("mapping", "finding"), condition=models.Q(finding__isnull=False),
+                                    name="pro_connectors_ticket_unique_finding"),
+            models.UniqueConstraint(fields=("mapping", "finding_group"),
+                                    condition=models.Q(finding_group__isnull=False),
+                                    name="pro_connectors_ticket_unique_group"),
+        ]
+
+    def __str__(self):
+        return self.url or f"ticket #{self.pk}"
+
+
+class DownstreamError(models.Model):
+    mapping = models.ForeignKey(IssueTrackerMapping, on_delete=models.CASCADE, related_name="errors")
+    finding = models.ForeignKey("dojo.Finding", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    finding_group = models.ForeignKey("dojo.Finding_Group", null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    error_type = models.CharField(max_length=16, choices=DownstreamErrorType.choices, blank=True, default="")
+    code = models.CharField(max_length=32, blank=True, default="")
+    user_message = models.TextField(blank=True, default="")
+    original_message = models.TextField(blank=True, default="")
+    timestamp = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ("-timestamp", "-id")
+        indexes = [models.Index(fields=("mapping", "-timestamp"), name="pro_conn_ds_error_idx")]
+
+    def __str__(self):
+        return f"{self.code}: {self.user_message[:60]}"

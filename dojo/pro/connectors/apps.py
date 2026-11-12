@@ -7,4 +7,18 @@ class ConnectorsConfig(AppConfig):
     verbose_name = "Pro: Connectors"
 
     def ready(self):
-        from dojo.pro.connectors import admin  # noqa: F401, PLC0415 -- registers the admin
+        from django.db.models.signals import m2m_changed, post_delete, post_save  # noqa: PLC0415
+
+        from dojo.pro.connectors import admin, signals  # noqa: F401, PLC0415 -- admin registers the model admins
+        from dojo.pro.hooks import register_post_import  # noqa: PLC0415 -- app registry must be ready
+
+        # Downstream ticketing: queue pushes; never call a vendor here
+        post_save.connect(signals.on_finding_saved, sender="dojo.Finding", dispatch_uid="pro_downstream_finding_saved")
+        m2m_changed.connect(signals.on_finding_notes_changed, sender=self.apps.get_model("dojo", "Finding").notes.through,
+                            dispatch_uid="pro_downstream_finding_notes")
+        for model in ("IssueTrackerAssignment",):
+            post_save.connect(signals.forget_assignments, sender=f"pro_connectors.{model}",
+                              dispatch_uid=f"pro_downstream_forget_{model}_save")
+            post_delete.connect(signals.forget_assignments, sender=f"pro_connectors.{model}",
+                                dispatch_uid=f"pro_downstream_forget_{model}_delete")
+        register_post_import(signals.on_import)

@@ -162,7 +162,11 @@ def _builder_context(request, rule):
     if system_settings.enable_msteams_notifications and system_settings.msteams_url:
         host = urlparse(system_settings.msteams_url).netloc
         teams_conns.append({"value": "system", "label": f"Microsoft Teams - {host}" if host else "Microsoft Teams"})
-    connections = {"notify.slack": slack_conns, "notify.msteams": teams_conns}
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    ticket_conns = [{"value": str(c.id), "label": f"{c.integration_type} - {c.label}"}
+                    for c in services_downstream.ticket_connectors()]
+    connections = {"notify.slack": slack_conns, "notify.msteams": teams_conns, "ticket.downstream": ticket_conns}
 
     data = {
         "rule": None if rule is None else {

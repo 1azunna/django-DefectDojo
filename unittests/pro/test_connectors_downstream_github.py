@@ -1,0 +1,686 @@
+"""
+Downstream GitHub ticketing integrator: issues + ProjectsV2 fields, status sync, idempotence, rate limits, egress,
+the global switch, triggers, permissions and the write-only token.
+
+GitHub is faked only at the transport (``requests.Session.request``, unittests/pro/github_ticketing_fakes.py), with
+expected-request tables that include the GraphQL bodies; sockets are refused and recorded (``ConnectRecorder``), so
+nothing reaches the network. Mutation spacing sleeps are recorded instead of slept.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import timedelta
+from unittest.mock import patch
+
+import requests
+from celery.exceptions import Retry
+from django.core.cache import cache
+from django.test import override_settings
+from django.urls import reverse
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from dojo.models import Finding, Notes
+from dojo.pro.connectors import services_downstream, signals, tasks
+from dojo.pro.connectors.constants import AssignmentConfig, DownstreamErrorType
+from dojo.pro.connectors.integrators import base as integrator_base
+from dojo.pro.connectors.integrators.base import RetryLater, VendorError
+from dojo.pro.connectors.integrators.github import GitHubIssuesClient
+from dojo.pro.connectors.models import (
+    DownstreamConnector,
+    DownstreamError,
+    DownstreamSettings,
+    DownstreamTicket,
+    IssueTrackerAssignment,
+    IssueTrackerMapping,
+)
+from dojo.pro.hooks import ImportEvent
+from dojo.utils import dojo_crypto_encrypt, prepare_for_view
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro import github_ticketing_fakes as gh
+from unittests.pro.sensei_fakes import ConnectRecorder, fake_dns
+from unittests.pro.test_prioritization_fixtures import ProWorldMixin
+
+SEVERITY = {"field_name": "Priority", "info": "P0", "low": "P1", "medium": "P2", "high": "P3", "critical": "P4"}
+STATUS = {"field_name": "Status", "active": "In Progress", "closed": "Done", "false_positive": "Done",
+          "risk_accepted": "Done"}
+
+
+class GitHubTicketingWorld(ProWorldMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.connector = DownstreamConnector.objects.create(
+            integration_type="GitHub", label="Acme GitHub", location=f"https://github.com/{gh.OWNER}",
+            secret=dojo_crypto_encrypt(gh.TOKEN), created_by=cls.admin)
+        cls.mapping = IssueTrackerMapping.objects.create(
+            connector=cls.connector, label="App board",
+            identifiers={"project_number": str(gh.PROJECT_NUMBER), "repository_name": gh.REPO},
+            severity_mapping=SEVERITY, status_mapping=STATUS)
+        cls.assignment = IssueTrackerAssignment.objects.create(
+            mapping=cls.mapping, product=cls.asset_a, config=AssignmentConfig.AUTO_ADD_AND_EDIT_LINK)
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.sleeps = []
+        sleeper = patch.object(integrator_base.time, "sleep", side_effect=self.sleeps.append)
+        sleeper.start()
+        self.addCleanup(sleeper.stop)
+        self.sockets = ConnectRecorder()
+        self.enterContext(self.sockets.installed())
+
+    def tearDown(self):
+        # OSS fetches its open-source message (storage.googleapis.com) when a page renders; the guard refused it
+        opened = [address for address in self.sockets.addresses if address != "storage.googleapis.com"]
+        self.assertEqual([], opened, "a socket was opened")
+        super().tearDown()
+
+    def finding(self, severity="Critical", **fields):
+        return self.make_finding(self.test_a, severity, title=f"{severity} SQL injection", **fields)
+
+    def marker(self, finding):
+        return services_downstream.marker(self.mapping, finding_id=finding.id)
+
+    def push(self, finding, expected, **kwargs):
+        transport = gh.GitHubTransport(expected)
+        with transport.installed():
+            result = services_downstream.push(Finding.objects.get(pk=finding.id), self.mapping, **kwargs)
+        transport.assert_complete(self)
+        return result, transport
+
+    def create_table(self, finding, *, severity_option=None, status_option="OPT_IP", resolve=True):
+        finding = Finding.objects.get(pk=finding.id)
+        severity_option = severity_option or gh.PRIORITY_OPTIONS[SEVERITY[finding.severity.lower()]]
+        return [*([gh.resolve()] if resolve else []),
+                gh.create_issue(title=finding.title, labels=["defectdojo", f"security / {finding.severity}"],
+                                marker=self.marker(finding)),
+                gh.add_item(),
+                gh.set_option("F_PRIORITY", severity_option),
+                gh.set_option("F_STATUS", status_option)]
+
+    def created(self, finding):
+        result, _transport = self.push(finding, self.create_table(finding))
+        self.assertEqual("created", result["operation"])
+        return DownstreamTicket.objects.get(mapping=self.mapping, finding=finding)
+
+
+class GitHubPushTest(GitHubTicketingWorld):
+    def test_create_adds_issue_project_item_and_sets_both_fields(self):
+        finding = self.finding("Critical")
+        _result, transport = self.push(finding, self.create_table(finding))
+        self.assertEqual([("POST", gh.GQL), ("POST", gh.ISSUES), ("POST", gh.GQL), ("POST", gh.GQL),
+                          ("POST", gh.GQL)], transport.methods())
+        ticket = DownstreamTicket.objects.get(mapping=self.mapping, finding=finding)
+        self.assertEqual(("12", "I_12", "PVTI_1", "open", "P4", "In Progress", None),
+                         (ticket.external_id, ticket.external_node_id, ticket.item_id, ticket.state,
+                          ticket.last_severity_option, ticket.last_status_option, ticket.pending_since))
+        self.assertEqual(f"https://github.com/{gh.OWNER}/{gh.REPO}/issues/12", ticket.url)
+        # Four mutations, each at least a second after the previous one
+        self.assertEqual(3, len(self.sleeps))
+        self.assertTrue(all(0 < s <= integrator_base.MUTATION_SPACING_SECONDS for s in self.sleeps))
+        # Every request carries the token as a Bearer header, never follows redirects, has the (10, 30) timeout
+        self.assertTrue(all(r["kwargs"]["allow_redirects"] is False for r in transport.requests))
+
+    def test_label_set_is_defectdojo_and_the_severity(self):
+        finding = self.finding("High")
+        _result, transport = self.push(finding, self.create_table(finding, severity_option="OPT_P3"))
+        create = next(r for r in transport.requests if r["url"] == gh.ISSUES)
+        self.assertEqual(["defectdojo", "security / High"], create["json"]["labels"])
+        self.assertEqual(Finding.objects.get(pk=finding.id).title, create["json"]["title"])
+        self.assertIn(self.marker(finding), create["json"]["body"])
+
+    def test_default_severity_and_status_mapping(self):
+        for severity, option in (("Info", "OPT_P0"), ("Low", "OPT_P1"), ("Medium", "OPT_P2")):
+            with self.subTest(severity=severity):
+                finding = self.finding(severity)
+                self.push(finding, self.create_table(finding, severity_option=option,
+                                                     resolve=not self.mapping.vendor_cache))
+                self.mapping.refresh_from_db()
+
+    def test_update_on_finding_change_patches_content_only(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(title="Renamed injection")
+        result, transport = self.push(finding, [gh.patch_content()])
+        self.assertEqual("updated", result["operation"])
+        self.assertEqual("Renamed injection", transport.requests[0]["json"]["title"])
+
+    def test_unchanged_fields_send_no_mutation(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        _result, transport = self.push(finding, [])
+        self.assertEqual([], transport.requests)
+
+    def test_severity_change_sets_only_the_priority_option_and_labels(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(severity="Low")
+        _result, transport = self.push(finding, [gh.patch_content(), gh.set_option("F_PRIORITY", "OPT_P1")])
+        self.assertEqual(["defectdojo", "security / Low"], transport.requests[0]["json"]["labels"])
+
+    def test_close_sets_state_reason_and_done(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(active=False, is_mitigated=True, mitigated=timezone.now())
+        self.push(finding, [gh.patch_issue({"state": "closed", "state_reason": "completed"}, state="closed"),
+                            gh.set_option("F_STATUS", "OPT_DONE")])
+        ticket = DownstreamTicket.objects.get(finding=finding)
+        self.assertEqual(("closed", "Done"), (ticket.state, ticket.last_status_option))
+
+    def test_false_positive_closes_not_planned(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(active=False, false_p=True)
+        self.push(finding, [gh.patch_issue({"state": "closed", "state_reason": "not_planned"}, state="closed"),
+                            gh.set_option("F_STATUS", "OPT_DONE")])
+
+    def test_risk_accepted_closes_not_planned(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(active=False, risk_accepted=True)
+        self.push(finding, [gh.patch_issue({"state": "closed", "state_reason": "not_planned"}, state="closed"),
+                            gh.set_option("F_STATUS", "OPT_DONE")])
+
+    def test_reactivation_reopens_and_sets_active_option(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(active=False, is_mitigated=True)
+        self.push(finding, [gh.patch_issue({"state": "closed", "state_reason": "completed"}, state="closed"),
+                            gh.set_option("F_STATUS", "OPT_DONE")])
+        Finding.objects.filter(pk=finding.id).update(active=True, is_mitigated=False)
+        self.push(finding, [gh.patch_issue({"state": "open", "state_reason": "reopened"}),
+                            gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertEqual("open", DownstreamTicket.objects.get(finding=finding).state)
+
+    def test_finding_closed_before_its_first_push_is_created_then_closed(self):
+        finding = self.finding("Critical", is_mitigated=True)
+        Finding.objects.filter(pk=finding.id).update(active=False)
+        self.push(finding, [gh.resolve(), gh.create_issue(), gh.add_item(),
+                            gh.patch_issue({"state": "closed", "state_reason": "completed"}, state="closed"),
+                            gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_DONE")])
+
+    def test_second_worker_updates_instead_of_creating(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        _result, transport = self.push(finding, [])
+        self.assertNotIn(("POST", gh.ISSUES), transport.methods())
+        self.assertEqual(1, DownstreamTicket.objects.filter(finding=finding).count())
+
+    def test_crash_after_issue_create_adopts_marked_issue(self):
+        finding = self.finding("Critical")
+        # GitHub created the issue, but the answer never arrived
+        transport = gh.GitHubTransport([gh.resolve(), gh.create_issue(raise_=requests.ConnectionError("connection reset"))])
+        with transport.installed(), self.assertRaises(RetryLater):
+            services_downstream.push(finding, self.mapping)
+        transport.assert_complete(self)
+        claim = DownstreamTicket.objects.get(finding=finding)
+        self.assertEqual("", claim.external_id)
+        self.assertIsNotNone(claim.pending_since)
+        since = (claim.pending_since - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        listed = [{"number": 11, "node_id": "I_11", "body": "another issue", "html_url": "x"},
+                  {"number": 12, "node_id": "I_12", "state": "open", "body": f"text\n{self.marker(finding)}",
+                   "html_url": f"https://github.com/{gh.OWNER}/{gh.REPO}/issues/12"}]
+        _result, retry = self.push(finding, [
+            {"method": "GET", "url": f"{gh.API}/user", "body": {"login": "dojo-bot"}},
+            {"method": "GET", "url": gh.ISSUES, "body": listed,
+             "params": {"state": "all", "creator": "dojo-bot", "since": since, "sort": "created", "direction": "asc",
+                        "per_page": 100}},
+            gh.add_item(), gh.patch_content(), gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertNotIn(("POST", gh.ISSUES), retry.methods())
+        self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_grouped_finding_pushes_its_group_ticket(self):
+        from dojo.models import Finding_Group  # noqa: PLC0415
+
+        finding = self.finding("Critical")
+        group = Finding_Group.objects.create(name="SQLi group", test=self.test_a, creator=self.admin)
+        group.findings.add(finding)
+        self.push(finding, [gh.resolve(), gh.create_issue(title="SQLi group",
+                                                          marker=services_downstream.marker(self.mapping, group_id=group.id)),
+                            gh.add_item(), gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])
+        self.assertTrue(DownstreamTicket.objects.filter(finding_group=group, finding=None).exists())
+
+
+class GitHubMappingValidationTest(GitHubTicketingWorld):
+    def test_missing_priority_field_records_vendor_error_and_creates_nothing(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([gh.resolve(fields=gh.project_fields(priority_name="Severity"))])
+        with transport.installed(), self.assertRaises(VendorError):
+            services_downstream.push(finding, self.mapping)
+        transport.assert_complete(self)
+        self.assertNotIn(("POST", gh.ISSUES), transport.methods())
+        error = DownstreamError.objects.get(mapping=self.mapping)
+        self.assertEqual((DownstreamErrorType.VENDOR, "mapping_invalid", finding.id),
+                         (error.error_type, error.code, error.finding_id))
+        self.assertIn('The project has no single-select field "Priority".', error.user_message)
+        self.assertFalse(DownstreamTicket.objects.exists())
+
+    def test_option_missing_names_field_and_option(self):
+        finding = self.finding("Critical")
+        options = {k: v for k, v in gh.PRIORITY_OPTIONS.items() if k != "P4"}
+        transport = gh.GitHubTransport([gh.resolve(fields=gh.project_fields(priority=options))])
+        with transport.installed(), self.assertRaises(VendorError):
+            services_downstream.push(finding, self.mapping)
+        self.assertIn('Field "Priority" has no option "P4".', DownstreamError.objects.get().user_message)
+
+    def test_stale_option_id_re_resolves_once(self):
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(severity="High")
+        not_found = {"errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a node"}]}
+        renamed = dict(gh.PRIORITY_OPTIONS, P3="OPT_P3_NEW")
+        self.push(finding, [gh.patch_content(), gh.set_option("F_PRIORITY", "OPT_P3", body=not_found),
+                            gh.resolve(fields=gh.project_fields(priority=renamed)),
+                            gh.set_option("F_PRIORITY", "OPT_P3_NEW")])
+        self.assertEqual("P3", DownstreamTicket.objects.get(finding=finding).last_severity_option)
+
+
+class GitHubRateLimitTest(GitHubTicketingWorld):
+    def run_task(self, finding, retries=0):
+        """Run tasks.push_downstream as a worker would; Celery's retry is recorded instead of re-queued."""
+        calls = []
+
+        def retry(*args, **kwargs):
+            calls.append(kwargs)
+            raise Retry
+
+        task = tasks.push_downstream
+        task.push_request(retries=retries)
+        try:
+            with patch.object(task, "retry", side_effect=retry):
+                try:
+                    result = task.run(finding.id, mapping_id=self.mapping.id, manual=True)
+                except Retry:
+                    result = None
+        finally:
+            task.pop_request()
+        return result, calls
+
+    def test_secondary_rate_limit_retries_after_retry_after(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([gh.resolve(), gh.create_issue() | {
+            "status": 403, "headers": {"Retry-After": "120"}, "body": {"message": "secondary rate limit"}}])
+        with transport.installed():
+            _result, calls = self.run_task(finding)
+        transport.assert_complete(self)
+        self.assertEqual(120, calls[0]["countdown"])
+        self.assertFalse(DownstreamError.objects.exists())
+
+    def test_primary_limit_waits_until_reset(self):
+        finding = self.finding("Critical")
+        reset = int(time.time()) + 300
+        transport = gh.GitHubTransport([gh.resolve(body={"message": "API rate limit exceeded"}) | {
+            "status": 403, "headers": {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset)}}])
+        with transport.installed():
+            _result, calls = self.run_task(finding)
+        self.assertTrue(295 <= calls[0]["countdown"] <= 302, calls)
+
+    def test_unspecified_secondary_limit_backs_off_exponentially(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([gh.resolve(body={"message": "too many"}) | {"status": 429}])
+        with transport.installed():
+            _result, calls = self.run_task(finding, retries=2)
+        self.assertEqual(240, calls[0]["countdown"])
+
+    def test_retries_exhausted_records_rate_limited_error(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([gh.resolve(body={"message": "too many"}) | {"status": 429}])
+        with transport.installed():
+            result, calls = self.run_task(finding, retries=tasks.DOWNSTREAM_MAX_RETRIES)
+        self.assertEqual([], calls)
+        self.assertEqual("error:rate_limited", result["result"])
+        self.assertEqual("rate_limited", DownstreamError.objects.get().code)
+
+    def test_rate_limit_budget_defers_without_error(self):
+        finding = self.finding("Critical")
+        now = time.time()
+        cache.set(f"pro-downstream-budget:{self.connector.id}:m:{int(now // 60)}", integrator_base.CREATES_PER_MINUTE,
+                  120)
+        transport = gh.GitHubTransport([gh.resolve()])
+        with transport.installed():
+            _result, calls = self.run_task(finding)
+        transport.assert_complete(self)
+        self.assertNotIn(("POST", gh.ISSUES), transport.methods())
+        self.assertTrue(1 <= calls[0]["countdown"] <= 61)
+        self.assertEqual(tasks.DOWNSTREAM_MAX_WAITS, calls[0]["max_retries"])
+        self.assertFalse(DownstreamError.objects.exists())
+
+    def test_graphql_rate_limited_error_retries(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([gh.resolve(body={"errors": [{"type": "RATE_LIMITED", "message": "limit"}]})])
+        with transport.installed():
+            _result, calls = self.run_task(finding, retries=1)
+        self.assertEqual(120, calls[0]["countdown"])
+
+    def test_another_push_holding_the_connector_waits(self):
+        finding = self.finding("Critical")
+        cache.add(f"pro-downstream:{self.connector.id}", 1, 60)
+        transport = gh.GitHubTransport([])
+        with transport.installed():
+            _result, calls = self.run_task(finding)
+        self.assertEqual([], transport.requests)
+        self.assertEqual(30, calls[0]["countdown"])
+
+
+class GitHubEgressTest(GitHubTicketingWorld):
+    def test_ghes_location_uses_api_v3_and_api_graphql(self):
+        DownstreamConnector.objects.filter(pk=self.connector.pk).update(location=f"https://ghe.acme.example/{gh.OWNER}")
+        self.mapping.refresh_from_db()
+        base, graphql = "https://ghe.acme.example/api/v3", "https://ghe.acme.example/api/graphql"
+        finding = self.finding("Critical")
+        issues = f"{base}/repos/{gh.OWNER}/{gh.REPO}/issues"
+        self.push(finding, [gh.resolve(graphql=graphql), gh.create_issue(url=issues, html_host="https://ghe.acme.example"),
+                            gh.add_item(graphql=graphql), gh.set_option("F_PRIORITY", "OPT_P4", graphql=graphql),
+                            gh.set_option("F_STATUS", "OPT_IP", graphql=graphql)])
+        self.assertEqual(f"https://ghe.acme.example/{gh.OWNER}/{gh.REPO}/issues/12",
+                         DownstreamTicket.objects.get(finding=finding).url)
+
+    def test_issue_link_on_another_host_is_not_stored(self):
+        finding = self.finding("Critical")
+        table = self.create_table(finding)
+        table[1]["body"]["html_url"] = "https://evil.example/acme/app/issues/12"
+        self.push(finding, table)
+        self.assertEqual("", DownstreamTicket.objects.get(finding=finding).url)
+
+    def test_cross_origin_url_never_receives_token(self):
+        client = GitHubIssuesClient(location=f"https://github.com/{gh.OWNER}", token=gh.TOKEN)
+        transport = gh.GitHubTransport([{"method": "GET", "url": gh.ISSUES, "body": [],
+                                         "headers": {"Link": '<https://evil.example/repos/acme/app/issues?page=2>; '
+                                                             'rel="next"'}}])
+        with transport.installed(), self.assertRaises(VendorError) as caught:
+            client.find_marked_issue(gh.REPO, "<!-- m -->", since=timezone.now(), creator="dojo-bot")
+        transport.assert_complete(self)
+        self.assertEqual("cross_origin", caught.exception.code)
+        self.assertEqual([gh.ISSUES], [r["url"] for r in transport.requests])
+
+    def test_location_must_be_https_owner_url(self):
+        from dojo.pro.connectors.integrators.github import parse_location  # noqa: PLC0415
+
+        for bad in ("http://github.com/acme", "https://github.com/", "https://github.com/acme/app",
+                    "https://user:pw@github.com/acme", "https://github.com/acme?x=1", "https://github.com/acme#f"):
+            with self.subTest(location=bad), self.assertRaises(VendorError):
+                parse_location(bad)
+        self.assertEqual("https://api.github.com", parse_location("https://github.com/acme").api_base)
+
+    def test_private_host_location_refused_unless_allowlisted(self):
+        location = f"https://ghe.corp.example/{gh.OWNER}"
+        client = GitHubIssuesClient(location=location, token=gh.TOKEN)
+        with fake_dns({"ghe.corp.example": "10.20.30.40"}), self.assertRaises(VendorError) as caught:
+            client.token_login()
+        self.assertEqual("egress_refused", caught.exception.code)
+        self.assertEqual([], self.sockets.addresses)
+        self.client.force_login(self.admin)
+        data = {"label": "Corp GHES", "location": location, "token": gh.TOKEN}
+        with fake_dns({"ghe.corp.example": "10.20.30.40"}):
+            response = self.client.post(reverse("pro_connectors_downstream_new", args=["github"]), data)
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, "The Location is not allowed")
+        self.assertFalse(DownstreamConnector.objects.filter(label="Corp GHES").exists())
+        with override_settings(PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS=["ghe.corp.example"]):
+            allowed = GitHubIssuesClient(location=location, token=gh.TOKEN)
+            with fake_dns({"ghe.corp.example": "10.20.30.40"}), self.assertRaises(RetryLater):
+                allowed.token_login()  # reaches the (refused) socket of the allowlisted address
+            self.assertIn("10.20.30.40", self.sockets.addresses)
+            self.sockets.addresses.clear()
+            with fake_dns({"ghe.corp.example": "10.20.30.40"}):
+                response = self.client.post(reverse("pro_connectors_downstream_new", args=["github"]), data)
+            self.assertEqual(302, response.status_code)
+
+
+class GitHubTriggerTest(GitHubTicketingWorld):
+    def test_global_switch_off_sends_nothing(self):
+        finding = self.finding("Critical")
+        DownstreamSettings.objects.create(enabled=False)
+        transport = gh.GitHubTransport([])
+        with transport.installed(), patch.object(signals, "dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual("disabled", services_downstream.auto_push(finding))
+            self.assertEqual("disabled", services_downstream.request_push(self.admin, [finding])["reason"])
+            self.assertEqual({"finding": finding.id, "result": "disabled"},
+                             tasks.push_downstream.run(finding.id, mapping_id=self.mapping.id, manual=True))
+            finding.title = "changed"
+            finding.save()
+        self.assertEqual([], transport.requests)
+        dispatch.assert_not_called()
+
+    def test_finding_save_queues_one_push_after_commit(self):
+        finding = self.finding("Critical")
+        with patch.object(signals, "dojo_dispatch_task") as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                finding.title = "changed"
+                finding.save()
+            dispatch.assert_called_once_with(tasks.push_downstream, finding.id, reason="change", force_async=True)
+
+    def test_finding_without_assignment_queues_nothing(self):
+        finding = self.make_finding(self.test_b, "Critical")
+        with patch.object(signals, "dojo_dispatch_task") as dispatch, self.captureOnCommitCallbacks(execute=True):
+            finding.title = "changed"
+            finding.save()
+        dispatch.assert_not_called()
+
+    def test_import_batches_one_task_per_test(self):
+        findings = [self.finding("Critical") for _ in range(3)]
+        event = ImportEvent(test_id=self.test_a.id, product_id=self.asset_a.id, test_import_id=None, reimport=False,
+                            user_id=self.admin.id, new_finding_ids=tuple(f.id for f in findings[:2]),
+                            closed_finding_ids=(findings[2].id,))
+        with patch.object(signals, "dojo_dispatch_task") as dispatch, self.captureOnCommitCallbacks(execute=True):
+            signals.on_import(event)
+        dispatch.assert_called_once_with(tasks.push_downstream_test, self.test_a.id, sorted(f.id for f in findings),
+                                         force_async=True)
+
+    def test_minimum_severity_and_active_only_filter_creation_not_updates(self):
+        IssueTrackerAssignment.objects.filter(pk=self.assignment.pk).update(minimum_severity="High", active_only=True)
+        low = self.finding("Low")
+        inactive = self.finding("Critical", active=False)
+        transport = gh.GitHubTransport([])
+        with transport.installed():
+            self.assertEqual("filtered", services_downstream.auto_push(low))
+            self.assertEqual("filtered", services_downstream.auto_push(inactive))
+        self.assertEqual([], transport.requests)
+        # A ticket that exists is updated whatever the filters say
+        IssueTrackerAssignment.objects.filter(pk=self.assignment.pk).update(minimum_severity="", active_only=False)
+        self.created(low)
+        IssueTrackerAssignment.objects.filter(pk=self.assignment.pk).update(minimum_severity="High", active_only=True)
+        Finding.objects.filter(pk=low.id).update(active=False, is_mitigated=True)
+        transport = gh.GitHubTransport([gh.patch_issue({"state": "closed", "state_reason": "completed"},
+                                                       state="closed"), gh.set_option("F_STATUS", "OPT_DONE")])
+        with transport.installed():
+            self.assertEqual("updated", services_downstream.auto_push(Finding.objects.get(pk=low.id)))
+        transport.assert_complete(self)
+
+    def test_config_no_auto_feature_never_auto_pushes(self):
+        IssueTrackerAssignment.objects.filter(pk=self.assignment.pk).update(config=AssignmentConfig.NO_AUTO_FEATURE)
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([])
+        with transport.installed():
+            self.assertEqual("not_configured", services_downstream.auto_push(finding))
+        self.assertEqual([], transport.requests)
+
+    def test_auto_add_link_creates_but_never_updates(self):
+        IssueTrackerAssignment.objects.filter(pk=self.assignment.pk).update(config=AssignmentConfig.AUTO_ADD_LINK)
+        finding = self.finding("Critical")
+        self.created(finding)
+        Finding.objects.filter(pk=finding.id).update(title="changed")
+        transport = gh.GitHubTransport([])
+        with transport.installed():
+            self.assertEqual("not_configured", services_downstream.auto_push(Finding.objects.get(pk=finding.id)))
+        self.assertEqual([], transport.requests)
+
+    def test_engagement_assignment_wins_over_the_assets(self):
+        other = IssueTrackerMapping.objects.create(connector=self.connector, label="Engagement board",
+                                                   identifiers=self.mapping.identifiers,
+                                                   severity_mapping=SEVERITY, status_mapping=STATUS)
+        IssueTrackerAssignment.objects.create(mapping=other, engagement=self.test_a.engagement)
+        self.assertEqual(other.id, services_downstream.assignment_for(self.finding()).mapping_id)
+
+    def test_private_notes_are_never_posted(self):
+        IssueTrackerMapping.objects.filter(pk=self.mapping.pk).update(push_notes=True)
+        self.mapping.refresh_from_db()
+        finding = self.finding("Critical")
+        self.created(finding)
+        public = Notes.objects.create(entry="public remark", author=self.admin)
+        private = Notes.objects.create(entry="private remark", author=self.admin, private=True)
+        finding.notes.add(public, private)
+        comments = f"{gh.ISSUES}/12/comments"
+        _result, transport = self.push(finding, [{"method": "POST", "url": comments, "status": 201, "body": {"id": 1},
+                                                  "json": {"body": f"**{self.admin.username}:**\n\npublic remark"}}])
+        self.assertEqual([("POST", comments)], transport.methods())
+        self.assertEqual([public.id], DownstreamTicket.objects.get(finding=finding).posted_note_ids)
+        self.push(finding, [])  # posted once
+
+
+class GitHubPermissionAndSecretTest(GitHubTicketingWorld):
+    def test_user_without_finding_edit_cannot_push(self):
+        finding = self.finding("Critical")
+        url = reverse("pro_connectors_downstream_push")
+        with patch("dojo.celery_dispatch.dojo_dispatch_task") as dispatch, self.captureOnCommitCallbacks(execute=True):
+            self.client.force_login(self.outsider)
+            response = self.client.post(url, {"finding_ids": [finding.id]})
+            self.assertEqual(403, response.status_code)  # a JSON answer, not the permission-denied page
+            api = APIClient()
+            api.force_authenticate(self.outsider)
+            response = api.post("/api/v2/pro_downstream_push/", {"finding_ids": [finding.id]}, format="json")
+            self.assertEqual(403, response.status_code)
+            dispatch.assert_not_called()
+            api.force_authenticate(self.reader)  # an authorized user of asset A may edit its findings
+            response = api.post("/api/v2/pro_downstream_push/", {"finding_ids": [finding.id]}, format="json")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(("sent", "Finding Sent to Connector"), (response.data["reason"], response.data["title"]))
+        dispatch.assert_called_once_with(tasks.push_downstream, finding.id, mapping_id=self.mapping.id, manual=True,
+                                         force_async=True)
+
+    def test_push_reports_no_assignment(self):
+        finding = self.make_finding(self.test_b, "Critical")
+        self.client.force_login(self.admin)
+        response = self.client.post(reverse("pro_connectors_downstream_push"), {"finding_ids": [finding.id]})
+        self.assertEqual("no_assignment", response.json()["reason"])
+        self.assertEqual("No connector is assigned to this asset or its engagement, so nothing was sent.",
+                         response.json()["message"])
+
+    def test_configuration_pages_need_the_configuration_permission(self):
+        self.client.force_login(self.reader)
+        for url in (reverse("pro_connectors_downstream_instances", args=["github"]),
+                    reverse("pro_connectors_downstream_mappings", args=["github", self.connector.id]),
+                    reverse("pro_connectors_downstream_new", args=["github"])):
+            with self.subTest(url=url):
+                self.assertIn(self.client.get(url).status_code, (400, 403))
+        response = self.client.post(reverse("pro_connectors_downstream_settings"), {"enabled": "false"})
+        self.assertIn(response.status_code, (400, 403))
+        self.assertTrue(DownstreamSettings.load().enabled)
+
+    def test_assignment_edit_requires_edit_on_target(self):
+        from django.contrib.auth.models import Permission  # noqa: PLC0415
+
+        self.reader.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label="pro_connectors", codename__endswith="_downstreamconnector"))
+        self.client.force_login(self.reader)
+        url = reverse("pro_connectors_downstream_assignment_new", args=["github", self.connector.id])
+        response = self.client.post(url, {"mapping": self.mapping.id, "config": "AUTO_ADD_LINK",
+                                          "product": self.asset_b.id})
+        self.assertEqual(200, response.status_code)  # asset B is not one of the reader's choices
+        self.assertFalse(IssueTrackerAssignment.objects.filter(product=self.asset_b).exists())
+        other = IssueTrackerAssignment.objects.create(mapping=self.mapping, product=self.asset_b)
+        for name in ("pro_connectors_downstream_assignment_edit", "pro_connectors_downstream_assignment_delete"):
+            with self.subTest(view=name):
+                response = self.client.post(reverse(name, args=["github", self.connector.id, other.id]),
+                                            {"mapping": self.mapping.id, "config": "AUTO_ADD_LINK",
+                                             "product": self.asset_a.id})
+                self.assertIn(response.status_code, (400, 403))
+        self.assertTrue(IssueTrackerAssignment.objects.filter(pk=other.pk, product=self.asset_b).exists())
+        engagement = self.test_a.engagement
+        response = self.client.post(url, {"mapping": self.mapping.id, "config": "AUTO_ADD_LINK",
+                                          "engagement": engagement.id})
+        self.assertEqual(302, response.status_code)
+        self.assertTrue(IssueTrackerAssignment.objects.filter(engagement=engagement).exists())
+
+    def test_token_is_encrypted_write_only_and_never_rendered(self):
+        self.client.force_login(self.admin)
+        new_token = "ghp_anotherdownstreamtokenneverrender02"
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            response = self.client.post(reverse("pro_connectors_downstream_new", args=["github"]), {
+                "label": "Second", "location": "https://github.com/other", "token": new_token})
+        self.assertEqual(302, response.status_code)
+        connector = DownstreamConnector.objects.get(label="Second")
+        self.assertNotIn(new_token, connector.secret)
+        self.assertEqual(new_token, prepare_for_view(connector.secret))
+        pages = [reverse("pro_connectors_downstream_edit", args=["github", connector.id]),
+                 reverse("pro_connectors_downstream_instances", args=["github"]),
+                 reverse("pro_connectors_downstream_mappings", args=["github", connector.id]),
+                 reverse("pro_connectors_downstream")]
+        for url in pages:
+            with self.subTest(url=url):
+                content = self.client.get(url).content.decode()
+                self.assertNotIn(new_token, content)
+                self.assertNotIn(connector.secret, content)
+        # A blank token keeps the stored one
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            self.client.post(reverse("pro_connectors_downstream_edit", args=["github", connector.id]),
+                             {"label": "Second", "location": "https://github.com/other", "token": ""})
+        connector.refresh_from_db()
+        self.assertEqual(new_token, prepare_for_view(connector.secret))
+
+    def test_token_never_logged_or_stored_in_errors(self):
+        finding = self.finding("Critical")
+        records = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage() + " " + str(record.args or ""))
+
+        handler = Collect(level=logging.DEBUG)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        previous = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            body = {"message": f"Bad credentials for {gh.TOKEN}"}
+            transport = gh.GitHubTransport([gh.resolve(body=body) | {"status": 401}])
+            with transport.installed(), self.assertRaises(VendorError):
+                services_downstream.push(finding, self.mapping)
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(previous)
+        error = DownstreamError.objects.get()
+        self.assertEqual("unauthorized", error.code)
+        for text in [*records, error.user_message, error.original_message, repr(transport.requests[0]["kwargs"])]:
+            self.assertNotIn(gh.TOKEN, text)
+
+    def test_default_mapping_matches_pro(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("pro_connectors_downstream_mapping_new", args=["github", self.connector.id]))
+        self.assertEqual(200, response.status_code)
+        form = response.context["form"]
+        values = {name: form[name].value() for name in form.fields}
+        self.assertEqual({"severity_field_name": "Priority", "severity_info": "P0", "severity_low": "P1",
+                          "severity_medium": "P2", "severity_high": "P3", "severity_critical": "P4",
+                          "status_field_name": "Status", "status_active": "In Progress", "status_closed": "Done",
+                          "status_false_positive": "Done", "status_risk_accepted": "Done"},
+                         {k: v for k, v in values.items() if k.startswith(("severity_", "status_"))})
+        for label in ("Issue Tracker Mapping Details", "Project Number", "Repository Name", "Push Notes as Comments",
+                      "Severity Mapping Details", "Status Mapping Details", "Critical Mapping",
+                      "Risk Accepted Mapping"):
+            self.assertContains(response, label)
+
+    def test_pages_render_for_admin(self):
+        self.client.force_login(self.admin)
+        DownstreamError.objects.create(mapping=self.mapping, error_type="vendor", code="mapping_invalid",
+                                       user_message="Field missing")
+        for url in (reverse("pro_connectors_downstream"),
+                    reverse("pro_connectors_downstream_instances", args=["github"]),
+                    reverse("pro_connectors_downstream_new", args=["github"]),
+                    reverse("pro_connectors_downstream_edit", args=["github", self.connector.id]),
+                    reverse("pro_connectors_downstream_mappings", args=["github", self.connector.id]),
+                    reverse("pro_connectors_downstream_mapping_edit", args=["github", self.connector.id,
+                                                                            self.mapping.id]),
+                    reverse("pro_connectors_downstream_assignment_new", args=["github", self.connector.id]),
+                    reverse("pro_connectors_downstream_assignment_edit", args=["github", self.connector.id,
+                                                                               self.assignment.id])):
+            with self.subTest(url=url):
+                self.assertEqual(200, self.client.get(url).status_code)
+        response = self.client.get(reverse("pro_connectors_downstream_mappings", args=["github", self.connector.id]))
+        self.assertContains(response, "Ticket Routing: All Mappings & Assignments")
+        self.assertContains(response, "Field missing")
+        response = self.client.get(reverse("view_finding", args=[self.finding().id]))
+        self.assertContains(response, "Push to Connector")

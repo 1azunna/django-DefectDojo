@@ -1,0 +1,35 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream-mapping-form{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% if mapping %}{% trans "Edit Issue Tracker Mapping" %}{% else %}{% trans "New Issue Tracker Mapping" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.display_name label=connector.label %}{{ name }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Issue Tracker Mapping' %}">
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-6" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>{% endif %}
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Issue Tracker Mapping Details" %}</legend>
+                {% with field=form.label %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex flex-col gap-3" role="group" aria-labelledby="pro-ds-identifiers">
+                    <span class="font-semibold" id="pro-ds-identifiers">{% trans "Identifiers" %} <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'The identifiers for this issue tracker.' %}" aria-hidden="true"></i></span>
+                    <div class="grid gap-4 sm:grid-cols-2">{% for field in form.identifier_fields %}{% include "pro/connectors/_field.html" %}{% endfor %}</div>
+                </div>
+                {% with field=form.push_notes %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </fieldset>
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Severity Mapping Details" %}</legend>
+                <div class="grid gap-4 sm:grid-cols-2">{% for field in form.severity_fields %}{% include "pro/connectors/_field.html" %}{% endfor %}</div>
+            </fieldset>
+            <fieldset class="flex flex-col gap-4">
+                <legend class="text-lg font-bold mb-2">{% trans "Status Mapping Details" %}</legend>
+                <div class="grid gap-4 sm:grid-cols-2">{% for field in form.status_fields %}{% include "pro/connectors/_field.html" %}{% endfor %}</div>
+            </fieldset>
+            <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "The project must have a single-select field for each field name above, with an option for each mapped value. Each Severity needs a corresponding single-select option." %}</p></div>
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

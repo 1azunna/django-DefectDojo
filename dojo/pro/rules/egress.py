@@ -407,6 +407,9 @@ def record(node, findings, ctx, *, rule, run, mode):
                 product=finding.test.engagement.product,
             ))
         skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    elif type_ == "ticket.downstream":
+        rows, counts = _record_downstream(findings[:MAX_ITEM_DELIVERIES], config, common, status)
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
     else:
         values = token_values(None, ctx)
         entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
@@ -437,11 +440,52 @@ def record(node, findings, ctx, *, rule, run, mode):
             "skipped_already_ticketed": skipped_already_ticketed,
             "skipped_no_project": skipped_no_project,
         }
+    elif type_ == "ticket.downstream":
+        summary = {"recorded": len(rows), **counts}
     else:
         summary = {"recorded": len(rows)}
     if skipped:
         summary["skipped_limit"] = skipped
     return rows, summary
+
+
+def _record_downstream(findings, config, common, status):
+    """One row per finding (one per finding group) for "Create a Downstream Ticket"; skips like ticket.jira."""
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    connector = DownstreamConnector.objects.filter(id=(common["destination"] or {}).get("connector_id")).first()
+    skip_existing = config.get("skip_existing", True)
+    update_existing = config.get("update_existing", False)
+    seen_groups, rows = set(), []
+    counts = {"skipped_already_ticketed": 0, "skipped_no_assignment": 0}
+    for finding in findings:
+        group = services_downstream.group_of(finding)
+        if group is not None:
+            if group.id in seen_groups:
+                counts["skipped_already_ticketed"] += 1
+                continue
+            seen_groups.add(group.id)
+        assignment = services_downstream.assignment_for(finding, connector=connector) if connector else None
+        operation = "create"
+        if assignment is not None and services_downstream.linked_ticket(finding, assignment.mapping):
+            if skip_existing or not update_existing:
+                counts["skipped_already_ticketed"] += 1
+                continue
+            operation = "update"
+        row_status, error_msg = status, ""
+        if assignment is None:
+            counts["skipped_no_assignment"] += 1
+            row_status = DeliveryStatus.SKIPPED
+            error_msg = str(_("No connector is assigned to this asset or its engagement, so nothing was sent."))
+        row_common = {k: v for k, v in common.items() if k != "status"}
+        rows.append(RuleDelivery(
+            **row_common, status=row_status, last_error=error_msg, title=finding.title[:500],
+            payload={"finding_id": finding.id, "operation": operation, "summary": finding.title,
+                     "mapping_id": assignment.mapping_id if assignment else None},
+            payload_fidelity=Fidelity.DOJO_REQUEST, finding=finding, finding_title=finding.title[:511],
+            product=finding.test.engagement.product))
+    return rows, counts
 
 
 def _runs_url(run):
@@ -480,6 +524,14 @@ def _destination(type_, config, run_owner=None, system_settings=None):
         return {}, host or str(_("Microsoft Teams"))
     if type_ == "ticket.jira":
         return {}, str(_("Jira"))
+    if type_ == "ticket.downstream":
+        from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        connector = DownstreamConnector.objects.filter(id=config.get("connection") or None).first() \
+            if str(config.get("connection") or "").isdigit() else None
+        if connector is None:
+            return {"connector_id": None}, str(_("Deleted connector"))
+        return {"connector_id": connector.id}, f"{connector.integration_type} - {connector.label}"
     endpoint_id = config.get("endpoint")
     if endpoint_id:
         endpoint = Notification_Webhooks.objects.filter(id=endpoint_id).values("id", "name").first()
@@ -504,6 +556,8 @@ def send(delivery, system_settings=None):
         return _send_msteams(delivery, system_settings)
     if delivery.channel == Channel.JIRA:
         return _send_jira(delivery)
+    if delivery.channel == Channel.DOWNSTREAM:
+        return _send_downstream(delivery)
     return _send_webhook(delivery, system_settings)
 
 
@@ -771,6 +825,45 @@ def _send_jira(delivery):
         delivery.external_ref = jira_key
         delivery.external_url = url
         return {"operation": operation, "jira_key": jira_key}
+
+
+def _send_downstream(delivery):
+    from dojo.models import Finding  # noqa: PLC0415
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.connectors.integrators.base import RetryLater, VendorError  # noqa: PLC0415 -- lazy import
+    from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    finding_id = delivery.finding_id or (delivery.payload or {}).get("finding_id")
+    connector = DownstreamConnector.objects.filter(id=(delivery.destination or {}).get("connector_id"),
+                                                   enabled=True).first()
+    if connector is None:
+        raise PermanentError(_("The connector was deleted or disabled."), skip=True)
+    if not services_downstream.downstream_enabled():
+        raise PermanentError(_("Downstream Connectors are turned off, so nothing was sent."), skip=True)
+    operation = (delivery.payload or {}).get("operation", "create")
+    with transaction.atomic():
+        finding = Finding.objects.select_for_update().select_related("test__engagement").filter(id=finding_id).first()
+        if finding is None:
+            raise PermanentError(_("The finding was deleted."), skip=True)
+        assignment = services_downstream.assignment_for(finding, connector=connector)
+        if assignment is None:
+            raise PermanentError(_("No connector is assigned to this asset or its engagement, so nothing was sent."),
+                                 skip=True)
+        if operation == "create" and services_downstream.linked_ticket(finding, assignment.mapping):
+            raise PermanentError(_("The finding already has a ticket."), skip=True)
+    try:
+        result = services_downstream.push(finding, assignment.mapping, allow_update=operation == "update")
+    except VendorError as exc:
+        raise PermanentError(str(exc.message)) from None
+    except RetryLater as exc:
+        raise RuntimeError(str(exc.message)) from None
+    ticket = result["ticket"]
+    if ticket is not None:
+        identifiers = assignment.mapping.identifiers or {}
+        owner = (assignment.mapping.vendor_cache or {}).get("owner_login", "")
+        delivery.external_ref = f"{owner}/{identifiers.get('repository_name', '')}#{ticket.external_id}"[:255]
+        delivery.external_url = ticket.url
+    return {"operation": result["operation"], "ticket": delivery.external_ref}
 
 
 def store_secret(rule, node_id, value):

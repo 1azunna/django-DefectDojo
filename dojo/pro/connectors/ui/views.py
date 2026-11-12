@@ -33,6 +33,7 @@ from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
     CHANGE_PERMISSION,
     DELETE_PERMISSION,
+    DOWNSTREAM_CHANGE_PERMISSION,
     MINIMUM_SEVERITY_CHOICES,
     OPERATION_STATUS_TAGS,
     RECORD_STATE_DESCRIPTIONS,
@@ -44,7 +45,7 @@ from dojo.pro.connectors.constants import (
     RemapMode,
 )
 from dojo.pro.connectors.mcp import TOOLS, mcp_enabled
-from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector, UpstreamRecord
+from dojo.pro.connectors.models import DownstreamSettings, McpServiceSettings, UpstreamConnector, UpstreamRecord
 from dojo.pro.connectors.queries import connector_operations, connector_records, connector_tiles
 from dojo.pro.connectors.registry import catalog, get_spec
 from dojo.pro.connectors.ui.forms import AddFindingsForm, AddRecordForm, RecordForm, UpstreamConnectorForm
@@ -429,6 +430,8 @@ def downstream_view(request):
     configured = downstream.configured_connectors(request.user)
     return render(request, "pro/connectors/downstream.html", {
         "configured": configured,
+        "downstream_enabled": DownstreamSettings.load().enabled,
+        "can_switch": user_has_configuration_permission(request.user, DOWNSTREAM_CHANGE_PERMISSION),
         "groups": downstream.catalog_groups(request.user),
         "available_count": downstream.catalog_size(),
     })

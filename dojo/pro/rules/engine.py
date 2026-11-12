@@ -300,6 +300,8 @@ class Executor:
                 if skipped:
                     summary["skipped_limit"] = skipped
                 trace.summary = summary
+            elif node["type"] == "ticket.downstream":
+                trace.summary = {"would_record": min(len(findings), MAX_ITEM_DELIVERIES)}
             else:
                 per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
                 trace.summary = {"would_record": len(findings) if per_item else 1}

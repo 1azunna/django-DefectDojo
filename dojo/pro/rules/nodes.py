@@ -218,6 +218,17 @@ NODE_TYPES = {n["type"]: n for n in (
               {"key": "update_existing", "label": _("Update an Existing Issue"), "type": "boolean", "default": False,
                "visible_when": {"field": "skip_existing", "equals": False}},
           ]),
+    # One generic step for every ticketing integrator (owner decision D1.5; Pro's connectionsAcceptingKind("ticket"))
+    _node("ticket.downstream", _("Create a Downstream Ticket"), "Egress",
+          _("Creates or updates a ticket for each finding through a downstream connector, using the issue tracker "
+            "mapping assigned to the finding's engagement or asset."), config=[
+              {"key": "connection", "label": _("Connection"), "type": "connection", "default": "",
+               "downstream": True, "help": _("The ticketing connector to send through.")},
+              {"key": "skip_existing", "label": _("Skip Findings That Already Have a Ticket"), "type": "boolean",
+               "default": True},
+              {"key": "update_existing", "label": _("Update an Existing Ticket"), "type": "boolean", "default": False,
+               "visible_when": {"field": "skip_existing", "equals": False}},
+          ]),
 )}
 
 # Pro node types that are not available in this build, shown greyed with the reason.
@@ -230,7 +241,6 @@ UNAVAILABLE_CATALOGUE = (
     ("lookup.finding", _("Find Findings by a Value"), "Logic"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
-    ("ticket.downstream", _("Create a Downstream Ticket"), "Egress"),
     ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
     ("report.generate", _("Generate a Report"), "Egress"),
 )
@@ -267,6 +277,13 @@ def unavailable_nodes(system_settings=None):
     from dojo.jira import services as jira_services  # noqa: PLC0415 -- lazy import, avoids circular dependency
     if not jira_services.is_enabled():
         reasons["ticket.jira"] = str(_("Jira is switched off for this instance. Turn it on under System Settings."))
+
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    if not services_downstream.downstream_enabled():
+        reasons["ticket.downstream"] = str(_("Downstream Connectors are turned off, so nothing is sent."))
+    elif not services_downstream.ticket_connectors().exists():
+        reasons["ticket.downstream"] = str(_("No ticketing connector is configured. Add one under Downstream "
+                                             "Connectors."))
 
     return reasons
 
@@ -364,7 +381,12 @@ def validate_config(type_, config):
 def _clean_value(kind, value, field):
     if kind == "connection":
         val = str(value).strip() if value is not None else ""
-        allowed = {o["value"] for o in field.get("options", ())} or {"system"}
+        if field.get("downstream"):
+            from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+            allowed = {str(pk) for pk in services_downstream.ticket_connectors().values_list("id", flat=True)}
+        else:
+            allowed = {o["value"] for o in field.get("options", ())} or {"system"}
         if not val or val not in allowed:
             raise conditions.ConditionError(_("Pick a connection."))
         return val

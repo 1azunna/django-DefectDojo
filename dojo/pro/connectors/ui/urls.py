@@ -1,7 +1,7 @@
 from django.urls import path
 
 from dojo.pro.connectors.mcp import McpEndpoint
-from dojo.pro.connectors.ui import views
+from dojo.pro.connectors.ui import downstream_views, views
 
 urlpatterns = [
     path("connections/upstream", views.upstream, name="pro_connectors_upstream"),
@@ -20,6 +20,34 @@ urlpatterns = [
     path("connections/upstream/<int:cid>/records/<int:rid>/delete", views.upstream_record_delete,
          name="pro_connectors_upstream_record_delete"),
     path("connections/downstream", views.downstream_view, name="pro_connectors_downstream"),
+    path("connections/downstream/settings", downstream_views.settings_toggle, name="pro_connectors_downstream_settings"),
+    path("connections/downstream/push", downstream_views.push, name="pro_connectors_downstream_push"),
+    path("connections/downstream/<slug:type_>/all", downstream_views.instances,
+         name="pro_connectors_downstream_instances"),
+    path("connections/downstream/<slug:type_>/new", downstream_views.connector_new,
+         name="pro_connectors_downstream_new"),
+    path("connections/downstream/<slug:type_>/<int:iid>/edit", downstream_views.connector_edit,
+         name="pro_connectors_downstream_edit"),
+    path("connections/downstream/<slug:type_>/<int:iid>/delete", downstream_views.connector_delete,
+         name="pro_connectors_downstream_delete"),
+    path("connections/downstream/<slug:type_>/<int:iid>/enabled", downstream_views.connector_toggle,
+         name="pro_connectors_downstream_toggle"),
+    path("connections/downstream/<slug:type_>/<int:iid>/test", downstream_views.connector_test,
+         name="pro_connectors_downstream_test"),
+    path("connections/downstream/<slug:type_>/<int:iid>/mapping/all", downstream_views.mappings,
+         name="pro_connectors_downstream_mappings"),
+    path("connections/downstream/<slug:type_>/<int:iid>/mapping/new", downstream_views.mapping_new,
+         name="pro_connectors_downstream_mapping_new"),
+    path("connections/downstream/<slug:type_>/<int:iid>/mapping/<int:mid>/edit", downstream_views.mapping_edit,
+         name="pro_connectors_downstream_mapping_edit"),
+    path("connections/downstream/<slug:type_>/<int:iid>/mapping/<int:mid>/delete", downstream_views.mapping_delete,
+         name="pro_connectors_downstream_mapping_delete"),
+    path("connections/downstream/<slug:type_>/<int:iid>/assignment/new", downstream_views.assignment_new,
+         name="pro_connectors_downstream_assignment_new"),
+    path("connections/downstream/<slug:type_>/<int:iid>/assignment/<int:aid>/edit", downstream_views.assignment_edit,
+         name="pro_connectors_downstream_assignment_edit"),
+    path("connections/downstream/<slug:type_>/<int:iid>/assignment/<int:aid>/delete",
+         downstream_views.assignment_delete, name="pro_connectors_downstream_assignment_delete"),
     path("import", views.add_findings, name="pro_add_findings"),
     path("import/options", views.add_findings_options, name="pro_add_findings_options"),
     path("ai/mcp-service", views.mcp_service, name="pro_mcp_service"),

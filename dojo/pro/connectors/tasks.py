@@ -91,3 +91,109 @@ def close_remapped_findings(finding_ids, user_id, record_id, **kwargs):
         config_id=record.connector.id,
     )
     return {"closed": closed_count}
+
+
+# --------------------------------------------------------------------------------------------------
+# Downstream ticketing. Every vendor call runs here, serially per connector (services_downstream.push).
+# --------------------------------------------------------------------------------------------------
+
+DOWNSTREAM_MAX_RETRIES = 5
+# Waiting for the creation budget or another worker's lock is expected: it never becomes an error row.
+DOWNSTREAM_MAX_WAITS = 100
+
+
+class _Wait(Exception):  # noqa: N818 -- a signal to the task, not an error
+
+    def __init__(self, countdown: int, limit: int):
+        super().__init__(countdown)
+        self.countdown = countdown
+        self.limit = limit
+
+
+def _push_one(task, finding, mapping=None, *, manual=False, reason="change"):
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415
+    from dojo.pro.connectors.integrators.base import RetryLater, VendorError  # noqa: PLC0415
+
+    try:
+        if manual:
+            if not services_downstream.downstream_enabled():
+                return "disabled"
+            return services_downstream.push(finding, mapping)["operation"]
+        return services_downstream.auto_push(finding, reason=reason)
+    except VendorError as exc:
+        return f"error:{exc.code}"
+    except RetryLater as exc:
+        retries = task.request.retries
+        limit = DOWNSTREAM_MAX_WAITS if not exc.record else DOWNSTREAM_MAX_RETRIES
+        if retries >= limit:
+            if exc.record:
+                target = mapping or (services_downstream.assignment_for(finding) or None)
+                target = getattr(target, "mapping", target)
+                if target is not None:
+                    services_downstream.record_error(target, exc, finding=finding,
+                                                     group=services_downstream.group_of(finding))
+            return f"error:{exc.code}"
+        # Retry-After or the rate limit's reset when GitHub gave one, else 60 s x 2^n
+        raise _Wait(exc.countdown if exc.countdown is not None else 60 * 2 ** retries, limit) from exc
+
+
+@app.task(base=ProTask, bind=True)
+def push_downstream(self, finding_id, mapping_id=None, *, manual=False, reason="change", **kwargs):
+    """Push one finding: ``manual`` to ``mapping_id`` (Push to Connector, the Triage Engine), else automatically."""
+    from dojo.models import Finding  # noqa: PLC0415
+    from dojo.pro.connectors.models import IssueTrackerMapping  # noqa: PLC0415
+
+    finding = Finding.objects.select_related("test__engagement").filter(pk=finding_id).first()
+    mapping = IssueTrackerMapping.objects.select_related("connector").filter(pk=mapping_id).first() \
+        if mapping_id else None
+    if finding is None or (manual and mapping is None):
+        return {"finding": finding_id, "result": "gone"}
+    try:
+        result = _push_one(self, finding, mapping, manual=manual, reason=reason)
+    except _Wait as wait:
+        raise self.retry(countdown=wait.countdown, max_retries=wait.limit) from None
+    return {"finding": finding_id, "result": result}
+
+
+@app.task(base=ProTask, bind=True)
+def push_downstream_test(self, test_id, finding_ids, done=0, **kwargs):
+    """After an import: push the test's findings one by one (one task per test, never one per finding)."""
+    from dojo.models import Finding  # noqa: PLC0415
+
+    ids = sorted(int(i) for i in finding_ids)
+    results = {}
+    for position, finding_id in enumerate(ids[done:], start=done):
+        finding = Finding.objects.select_related("test__engagement").filter(pk=finding_id, test_id=test_id).first()
+        if finding is None:
+            continue
+        try:
+            results[finding_id] = _push_one(self, finding)
+        except _Wait as wait:
+            # Resume with this finding after the countdown; the ones before it are done
+            raise self.retry(args=(test_id, ids), kwargs={"done": position}, countdown=wait.countdown,
+                             max_retries=wait.limit) from None
+    return {"test": test_id, "results": results}
+
+
+@app.task(base=ProTask)
+def test_downstream_connection(connector_id, **kwargs):
+    """Pro's "Test connection": one authenticated GET as the token's user; the result is stored on the connector."""
+    from django.utils import timezone  # noqa: PLC0415
+
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415
+    from dojo.pro.connectors.integrators.base import RetryLater, VendorError  # noqa: PLC0415
+    from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415
+
+    connector = DownstreamConnector.objects.filter(pk=connector_id).first()
+    if connector is None:
+        return None
+    try:
+        login = services_downstream.client_for(connector).token_login()
+        result = {"ok": True, "login": login}
+    except (VendorError, RetryLater) as exc:
+        result = {"ok": False, "code": exc.code, "message": str(exc.message)}
+    result["at"] = timezone.now().isoformat()
+    details = dict(connector.vendor_details or {})
+    details["last_test"] = result
+    DownstreamConnector.objects.filter(pk=connector_id).update(vendor_details=details)
+    return result

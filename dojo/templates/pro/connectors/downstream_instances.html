@@ -1,0 +1,46 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream-instances{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud-arrow-up{% endblock %}
+{% block pro_title %}{% blocktrans with name=spec.display_name %}{{ name }} Connectors{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.display_name %}Send findings to {{ name }} as tickets.{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+{% if not enabled %}
+<div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Downstream Connectors are turned off, so nothing is sent." %} <a href="{% url 'pro_connectors_downstream' %}">{% trans "Downstream Connectors" %}</a></p></div>
+{% endif %}
+<section class="dd-card" aria-labelledby="pro-ds-instances-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-instances-title"><i class="fa-brands fa-github" aria-hidden="true"></i> {% trans "All Instances" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ connectors|length }}</span></h2>
+        {% if can_add %}<div class="dd-card__actions"><a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_downstream_new' spec.key %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Connector" %}</a></div>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if connectors %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Instance Label" %}</th><th scope="col">{% trans "Authentication Location" %}</th><th scope="col">{% trans "Total Mappings" %}</th><th scope="col">{% trans "Total Assignments" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                <tbody>
+                {% for connector in connectors %}
+                    <tr>
+                        <td><a href="{% url 'pro_connectors_downstream_mappings' spec.key connector.id %}">{{ connector.label }}</a>{% if not connector.enabled %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
+                        <td class="font-mono text-sm">{{ connector.location }}</td>
+                        <td>{{ connector.n_mappings }}</td>
+                        <td>{{ connector.n_assignments }}</td>
+                        <td class="text-right whitespace-nowrap">
+                            {% if can_change %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_connectors_downstream_edit' spec.key connector.id %}">{% trans "Edit" %}</a>{% endif %}
+                            {% if can_delete %}
+                            <form method="post" action="{% url 'pro_connectors_downstream_delete' spec.key connector.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this connector, its mappings and assignments?" %}');">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger dd-btn--sm">{% trans "Delete" %}</button></form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="m-0 text-text-muted">{% trans "No configured connectors found." %}</p>
+        {% endif %}
+    </div>
+</section>
+</div>
+{% endblock %}

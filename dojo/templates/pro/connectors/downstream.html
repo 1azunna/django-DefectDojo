@@ -9,6 +9,23 @@
 <div class="flex flex-col gap-4">
 <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "More information about supported DefectDojo connectors can be found on our documentation site." %} <a href="https://docs.defectdojo.com/" target="_blank" rel="noopener noreferrer">{% trans "Documentation" %} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a></p></div>
 
+<section class="dd-card dd-card--small" aria-labelledby="pro-ds-switch-title" data-pro-downstream-switch>
+    <div class="flex flex-wrap items-center gap-4">
+        <div class="flex-1 min-w-0">
+            <h2 class="text-base font-bold m-0 flex items-center gap-2" id="pro-ds-switch-title"><i class="fa-solid fa-power-off" aria-hidden="true"></i> {% trans "Downstream Connectors" %}
+                {% if downstream_enabled %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</h2>
+            <p class="text-sm text-text-muted m-0 mt-1">{% if downstream_enabled %}{% trans "Findings are sent to the ticketing connectors below as their assignments say." %}{% else %}{% trans "Downstream Connectors are turned off, so nothing is sent." %}{% endif %}</p>
+        </div>
+        {% if can_switch %}
+        <form method="post" action="{% url 'pro_connectors_downstream_settings' %}" class="ml-auto">
+            {% csrf_token %}
+            <input type="hidden" name="enabled" value="{% if downstream_enabled %}false{% else %}true{% endif %}">
+            <button type="submit" class="dd-btn {% if downstream_enabled %}dd-btn--outlined{% else %}dd-btn--primary{% endif %}">{% if downstream_enabled %}{% trans "Turn Off" %}{% else %}{% trans "Turn On" %}{% endif %}</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+
 <section class="dd-card" aria-labelledby="pro-ds-configured-title" data-pro-tile-list>
     <div class="dd-card__header items-center">
         <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-configured-title"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Configured Connectors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-count>{{ configured|length }}</span></h2>
@@ -73,7 +90,7 @@
         <div class="dd-card__actions">
             <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
         </div>
-        <p class="dd-card__subtitle">{% trans "Jira, email, Microsoft Teams, Slack and webhooks are configured on the DefectDojo pages they link to. The other services need DefectDojo Pro." %}</p>
+        <p class="dd-card__subtitle">{% trans "GitHub is configured on its connector pages. Jira, email, Microsoft Teams, Slack and webhooks are configured on the DefectDojo pages they link to. The other services need DefectDojo Pro." %}</p>
     </div>
     <div class="dd-card__body flex flex-col gap-4">
         {% for category, rows in groups %}
