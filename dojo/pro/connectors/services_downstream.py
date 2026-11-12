@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta
 
@@ -151,9 +152,37 @@ def severity_label(severity: str) -> str:
     return f"security / {severity}"
 
 
+_BACKTICKS = re.compile(r"`+")
+
+
+def _fence(text: str, minimum: int) -> str:
+    return "`" * max(minimum, max((len(run) for run in _BACKTICKS.findall(text)), default=0) + 1)
+
+
+def inline_text(text) -> str:
+    """
+    Finding text inline in an issue: one line in a code span whose backtick fence is longer than any run in the
+    text, so GitHub renders it literally (no mention, issue reference, link, image, HTML or emphasis).
+    """
+    text = " ".join(str(text or "").split())
+    if not text:
+        return ""
+    fence = _fence(text, 1)
+    return f"{fence} {text} {fence}"
+
+
+def block_text(text) -> list[str]:
+    """Free finding text (description, notes, ...) in a fenced code block whose fence no line of it can close."""
+    text = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not text.strip():
+        return []
+    fence = _fence(text, 3)
+    return [f"{fence}text", text, fence]
+
+
 def _section(title, text):
-    text = str(text or "").strip()
-    return [f"### {title}", "", text, ""] if text else []
+    block = block_text(text)
+    return [f"### {title}", "", *block, ""] if block else []
 
 
 def ticket_content(ticket: DownstreamTicket, finding, group=None) -> tuple[str, str, list[str]]:
@@ -161,7 +190,8 @@ def ticket_content(ticket: DownstreamTicket, finding, group=None) -> tuple[str, 
     if group is not None:
         title = group.name
         lines = [f"**{_('Severity')}:** {severity}", "", f"### {_('Findings')}", ""]
-        lines.extend(f"- [{member.title}]({_site_url(reverse('view_finding', args=(member.id,)))}) ({member.severity})"
+        lines.extend(f"- {inline_text(member.title)} ({member.severity}): "
+                     f"[{_('View')}]({_site_url(reverse('view_finding', args=(member.id,)))})"
                      for member in group.findings.order_by("id"))
         lines += ["", f"[{_('View in DefectDojo')}]({_site_url(reverse('view_finding_group', args=(group.id,)))})"]
     else:
@@ -171,12 +201,12 @@ def ticket_content(ticket: DownstreamTicket, finding, group=None) -> tuple[str, 
             lines += [f"**CWE:** CWE-{finding.cwe}", ""]
         vulnerability_ids = [str(v) for v in (finding.vulnerability_ids or []) if v]
         if vulnerability_ids:
-            lines += [f"**{_('Vulnerability IDs')}:** {', '.join(vulnerability_ids)}", ""]
+            lines += [f"**{_('Vulnerability IDs')}:** {inline_text(', '.join(vulnerability_ids))}", ""]
         if finding.component_name:
             component = f"{finding.component_name} {finding.component_version or ''}".strip()
-            lines += [f"**{_('Component')}:** {component}", ""]
+            lines += [f"**{_('Component')}:** {inline_text(component)}", ""]
         if finding.file_path:
-            lines += [f"**{_('File Path')}:** {finding.file_path}", ""]
+            lines += [f"**{_('File Path')}:** {inline_text(finding.file_path)}", ""]
         lines += _section(_("Description"), finding.description)
         lines += _section(_("Mitigation"), finding.mitigation)
         lines += _section(_("Impact"), finding.impact)
@@ -356,7 +386,8 @@ def _push_notes(client, repo, ticket, finding, group):
              .select_related("author").order_by("id").distinct())
     for note in notes:
         author = note.author.username if note.author else ""
-        client.add_comment(repo, ticket.external_id, f"**{author}:**\n\n{note.entry}" if author else note.entry)
+        entry = "\n".join(block_text(note.entry))
+        client.add_comment(repo, ticket.external_id, f"**{inline_text(author)}:**\n\n{entry}" if author else entry)
         posted.add(note.id)
         _save(ticket, posted_note_ids=sorted(posted))
 

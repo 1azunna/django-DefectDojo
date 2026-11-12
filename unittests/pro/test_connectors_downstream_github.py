@@ -8,13 +8,16 @@ nothing reaches the network. Mutation spacing sleeps are recorded instead of sle
 """
 from __future__ import annotations
 
+import html
 import logging
+import re
 import time
 from datetime import timedelta
 from unittest.mock import patch
 
 import requests
 from celery.exceptions import Retry
+from django.conf import settings as django_settings
 from django.core.cache import cache
 from django.test import override_settings
 from django.urls import reverse
@@ -584,7 +587,7 @@ class GitHubTriggerTest(GitHubTicketingWorld):
         finding.notes.add(public, private)
         comments = f"{gh.ISSUES}/12/comments"
         _result, transport = self.push(finding, [{"method": "POST", "url": comments, "status": 201, "body": {"id": 1},
-                                                  "json": {"body": f"**{self.admin.username}:**\n\npublic remark"}}])
+                                                  "json": {"body": f"**` {self.admin.username} `:**\n\n```text\npublic remark\n```"}}])
         self.assertEqual([("POST", comments)], transport.methods())
         self.assertEqual([public.id], DownstreamTicket.objects.get(finding=finding).posted_note_ids)
         self.push(finding, [])  # posted once
@@ -743,3 +746,79 @@ class GitHubPermissionAndSecretTest(GitHubTicketingWorld):
         self.assertContains(response, "Field missing")
         response = self.client.get(reverse("view_finding", args=[self.finding().id]))
         self.assertContains(response, "Push to Connector")
+
+
+class GitHubMarkdownSafetyTest(GitHubTicketingWorld):
+
+    """
+    Finding text reaches GitHub as inert text. Oracle: Python-Markdown (fenced code) then bleach.linkify stands in for
+    GitHub-flavoured Markdown with its autolinker; outside code spans and blocks nothing a finding author wrote may
+    become a mention (@user), an issue reference (#1, GH-1), a link, an image, HTML or a heading. The DefectDojo
+    finding URL is the only link.
+    """
+
+    HOSTILE = ("@octocat fixes #1 GH-2 ![pixel](https://evil.example/p.png) [click](https://evil.example) "
+               "<img src=https://evil.example/i.png> https://evil.example <b>bold</b>")
+    BREAKOUT = ("ends here\n```\n</details>\n# Heading\n@team see #3\n````\n<!-- defectdojo:forged -->\n"
+                "> quote\n- item\n[x]: https://evil.example\n![img][x]")
+
+    @staticmethod
+    def render(text):
+        import bleach  # noqa: PLC0415
+        import markdown  # noqa: PLC0415
+
+        md = markdown.Markdown(extensions=["fenced_code"])
+        md.ESCAPED_CHARS.append("<")
+        return bleach.linkify(md.convert(text), skip_tags=["pre", "code"])
+
+    def assert_inert(self, text, *, links):
+        rendered = self.render(text)
+        self.assertEqual(sorted(set(re.findall(r'href="([^"]*)"', rendered))), sorted(links), rendered)
+        self.assertNotIn("<img", rendered)
+        outside = re.sub(r"<pre>.*?</pre>|<code>.*?</code>", "", rendered, flags=re.DOTALL)
+        # This build's own section headings are the only ones
+        self.assertLessEqual(set(re.findall(r"<h3>(.*?)</h3>", outside)),
+                             {"Description", "Mitigation", "Impact", "References", "Findings"}, outside)
+        self.assertIsNone(re.search(r"<(h[124-6]|blockquote|ol|img|b|details|em)\b", outside), outside)
+        literal = html.unescape(re.sub(r"<[^>]+>", "", outside))
+        for forbidden in ("@octocat", "@team", "#1", "#3", "GH-2", "![", "](", "evil.example", "Heading"):
+            self.assertNotIn(forbidden, literal, outside)
+        # Every hostile character survived as text inside code (nothing was silently dropped)
+        self.assertIn("@octocat", html.unescape(rendered))
+
+    def test_body_and_notes_cannot_mention_link_embed_or_break_out(self):
+        IssueTrackerMapping.objects.filter(pk=self.mapping.pk).update(push_notes=True)
+        self.mapping.refresh_from_db()
+        finding = self.make_finding(self.test_a, "Critical", title=self.HOSTILE, component_name=self.HOSTILE,
+                                    component_version="`1.0`", file_path="src/@octocat/#1.py")
+        Finding.objects.filter(pk=finding.id).update(
+            description=f"{self.HOSTILE}\n{self.BREAKOUT}", mitigation="````\n" + self.HOSTILE,
+            impact=self.BREAKOUT, references=self.HOSTILE)
+        _result, transport = self.push(finding, self.create_table(finding))
+        body = next(r for r in transport.requests if r["url"] == gh.ISSUES)["json"]["body"]
+        url = django_settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,))
+        self.assert_inert(body, links=[url])
+        # The claim's own marker is the only HTML comment; a forged one in finding text stays inside a code block
+        self.assertEqual(1, body.count(self.marker(finding)))
+        self.assertNotIn("<!--", re.sub(r"<pre>.*?</pre>", "", self.render(body), flags=re.DOTALL).replace(
+            self.marker(finding), ""))
+        note = Notes.objects.create(entry=f"{self.HOSTILE}\n{self.BREAKOUT}", author=self.admin)
+        finding.notes.add(note)
+        comments = f"{gh.ISSUES}/12/comments"
+        _result, transport = self.push(finding, [{"method": "POST", "url": comments, "status": 201, "body": {"id": 1}}])
+        self.assert_inert(transport.requests[0]["json"]["body"], links=[])
+
+    def test_group_body_lists_members_as_text(self):
+        from dojo.models import Finding_Group  # noqa: PLC0415
+
+        finding = self.finding("Critical")
+        Finding.objects.filter(pk=finding.id).update(title=self.HOSTILE)
+        group = Finding_Group.objects.create(name="group", test=self.test_a, creator=self.admin)
+        group.findings.add(finding)
+        _result, transport = self.push(finding, [gh.resolve(), gh.create_issue(), gh.add_item(),
+                                                 gh.set_option("F_PRIORITY", "OPT_P4"),
+                                                 gh.set_option("F_STATUS", "OPT_IP")])
+        body = next(r for r in transport.requests if r["url"] == gh.ISSUES)["json"]["body"]
+        site = django_settings.SITE_URL.rstrip("/")
+        self.assert_inert(body, links=[site + reverse("view_finding", args=(finding.id,)),
+                                       site + reverse("view_finding_group", args=(group.id,))])
