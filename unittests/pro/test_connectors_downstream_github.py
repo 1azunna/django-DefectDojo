@@ -880,3 +880,159 @@ class GitHubResponseCapTest(GitHubTicketingWorld):
         self.assertEqual("response_too_large", caught.exception.code)
         self.assertEqual(0, raw.sent)
         self.assertTrue(raw.closed)
+
+
+APP_ID, INSTALLATION_ID, APP_SLUG = "424242", "77", "dojo-app"
+INSTALLATION_TOKEN = "ghs_installationtokenmintedforonerepo00001"
+
+
+class GitHubAppCredentialTest(GitHubTicketingWorld):
+
+    """A connector authenticated as a GitHub App: JWT -> repository-scoped installation token -> the same calls."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+        from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.private_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                            serialization.NoEncryption()).decode()
+        cls.public_key = key.public_key()
+        cls.connector.auth_type, cls.connector.app_id, cls.connector.installation_id = "app", APP_ID, INSTALLATION_ID
+        cls.connector.secret = dojo_crypto_encrypt(cls.private_pem)
+        cls.connector.save()
+
+    def jwt_check(self, header):
+        import jwt  # noqa: PLC0415
+
+        if not header.startswith("Bearer "):
+            return "no Bearer JWT"
+        try:
+            claims = jwt.decode(header[len("Bearer "):], self.public_key, algorithms=["RS256"])
+        except jwt.PyJWTError as exc:
+            return f"JWT rejected: {exc}"
+        now = time.time()
+        if claims.get("iss") != APP_ID or not (claims["iat"] <= now - 55) or not (0 < claims["exp"] - now <= 600):
+            return f"JWT claims {claims!r}"
+        return None
+
+    def mint(self, *, repositories=(gh.REPO,), status=201):
+        return {"method": "POST", "url": f"{gh.API}/app/installations/{INSTALLATION_ID}/access_tokens",
+                "auth": self.jwt_check, "json": {"repositories": list(repositories)} if repositories else None,
+                "status": status, "body": {"token": INSTALLATION_TOKEN, "expires_at": "2099-01-01T00:00:00Z"}
+                if status == 201 else {"message": "Not Found"}}
+
+    @staticmethod
+    def as_installation(entries):
+        return [{**entry, "auth": f"Bearer {INSTALLATION_TOKEN}"} for entry in entries]
+
+    def test_app_mints_a_repository_scoped_installation_token_and_pushes(self):
+        finding = self.finding("Critical")
+        _result, transport = self.push(finding, [self.mint(), *self.as_installation(self.create_table(finding))])
+        self.assertEqual(f"{gh.API}/app/installations/{INSTALLATION_ID}/access_tokens", transport.requests[0]["url"])
+        self.assertEqual("12", DownstreamTicket.objects.get(finding=finding).external_id)
+        # The private key and the JWT never go anywhere but the mint request's header
+        for request in transport.requests:
+            self.assertNotIn("PRIVATE KEY", repr(request))
+        self.assertTrue(all(r["headers"]["Authorization"] == f"Bearer {INSTALLATION_TOKEN}"
+                            for r in transport.requests[1:]))
+
+    def test_app_lost_create_adopts_only_the_apps_bot_issue(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([self.mint(), *self.as_installation(
+            [gh.resolve(), gh.create_issue(raise_=requests.ConnectionError("reset"))])])
+        with transport.installed(), self.assertRaises(RetryLater):
+            services_downstream.push(finding, self.mapping)
+        transport.assert_complete(self)
+        claim = DownstreamTicket.objects.get(finding=finding)
+        bot = f"{APP_SLUG}[bot]"
+        since = (claim.pending_since - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        marker = self.marker(finding)
+        listed = [GitHubPushTest.listed(40, marker, login="a-human"), GitHubPushTest.listed(41, marker, login=bot)]
+        self.push(finding, [
+            {"method": "GET", "url": f"{gh.API}/app", "auth": self.jwt_check, "body": {"slug": APP_SLUG}},
+            self.mint(),
+            *self.as_installation([
+                {"method": "GET", "url": gh.ISSUES, "body": listed,
+                 "params": {"state": "all", "creator": bot, "since": since}},
+                gh.add_item(content="I_41"), gh.patch_content(number=41),
+                gh.set_option("F_PRIORITY", "OPT_P4"), gh.set_option("F_STATUS", "OPT_IP")])])
+        self.assertEqual("41", DownstreamTicket.objects.get(finding=finding).external_id)
+
+    def test_installation_not_found_records_an_error_and_sends_nothing_else(self):
+        finding = self.finding("Critical")
+        transport = gh.GitHubTransport([self.mint(status=404)])
+        with transport.installed(), self.assertRaises(VendorError):
+            services_downstream.push(finding, self.mapping)
+        transport.assert_complete(self)
+        error = DownstreamError.objects.get()
+        self.assertEqual("installation_not_found", error.code)
+        self.assertNotIn("PRIVATE KEY", error.user_message + error.original_message)
+        self.assertFalse(DownstreamTicket.objects.exists())
+
+    def test_test_connection_names_the_apps_bot(self):
+        transport = gh.GitHubTransport([
+            {"method": "GET", "url": f"{gh.API}/app", "auth": self.jwt_check, "body": {"slug": APP_SLUG}},
+            self.mint(repositories=())])
+        with transport.installed():
+            result = tasks.test_downstream_connection.run(self.connector.id)
+        transport.assert_complete(self)
+        self.assertEqual((True, f"{APP_SLUG}[bot]"), (result["ok"], result["login"]))
+
+    def test_form_stores_the_app_key_encrypted_and_never_renders_it(self):
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_downstream_new", args=["github"])
+        data = {"label": "App connector", "location": "https://github.com/other", "auth_type": "app",
+                "app_id": "99", "installation_id": "123", "private_key": self.private_pem}
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            response = self.client.post(url, data)
+        self.assertEqual(302, response.status_code)
+        connector = DownstreamConnector.objects.get(label="App connector")
+        self.assertEqual(("app", "99", "123"), (connector.auth_type, connector.app_id, connector.installation_id))
+        self.assertNotIn("PRIVATE KEY", connector.secret)
+        self.assertEqual(self.private_pem.strip(), prepare_for_view(connector.secret))
+        edit = reverse("pro_connectors_downstream_edit", args=["github", connector.id])
+        for page in (edit, reverse("pro_connectors_downstream_mappings", args=["github", connector.id]),
+                     reverse("pro_connectors_downstream")):
+            content = self.client.get(page).content.decode()
+            self.assertNotIn("PRIVATE KEY", content)
+            self.assertNotIn(self.private_pem.splitlines()[1], content)
+        # A blank key on edit keeps the stored one
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            self.client.post(edit, {**data, "private_key": ""})
+        connector.refresh_from_db()
+        self.assertEqual(self.private_pem.strip(), prepare_for_view(connector.secret))
+
+    def test_form_validates_the_app_fields_without_contacting_github(self):
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_downstream_new", args=["github"])
+        base = {"label": "Bad app", "location": "https://github.com/other", "auth_type": "app"}
+        cases = [({"app_id": "x1", "installation_id": "1", "private_key": self.private_pem}, "app_id"),
+                 ({"app_id": "1", "installation_id": "", "private_key": self.private_pem}, "installation_id"),
+                 ({"app_id": "1", "installation_id": "1", "private_key": "not a key"}, "private_key"),
+                 ({"app_id": "1", "installation_id": "1", "private_key": ""}, "private_key")]
+        transport = gh.GitHubTransport([])
+        for extra, field in cases:
+            with self.subTest(field=field), fake_dns({"api.github.com": "140.82.112.6"}), transport.installed():
+                response = self.client.post(url, {**base, **extra})
+                self.assertEqual(200, response.status_code)
+                self.assertIn(field, response.context["form"].errors)
+        # Only OSS's open-source message fetch (refused by the socket guard) may appear; nothing went to GitHub
+        self.assertEqual([], [r["url"] for r in transport.requests if "github" in r["url"]])
+        self.assertFalse(DownstreamConnector.objects.filter(label="Bad app").exists())
+
+    def test_switching_from_a_token_to_an_app_needs_the_private_key(self):
+        token_connector = DownstreamConnector.objects.create(
+            integration_type="GitHub", label="Token", location="https://github.com/other",
+            secret=dojo_crypto_encrypt(gh.TOKEN))
+        self.client.force_login(self.admin)
+        edit = reverse("pro_connectors_downstream_edit", args=["github", token_connector.id])
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            response = self.client.post(edit, {"label": "Token", "location": "https://github.com/other",
+                                               "auth_type": "app", "app_id": "5", "installation_id": "6"})
+        self.assertEqual(200, response.status_code, "the form must not be accepted without the App's key")
+        self.assertIn("private_key", response.context["form"].errors)
+        token_connector.refresh_from_db()
+        self.assertEqual(("token", gh.TOKEN), (token_connector.auth_type, prepare_for_view(token_connector.secret)))

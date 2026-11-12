@@ -3,7 +3,8 @@ A fake GitHub for the downstream GitHub integrator tests: an expected-request ta
 ``requests.Session.request`` (the transport every client call goes through), plus the canned REST and GraphQL bodies.
 
 Each entry: {"method", "url", "params" (subset), "json" (exact dict, or a callable returning a problem string or
-None), "status", "body", "headers", "raise" (an exception to raise instead of answering)}. Entries are consumed in
+None), "auth" (the Authorization header, default the PAT's; or a callable returning a problem string or None),
+"status", "body", "headers", "raise" (an exception to raise instead of answering)}. Entries are consumed in
 order for a given method + URL, so the table also asserts the call sequence. A request outside the table is
 recorded in ``unexpected`` and answered 599.
 """
@@ -134,7 +135,12 @@ class GitHubTransport:
 
     def _check(self, entry, params, json, headers, kwargs):
         where = f"{entry['method']} {entry['url']}"
-        if headers.get("Authorization") != AUTH:
+        expected_auth = entry.get("auth", AUTH)
+        if callable(expected_auth):
+            problem = expected_auth(headers.get("Authorization", ""))
+            if problem:
+                self.mismatches.append(f"{where}: {problem}")
+        elif headers.get("Authorization") != expected_auth:
             self.mismatches.append(f"{where}: Authorization header")
         if kwargs.get("allow_redirects") is not False:
             self.mismatches.append(f"{where}: redirects not disabled")

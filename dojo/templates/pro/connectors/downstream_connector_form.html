@@ -16,18 +16,31 @@
             {% with field=form.label %}{% include "pro/connectors/_field.html" %}{% endwith %}
             {% with field=form.location %}{% include "pro/connectors/_field.html" %}{% endwith %}
             {% if spec.location_help %}<p class="text-sm text-text-muted m-0 -mt-2">{{ spec.location_help }}</p>{% endif %}
+            {% with field=form.auth_type %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div class="flex flex-col gap-4" data-pro-auth-panel="token"{% if form.auth_type.value == "app" %} hidden{% endif %}>
             <div class="flex flex-col gap-1" data-field="token">
-                <label class="font-semibold" for="{{ form.token.id_for_label }}">{{ form.token.label }}{% if form.token.field.required %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
+                <label class="font-semibold" for="{{ form.token.id_for_label }}">{{ form.token.label }}{% if not has_token or form.auth_type.value != stored_auth %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
                     <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.token.help_text }}" aria-hidden="true"></i></label>
                 <div class="flex gap-2">
                     {{ form.token }}
                     <button type="button" class="dd-btn dd-btn--outlined dd-btn--icon" data-pro-reveal="{{ form.token.id_for_label }}" aria-pressed="false" aria-label="{% trans 'Show or hide the token' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
                 </div>
                 <p class="text-sm text-text-muted m-0" id="{{ form.token.auto_id }}_helptext">{{ form.token.help_text }}{% if spec.token_help %} {{ spec.token_help }}{% endif %}</p>
-                {% if has_token %}<p class="text-sm m-0" data-token-state><i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "A token is stored." %}</p>{% endif %}
+                {% if has_token and stored_auth == "token" %}<p class="text-sm m-0" data-token-state><i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "A token is stored." %}</p>{% endif %}
                 {% for error in form.token.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
             </div>
-            <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Saving does not contact GitHub. Use Test Connection on the connector's page to check the token." %}</p></div>
+            </div>
+            <div class="flex flex-col gap-4" data-pro-auth-panel="app"{% if form.auth_type.value != "app" %} hidden{% endif %}>
+                <div class="grid gap-4 sm:grid-cols-2">
+                    {% with field=form.app_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=form.installation_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                </div>
+                {% with field=form.private_key %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <p class="text-sm text-text-muted m-0">{{ form.private_key.help_text }}</p>
+                {% if has_token and stored_auth == "app" %}<p class="text-sm m-0" data-token-state><i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "A private key is stored." %}</p>{% endif %}
+                <p class="text-sm text-text-muted m-0">{% trans "The App needs the Issues (read and write) and Metadata (read) repository permissions, and Projects (read and write) on the organization. Tokens are minted for one repository at a time." %}</p>
+            </div>
+            <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Saving does not contact GitHub. Use Test Connection on the connector's page to check the credentials." %}</p></div>
             <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
         </form>
     </div>

@@ -151,6 +151,11 @@ AUTO_CREATE_CONFIGS = (AssignmentConfig.AUTO_ADD_LINK, AssignmentConfig.AUTO_ADD
 AUTO_UPDATE_CONFIGS = (AssignmentConfig.AUTO_EDIT_LINK, AssignmentConfig.AUTO_ADD_AND_EDIT_LINK)
 
 
+class DownstreamAuthType(models.TextChoices):
+    TOKEN = "token", _("Personal Access Token")
+    APP = "app", _("GitHub App")
+
+
 class DownstreamErrorType(models.TextChoices):
     BROKER = "broker", _("Broker")
     DOJO = "dojo", _("DefectDojo")

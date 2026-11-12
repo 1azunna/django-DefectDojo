@@ -260,6 +260,9 @@ def _integrators(user) -> list[Configured]:
         if connector.n_errors:
             lines.append(Line(_plural(connector.n_errors, _("%(count)s Error"), _("%(count)s Errors")),
                               "fa-solid fa-triangle-exclamation", "danger"))
+        if connector.uses_app:
+            lines.insert(0, Line(_("GitHub App %(app)s, Installation %(installation)s") % {
+                "app": connector.app_id, "installation": connector.installation_id}, "fa-solid fa-robot"))
         if not connector.has_token:
             lines.insert(0, Line(_("No Token Stored"), "fa-solid fa-triangle-exclamation", "danger"))
         if not connector.enabled:

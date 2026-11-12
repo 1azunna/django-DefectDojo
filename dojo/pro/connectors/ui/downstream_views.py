@@ -121,6 +121,7 @@ def _connector_form(request, spec, connector=None):
     return render(request, "pro/connectors/downstream_connector_form.html", {
         "spec": spec, "form": form, "connector": connector,
         "has_token": bool(connector and connector.has_token),
+        "stored_auth": connector.auth_type if connector else "",
     })
 
 

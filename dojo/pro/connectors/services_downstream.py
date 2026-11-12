@@ -241,7 +241,9 @@ def record_error(mapping, exc, *, finding=None, group=None) -> DownstreamError:
 # Push
 # --------------------------------------------------------------------------------------------------
 
-def client_for(connector: DownstreamConnector, *, session=None):
+def client_for(connector: DownstreamConnector, *, repository: str = "", session=None):
+    """The connector's client; a GitHub App's installation token is limited to ``repository`` when given."""
+    from dojo.pro.connectors.integrators.github import AppCredential  # noqa: PLC0415 -- requests, on use
     from dojo.utils import prepare_for_view  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
     spec = integrator_for(connector)
@@ -250,6 +252,10 @@ def client_for(connector: DownstreamConnector, *, session=None):
                           error_type=DownstreamErrorType.DOJO)
     if not connector.secret:
         raise VendorError(code="no_token", message=_("No token is stored for this connector."), error_type=DownstreamErrorType.DOJO)
+    if connector.uses_app:
+        app = AppCredential(app_id=connector.app_id, installation_id=connector.installation_id,
+                            private_key=prepare_for_view(connector.secret))
+        return spec.client_class()(location=connector.location, app=app, repository=repository, session=session)
     return spec.client_class()(location=connector.location, token=prepare_for_view(connector.secret),
                                session=session)
 
@@ -305,7 +311,8 @@ def push(finding, mapping: IssueTrackerMapping, *, allow_create=True, allow_upda
     group = group_of(finding)
     try:
         with connector_lock(mapping.connector_id):
-            client = client or client_for(mapping.connector)
+            client = client or client_for(mapping.connector,
+                                          repository=str((mapping.identifiers or {}).get("repository_name") or ""))
             try:
                 return _push(client, finding, group, mapping, allow_create=allow_create, allow_update=allow_update)
             except StaleVendorIdsError:
@@ -469,13 +476,22 @@ def save_connector(spec, data: dict, *, user, connector: DownstreamConnector | N
 
     connector = connector or DownstreamConnector(integration_type=spec.integration_type, created_by=user)
     location_changed = connector.pk is not None and connector.location != data["location"]
+    credentials_changed = connector.pk is not None and (
+        connector.auth_type, connector.app_id, connector.installation_id) != (
+        data["auth_type"], data.get("app_id", ""), data.get("installation_id", ""))
     connector.label = data["label"]
     connector.location = data["location"]
-    if data.get("token"):
-        connector.secret = dojo_crypto_encrypt(data["token"])
+    connector.auth_type = data["auth_type"]
+    connector.app_id = data.get("app_id", "")
+    connector.installation_id = data.get("installation_id", "")
+    # data["secret"]: a new token or App private key; blank keeps the stored one (the form allows that only for the
+    # same kind of credential on the same Location)
+    if data.get("secret"):
+        connector.secret = dojo_crypto_encrypt(data["secret"])
+    if data.get("secret") or credentials_changed:
         connector.vendor_details = {k: v for k, v in (connector.vendor_details or {}).items() if k != "last_test"}
     connector.save()
-    if location_changed or data.get("token"):
+    if location_changed or credentials_changed or data.get("secret"):
         # Resolved ids belong to the old host or token
         IssueTrackerMapping.objects.filter(connector=connector).update(vendor_cache={})
     return connector

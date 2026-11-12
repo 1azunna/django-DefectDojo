@@ -10,10 +10,16 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
-from dojo.pro.connectors.constants import MINIMUM_SEVERITY_CHOICES, SEVERITY_KEYS, STATUS_KEYS, AssignmentConfig
+from dojo.pro.connectors.constants import (
+    MINIMUM_SEVERITY_CHOICES,
+    SEVERITY_KEYS,
+    STATUS_KEYS,
+    AssignmentConfig,
+    DownstreamAuthType,
+)
 from dojo.pro.connectors.integrators.base import VendorError
 from dojo.pro.connectors.models import DownstreamConnector, IssueTrackerAssignment
-from dojo.pro.connectors.ui.forms import style_widgets
+from dojo.pro.connectors.ui.forms import SecretTextarea, style_widgets
 from dojo.product.queries import get_authorized_products
 
 SEVERITY_LABELS = {"info": _("Info Mapping"), "low": _("Low Mapping"), "medium": _("Medium Mapping"),
@@ -28,21 +34,41 @@ class DownstreamConnectorForm(forms.Form):
         "The label to identify this integration from another instance of the same type."))
     location = forms.CharField(label=_("Location"), max_length=255, help_text=_(
         "The location that the integration is hosted at."))
-    token = forms.CharField(label=_("Token"), max_length=2000, strip=True, help_text=TOKEN_HELP,
+    auth_type = forms.ChoiceField(label=_("Authentication Type"), choices=DownstreamAuthType.choices, required=False,
+                                  initial=DownstreamAuthType.TOKEN, help_text=_(
+                                      "A personal access token, or a GitHub App installed on the organization or user."))
+    token = forms.CharField(label=_("Token"), max_length=2000, strip=True, required=False, help_text=TOKEN_HELP,
                             widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}))
+    app_id = forms.CharField(label=_("App ID"), max_length=32, required=False, help_text=_(
+        "The GitHub App's App ID, shown on the App's settings page."))
+    installation_id = forms.CharField(label=_("Installation ID"), max_length=32, required=False, help_text=_(
+        "The ID of the App's installation on the organization or user (the number at the end of the "
+        "installation's settings URL)."))
+    private_key = forms.CharField(label=_("Private Key"), max_length=10000, strip=True, required=False,
+                                  widget=SecretTextarea(attrs={"rows": 6, "autocomplete": "off", "spellcheck": "false"}),
+                                  help_text=_("The GitHub App's private key (the .pem file GitHub generates)."))
 
     def __init__(self, *args, spec, connector: DownstreamConnector | None = None, **kwargs):
         self.spec = spec
         self.connector = connector
         initial = kwargs.pop("initial", None) or {}
         if connector is not None:
-            initial = {"label": connector.label, "location": connector.location, **initial}
+            initial = {"label": connector.label, "location": connector.location, "auth_type": connector.auth_type,
+                       "app_id": connector.app_id, "installation_id": connector.installation_id, **initial}
         super().__init__(*args, initial=initial, **kwargs)
         self.fields["location"].widget.attrs["placeholder"] = spec.location_placeholder
-        if connector is not None:
-            self.fields["token"].required = False
-            self.fields["token"].help_text = f"{TOKEN_HELP} {_('Leave blank to keep the stored token.')}"
+        if connector is not None and connector.has_token:
+            keep = _("Leave blank to keep the stored token.")
+            self.fields["token"].help_text = f"{TOKEN_HELP} {keep}"
+            self.fields["private_key"].help_text = (f"{self.fields['private_key'].help_text} "
+                                                    f"{_('Leave blank to keep the stored private key.')}")
         style_widgets(self)
+
+    def stored_secret_kind(self):
+        """The kind of secret stored now ("token" or "app"), or None."""
+        if self.connector is None or not self.connector.has_token:
+            return None
+        return self.connector.auth_type
 
     def clean_label(self):
         label = self.cleaned_data["label"].strip()
@@ -64,12 +90,37 @@ class DownstreamConnectorForm(forms.Form):
             raise forms.ValidationError(exc.message) from None
         return location
 
+    def clean_auth_type(self):
+        # A form posted without it (the token-only form of the first build) is a token connector
+        return self.cleaned_data.get("auth_type") or DownstreamAuthType.TOKEN
+
     def clean(self):
         cleaned = super().clean()
-        # A token is only valid for the host it was entered for: a new Location needs it again
-        if (self.connector is not None and not cleaned.get("token") and cleaned.get("location")
-                and cleaned["location"] != self.connector.location):
-            self.add_error("token", _("Enter the token again: the Location changed."))
+        auth_type = cleaned.get("auth_type") or DownstreamAuthType.TOKEN
+        field = "private_key" if auth_type == DownstreamAuthType.APP else "token"
+        cleaned["secret"] = cleaned.get(field) or ""
+        if auth_type == DownstreamAuthType.APP:
+            for name in ("app_id", "installation_id"):
+                value = (cleaned.get(name) or "").strip()
+                if not value.isdigit():
+                    self.add_error(name, _("Enter the number GitHub shows."))
+                cleaned[name] = value
+            if cleaned["secret"]:
+                from dojo.pro.connectors.integrators.github import load_app_private_key  # noqa: PLC0415 -- on use
+
+                try:
+                    load_app_private_key(cleaned["secret"])
+                except VendorError as exc:
+                    self.add_error("private_key", exc.message)
+        else:
+            cleaned["app_id"] = cleaned["installation_id"] = ""
+        if not cleaned["secret"]:
+            # The stored secret is reused only for the same kind of credential, on the same Location: a token or an
+            # App key is only valid for the GitHub it was entered for
+            if self.stored_secret_kind() != auth_type:
+                self.add_error(field, _("This field is required."))
+            elif cleaned.get("location") and cleaned["location"] != self.connector.location:
+                self.add_error(field, _("Enter it again: the Location changed."))
         return cleaned
 
 

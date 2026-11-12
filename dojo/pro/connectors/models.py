@@ -37,6 +37,7 @@ from dojo.pro.connectors.constants import (
     MINIMUM_SEVERITY_CHOICES,
     AssignmentConfig,
     ConnectorType,
+    DownstreamAuthType,
     DownstreamErrorType,
     Engine,
     OperationStatus,
@@ -323,8 +324,13 @@ class DownstreamConnector(models.Model):
     integration_type = models.CharField(max_length=16, verbose_name=_("Connector Type"))
     label = models.CharField(max_length=255, verbose_name=_("Instance Label"))
     location = models.CharField(max_length=255, verbose_name=_("Location"))
+    # The token, or the GitHub App's private key (PEM), encrypted with dojo_crypto_encrypt; never rendered
     secret = models.TextField(blank=True, default="", editable=False,
                               help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    auth_type = models.CharField(max_length=16, choices=DownstreamAuthType.choices, default=DownstreamAuthType.TOKEN,
+                                 verbose_name=_("Authentication Type"))
+    app_id = models.CharField(max_length=32, blank=True, default="", verbose_name=_("App ID"))
+    installation_id = models.CharField(max_length=32, blank=True, default="", verbose_name=_("Installation ID"))
     vendor_details = models.JSONField(default=dict, blank=True)
     enabled = models.BooleanField(default=True)
     created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
@@ -344,6 +350,10 @@ class DownstreamConnector(models.Model):
     @property
     def has_token(self):
         return bool(self.secret)
+
+    @property
+    def uses_app(self):
+        return self.auth_type == DownstreamAuthType.APP
 
 
 class IssueTrackerMapping(models.Model):

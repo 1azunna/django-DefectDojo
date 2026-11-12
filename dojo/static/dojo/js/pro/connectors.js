@@ -315,6 +315,17 @@
     /* ---------- connector form: secret eye toggle + schedule sentence ---------- */
 
     function initSecretToggles() {
+        // Downstream connector form: show the token or the GitHub App fields for the chosen Authentication Type
+        $all('select[name="auth_type"]').forEach(function (select) {
+            var form = select.form;
+            function sync() {
+                $all('[data-pro-auth-panel]', form).forEach(function (panel) {
+                    panel.hidden = panel.getAttribute('data-pro-auth-panel') !== select.value;
+                });
+            }
+            select.addEventListener('change', sync);
+            sync();
+        });
         $all('[data-pro-reveal]').forEach(function (button) {
             var input = document.getElementById(button.getAttribute('data-pro-reveal'));
             button.addEventListener('click', function () {

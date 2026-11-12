@@ -16,7 +16,8 @@ from __future__ import annotations
 import json as json_module
 import logging
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -40,6 +41,8 @@ from dojo.utils_ssrf import SSRFError
 logger = logging.getLogger(__name__)
 
 TIMEOUT = (10, 30)
+APP_JWT_SECONDS = 9 * 60
+INSTALLATION_TOKEN_REUSE_SECONDS = 50 * 60
 READ_CHUNK_BYTES = 64 * 1024
 API_VERSION = "2022-11-28"
 LIST_PAGES = 3
@@ -143,10 +146,60 @@ def _is_marked(issue, marker: str, creator: str, not_before) -> bool:
     return author.casefold() == creator.casefold() and created is not None and created >= not_before
 
 
+@dataclass(frozen=True)
+class AppCredential:
+
+    """A GitHub App installation: the App ID, the installation ID and the App's private key (PEM)."""
+
+    app_id: str
+    installation_id: str
+    private_key: str = field(repr=False)
+
+
+def load_app_private_key(pem: str):
+    """The App's RSA private key, or VendorError("app_key_invalid"). Used by the form too (no request is sent)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415 -- only GitHub App connectors need it
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key  # noqa: PLC0415
+
+    invalid = VendorError(code="app_key_invalid", message=_(
+        "The private key must be the GitHub App's RSA private key in PEM format, as GitHub downloads it."),
+        error_type="dojo")
+    try:
+        key = load_pem_private_key(str(pem or "").strip().encode(), password=None)
+    except (ValueError, TypeError):
+        raise invalid from None
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise invalid
+    return key
+
+
+def app_jwt(credential: AppCredential, *, now: float | None = None) -> str:
+    """The App's JWT: RS256, issued 60 s in the past (clock drift), valid 9 minutes (GitHub allows 10)."""
+    import jwt  # noqa: PLC0415 -- only GitHub App connectors need it
+
+    now = int(time.time() if now is None else now)
+    payload = {"iat": now - 60, "exp": now + APP_JWT_SECONDS, "iss": str(credential.app_id)}
+    return jwt.encode(payload, load_app_private_key(credential.private_key), algorithm="RS256")
+
+
 class GitHubIssuesClient:
-    def __init__(self, *, location: str, token: str, session: requests.Session | None = None):
+
+    """
+    One client per push. With a token (``token``) every request carries it. With a GitHub App (``app``) the
+    client mints the App's JWT, exchanges it for an installation token limited to ``repository`` (when given)
+    and sends that; the JWT itself is sent only to ``/app`` endpoints of the connector's API origin.
+    """
+
+    def __init__(self, *, location: str, token: str | None = None, app: AppCredential | None = None,
+                 repository: str = "", session: requests.Session | None = None):
+        if (token is None) == (app is None):
+            msg = "Pass a token or an App credential."
+            raise ValueError(msg)
         self.location = parse_location(location)
         self._token = token
+        self._app = app
+        self._repository = repository
+        self._token_expires = None
         if session is None:
             try:
                 session = egress.session(egress.EgressPolicy.from_settings())
@@ -161,11 +214,38 @@ class GitHubIssuesClient:
 
     # ------------------------------------------------------------------------------------------- transport
 
-    def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
+    def _headers(self, *, as_app=False) -> dict:
+        bearer = app_jwt(self._app) if as_app else self._access_token()
+        return {"Authorization": f"Bearer {bearer}", "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": API_VERSION, "User-Agent": "DefectDojo"}
 
-    def request(self, method: str, path_or_url: str, *, params=None, json=None, mutation=False):
+    def _access_token(self) -> str:
+        if self._app is None:
+            return self._token
+        if self._token is None or time.time() >= self._token_expires:
+            self._mint_installation_token()
+        return self._token
+
+    def _mint_installation_token(self) -> None:
+        body = {"repositories": [self._repository]} if self._repository else None
+        try:
+            data, _r = self.request("POST", f"/app/installations/{int(self._app.installation_id)}/access_tokens",
+                                    json=body, as_app=True)
+        except StaleVendorIdsError as exc:
+            raise VendorError(code="installation_not_found", message=_(
+                "GitHub did not find the App installation, or the repository is not one it can access."),
+                original=exc.original) from None
+        except ValueError:
+            raise VendorError(code="installation_not_found", message=_("The Installation ID must be a number."),
+                              error_type="dojo") from None
+        token = (data or {}).get("token") if isinstance(data, dict) else None
+        if not token:
+            raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))
+        self._token = str(token)
+        # GitHub's tokens last an hour; a push that outlives most of it mints a fresh one
+        self._token_expires = time.time() + INSTALLATION_TOKEN_REUSE_SECONDS
+
+    def request(self, method: str, path_or_url: str, *, params=None, json=None, mutation=False, as_app=False):
         if path_or_url.startswith(("http://", "https://")):
             try:
                 require_same_origin(path_or_url, self.location.api_base)
@@ -177,7 +257,7 @@ class GitHubIssuesClient:
         if mutation:
             self.spacer.wait()
         try:
-            response = self.session.request(method, url, params=params, json=json, headers=self._headers(),
+            response = self.session.request(method, url, params=params, json=json, headers=self._headers(as_app=as_app),
                                             timeout=TIMEOUT, allow_redirects=False, stream=True)
         except SSRFError as exc:
             raise VendorError(code="egress_refused", message=_("The Location is not allowed: %(reason)s") % {"reason": exc}) \
@@ -228,15 +308,13 @@ class GitHubIssuesClient:
         if 300 <= status < 400:
             raise VendorError(code="redirect", message=_("GitHub redirected the request. Check the Location."), original=original)
         if status == 401:
-            raise VendorError(code="unauthorized", message=_("GitHub rejected the token."), original=original)
+            raise VendorError(code="unauthorized", message=_("GitHub rejected the token or the App's credentials."), original=original)
         if status in {403, 429}:
             retry_after = headers.get("Retry-After")
             remaining = headers.get("X-RateLimit-Remaining")
             if retry_after and retry_after.strip().isdigit():
                 raise RetryLater(code="rate_limited", message=_("GitHub's rate limit was reached."), countdown=int(retry_after))
             if remaining is not None and remaining.strip() == "0":
-                import time  # noqa: PLC0415 -- only here
-
                 reset = headers.get("X-RateLimit-Reset", "")
                 countdown = int(reset) - int(time.time()) + 1 if reset.strip().isdigit() else 60
                 raise RetryLater(code="rate_limited", message=_("GitHub's rate limit was reached."), countdown=max(1, countdown))
@@ -343,6 +421,14 @@ class GitHubIssuesClient:
                      mutation=True)
 
     def token_login(self) -> str:
+        """The login that the token's issues are written by: the user, or the App's bot (<slug>[bot])."""
+        if self._app is not None:
+            data, _r = self.request("GET", "/app", as_app=True)
+            slug = (data or {}).get("slug") if isinstance(data, dict) else None
+            if not slug:
+                raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))
+            self._access_token()  # the installation token works too, or the connection test says why not
+            return f"{slug}[bot]"
         data, _r = self.request("GET", "/user")
         login = (data or {}).get("login") if isinstance(data, dict) else None
         if not login:
