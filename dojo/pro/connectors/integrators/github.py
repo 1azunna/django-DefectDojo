@@ -13,6 +13,7 @@ such as a ``Link: next`` page, on any other origin is refused before it is reque
 """
 from __future__ import annotations
 
+import json as json_module
 import logging
 import re
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from dojo.utils_ssrf import SSRFError
 logger = logging.getLogger(__name__)
 
 TIMEOUT = (10, 30)
+READ_CHUNK_BYTES = 64 * 1024
 API_VERSION = "2022-11-28"
 LIST_PAGES = 3
 # GitHub's limits: an issue title of 256 characters, a body of 65,536
@@ -176,23 +178,45 @@ class GitHubIssuesClient:
             self.spacer.wait()
         try:
             response = self.session.request(method, url, params=params, json=json, headers=self._headers(),
-                                            timeout=TIMEOUT, allow_redirects=False)
+                                            timeout=TIMEOUT, allow_redirects=False, stream=True)
         except SSRFError as exc:
             raise VendorError(code="egress_refused", message=_("The Location is not allowed: %(reason)s") % {"reason": exc}) \
                 from exc
         except requests.RequestException as exc:
             raise RetryLater(code="network", message=_("Could not reach GitHub: %(error)s") % {"error": type(exc).__name__}) \
                 from exc
-        content = response.content or b""
-        if len(content) > MAX_RESPONSE_BYTES:
-            raise VendorError(code="response_too_large", message=_("GitHub's response was too large."))
+        content = self._read_capped(response)
         self._raise_for_status(response, content)
         if not content:
             return None, response
         try:
-            return response.json(), response
+            return json_module.loads(content), response
         except ValueError as exc:
             raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response.")) from exc
+
+    @staticmethod
+    def _read_capped(response) -> bytes:
+        """The body, read in chunks and refused (the response closed) as soon as it passes MAX_RESPONSE_BYTES."""
+        too_large = VendorError(code="response_too_large", message=_("GitHub's response was too large."))
+        try:
+            try:
+                declared = int(response.headers.get("Content-Length") or 0)
+            except ValueError:
+                declared = 0
+            if declared > MAX_RESPONSE_BYTES:
+                raise too_large
+            chunks, size = [], 0
+            for chunk in response.iter_content(chunk_size=READ_CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_RESPONSE_BYTES:
+                    raise too_large
+                chunks.append(chunk)
+            return b"".join(chunks)
+        except requests.RequestException as exc:
+            raise RetryLater(code="network", message=_("Could not read GitHub's answer: %(error)s")
+                             % {"error": type(exc).__name__}) from exc
+        finally:
+            response.close()
 
     @staticmethod
     def _raise_for_status(response, content: bytes) -> None:

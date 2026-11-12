@@ -138,6 +138,8 @@ class GitHubTransport:
             self.mismatches.append(f"{where}: Authorization header")
         if kwargs.get("allow_redirects") is not False:
             self.mismatches.append(f"{where}: redirects not disabled")
+        if kwargs.get("stream") is not True:
+            self.mismatches.append(f"{where}: the body is not streamed")
         if kwargs.get("timeout") != (10, 30):
             self.mismatches.append(f"{where}: timeout {kwargs.get('timeout')!r}")
         for key, value in (entry.get("params") or {}).items():
@@ -159,6 +161,7 @@ class GitHubTransport:
         response._content = body if isinstance(body, bytes) else (b"" if body is None else
                                                                    json_module.dumps(body).encode())
         response.headers.update({"Content-Type": "application/json", **(entry.get("headers") or {})})
+        response._content_consumed = True  # iter_content serves the canned body
         response.url = url
         response.request = requests.Request(method, url).prepare()
         return response

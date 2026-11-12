@@ -822,3 +822,61 @@ class GitHubMarkdownSafetyTest(GitHubTicketingWorld):
         site = django_settings.SITE_URL.rstrip("/")
         self.assert_inert(body, links=[site + reverse("view_finding", args=(finding.id,)),
                                        site + reverse("view_finding_group", args=(group.id,))])
+
+
+class CountingRaw:
+
+    """A streamed body of ``total`` bytes that counts what was read and whether it was closed."""
+
+    def __init__(self, total):
+        self.total = total
+        self.sent = 0
+        self.reads = 0
+        self.closed = False
+
+    def read(self, amount=-1, *args, **kwargs):
+        self.reads += 1
+        amount = self.total - self.sent if amount is None or amount < 0 else min(amount, self.total - self.sent)
+        self.sent += amount
+        return b" " * amount
+
+    def close(self):
+        self.closed = True
+
+
+class GitHubResponseCapTest(GitHubTicketingWorld):
+    def streamed(self, raw, headers=None):
+        def handle(session, method, url, **kwargs):
+            self.request_kwargs = kwargs
+            response = requests.Response()
+            response.status_code = 200
+            response.headers.update({"Content-Type": "application/json", **(headers or {})})
+            response.raw = raw
+            response.url = url
+            return response
+        return patch("requests.Session.request", autospec=True, side_effect=handle)
+
+    def github(self):
+        return GitHubIssuesClient(location=f"https://github.com/{gh.OWNER}", token=gh.TOKEN)
+
+    def test_oversized_stream_is_refused_before_it_is_read_to_the_end(self):
+        from dojo.pro.sensei.scm import MAX_RESPONSE_BYTES  # noqa: PLC0415
+
+        raw = CountingRaw(8 * MAX_RESPONSE_BYTES)
+        with self.streamed(raw), self.assertRaises(VendorError) as caught:
+            self.github().token_login()
+        self.assertEqual("response_too_large", caught.exception.code)
+        self.assertTrue(self.request_kwargs.get("stream"))
+        self.assertLess(raw.sent, MAX_RESPONSE_BYTES + 1024 * 1024, "the body was read past the cap")
+        self.assertTrue(raw.closed)
+
+    def test_oversized_content_length_is_refused_without_reading(self):
+        from dojo.pro.sensei.scm import MAX_RESPONSE_BYTES  # noqa: PLC0415
+
+        raw = CountingRaw(8 * MAX_RESPONSE_BYTES)
+        with self.streamed(raw, {"Content-Length": str(8 * MAX_RESPONSE_BYTES)}), \
+                self.assertRaises(VendorError) as caught:
+            self.github().token_login()
+        self.assertEqual("response_too_large", caught.exception.code)
+        self.assertEqual(0, raw.sent)
+        self.assertTrue(raw.closed)
