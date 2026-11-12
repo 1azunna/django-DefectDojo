@@ -4,9 +4,10 @@ attempt logs its outcome, reason code, whether the account exists, the user id o
 
 An unknown username may be a password pasted into the wrong field, so it must not reach the logs any more than the
 login attempt ledger. The assertions cover every record of the Pro loggers (``dojo.pro.*``, captured at DEBUG with
-their tracebacks); framework and library debug output (Django's template debugging, oauthlib) is not Pro's. OSS's own ``user_login_failed`` receiver (dojo/utils.py ``log_user_login_failed``) still logs
-the typed username of every failed ``authenticate``; that line is OSS and is pinned here as a known gap (owner
-decision), never counted as a Pro record.
+their tracebacks); framework and library debug output (Django's template debugging, oauthlib) is not Pro's. OSS's own
+sign-in receivers (dojo/utils.py ``log_user_login``, ``log_user_login_failed``; owner decision) log a user id and
+REMOTE_ADDR: a failed sign-in is logged only when the typed username names an existing account, never with the typed
+text; OSSSignInLogTest covers them.
 """
 import logging
 import traceback
@@ -14,6 +15,9 @@ from contextlib import contextmanager
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.signals import user_login_failed
+from django.db import DatabaseError
 from django.db.models.signals import pre_save
 from django.test import RequestFactory, override_settings
 from django.urls import reverse
@@ -27,7 +31,7 @@ from unittests.pro.test_identity_ledger_sign_ins import PASTED_SECRET, TOKEN_URL
 from unittests.pro.test_identity_mfa import MFAWorld, totp_code
 from unittests.pro.test_mcp_oauth import McpOAuthWorld
 
-OSS_LOGIN_FAILED_LOGGER = "dojo.utils"  # log_user_login_failed: OSS, logs the typed username (owner decision)
+OSS_SIGN_IN_LOGGER = "dojo.utils"  # log_user_login, log_user_login_failed: OSS receivers, user id only
 PRO_LOGGERS = "dojo.pro"
 
 
@@ -93,8 +97,9 @@ class BreakGlassLogTest(NoNetwork, LogAssertions, LoginSettingsWorld):
         self.assertIn("refused (invalid_credentials)", message)
         self.assertIn("unknown account", message)
         self.assertIn("127.0.0.1", message)
-        # Known gap, OSS: log_user_login_failed logs the typed text (dojo/utils.py, owner decision)
-        self.assertIn(PASTED_SECRET, "\n".join(r.getMessage() for r in records if r.name == OSS_LOGIN_FAILED_LOGGER))
+        # OSS log_user_login_failed logs nothing for an unknown account (dojo/utils.py, owner decision)
+        self.assertEqual([], [r.getMessage() for r in records if r.funcName == "log_user_login_failed"])
+        self.assertNotIn(PASTED_SECRET, "\n".join(record_text(r) for r in records if r.name.startswith("dojo")))
 
     def test_existing_accounts_log_only_their_id(self):
         cases = (
@@ -204,6 +209,79 @@ class McpConsentLogTest(LogAssertions, McpOAuthWorld):
                                                              "allow": "Authorize"})
         code = parse_qs(urlsplit(granted["Location"]).query)["code"][0]
         self.assert_not_logged(records, code, self.verifier, PASTED_SECRET, PASSWORD)
+
+
+@override_settings(RATE_LIMITER_RATE="100/m", RATE_LIMITER_BLOCK=False)
+class OSSSignInLogTest(NoNetwork, LoginSettingsWorld):
+
+    """
+    dojo/utils.py's sign-in receivers (owner decision): "Failed sign-ins should only log when the account exists on the
+    system." A failed sign-in for an existing account logs its user id and REMOTE_ADDR; an unknown username (it may be
+    a password pasted into the wrong field) logs nothing; a sign-in logs the user id. No record holds typed text.
+    """
+
+    def attempts(self, username, password):
+        return (
+            ("login", lambda: self.post_login(username, password, force=False)),
+            ("api-token-auth", lambda: self.client.post(TOKEN_URL, {"username": username, "password": password})),
+        )
+
+    @staticmethod
+    def receiver_records(records, receiver):
+        return [r for r in records if r.funcName == receiver]
+
+    def assert_in_no_record(self, records, *values):
+        text = "\n".join(record_text(r) for r in records if r.name.startswith("dojo"))
+        for value in values:
+            self.assertNotIn(value, text)
+
+    def test_unknown_username_logs_nothing(self):
+        # LS-READER: get_by_natural_key matches case-sensitively, as ModelBackend's lookup does
+        for username in (PASTED_SECRET, "LS-READER"):
+            for path, attempt in self.attempts(username, WRONG_PASSWORD):
+                with self.subTest(path=path, username=username), captured_logs() as records:
+                    with self.assertNoLogs(OSS_SIGN_IN_LOGGER, "DEBUG"):
+                        attempt()
+                    self.assertIsNone(self.signed_in_as())
+                    self.assertEqual([], self.receiver_records(records, "log_user_login_failed"))
+                    self.assert_in_no_record(records, username, username.lower(), WRONG_PASSWORD)
+
+    def test_existing_account_wrong_password_logs_one_warning_with_its_id(self):
+        for path, attempt in self.attempts("ls-reader", WRONG_PASSWORD):
+            with self.subTest(path=path), captured_logs() as records:
+                with self.assertLogs(OSS_SIGN_IN_LOGGER, "DEBUG"):
+                    attempt()
+                found = self.receiver_records(records, "log_user_login_failed")
+                self.assertEqual(["WARNING"], [r.levelname for r in found])
+                self.assertEqual(f"login failed for user id: {self.reader.pk} via ip: 127.0.0.1", found[0].getMessage())
+                self.assert_in_no_record(records, "ls-reader", WRONG_PASSWORD)
+
+    def test_successful_sign_in_logs_the_id(self):
+        with captured_logs() as records, self.assertLogs(OSS_SIGN_IN_LOGGER, "INFO"):
+            response = self.post_login("ls-reader", PASSWORD, force=False)
+        self.assertEqual((302, str(self.reader.pk)), (response.status_code, self.signed_in_as()))
+        found = self.receiver_records(records, "log_user_login")
+        self.assertEqual([f"login user id: {self.reader.pk} via ip: 127.0.0.1"], [r.getMessage() for r in found])
+        # the signed-in user's name is OSS middleware's DEBUG "Authenticated user: <user>", not typed input
+        self.assert_in_no_record(records, PASSWORD)
+
+    def test_missing_username_logs_no_credentials(self):
+        request = RequestFactory().post("/login", REMOTE_ADDR="198.51.100.7")
+        with captured_logs() as records:
+            self.assertIsNone(authenticate(request, password=WRONG_PASSWORD, token=PASTED_SECRET))
+        found = self.receiver_records(records, "log_user_login_failed")
+        self.assertEqual(["login failed because of missing username via ip: 198.51.100.7"],
+                         [r.getMessage() for r in found])
+        self.assert_in_no_record(records, WRONG_PASSWORD, PASTED_SECRET, "*****")
+
+    def test_account_lookup_error_logs_nothing_and_does_not_raise(self):
+        manager = type(get_user_model()._default_manager)
+        request = RequestFactory().post("/login", REMOTE_ADDR="198.51.100.7")
+        with patch.object(manager, "get_by_natural_key", side_effect=DatabaseError("lookup failed")), \
+                captured_logs() as records, self.assertNoLogs(OSS_SIGN_IN_LOGGER, "DEBUG"):
+            user_login_failed.send(sender=__name__, credentials={"username": "ls-reader", "password": "*" * 20},
+                                   request=request)
+        self.assertEqual([], self.receiver_records(records, "log_user_login_failed"))
 
 
 MARKER = "marker-user-in-failing-row"

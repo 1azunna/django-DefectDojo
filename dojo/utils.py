@@ -40,10 +40,11 @@ from dateutil.parser import parse
 from dateutil.relativedelta import MO, SU, relativedelta
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth import get_user_model  # Pro: log_user_login_failed
 from django.contrib.auth.signals import user_logged_in, user_logged_out, user_login_failed
 from django.core.cache import cache
 from django.core.paginator import Paginator
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import DatabaseError, IntegrityError, OperationalError, transaction  # Pro: DatabaseError
 from django.db.models import Case, Count, F, IntegerField, Q, Sum, Value, When
 from django.db.models.query import QuerySet
 from django.db.models.signals import post_save
@@ -2111,7 +2112,7 @@ def log_user_login(sender, request, user, **kwargs):
     # to cover more complex cases:
     # http://stackoverflow.com/questions/4581789/how-do-i-get-user-ip-address-in-django
 
-    logger.info("login user: %s via ip: %s", user.username, request.META.get("REMOTE_ADDR"))
+    logger.info("login user id: %s via ip: %s", user.pk, request.META.get("REMOTE_ADDR"))  # Pro: the id, not the username
 
 
 @receiver(user_logged_out)
@@ -2128,8 +2129,18 @@ def log_user_logout(sender, request, user, **kwargs):
 @receiver(user_login_failed)
 def log_user_login_failed(sender, credentials, request, **kwargs):
 
-    if "username" in credentials:
-        logger.warning("login failed for: %s via ip: %s", credentials["username"], request.META["REMOTE_ADDR"])
+    # Pro: never log the typed username (it may be a pasted password): log an existing account by id, else nothing
+    user_model = get_user_model()  # Pro: the account lookup ModelBackend.authenticate makes
+    username = credentials.get("username")  # Pro:
+    if username is None:  # Pro:
+        username = credentials.get(user_model.USERNAME_FIELD)  # Pro:
+    if username is not None:  # Pro:
+        try:  # Pro:
+            with transaction.atomic():  # Pro: a failed lookup must not break the caller's transaction
+                user = user_model._default_manager.get_by_natural_key(username)  # Pro:
+        except (user_model.DoesNotExist, user_model.MultipleObjectsReturned, DatabaseError, TypeError, ValueError):  # Pro:
+            return  # Pro: unknown account (or the lookup failed): log nothing
+        logger.warning("login failed for user id: %s via ip: %s", user.pk, request.META["REMOTE_ADDR"])  # Pro:
     else:
         logger.error("login failed because of missing username via ip: %s", request.META["REMOTE_ADDR"])
 
