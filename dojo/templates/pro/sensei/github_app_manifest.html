@@ -1,0 +1,19 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}sensei-setup{% endblock %}
+{% block pro_icon %}fab fa-github{% endblock %}
+{% block pro_title %}{% trans "Create GitHub App" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sensei-manifest">
+    <div class="dd-card__body flex flex-col gap-3">
+        <h2 class="dd-card__title" id="pro-sensei-manifest">{% trans "Continue on GitHub" %}</h2>
+        <p class="m-0">{% blocktrans %}Create this instance's GitHub App. GitHub pre-fills the name, URLs, and permissions, so review them and click <strong>Create</strong>.{% endblocktrans %}</p>
+        {% comment %}No CSRF token: this form goes to GitHub, and carries only the manifest and the state in its URL.{% endcomment %}
+        <form method="post" action="{{ post_url }}" data-sensei-manifest-form>
+            <input type="hidden" name="manifest" value="{{ manifest }}">
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fab fa-github" aria-hidden="true"></i> {% trans "Create GitHub App" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei_github_app.js' %}"></script>{% endblock %}

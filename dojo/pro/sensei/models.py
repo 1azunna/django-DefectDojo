@@ -11,6 +11,7 @@ from dojo.pro.sensei.constants import (
     ADVISOR_DAILY_LIMIT_MAX,
     OPEN_FIX_STATUSES,
     AnalysisStatus,
+    ConnectionKind,
     FailureKind,
     FixOrigin,
     FixStatus,
@@ -153,6 +154,94 @@ class SenseiRun(models.Model):
         return f"Sensei run {self.pk} ({self.kind}, {self.status})"
 
 
+GITHUB_APP_SECRET_FIELDS = ("private_key", "client_secret", "webhook_secret")
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=[*GITHUB_APP_SECRET_FIELDS, "last_error"],
+)
+class GitHubAppRegistration(models.Model):
+
+    """
+    A GitHub App this instance acts as for Sensei: registered through the manifest flow or entered manually.
+
+    The private key, client secret and webhook secret are stored encrypted with ``dojo_crypto_encrypt``, decrypted
+    only by ``github_app`` inside Celery tasks and the two GitHub callback views, never rendered or logged, and kept
+    out of the audit trail (``exclude``). ``web_base_url`` and ``api_base_url`` are the GitHub (github.com or a
+    GitHub Enterprise Server) the App belongs to: its JWT and tokens are sent only there.
+    """
+
+    label = models.CharField(max_length=255, blank=True)
+    slug = models.CharField(max_length=255, blank=True)
+    app_id = models.BigIntegerField()
+    client_id = models.CharField(max_length=64, blank=True)
+    html_url = models.CharField(max_length=500, blank=True)
+    owner_login = models.CharField(max_length=255, blank=True)
+    owner_type = models.CharField(max_length=32, blank=True)
+    private_key = models.TextField(editable=False)
+    client_secret = models.TextField(blank=True, editable=False)
+    webhook_secret = models.TextField(blank=True, editable=False)
+    web_base_url = models.CharField(max_length=500, default="https://github.com")
+    api_base_url = models.CharField(max_length=500, default="https://api.github.com")
+    created_for_origin = models.CharField(max_length=500, blank=True)
+    requested_permissions = models.JSONField(default=dict, blank=True)
+    last_error = models.TextField(blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("GitHub App Registration")
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(fields=["api_base_url", "app_id"], name="pro_sensei_unique_github_app"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def name(self) -> str:
+        return self.label or self.slug or f"App {self.app_id}"
+
+
+class GitHubAppInstallation(models.Model):
+
+    """
+    One installation of a registered App on a user or organization account, as GitHub last reported it (looked up
+    with the App's JWT, never taken from a callback's query string). ``repositories`` is the last list of the
+    repositories it can push to, refreshed by a Celery task.
+    """
+
+    registration = models.ForeignKey(GitHubAppRegistration, on_delete=models.CASCADE, related_name="installations")
+    installation_id = models.BigIntegerField()
+    account_login = models.CharField(max_length=255, blank=True)
+    account_type = models.CharField(max_length=32, blank=True)
+    repository_selection = models.CharField(max_length=16, blank=True)
+    granted_permissions = models.JSONField(default=dict, blank=True)
+    suspended_at = models.DateTimeField(null=True, blank=True)
+    repositories = models.JSONField(default=list, blank=True)
+    repositories_synced_at = models.DateTimeField(null=True, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("GitHub App Installation")
+        ordering = ("account_login", "id")
+        constraints = [
+            models.UniqueConstraint(fields=["registration", "installation_id"],
+                                    name="pro_sensei_unique_github_installation"),
+        ]
+
+    def __str__(self):
+        return f"{self.account_login or self.installation_id} ({self.registration_id})"
+
+
 @pghistory.track(
     pghistory.InsertEvent(),
     pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
@@ -167,6 +256,10 @@ class SenseiRepository(models.Model):
     ``access_token`` is stored encrypted, decrypted only by ``scm.client_for`` inside Celery tasks, never rendered and
     kept out of the audit trail. ``token_provider`` and ``token_base_url`` are the provider and API Base URL the token
     was saved for: the token is sent only while both still match (``scm.client_for``).
+
+    A repository onboarded through a GitHub App (``connection_kind`` github_app) has no token: each job mints an
+    installation token limited to this repository. Its ``installation`` is cleared when the App is disconnected, and
+    the repository stays, Not Configured.
     """
 
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_sensei_repositories")
@@ -178,6 +271,9 @@ class SenseiRepository(models.Model):
     access_token = models.TextField(blank=True, editable=False)
     token_base_url = models.CharField(max_length=500, blank=True, editable=False)
     token_provider = models.CharField(max_length=16, blank=True, editable=False)
+    connection_kind = models.CharField(max_length=16, choices=ConnectionKind.choices, default=ConnectionKind.PAT)
+    installation = models.ForeignKey(GitHubAppInstallation, null=True, blank=True, on_delete=models.PROTECT,
+                                     related_name="sensei_repositories")
     status = models.CharField(max_length=16, choices=RepositoryStatus.choices, default=RepositoryStatus.NOT_CONFIGURED)
     last_error = models.TextField(blank=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
@@ -196,6 +292,20 @@ class SenseiRepository(models.Model):
 
     def __str__(self):
         return f"{self.full_name} ({self.get_provider_display()})"
+
+    @property
+    def uses_app(self) -> bool:
+        return self.connection_kind == ConnectionKind.GITHUB_APP
+
+    @property
+    def has_credential(self) -> bool:
+        """A saved token, or (through a GitHub App) an installation to mint one from."""
+        return self.installation_id is not None if self.uses_app else bool(self.access_token)
+
+    @staticmethod
+    def credentialed_q() -> Q:
+        return (Q(connection_kind=ConnectionKind.PAT) & ~Q(access_token="")) | Q(
+            connection_kind=ConnectionKind.GITHUB_APP, installation__isnull=False)
 
 
 class SenseiAssetSettings(models.Model):

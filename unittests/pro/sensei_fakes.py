@@ -172,7 +172,8 @@ class ScmTransport:
     """
     An expected-request table for repository HTTP, installed at ``requests.Session.request`` (the method every
     requests call goes through). Each entry: {"method", "url", "params" (subset), "json" (subset or callable),
-    "auth" (the expected Authorization header), "status", "body" (dict/list -> JSON, bytes -> raw), "headers"}.
+    "auth" (the expected Authorization header, or a callable returning a problem or None), "status", "body"
+    (dict/list -> JSON, bytes -> raw), "headers"}.
     A request outside the table is recorded in ``unexpected`` and answered 599 instead of raising.
     """
 
@@ -195,7 +196,11 @@ class ScmTransport:
         return self._respond({"status": 599, "body": {}}, method, url)
 
     def _check(self, entry, params, json, headers, kwargs):
-        if "auth" in entry and headers.get("Authorization") != entry["auth"]:
+        if callable(entry.get("auth")):
+            problem = entry["auth"](headers.get("Authorization"))
+            if problem:
+                self.mismatches.append(f"{entry['url']}: {problem}")
+        elif "auth" in entry and headers.get("Authorization") != entry["auth"]:
             self.mismatches.append(f"{entry['url']}: Authorization {headers.get('Authorization')!r}")
         if kwargs.get("allow_redirects") is not False:
             self.mismatches.append(f"{entry['url']}: redirects not disabled")
@@ -218,6 +223,7 @@ class ScmTransport:
         response.status_code = entry.get("status", 200)
         body = entry.get("body")
         response._content = body if isinstance(body, bytes) else (b"" if body is None else json_module.dumps(body).encode())
+        response._content_consumed = True  # iter_content (a streamed read) replays the body
         response.headers.update(entry.get("headers") or {"Content-Type": "application/json"})
         response.url = url
         response.request = requests.Request(method, url).prepare()

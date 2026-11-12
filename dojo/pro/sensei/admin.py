@@ -1,6 +1,15 @@
 from django.contrib import admin
 
-from dojo.pro.sensei.models import SECRET_FIELDS, AIModelSettings, SenseiAssetSettings, SenseiRepository, SenseiRun
+from dojo.pro.sensei.models import (
+    GITHUB_APP_SECRET_FIELDS,
+    SECRET_FIELDS,
+    AIModelSettings,
+    GitHubAppInstallation,
+    GitHubAppRegistration,
+    SenseiAssetSettings,
+    SenseiRepository,
+    SenseiRun,
+)
 
 
 @admin.register(AIModelSettings)
@@ -29,13 +38,28 @@ class SenseiRunAdmin(admin.ModelAdmin):
 @admin.register(SenseiRepository)
 class SenseiRepositoryAdmin(admin.ModelAdmin):
     # The encrypted token is never listed or edited here; it is set through the Sensei repository form only.
-    list_display = ("id", "full_name", "provider", "product", "status", "last_checked_at")
-    list_filter = ("provider", "status")
+    list_display = ("id", "full_name", "provider", "connection_kind", "product", "status", "last_checked_at")
+    list_filter = ("provider", "connection_kind", "status")
     exclude = ("access_token", "token_base_url", "token_provider")
-    raw_id_fields = ("product", "created_by")
+    raw_id_fields = ("product", "created_by", "installation")
 
 
 @admin.register(SenseiAssetSettings)
 class SenseiAssetSettingsAdmin(admin.ModelAdmin):
     list_display = ("product", "fixes_enabled", "egress_destination", "egress_acknowledged_by", "egress_acknowledged_at")
     raw_id_fields = ("product", "egress_acknowledged_by")
+
+
+@admin.register(GitHubAppRegistration)
+class GitHubAppRegistrationAdmin(admin.ModelAdmin):
+    # The encrypted key and secrets are never listed or edited here; they are set through Sensei Setup only.
+    list_display = ("id", "name", "app_id", "web_base_url", "owner_login", "last_checked_at")
+    exclude = GITHUB_APP_SECRET_FIELDS
+    readonly_fields = ("app_id", "web_base_url", "api_base_url", "created_for_origin")
+    raw_id_fields = ("created_by",)
+
+
+@admin.register(GitHubAppInstallation)
+class GitHubAppInstallationAdmin(admin.ModelAdmin):
+    list_display = ("id", "installation_id", "account_login", "account_type", "registration", "last_synced_at")
+    raw_id_fields = ("registration",)

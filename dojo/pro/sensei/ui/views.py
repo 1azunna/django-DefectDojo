@@ -21,9 +21,10 @@ from dojo.authorization.authorization import (
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.prioritization.services import risk_scoring_available
+from dojo.pro.read_only import read_only_mode_on
 from dojo.pro.remediation.queries import authorized_actions
 from dojo.pro.sensei import advisor as advisor_service
-from dojo.pro.sensei import queries, services
+from dojo.pro.sensei import app_services, github_app, queries, services
 from dojo.pro.sensei import threat_model as threat_model_service
 from dojo.pro.sensei.constants import (
     ADVISOR_PERMISSION,
@@ -37,10 +38,19 @@ from dojo.pro.sensei.models import (
     AdvisorAnalysis,
     AdvisorRecommendation,
     AIModelSettings,
+    GitHubAppInstallation,
+    GitHubAppRegistration,
     SenseiRepository,
     SenseiRun,
 )
-from dojo.pro.sensei.ui.forms import AIModelSettingsForm, RepositoryForm, ThreatModelForm
+from dojo.pro.sensei.ui.forms import (
+    AIModelSettingsForm,
+    GitHubAppCreateForm,
+    GitHubAppManualForm,
+    RepositoryForm,
+    RepositoryPickerForm,
+    ThreatModelForm,
+)
 from dojo.product.queries import get_authorized_products
 from dojo.utils import add_breadcrumb
 
@@ -237,6 +247,199 @@ def repository_delete(request, repo_id):
     return redirect(f"{reverse('pro_sensei')}?tab=targets")
 
 
+# ---------------------------------------------------------------------------
+# GitHub App (Pro: SenseiSetup, useGitHubAppV2). Configuring the App is superuser only; viewing it and onboarding
+# repositories needs a global Maintainer/Owner (Product_Edit). Only the two callbacks GitHub sends the browser back to
+# call GitHub from a request (D2.5); everything else is a Celery task.
+# ---------------------------------------------------------------------------
+
+SETUP_URL = "pro_sensei_github_app_setup"
+
+
+def _require_setup_viewer(user):
+    if not (user.is_superuser or user_has_global_permission(user, Permissions.Product_Edit)):
+        raise PermissionDenied
+
+
+def _setup_redirect(**flags):
+    query = urlencode({"provider": "github", **flags})
+    return redirect(f"{reverse(SETUP_URL)}?{query}")
+
+
+def _app_rows(registrations):
+    rows = []
+    for registration in registrations:
+        status = app_services.permissions_status(registration)
+        rows.append({"registration": registration, "status": status,
+                     "installations": status["installations"],
+                     "install_url": github_app.install_url(registration),
+                     "settings_url": github_app.settings_url(registration),
+                     "origin_mismatch": app_services.origin_mismatch(registration)})
+    return rows
+
+
+@login_required
+@require_GET
+def github_app_setup(request):
+    _require_setup_viewer(request.user)
+    registrations = list(GitHubAppRegistration.objects.prefetch_related("installations").order_by("id"))
+    flag = request.GET.get("app") if request.GET.get("app") in {"created", "installed", "error"} else ""
+    reason = (request.GET.get("reason") or "")[:40] if flag == "error" else ""
+    urls = github_app.callback_urls()
+    add_breadcrumb(title=_("Sensei Setup"), top_level=False, request=request)
+    return render(request, "pro/sensei/github_app_setup.html", {
+        "rows": _app_rows(registrations),
+        "can_configure": request.user.is_superuser,
+        "register": request.GET.get("register") == "1" or not registrations,
+        "create_form": GitHubAppCreateForm(),
+        "manual_form": GitHubAppManualForm(),
+        "flag": flag,
+        "reason": reason if reason.replace("_", "").isalnum() else "",
+        "setup_url": urls["setup_url"],
+        "callback_url": urls["setup_url"],
+    })
+
+
+@login_required
+@require_POST
+def github_app_manifest(request):
+    _require_superuser(request)
+    form = GitHubAppCreateForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, _("Check the organization and the GitHub host."))
+        return _setup_redirect(register="1")
+    try:
+        post_url, manifest = app_services.start_manifest(request.session, request.user, org=form.cleaned_data["org"],
+                                                         host_text=form.cleaned_data["host"])
+    except github_app.GitHubAppError as exc:
+        messages.error(request, exc.message)
+        return _setup_redirect(register="1")
+    return render(request, "pro/sensei/github_app_manifest.html", {"post_url": post_url, "manifest": manifest})
+
+
+@login_required
+@require_GET
+def github_app_created(request):
+    """GitHub's redirect after the App is created: ?code=&state=. The code is never logged or passed on."""
+    _require_superuser(request)
+    if read_only_mode_on():
+        request.session.pop(app_services.MANIFEST_SESSION_KEY, None)
+        return _setup_redirect(app="error", reason="read_only")
+    try:
+        app_services.finish_manifest(request.session, request.user, code=request.GET.get("code") or "",
+                                     state=request.GET.get("state") or "")
+    except github_app.GitHubAppError as exc:
+        return _setup_redirect(app="error", reason=exc.code)
+    return _setup_redirect(app="created")
+
+
+@login_required
+@require_GET
+def github_app_installed(request):
+    """GitHub's setup URL after an installation: ?installation_id=&setup_action=. The id is verified, never trusted."""
+    _require_superuser(request)
+    if read_only_mode_on():
+        return _setup_redirect(app="error", reason="read_only")
+    if request.GET.get("setup_action") == "request":
+        return _setup_redirect(app="error", reason="install_requested")
+    try:
+        installation = app_services.finish_installation(request.user, request.GET.get("installation_id"))
+    except github_app.GitHubAppError as exc:
+        return _setup_redirect(app="error", reason=exc.code)
+    return redirect(f"{reverse('pro_sensei_github_app_repositories', args=[installation.id])}?app=installed")
+
+
+@login_required
+@require_POST
+def github_app_manual(request):
+    _require_superuser(request)
+    form = GitHubAppManualForm(request.POST)
+    if form.is_valid():
+        data = form.cleaned_data
+        try:
+            with transaction.atomic():
+                app_services.save_manual(request.user, app_id=data["app_id"], private_key=data["private_key"],
+                                         client_id=data["client_id"].strip(), client_secret=data["client_secret"],
+                                         webhook_secret=data["webhook_secret"], host_text=data["host"])
+        except github_app.GitHubAppError as exc:
+            messages.error(request, exc.message)
+        else:
+            messages.success(request, _("GitHub App Configured. Credentials saved."))
+            return _setup_redirect()
+    else:
+        for field, errors in form.errors.items():
+            label = form.fields[field].label if field in form.fields else ""
+            messages.error(request, f"{label}: {' '.join(errors)}" if label else " ".join(errors))
+    return _setup_redirect(register="1", manual="1")
+
+
+@login_required
+@require_POST
+def github_app_disconnect(request, registration_id):
+    _require_superuser(request)
+    registration = get_object_or_404(GitHubAppRegistration, pk=registration_id)
+    app_services.disconnect(registration, request.user)
+    messages.success(request, _("GitHub App Disconnected. Local config cleared. Reinstall when ready."))
+    return _setup_redirect()
+
+
+@login_required
+@require_POST
+def github_app_refresh(request, registration_id):
+    _require_superuser(request)
+    registration = get_object_or_404(GitHubAppRegistration, pk=registration_id)
+    with transaction.atomic():
+        app_services.request_sync(registration)
+    messages.success(request, _("Checking the App's installations on GitHub. Reload in a moment."))
+    return _setup_redirect()
+
+
+@login_required
+@require_POST
+def github_app_remove_installation(request, installation_id):
+    _require_superuser(request)
+    installation = get_object_or_404(GitHubAppInstallation, pk=installation_id)
+    with transaction.atomic():
+        app_services.request_remove_installation(installation, request.user)
+    messages.success(request, _("Removing the App from %(account)s on GitHub.") % {"account": installation.account_login})
+    return _setup_redirect()
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def github_app_repositories(request, installation_id):
+    """Pro's repository picker for one installation."""
+    _require_setup_viewer(request.user)
+    installation = get_object_or_404(GitHubAppInstallation.objects.select_related("registration"), pk=installation_id)
+    if request.method == "POST" and request.POST.get("op") == "refresh":
+        with transaction.atomic():
+            app_services.request_refresh(installation)
+        messages.success(request, _("Refreshing the repository list. Reload in a moment."))
+        return redirect("pro_sensei_github_app_repositories", installation.id)
+    form = RepositoryPickerForm(request.POST or None, user=request.user, installation=installation)
+    if request.method == "POST" and form.is_valid():
+        product = form.cleaned_data["product"]
+        _require_editor(request.user, product)
+        try:
+            repos = app_services.onboard(installation, product, form.cleaned_data["repositories"], user=request.user)
+        except services.SenseiError as exc:
+            form.add_error(None, exc.message)
+        else:
+            messages.success(request, _("%(count)s repositories onboarded. Sensei is checking access.")
+                             % {"count": len(repos)})
+            return redirect(f"{reverse('pro_sensei')}?tab=targets")
+    configured = set(SenseiRepository.objects.filter(installation=installation).values_list("full_name", flat=True))
+    add_breadcrumb(title=_("Choose Repositories"), top_level=False, request=request)
+    return render(request, "pro/sensei/github_app_repositories.html", {
+        "installation": installation, "form": form,
+        "rows": [{**row, "configured": row["full_name"] in configured} for row in installation.repositories or []
+                 if isinstance(row, dict)],
+        "selected": set(form["repositories"].value() or []),
+        "manage_url": github_app.installation_url(installation),
+        "installed": request.GET.get("app") == "installed",
+    })
+
+
 @login_required
 @require_POST
 def asset_opt_in(request, product_id):
@@ -300,7 +503,7 @@ def fix_start_bulk(request):
     started, over_quota, other = 0, 0, []
     for action in actions:
         repos = list(SenseiRepository.objects.filter(product_id=action.product_id, status=RepositoryStatus.ACTIVE)
-                     .exclude(access_token="").order_by("full_name", "id")[:1])
+                     .filter(SenseiRepository.credentialed_q()).order_by("full_name", "id")[:1])
         try:
             _start_one(request, action, repos[0].id if repos else None, repos[0].default_branch if repos else "")
             started += 1

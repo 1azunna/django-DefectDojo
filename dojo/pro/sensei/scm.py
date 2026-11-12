@@ -285,12 +285,19 @@ CLIENTS = {ScmProvider.GITHUB: GitHubClient, ScmProvider.GITLAB: GitLabClient}
 
 
 def client_for(repository, *, session=None):
-    """The client for a SenseiRepository, with its token decrypted here. Raises ScmError."""
+    """
+    The client for a SenseiRepository, with its token decrypted here. Raises ScmError.
+
+    A repository onboarded through a GitHub App gets an installation token minted for this one client (one job),
+    limited to this repository and to the fix agent's permissions, over the egress-checked session.
+    """
     from dojo.utils import prepare_for_view  # noqa: PLC0415 -- keeps the module import list short
 
     cls = CLIENTS.get(repository.provider)
     if cls is None:
         raise ScmError(_("This provider is not available in this build."))
+    if repository.uses_app:
+        return _app_client_for(repository, session=session)
     if not repository.access_token:
         raise ScmError(_("No access token is saved for this repository."))
     if (repository.api_base_url or "") != (repository.token_base_url or ""):
@@ -299,3 +306,19 @@ def client_for(repository, *, session=None):
         raise ScmError(_(TOKEN_FOR_OTHER_PROVIDER))
     return cls(api_base_url=repository.api_base_url, full_name=repository.full_name,
                token=prepare_for_view(repository.access_token), session=session)
+
+
+def _app_client_for(repository, *, session=None):
+    from dojo.pro.sensei import github_app  # noqa: PLC0415 -- github_app imports this module
+
+    installation = repository.installation
+    if installation is None or repository.provider != ScmProvider.GITHUB:
+        raise ScmError(_("The GitHub App connection was disconnected."))
+    registration = installation.registration
+    try:
+        client = github_app.AppClient(registration.api_base_url, session=session)
+        token = github_app.repository_token(installation, repository.full_name, session=client.session)
+    except github_app.GitHubAppError as exc:
+        raise ScmError(exc.message) from None
+    return GitHubClient(api_base_url=registration.api_base_url, full_name=repository.full_name, token=token,
+                        session=client.session)

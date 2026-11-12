@@ -10,7 +10,7 @@
         <tbody>
         {% for row in rows %}{% with repo=row.repo %}
             <tr data-repo="{{ repo.id }}">
-                <td>{% if repo.web_url %}<a href="{{ repo.web_url }}" target="_blank" rel="noopener noreferrer">{{ repo.full_name }}</a>{% else %}{{ repo.full_name }}{% endif %}{% if not repo.access_token %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "No token" %}</span>{% endif %}</td>
+                <td>{% if repo.web_url %}<a href="{{ repo.web_url }}" target="_blank" rel="noopener noreferrer">{{ repo.full_name }}</a>{% else %}{{ repo.full_name }}{% endif %}{% if repo.uses_app %} <span class="dd-tag dd-tag--neutral dd-tag--sm"><i class="fab fa-github" aria-hidden="true"></i> {% trans "GitHub App" %}</span>{% elif not repo.access_token %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "No token" %}</span>{% endif %}</td>
                 <td><a href="{% url 'view_product' repo.product_id %}">{{ repo.product.name }}</a></td>
                 <td>{{ repo.get_provider_display }}</td>
                 <td>{{ repo.default_branch|default:"—" }}</td>

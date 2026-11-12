@@ -8,6 +8,7 @@
     <button type="button" class="dd-btn dd-btn--primary" aria-haspopup="menu" aria-expanded="false" data-sensei-add-toggle><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Accounts" %} <i class="fa-solid fa-caret-down" aria-hidden="true"></i></button>
     <div class="dd-menu" role="menu" hidden data-sensei-add-menu>
         {% if can_link %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_sensei_repository_add' %}"><i class="fa-solid fa-code-branch" aria-hidden="true"></i> {% trans "Repository" %}</a>{% else %}<span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Linking a repository needs a global Maintainer or Owner.' %}"><i class="fa-solid fa-code-branch" aria-hidden="true"></i> {% trans "Repository" %}</span>{% endif %}
+        {% if can_link %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_sensei_github_app_setup' %}?provider=github"><i class="fab fa-github" aria-hidden="true"></i> {% trans "GitHub App" %}</a>{% endif %}
         <span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-cloud" aria-hidden="true"></i> {% trans "Cloud Account" %}</span>
         <span class="dd-menu__item dd-unavailable" role="menuitem" aria-disabled="true" title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-user-robot" aria-hidden="true"></i> {% trans "AI Agent" %}</span>
     </div>

@@ -100,6 +100,10 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.sensei.tasks.open_pull_request": ((1, self.admin.id), {}),
             "dojo.pro.sensei.tasks.run_advisor": ((1,), {}),
             "dojo.pro.sensei.tasks.run_threat_model": ((1,), {}),
+            "dojo.pro.sensei.tasks.verify_github_app": ((1,), {}),
+            "dojo.pro.sensei.tasks.sync_github_app_installations": ((1,), {}),
+            "dojo.pro.sensei.tasks.refresh_github_app_repositories": ((1,), {}),
+            "dojo.pro.sensei.tasks.remove_github_app_installation": ((1, self.admin.id), {}),
             "dojo.pro.diagnostics.tasks.record_import_event": ((), {
                 "test_id": self.test_a.id, "product_id": self.asset_a.id, "reimport": False, "user_id": self.admin.id,
                 "counts": {"created": 1}, "trigger": Trigger.SYSTEM}),

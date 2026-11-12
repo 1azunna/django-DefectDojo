@@ -1,7 +1,7 @@
 """Sensei Celery tasks. Arguments are ids only: each task loads its rows and decrypts secrets itself."""
 from dojo.celery import app
 from dojo.pro.read_only import ProTask
-from dojo.pro.sensei import advisor, services, threat_model
+from dojo.pro.sensei import advisor, app_services, services, threat_model
 
 
 @app.task(base=ProTask)
@@ -42,3 +42,23 @@ def run_advisor(analysis_id, **kwargs):
 @app.task(base=ProTask, soft_time_limit=1800)
 def run_threat_model(version_id, **kwargs):
     threat_model.run_version(version_id)
+
+
+@app.task(base=ProTask)
+def verify_github_app(registration_id, **kwargs):
+    app_services.verify_registration(registration_id)
+
+
+@app.task(base=ProTask)
+def sync_github_app_installations(registration_id, **kwargs):
+    return app_services.sync_installations(registration_id)
+
+
+@app.task(base=ProTask)
+def refresh_github_app_repositories(installation_id, **kwargs):
+    app_services.refresh_repositories(installation_id)
+
+
+@app.task(base=ProTask)
+def remove_github_app_installation(installation_id, user_id, **kwargs):
+    app_services.remove_installation(installation_id, user_id)

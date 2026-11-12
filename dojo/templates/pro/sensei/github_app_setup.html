@@ -1,0 +1,125 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}sensei-setup{% endblock %}
+{% block pro_icon %}fab fa-github{% endblock %}
+{% block pro_title %}{% trans "Sensei Setup" %}{% endblock %}
+{% block pro_subtitle %}{% trans "GitHub App Connection" %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-sensei-app-setup>
+    {% if flag == "created" %}
+        <div class="dd-alert dd-alert--success" role="status" id="pro-sensei-app-flag"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><div><p class="m-0 font-semibold">{% trans "GitHub App Created" %}</p><p class="m-0">{% trans "Next, install the App on the repositories." %}</p></div></div>
+    {% elif flag == "error" %}
+        <div class="dd-alert dd-alert--danger" role="alert" id="pro-sensei-app-flag"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0 font-semibold">{% trans "GitHub App Error" %}</p><p class="m-0">{% blocktrans with value=reason %}Could not complete the flow ({{ value }}).{% endblocktrans %}</p></div></div>
+    {% endif %}
+
+    <section class="dd-card" aria-labelledby="pro-sensei-app-intro">
+        <div class="dd-card__body flex flex-col gap-2">
+            <h2 class="dd-card__title" id="pro-sensei-app-intro">{% trans "GitHub App Connection" %}</h2>
+            <p class="m-0">{% blocktrans %}Sensei runs entirely through a GitHub App. Install it on the org/account, and DefectDojo uses short-lived tokens to open PRs, scan, and apply fixes. There is no token to paste or rotate. One App can be installed on <strong>any number of organizations</strong>. Register a second App only when a separate registration is needed, such as a GitHub Enterprise Server host alongside github.com.{% endblocktrans %}</p>
+            {% if rows|length > 1 %}<p class="m-0 text-sm text-text-muted">{% blocktrans with length=rows|length %}{{ length }} App registrations on this instance.{% endblocktrans %}</p>{% endif %}
+        </div>
+    </section>
+
+    {% for row in rows %}{% with reg=row.registration %}
+    <section class="dd-card" aria-labelledby="pro-sensei-app-{{ reg.id }}" data-registration="{{ reg.id }}">
+        <header class="dd-card__header flex items-center justify-between gap-2">
+            <h2 class="dd-card__title flex items-center gap-2" id="pro-sensei-app-{{ reg.id }}"><i class="fab fa-github" aria-hidden="true"></i> {{ reg.name }}</h2>
+            <span class="text-sm text-text-muted">{{ reg.web_base_url }}</span>
+        </header>
+        <div class="dd-card__body flex flex-col gap-3">
+            {% if reg.last_error %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{{ reg.last_error }}</div></div>{% endif %}
+            {% if row.status.needs_update %}
+                <div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{% blocktrans %}<strong>Permission update needed.</strong> Sensei now requests additional GitHub permissions. Update the requested permissions on GitHub, then approve them for each account below.{% endblocktrans %}</p>{% if row.settings_url %}<a href="{{ row.settings_url }}" target="_blank" rel="noopener noreferrer">{% trans "Update requested permissions on GitHub" %}</a>{% endif %}</div></div>
+            {% endif %}
+            {% if row.origin_mismatch %}
+                <div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{% trans "This App was created for a different URL than this instance." %} <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-sensei-app-urls-toggle aria-controls="pro-sensei-app-urls-{{ reg.id }}" aria-expanded="false">{% trans "Update App Settings" %}</button></p></div></div>
+            {% endif %}
+            <div class="flex flex-col gap-1" id="pro-sensei-app-urls-{{ reg.id }}" {% if row.origin_mismatch %}hidden{% endif %} data-sensei-app-urls>
+                <p class="m-0 text-sm">{% blocktrans %}Manage this App on GitHub. <strong>Upload a logo</strong> there to brand the install dialog, and confirm these URLs match this instance:{% endblocktrans %}</p>
+                <p class="m-0 text-sm">{% trans "Setup URL:" %} <code>{{ setup_url }}</code></p>
+                <p class="m-0 text-sm">{% trans "Callback URL:" %} <code>{{ callback_url }}</code></p>
+                {% if row.settings_url %}<a class="text-sm" href="{{ row.settings_url }}" target="_blank" rel="noopener noreferrer">{% trans "Open App settings on GitHub" %}</a>{% endif %}
+            </div>
+
+            {% if row.installations %}
+                <p class="m-0">{% blocktrans with label=reg.name %}Installed on (for <strong>{{ label }}</strong>):{% endblocktrans %}</p>
+                <ul class="flex flex-wrap gap-2 m-0 p-0 list-none" data-sensei-installations>
+                {% for item in row.installations %}
+                    <li class="flex items-center gap-2" data-installation="{{ item.installation_id }}">
+                        <span class="dd-tag">{{ item.installation.account_login|default:item.installation_id }}</span>
+                        {% if not item.up_to_date %}
+                            <span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Pending GitHub approval:' %}{% for m in item.missing %} {{ m.permission }}: {% blocktrans with req=m.required granted=m.granted %}needs {{ req }} (have {{ granted }}){% endblocktrans %}{% endfor %}">{% trans "Permissions Outdated" %}</span>
+                            <a class="text-sm" href="{{ item.approve_url }}" target="_blank" rel="noopener noreferrer">{% trans "Review & approve" %}</a>
+                        {% endif %}
+                        <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_sensei_github_app_repositories' item.installation.id %}">{% trans "Choose Repositories" %}</a>
+                        {% if can_configure %}<form method="post" action="{% url 'pro_sensei_github_app_remove_installation' item.installation.id %}" class="inline" data-sensei-confirm="{% trans 'Remove the App from this account on GitHub? Repositories onboarded through it become Not Configured.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm">{% trans "Remove" %}</button></form>{% endif %}
+                    </li>
+                {% endfor %}
+                </ul>
+            {% else %}
+                <p class="m-0">{% blocktrans with strong=reg.name %}GitHub App <strong>{{ strong }}</strong> is configured. Install it on the org/account that owns the repositories.{% endblocktrans %}</p>
+                {% if row.settings_url %}<p class="m-0 text-sm text-text-muted">{% trans "Tip: GitHub can't set the App's icon automatically." %} <a href="{{ row.settings_url }}" target="_blank" rel="noopener noreferrer">{% trans "Add a Logo on GitHub" %}</a> {% trans "to brand the install dialog." %}</p>{% endif %}
+            {% endif %}
+
+            <div class="flex flex-wrap gap-2">
+                {% if row.install_url %}<a class="dd-btn dd-btn--primary" href="{{ row.install_url }}"><i class="fab fa-github" aria-hidden="true"></i> {% if row.installations %}{% trans "Install on Another Account" %}{% else %}{% trans "Install on GitHub" %}{% endif %}</a>{% endif %}
+                {% if can_configure %}
+                    <a class="dd-btn dd-btn--outlined" href="?provider=github&amp;register=1">{% trans "Register Another GitHub App" %}</a>
+                    <form method="post" action="{% url 'pro_sensei_github_app_refresh' reg.id %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Refresh" %}</button></form>
+                    {% if not row.installations %}<button type="button" class="dd-btn dd-btn--outlined" style="color: var(--dd-danger);" data-sensei-app-disconnect data-action="{% url 'pro_sensei_github_app_disconnect' reg.id %}" data-name="{{ reg.name }}">{% trans "Disconnect This App" %}</button>{% endif %}
+                {% endif %}
+            </div>
+            {% if can_configure and row.installations %}<div><button type="button" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);" data-sensei-app-disconnect data-action="{% url 'pro_sensei_github_app_disconnect' reg.id %}" data-name="{{ reg.name }}">{% trans "Disconnect This App" %}</button></div>{% endif %}
+        </div>
+    </section>
+    {% endwith %}{% endfor %}
+
+    {% if register %}
+        {% if can_configure %}
+        <section class="dd-card" aria-labelledby="pro-sensei-app-create">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sensei-app-create">{% trans "GitHub App Connection" %}</h2></header>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if rows %}<p class="m-0 text-sm">{% blocktrans with count=rows|length %}This adds a <strong>new</strong> App registration. Existing GitHub connections ({{ count }}) and their onboarded repositories are untouched. Manage them from <strong>Connections</strong>.{% endblocktrans %}</p>{% endif %}
+                <p class="m-0">{% blocktrans %}Create this instance's GitHub App. GitHub pre-fills the name, URLs, and permissions, so review them and click <strong>Create</strong>.{% endblocktrans %}</p>
+                <form method="post" action="{% url 'pro_sensei_github_app_manifest' %}" class="flex flex-col gap-4" autocomplete="off" id="pro-sensei-app-create-form">
+                    {% csrf_token %}
+                    {% with field=create_form.org %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=create_form.host %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    <p class="m-0 text-sm text-text-muted">{{ create_form.host.help_text }}</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="submit" class="dd-btn dd-btn--primary"><i class="fab fa-github" aria-hidden="true"></i> {% trans "Create GitHub App" %}</button>
+                        <button type="button" class="dd-btn dd-btn--text" data-sensei-manual-toggle aria-controls="pro-sensei-app-manual" aria-expanded="{% if request.GET.manual == '1' %}true{% else %}false{% endif %}" data-show="{% trans 'Set Up Manually Instead' %}" data-hide="{% trans 'Hide Manual Setup' %}">{% if request.GET.manual == '1' %}{% trans "Hide Manual Setup" %}{% else %}{% trans "Set Up Manually Instead" %}{% endif %}</button>
+                    </div>
+                </form>
+                <form method="post" action="{% url 'pro_sensei_github_app_manual' %}" class="flex flex-col gap-4" autocomplete="off" id="pro-sensei-app-manual" {% if request.GET.manual != '1' %}hidden{% endif %}>
+                    {% csrf_token %}
+                    <p class="m-0">{% trans "Register the App on GitHub manually, then paste its credentials here." %}</p>
+                    {% with field=manual_form.app_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=manual_form.client_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=manual_form.private_key %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=manual_form.client_secret %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=manual_form.webhook_secret %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=manual_form.host %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    <p class="m-0 text-sm text-text-muted">{{ manual_form.host.help_text }}</p>
+                    <div><button type="submit" class="dd-btn dd-btn--primary" data-sensei-manual-save disabled><i class="fas fa-floppy-disk" aria-hidden="true"></i> {% trans "Save App Credentials" %}</button></div>
+                </form>
+            </div>
+        </section>
+        {% elif not rows %}
+        <div class="dd-empty"><i class="dd-empty__icon fab fa-github" aria-hidden="true"></i><p class="dd-empty__title">{% trans "The GitHub App isn't configured yet. Ask an administrator to set it up." %}</p></div>
+        {% endif %}
+    {% endif %}
+</div>
+<dialog class="dd-dialog" id="pro-sensei-app-disconnect" aria-labelledby="pro-sensei-app-disconnect-title">
+    <form method="post">
+        {% csrf_token %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sensei-app-disconnect-title">{% trans "Disconnect GitHub App" %}</h2></div>
+        <div class="dd-dialog__body"><p class="m-0" data-sensei-disconnect-message data-template="{% blocktrans with name='%(name)s' %}This clears the local config and recorded installations for {{ name }}. Other connections are left alone. Delete the App on GitHub first, if not already done.{% endblocktrans %}"></p></div>
+        <div class="dd-dialog__footer flex justify-end gap-2">
+            <button type="button" class="dd-btn dd-btn--text" data-sensei-close>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--danger">{% trans "Disconnect" %}</button>
+        </div>
+    </form>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei_github_app.js' %}"></script>{% endblock %}

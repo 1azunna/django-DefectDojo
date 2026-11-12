@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import requests
 from django.utils.translation import gettext as _
 
+from dojo.pro import github_app as app_auth
 from dojo.pro.connectors import egress
 from dojo.pro.connectors.fetchers.base import FetchError, require_same_origin
 from dojo.pro.connectors.fetchers.github import github_graphql_url
@@ -41,7 +42,6 @@ from dojo.utils_ssrf import SSRFError
 logger = logging.getLogger(__name__)
 
 TIMEOUT = (10, 30)
-APP_JWT_SECONDS = 9 * 60
 INSTALLATION_TOKEN_REUSE_SECONDS = 50 * 60
 READ_CHUNK_BYTES = 64 * 1024
 API_VERSION = "2022-11-28"
@@ -54,9 +54,7 @@ BODY_MAX = 65536
 # installation permission for projects owned by a user account, so an App cannot ticket into one.
 TICKETING_PERMISSIONS = {"issues": "write", "metadata": "read", "organization_projects": "write"}
 PERMISSION_LABELS = {"issues": _("Issues"), "metadata": _("Metadata"), "organization_projects": _("Organization projects")}
-_PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
 _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-_GHE_COM = re.compile(r"^[a-z0-9-]+\.ghe\.com$")
 
 RESOLVE_QUERY = """
 query($login: String!, $number: Int!, $repo: String!) {
@@ -113,13 +111,7 @@ def parse_location(location: str) -> Location:
     if (parts.scheme != "https" or not host or parts.username is not None or parts.password is not None
             or parts.query or parts.fragment or len(segments) != 1 or not _LOGIN.match(segments[0])):
         raise invalid
-    netloc = host if port in {None, 443} else f"{host}:{port}"
-    if host in {"github.com", "www.github.com"}:
-        api_base, web_origin = "https://api.github.com", "https://github.com"
-    elif _GHE_COM.match(host):
-        api_base, web_origin = f"https://api.{host}", f"https://{host}"
-    else:
-        api_base, web_origin = f"https://{netloc}/api/v3", f"https://{netloc}"
+    web_origin, api_base = app_auth.endpoints(host, port)
     try:
         graphql_url = github_graphql_url(api_base)
     except FetchError:
@@ -164,19 +156,12 @@ class AppCredential:
 
 def load_app_private_key(pem: str):
     """The App's RSA private key, or VendorError("app_key_invalid"). Used by the form too (no request is sent)."""
-    from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: PLC0415 -- only GitHub App connectors need it
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key  # noqa: PLC0415
-
-    invalid = VendorError(code="app_key_invalid", message=_(
-        "The private key must be the GitHub App's RSA private key in PEM format, as GitHub downloads it."),
-        error_type="dojo")
     try:
-        key = load_pem_private_key(str(pem or "").strip().encode(), password=None)
-    except (ValueError, TypeError):
-        raise invalid from None
-    if not isinstance(key, rsa.RSAPrivateKey):
-        raise invalid
-    return key
+        return app_auth.load_private_key(pem)
+    except app_auth.AppKeyError:
+        raise VendorError(code="app_key_invalid", message=_(
+            "The private key must be the GitHub App's RSA private key in PEM format, as GitHub downloads it."),
+            error_type="dojo") from None
 
 
 def permission_text(permissions) -> str:
@@ -187,18 +172,13 @@ def permission_text(permissions) -> str:
 
 def missing_permissions(granted) -> dict:
     """The TICKETING_PERMISSIONS that an installation's ``permissions`` do not grant at the level ticketing needs."""
-    granted = granted if isinstance(granted, dict) else {}
-    return {name: level for name, level in TICKETING_PERMISSIONS.items()
-            if _PERMISSION_LEVELS.get(str(granted.get(name) or ""), 0) < _PERMISSION_LEVELS[level]}
+    return app_auth.missing_permissions(granted, TICKETING_PERMISSIONS)
 
 
 def app_jwt(credential: AppCredential, *, now: float | None = None) -> str:
-    """The App's JWT: RS256, issued 60 s in the past (clock drift), valid 9 minutes (GitHub allows 10)."""
-    import jwt  # noqa: PLC0415 -- only GitHub App connectors need it
-
-    now = int(time.time() if now is None else now)
-    payload = {"iat": now - 60, "exp": now + APP_JWT_SECONDS, "iss": str(credential.app_id)}
-    return jwt.encode(payload, load_app_private_key(credential.private_key), algorithm="RS256")
+    """The App's JWT (``dojo.pro.github_app.app_jwt``) with the App ID as issuer."""
+    load_app_private_key(credential.private_key)
+    return app_auth.app_jwt(str(credential.app_id), credential.private_key, now=now)
 
 
 class GitHubIssuesClient:
@@ -247,31 +227,32 @@ class GitHubIssuesClient:
         return self._token
 
     def _mint_installation_token(self) -> None:
-        if not self._repository:
-            # An installation-wide token would reach every repository the App is installed on
-            raise VendorError(code="app_unscoped", message=_(
-                "A GitHub App token is only requested for a mapping's repository."), error_type="dojo")
-        body = {"repositories": [self._repository], "permissions": TICKETING_PERMISSIONS}
         not_found = _("GitHub did not find the App installation, or the repository is not one it can access.")
         try:
-            data, _r = self.request("POST", f"/app/installations/{int(self._app.installation_id)}/access_tokens",
-                                    json=body, as_app=True)
+            # An installation-wide token would reach every repository the App is installed on
+            path, body = app_auth.access_token_request(self._app.installation_id, repositories=[self._repository],
+                                                       permissions=TICKETING_PERMISSIONS)
+        except app_auth.UnscopedTokenError:
+            raise VendorError(code="app_unscoped", message=_(
+                "A GitHub App token is only requested for a mapping's repository."), error_type="dojo") from None
+        except ValueError:
+            raise VendorError(code="installation_not_found", message=_("The Installation ID must be a number."),
+                              error_type="dojo") from None
+        try:
+            data, _r = self.request("POST", path, json=body, as_app=True)
         except StaleVendorIdsError as exc:
             raise VendorError(code="installation_not_found", message=not_found, original=exc.original) from None
         except VendorError as exc:
             # GitHub answers 422 for a permission the installation lacks, and for a repository it cannot access
-            detail = str(exc.original).lower()
-            if exc.code == "validation_failed" and "permission" in detail:
+            refusal = app_auth.permission_refusal(exc.original) if exc.code == "validation_failed" else None
+            if refusal == "permission":
                 raise VendorError(code="app_permission_missing", message=_(
                     "The GitHub App installation does not grant every permission ticketing needs: %(permissions)s. "
                     "Test Connection lists the missing ones.") % {"permissions": permission_text(TICKETING_PERMISSIONS)},
                     original=exc.original) from None
-            if exc.code == "validation_failed" and "repositor" in detail:
+            if refusal == "repository":
                 raise VendorError(code="installation_not_found", message=not_found, original=exc.original) from None
             raise
-        except ValueError:
-            raise VendorError(code="installation_not_found", message=_("The Installation ID must be a number."),
-                              error_type="dojo") from None
         token = (data or {}).get("token") if isinstance(data, dict) else None
         if not token:
             raise VendorError(code="invalid_response", message=_("GitHub returned an invalid response."))

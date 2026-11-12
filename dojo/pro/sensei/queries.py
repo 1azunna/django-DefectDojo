@@ -46,7 +46,7 @@ def _open_fix_exists():
 
 def _active_repo_exists():
     return Exists(SenseiRepository.objects.filter(product=OuterRef("product"), status=RepositoryStatus.ACTIVE)
-                  .exclude(access_token=""))
+                  .filter(SenseiRepository.credentialed_q()))
 
 
 def _open_actions(user):
@@ -75,7 +75,7 @@ def fix_candidates(user, ai_settings, *, search=""):
     return (qs.select_related("product")
             .prefetch_related(Prefetch("product__pro_sensei_repositories", to_attr="sensei_active_repositories",
                                        queryset=SenseiRepository.objects.filter(status=RepositoryStatus.ACTIVE)
-                                       .exclude(access_token="").order_by("full_name")))
+                                       .filter(SenseiRepository.credentialed_q()).order_by("full_name")))
             .order_by("severity_rank", F("max_priority").desc(nulls_last=True), "id"))
 
 

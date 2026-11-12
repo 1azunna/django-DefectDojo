@@ -1,0 +1,365 @@
+"""
+Sensei GitHub App connections: registering the App (manifest flow or manual entry), its installations, onboarding
+repositories through it and disconnecting it. No HTTP here except through ``github_app``, which only Celery tasks
+and the two GitHub callback views call.
+
+The manifest flow's ``state`` is ``secrets.token_urlsafe(32)``, kept in the user's session with the user's id, the
+GitHub host, the organization and the time. The callback pops it before anything else (single use, whatever happens
+next), compares it in constant time, and accepts it only from the same user within MANIFEST_TTL.
+"""
+from __future__ import annotations
+
+import hmac
+import logging
+import secrets
+from datetime import timedelta
+
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+from django.utils.translation import gettext as _
+
+from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro.diagnostics.constants import Status
+from dojo.pro.sensei import github_app
+from dojo.pro.sensei.constants import ConnectionKind, RepositoryStatus, ScmProvider
+from dojo.pro.sensei.github_app import GitHubAppError
+from dojo.pro.sensei.models import GitHubAppInstallation, GitHubAppRegistration, SenseiRepository
+from dojo.pro.sensei.services import SenseiError, _dispatch_check, _event
+from dojo.utils import dojo_crypto_encrypt
+
+logger = logging.getLogger(__name__)
+
+MANIFEST_SESSION_KEY = "pro_sensei_github_manifest"
+MANIFEST_TTL = timedelta(hours=1)  # GitHub's code lasts an hour too
+MAX_REGISTRATIONS = 10
+MAX_ONBOARD = 100
+DISCONNECTED = "The GitHub App connection was disconnected."
+REMOVED = "The GitHub App was removed from this account."
+
+
+def _dispatch(task, *args):
+    transaction.on_commit(lambda: dojo_dispatch_task(task, *args, force_async=True))
+
+
+# ----------------------------------------------------------------------------------------------- manifest flow
+
+def start_manifest(session, user, *, org: str, host_text: str) -> tuple[str, str]:
+    """Validate the form, store a fresh state in the session and return (GitHub's form URL, the manifest JSON)."""
+    import json  # noqa: PLC0415 -- only here
+
+    org = (org or "").strip()
+    if org and not github_app.valid_org(org):
+        raise GitHubAppError(code="org_invalid", message=_("Enter the organization's login, as it appears in its GitHub URL."))
+    host = github_app.parse_host(host_text)
+    github_app.check_host(host)
+    if GitHubAppRegistration.objects.count() >= MAX_REGISTRATIONS:
+        raise GitHubAppError(code="too_many", message=_("This instance already has %(count)s App registrations.")
+                             % {"count": MAX_REGISTRATIONS})
+    state = secrets.token_urlsafe(32)
+    session[MANIFEST_SESSION_KEY] = {"state": state, "user": user.id, "web": host.web_origin, "api": host.api_base,
+                                     "org": org, "at": timezone.now().isoformat()}
+    return github_app.manifest_post_url(host, org, state), json.dumps(github_app.build_manifest())
+
+
+def take_manifest_state(session, user, state: str) -> github_app.Host:
+    """Pop the session's state (single use) and return its host, or raise GitHubAppError("state_invalid")."""
+    from datetime import datetime  # noqa: PLC0415 -- only here
+
+    entry = session.pop(MANIFEST_SESSION_KEY, None)
+    invalid = GitHubAppError(code="state_invalid", message=_("The request did not come from this session's App creation."))
+    if not isinstance(entry, dict) or not isinstance(entry.get("state"), str) or not state:
+        raise invalid
+    if not hmac.compare_digest(entry["state"].encode(), str(state).encode()) or entry.get("user") != user.id:
+        raise invalid
+    try:
+        created = datetime.fromisoformat(entry["at"])
+    except (KeyError, TypeError, ValueError):
+        raise invalid from None
+    if timezone.now() - created > MANIFEST_TTL or created > timezone.now():
+        raise GitHubAppError(code="state_expired", message=_("The App creation took longer than an hour. Start again."))
+    return github_app.Host(entry["web"], entry["api"])
+
+
+def _origin_of(url: str, web_origin: str) -> str:
+    url = str(url or "")
+    return url[:500] if url.startswith(web_origin.rstrip("/") + "/") else ""
+
+
+def finish_manifest(session, user, *, code: str, state: str) -> GitHubAppRegistration:
+    """The manifest callback: check the state, convert the code (GitHub, synchronously, D2.5), store the App."""
+    host = take_manifest_state(session, user, state)
+    data = github_app.convert_manifest(host, code)
+    owner = data.get("owner") if isinstance(data.get("owner"), dict) else {}
+    try:
+        with transaction.atomic():
+            registration = GitHubAppRegistration.objects.create(
+                label=str(data.get("name") or "")[:255], slug=str(data.get("slug") or "")[:255],
+                app_id=int(data["id"]), client_id=str(data.get("client_id") or "")[:64],
+                html_url=_origin_of(data.get("html_url"), host.web_origin),
+                owner_login=str(owner.get("login") or "")[:255], owner_type=str(owner.get("type") or "")[:32],
+                private_key=dojo_crypto_encrypt(str(data["pem"])),
+                client_secret=dojo_crypto_encrypt(str(data["client_secret"])) if data.get("client_secret") else "",
+                webhook_secret=dojo_crypto_encrypt(str(data["webhook_secret"])) if data.get("webhook_secret") else "",
+                web_base_url=host.web_origin, api_base_url=host.api_base,
+                created_for_origin=github_app.site_origin(), requested_permissions=dict(github_app.SENSEI_PERMISSIONS),
+                last_checked_at=timezone.now(), created_by=user)
+    except IntegrityError:
+        raise GitHubAppError(code="already_registered", message=_("This App is already registered on this instance.")) from None
+    _event("github_app.create", _("Created the GitHub App %(name)s") % {"name": registration.name}, user=user, product=None,
+           related_object=registration)
+    return registration
+
+
+def save_manual(user, *, app_id: int, private_key: str, client_id: str, client_secret: str, webhook_secret: str,
+                host_text: str) -> GitHubAppRegistration:
+    """Manual setup: the PEM must parse and the host must be https (checked by the form); verified by a task."""
+    from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
+
+    host = github_app.parse_host(host_text)
+    github_app.check_host(host)
+    if GitHubAppRegistration.objects.count() >= MAX_REGISTRATIONS:
+        raise GitHubAppError(code="too_many", message=_("This instance already has %(count)s App registrations.")
+                             % {"count": MAX_REGISTRATIONS})
+    if GitHubAppRegistration.objects.filter(api_base_url=host.api_base, app_id=app_id).exists():
+        raise GitHubAppError(code="already_registered", message=_("This App is already registered on this instance."))
+    registration = GitHubAppRegistration.objects.create(
+        app_id=app_id, client_id=client_id[:64], private_key=dojo_crypto_encrypt(private_key),
+        client_secret=dojo_crypto_encrypt(client_secret) if client_secret else "",
+        webhook_secret=dojo_crypto_encrypt(webhook_secret) if webhook_secret else "",
+        web_base_url=host.web_origin, api_base_url=host.api_base,
+        requested_permissions=dict(github_app.SENSEI_PERMISSIONS), created_by=user)
+    _dispatch(tasks.verify_github_app, registration.id)
+    _event("github_app.configure", _("Saved the GitHub App %(id)s") % {"id": app_id}, user=user, product=None,
+           related_object=registration)
+    return registration
+
+
+def verify_registration(registration_id) -> GitHubAppRegistration | None:
+    """Celery only: GET /app with the JWT; record the App's slug, page and owner, then look up its installations."""
+    registration = GitHubAppRegistration.objects.filter(pk=registration_id).first()
+    if registration is None:
+        return None
+    try:
+        data = github_app.get_app(registration)
+    except GitHubAppError as exc:
+        registration.last_error = exc.message
+    else:
+        owner = data.get("owner") if isinstance(data.get("owner"), dict) else {}
+        registration.slug = str(data.get("slug") or "")[:255]
+        registration.label = registration.label or str(data.get("name") or "")[:255]
+        registration.html_url = _origin_of(data.get("html_url"), registration.web_base_url)
+        registration.owner_login = str(owner.get("login") or "")[:255]
+        registration.owner_type = str(owner.get("type") or "")[:32]
+        registration.client_id = registration.client_id or str(data.get("client_id") or "")[:64]
+        registration.last_error = ""
+    registration.last_checked_at = timezone.now()
+    registration.save()
+    if not registration.last_error:
+        sync_installations(registration.id)
+    return registration
+
+
+# ----------------------------------------------------------------------------------------------- installations
+
+def _parse_time(value):
+    from django.utils.dateparse import parse_datetime  # noqa: PLC0415 -- only here
+
+    return parse_datetime(value) if isinstance(value, str) else None
+
+
+def upsert_installation(registration, data: dict) -> GitHubAppInstallation:
+    account = data.get("account") if isinstance(data.get("account"), dict) else {}
+    permissions = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+    installation, _created = GitHubAppInstallation.objects.update_or_create(
+        registration=registration, installation_id=int(data["id"]), defaults={
+            "account_login": str(account.get("login") or "")[:255], "account_type": str(account.get("type") or "")[:32],
+            "repository_selection": str(data.get("repository_selection") or "")[:16],
+            "granted_permissions": {str(k): str(v) for k, v in permissions.items()},
+            "suspended_at": _parse_time(data.get("suspended_at")), "last_synced_at": timezone.now()})
+    return installation
+
+
+def _detach(installations, message: str) -> int:
+    return SenseiRepository.objects.filter(installation__in=installations).update(
+        installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=message, updated_at=timezone.now())
+
+
+def sync_installations(registration_id) -> int:
+    """Celery only (polling, D2.1): upsert the App's installations; forget the ones GitHub no longer lists."""
+    registration = GitHubAppRegistration.objects.filter(pk=registration_id).first()
+    if registration is None:
+        return 0
+    try:
+        rows = github_app.list_installations(registration)
+    except GitHubAppError as exc:
+        GitHubAppRegistration.objects.filter(pk=registration.pk).update(last_error=exc.message,
+                                                                        last_checked_at=timezone.now())
+        return 0
+    with transaction.atomic():
+        seen = {upsert_installation(registration, row).installation_id for row in rows}
+        gone = registration.installations.exclude(installation_id__in=seen)
+        _detach(gone, REMOVED)
+        gone.delete()
+        GitHubAppRegistration.objects.filter(pk=registration.pk).update(last_error="", last_checked_at=timezone.now())
+    return len(seen)
+
+
+def finish_installation(user, raw_installation_id) -> GitHubAppInstallation:
+    """
+    The setup URL callback. GitHub's installation_id is never trusted: it is looked up with each registered App's
+    JWT (GitHub, synchronously, D2.5) and accepted only when one of them owns it. Its repositories are listed too.
+    """
+    try:
+        installation_id = int(str(raw_installation_id or ""))
+    except ValueError:
+        raise GitHubAppError(code="unknown_installation", message=_("GitHub did not report a valid installation.")) from None
+    if installation_id <= 0:
+        raise GitHubAppError(code="unknown_installation", message=_("GitHub did not report a valid installation."))
+    for registration in GitHubAppRegistration.objects.order_by("id")[:MAX_REGISTRATIONS]:
+        try:
+            data = github_app.get_installation(registration, installation_id)
+        except GitHubAppError as exc:
+            logger.info("Sensei GitHub App %s installation lookup: %s", registration.pk, exc.code)
+            continue
+        if data is None:
+            continue
+        with transaction.atomic():
+            installation = upsert_installation(registration, data)
+        refresh_repositories(installation.id)
+        _event("github_app.install", _("Installed on %(account)s") % {"account": installation.account_login},
+               user=user, product=None, related_object=registration)
+        return installation
+    raise GitHubAppError(code="unknown_installation", message=_("No App registered on this instance has this installation."))
+
+
+def refresh_repositories(installation_id) -> GitHubAppInstallation | None:
+    """Celery (or the setup callback): store the repositories the installation can push to, for the picker."""
+    installation = GitHubAppInstallation.objects.select_related("registration").filter(pk=installation_id).first()
+    if installation is None:
+        return None
+    try:
+        rows = github_app.list_repositories(installation)
+    except GitHubAppError as exc:
+        logger.info("Sensei GitHub App installation %s repositories: %s", installation.pk, exc.code)
+        return installation
+    installation.repositories, installation.repositories_synced_at = rows, timezone.now()
+    installation.save(update_fields=["repositories", "repositories_synced_at"])
+    return installation
+
+
+def request_refresh(installation) -> None:
+    from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
+
+    _dispatch(tasks.refresh_github_app_repositories, installation.id)
+
+
+def request_sync(registration) -> None:
+    from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
+
+    _dispatch(tasks.sync_github_app_installations, registration.id)
+
+
+def request_remove_installation(installation, user) -> None:
+    from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
+
+    _dispatch(tasks.remove_github_app_installation, installation.id, user.id)
+
+
+def remove_installation(installation_id, user_id) -> None:
+    """Celery only: uninstall the App from the account on GitHub, then forget the installation here."""
+    from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    installation = GitHubAppInstallation.objects.select_related("registration").filter(pk=installation_id).first()
+    if installation is None:
+        return
+    user = Dojo_User.objects.filter(pk=user_id).first()
+    try:
+        github_app.delete_installation(installation)
+    except GitHubAppError as exc:
+        _event("github_app.remove_installation", exc.message, user=user, product=None, related_object=installation.registration,
+               status=Status.FAILED)
+        return
+    with transaction.atomic():
+        _detach([installation], REMOVED)
+        installation.delete()
+    _event("github_app.remove_installation", _("Removed from %(account)s") % {"account": installation.account_login},
+           user=user, product=None, related_object=installation.registration)
+
+
+def disconnect(registration, user) -> int:
+    """
+    Forget the App and its installations here (Pro: "clears the local config and recorded installations"). Its
+    repositories stay, Not Configured (D2.6). Nothing is sent to GitHub: the App is deleted there by its owner.
+    """
+    with transaction.atomic():
+        detached = _detach(registration.installations.all(), DISCONNECTED)
+        name = registration.name
+        registration.delete()
+    _event("github_app.disconnect", _("Disconnected the GitHub App %(name)s") % {"name": name}, user=user, product=None)
+    return detached
+
+
+# ----------------------------------------------------------------------------------------------- status
+
+def permissions_status(registration) -> dict:
+    """Pro's app_permissions: each installation's missing permissions and where to approve them."""
+    required = registration.requested_permissions or github_app.SENSEI_PERMISSIONS
+    rows = []
+    for installation in registration.installations.all():
+        missing = github_app.app_auth.missing_permissions(installation.granted_permissions, required)
+        rows.append({"installation": installation, "installation_id": installation.installation_id,
+                     "up_to_date": not missing,
+                     "missing": [{"permission": name, "required": level,
+                                  "granted": (installation.granted_permissions or {}).get(name) or _("none")}
+                                 for name, level in missing.items()],
+                     "approve_url": github_app.installation_url(installation),
+                     "settings_url": github_app.settings_url(registration)})
+    return {"configured": True, "needs_update": any(not row["up_to_date"] for row in rows), "installations": rows}
+
+
+def origin_mismatch(registration) -> bool:
+    return bool(registration.created_for_origin) and registration.created_for_origin != github_app.site_origin()
+
+
+# ----------------------------------------------------------------------------------------------- onboarding
+
+def onboard(installation, product, full_names, *, user) -> list[SenseiRepository]:
+    """
+    Onboard repositories through the App onto ``product``: only names from the installation's own list are accepted.
+    A repository already linked with an access token on the same GitHub is switched to the App and its token is
+    cleared (Pro: "the pasted token is removed and the connection is used from then on").
+    """
+    listed = {row["full_name"]: row for row in installation.repositories or [] if isinstance(row, dict)}
+    wanted = [name for name in dict.fromkeys(full_names or []) if name in listed][:MAX_ONBOARD]
+    if not wanted:
+        raise SenseiError(_("Select at least one repository from the list."))
+    registration = installation.registration
+    api_base = "" if registration.api_base_url == github_app.app_auth.endpoints("github.com")[1] \
+        else registration.api_base_url
+    done = []
+    with transaction.atomic():
+        for name in wanted:
+            row = listed[name]
+            repo = SenseiRepository.objects.select_for_update().filter(
+                product=product, provider=ScmProvider.GITHUB, full_name=name).first()
+            if repo is not None and (repo.api_base_url or "") != api_base:
+                raise SenseiError(_("%(repo)s is already linked to this asset on another GitHub host.") % {"repo": name})
+            replaced = repo is not None and bool(repo.access_token)
+            if repo is None:
+                repo = SenseiRepository(product=product, provider=ScmProvider.GITHUB, full_name=name, created_by=user)
+            repo.api_base_url = api_base
+            repo.connection_kind, repo.installation = ConnectionKind.GITHUB_APP, installation
+            repo.access_token = repo.token_base_url = repo.token_provider = ""
+            repo.default_branch, repo.web_url = row.get("default_branch") or "", row.get("web_url") or ""
+            repo.status, repo.last_error = RepositoryStatus.NOT_CONFIGURED, ""
+            repo.save()
+            _dispatch_check(repo)
+            if replaced:
+                _event("repo.token_replaced_by_app", _("%(repo)s now uses the GitHub App; its access token was "
+                                                       "removed") % {"repo": name}, user=user, product=product,
+                       related_object=repo)
+            else:
+                _event("repo.link", _("Linked %(repo)s through the GitHub App") % {"repo": name}, user=user,
+                       product=product, related_object=repo)
+            done.append(repo)
+    return done

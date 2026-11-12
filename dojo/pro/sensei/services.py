@@ -26,6 +26,7 @@ from dojo.pro.sensei.constants import (
     DEFAULT_BASE_URLS,
     FINISHED_STATUSES,
     OPEN_FIX_STATUSES,
+    ConnectionKind,
     FixOrigin,
     FixStatus,
     Provider,
@@ -181,14 +182,20 @@ def update_repository(repo, *, product, provider, full_name, api_base_url, token
                           else _(scm.TOKEN_FOR_OTHER_PROVIDER))
     if rebinding and token == prepare_for_view(repo.access_token):
         raise SenseiError(_(scm.SAME_TOKEN_FOR_NEW_BINDING))
+    if repo.uses_app and not token and (provider, full_name, api_base_url) != (repo.provider, repo.full_name,
+                                                                             repo.api_base_url):
+        # The installation's token is minted for this repository on this GitHub only
+        raise SenseiError(_("This repository is connected through the GitHub App. Enter an access token to change "
+                            "its provider, name or API Base URL."))
     if token:
         repo.access_token = dojo_crypto_encrypt(token)
         repo.token_base_url, repo.token_provider = api_base_url, provider
+        repo.connection_kind, repo.installation = ConnectionKind.PAT, None
     repo.product, repo.provider, repo.full_name, repo.api_base_url = product, provider, full_name, api_base_url
     repo.status = RepositoryStatus.NOT_CONFIGURED
     repo.last_error = ""
     repo.save()
-    if repo.access_token:
+    if repo.has_credential:
         _dispatch_check(repo)
     _event("repo.configure", _("Configured %(repo)s") % {"repo": full_name}, user=user, product=product,
            related_object=repo)
@@ -196,12 +203,14 @@ def update_repository(repo, *, product, provider, full_name, api_base_url, token
 
 
 def replace_token(repo, token, *, user) -> SenseiRepository:
+    """Save a token; a repository connected through a GitHub App goes back to the token (D2.7)."""
     repo.access_token = dojo_crypto_encrypt(token)
     repo.token_base_url, repo.token_provider = repo.api_base_url, repo.provider
+    repo.connection_kind, repo.installation = ConnectionKind.PAT, None
     repo.status = RepositoryStatus.NOT_CONFIGURED
     repo.last_error = ""
-    repo.save(update_fields=["access_token", "token_base_url", "token_provider", "status", "last_error",
-                             "updated_at"])
+    repo.save(update_fields=["access_token", "token_base_url", "token_provider", "connection_kind", "installation",
+                             "status", "last_error", "updated_at"])
     _dispatch_check(repo)
     _event("repo.token_replace", _("Replaced the access token of %(repo)s") % {"repo": repo.full_name}, user=user,
            product=repo.product, related_object=repo)
@@ -294,7 +303,7 @@ def _check_can_fix(action, *, repository, user, ai_settings):
         raise SenseiError(_("You cannot edit this asset."))
     if repository is None or repository.product_id != action.product_id:
         raise SenseiError(_("Choose a repository linked to this asset."))
-    if repository.status != RepositoryStatus.ACTIVE or not repository.access_token:
+    if repository.status != RepositoryStatus.ACTIVE or not repository.has_credential:
         raise SenseiError(_("The repository is not active. Check its access token."))
     if not asset_opted_in(action.product, ai_settings):
         raise SenseiError(_("Sensei fixes are not turned on for this asset."))
@@ -591,10 +600,13 @@ def sync_pull_requests() -> int:
     """Celery beat: move open Sensei pull requests to merged or closed. At most SYNC_BATCH per tick."""
     changed = 0
     fixes = (FixCandidate.objects.filter(status=FixStatus.PR_OPEN, pr_number__isnull=False)
-             .select_related("repository").order_by("updated_at", "id")[:SYNC_BATCH])
+             .select_related("repository__installation__registration").order_by("updated_at", "id")[:SYNC_BATCH])
+    clients = {}  # one client per repository per tick: a GitHub App mints one token for it, not one per PR
     for fix in fixes:
         try:
-            state = scm.client_for(fix.repository).get_pull_request(fix.pr_number) if fix.repository else "open"
+            if fix.repository and fix.repository_id not in clients:
+                clients[fix.repository_id] = scm.client_for(fix.repository)
+            state = clients[fix.repository_id].get_pull_request(fix.pr_number) if fix.repository else "open"
         except scm.ScmError as exc:
             logger.info("Sensei PR sync for fix %s: %s", fix.pk, exc.message)
             FixCandidate.objects.filter(pk=fix.pk).update(updated_at=timezone.now())

@@ -368,3 +368,87 @@ class ThreatModelForm(forms.Form):
         if not ((cleaned.get("design_text") or "").strip() or cleaned.get("design_file") or cleaned.get("diagram")):
             raise forms.ValidationError(_("Provide the design as text, a document, a diagram or a mix of them."))
         return cleaned
+
+
+# ---------------------------------------------------------------------------
+# GitHub App (Pro: SenseiSetup)
+# ---------------------------------------------------------------------------
+
+class GitHubAppCreateForm(forms.Form):
+
+    """Pro's "Create GitHub App": the account the App is created on and the GitHub it lives on."""
+
+    org = forms.CharField(label=_("Organization (Optional)"), max_length=39, required=False,
+                          widget=forms.TextInput(attrs={"placeholder": _("Leave blank to create on a personal account")}))
+    host = forms.CharField(label=_("GitHub Host"), max_length=500, required=False, initial="https://github.com",
+                           help_text=_("GitHub.com by default. For GitHub Enterprise Server, enter the host (e.g. "
+                                       "https://github.example.com)."))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_widgets(self)
+
+
+class GitHubAppManualForm(forms.Form):
+
+    """Pro's manual setup: the App's credentials, pasted. The secrets are write-only and never rendered back."""
+
+    app_id = forms.CharField(label=_("App ID"), max_length=20)
+    client_id = forms.CharField(label=_("Client ID"), max_length=64, required=False)
+    private_key = forms.CharField(
+        label=_("Private Key (PEM)"), max_length=16000, strip=True,
+        widget=forms.Textarea(attrs={"rows": 5, "class": "font-mono", "autocomplete": "off", "spellcheck": "false"}))
+    client_secret = forms.CharField(label=_("Client Secret"), max_length=255, required=False,
+                                    widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}))
+    webhook_secret = forms.CharField(label=_("Webhook Secret"), max_length=255, required=False,
+                                     widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}))
+    host = forms.CharField(label=_("GitHub Enterprise Host (Optional)"), max_length=500, required=False,
+                           help_text=_("Leave blank for GitHub.com. For Enterprise Server, enter the host. The API "
+                                       "(/api/v3) and web origins are derived from it."))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        style_widgets(self)
+
+    def clean_app_id(self):
+        value = (self.cleaned_data.get("app_id") or "").strip()
+        if not value.isdigit() or int(value) <= 0:
+            raise forms.ValidationError(_("Enter the number GitHub shows."))
+        return int(value)
+
+    def clean_private_key(self):
+        from dojo.pro import github_app as app_auth  # noqa: PLC0415 -- cryptography, on use
+
+        value = self.cleaned_data.get("private_key") or ""
+        try:
+            app_auth.load_private_key(value)
+        except app_auth.AppKeyError:
+            # Never echo the pasted text back
+            raise forms.ValidationError(_("The private key must be the GitHub App's RSA private key in PEM format, "
+                                          "as GitHub downloads it.")) from None
+        return value
+
+    def clean_host(self):
+        from dojo.pro.sensei.github_app import GitHubAppError, parse_host  # noqa: PLC0415 -- on use
+
+        value = (self.cleaned_data.get("host") or "").strip()
+        try:
+            parse_host(value)
+        except GitHubAppError as exc:
+            raise forms.ValidationError(exc.message) from None
+        return value
+
+
+class RepositoryPickerForm(forms.Form):
+
+    """Pro's repository picker: repositories from the installation's own list, onboarded onto one asset."""
+
+    product = forms.ModelChoiceField(queryset=Product.objects.none(), label=_("Asset"))
+    repositories = forms.MultipleChoiceField(label=_("Repositories"), choices=(), widget=forms.CheckboxSelectMultiple)
+
+    def __init__(self, *args, user, installation, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = editable_products(user).order_by("name")
+        self.fields["repositories"].choices = [(row["full_name"], row["full_name"])
+                                               for row in installation.repositories or [] if isinstance(row, dict)]
+        style_widgets(self)

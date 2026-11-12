@@ -52,6 +52,11 @@ class ScmProvider(models.TextChoices):
 UNAVAILABLE_SCM = frozenset({ScmProvider.BITBUCKET, ScmProvider.AZURE_DEVOPS})
 
 
+class ConnectionKind(models.TextChoices):
+    PAT = "pat", _("Access Token")
+    GITHUB_APP = "github_app", _("GitHub App")
+
+
 class RepositoryStatus(models.TextChoices):
     ACTIVE = "active", _("Active")
     ERROR = "error", _("Error")
