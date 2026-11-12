@@ -18,10 +18,11 @@ from dojo.pro.reporting.constants import BlockType, OutputFormat, Variable
 from dojo.pro.reporting.models import ReportBlock
 from dojo.pro.reporting.ui.forms import ReportBlockForm
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 
 
-class ReportingWidgetsTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
+class ReportingWidgetsTest(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_reporting_world()

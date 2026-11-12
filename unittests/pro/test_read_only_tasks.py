@@ -23,6 +23,7 @@ from dojo.pro.sensei.constants import RunKind, RunStatus
 from dojo.pro.sensei.models import SenseiRun
 from dojo.pro.urls import PRO_APPS
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import ConnectRecorder
 from unittests.pro.test_connectors_upstream import ConnectorWorldMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
@@ -77,7 +78,7 @@ class ReadOnlyTaskWorld(ConnectorWorldMixin, RulesWorldMixin, DojoTestCase):
         return event
 
 
-class ReadOnlyTaskGuardTest(ReadOnlyTaskWorld):
+class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
     def sample_arguments(self):
         ids = [self.finding.id]
         return {

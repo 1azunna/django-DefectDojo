@@ -18,6 +18,7 @@ from dojo.pro.sensei.models import AIModelSettings, SenseiRun
 from dojo.pro.shell import services as shell_services
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import ConnectRecorder, LlmTransport, fake_dns, message
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -86,7 +87,7 @@ class SenseiWorld(DojoTestCase):
         return SenseiRun.objects.get(pk=run_id)
 
 
-class AIModelSettingsPageTest(SenseiWorld):
+class AIModelSettingsPageTest(PinnedMfaClockMixin, SenseiWorld):
     def test_get_writes_nothing(self):
         self.client.force_login(self.admin)
         run = SenseiRun.objects.create(kind="test_connection", status="success", message="Validated m", model="m")

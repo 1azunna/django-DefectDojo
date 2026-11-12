@@ -8,10 +8,11 @@ from rest_framework.test import APIClient
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 
-class FindingRiskApiTest(ProWorldMixin, DojoTestCase):
+class FindingRiskApiTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

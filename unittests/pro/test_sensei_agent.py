@@ -17,6 +17,7 @@ from dojo.pro.sensei import agent, queries, scm, services, tasks
 from dojo.pro.sensei.models import AIModelSettings, FixCandidate, SenseiAssetSettings, SenseiRepository, SenseiRun
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import LlmTransport, ScmTransport, fake_dns, message, sse
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -127,7 +128,7 @@ class SenseiAgentWorld(ProWorldMixin):
         return llm, scm
 
 
-class SenseiAgentTest(SenseiAgentWorld, DojoTestCase):
+class SenseiAgentTest(PinnedMfaClockMixin, SenseiAgentWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_sensei()

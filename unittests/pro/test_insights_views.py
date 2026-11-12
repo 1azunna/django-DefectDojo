@@ -12,6 +12,7 @@ from dojo.pro.insights.constants import PAGES
 from dojo.pro.insights.models import InsightsSettings
 from dojo.pro.prioritization.models import FindingPriority
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_insights_queries import InsightsWorldMixin
 
 # Keys every row of each chart must carry (Pro's short keys).
@@ -62,7 +63,7 @@ def data_url(page, chart, **params):
     return url
 
 
-class InsightsViewsTest(InsightsWorldMixin, DojoTestCase):
+class InsightsViewsTest(PinnedMfaClockMixin, InsightsWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_insights_world()

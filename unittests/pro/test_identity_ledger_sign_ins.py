@@ -30,6 +30,7 @@ from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import ledger
 from dojo.pro.identity.models import LoginAttempt
 from dojo.pro.identity.tasks import purge_login_attempts
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import ConnectRecorder
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_governance_login_settings_edit import PASSWORD, LoginSettingsWorld
@@ -357,7 +358,7 @@ class McpConsentLedgerTest(McpOAuthWorld):
         self.assertEqual(("break_glass", "success"), LoginAttempt.objects.values_list("kind", "outcome").first())
 
 
-class LoginSettingsCardTest(NoNetwork, LoginSettingsWorld):
+class LoginSettingsCardTest(PinnedMfaClockMixin, NoNetwork, LoginSettingsWorld):
     def all_url(self, **params):
         query = "&".join(f"{key}={value}" for key, value in params.items())
         return reverse("pro_login_attempts_all") + (f"?{query}" if query else "")

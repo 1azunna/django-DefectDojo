@@ -13,6 +13,7 @@ from dojo.pro.rules.conditions import ConditionError, check_regex
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import Rule, RuleDelivery
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
 VIEWS_DISPATCH = "dojo.pro.rules.ui.views.dojo_dispatch_task"
@@ -144,7 +145,7 @@ class DeliveryRedactionReviewTest(RulesWorldMixin, DojoTestCase):
         self.assertContains(self.client.get(reverse("pro_rule_deliveries")), self.secret_title)
 
 
-class DeliveryListQueryReviewTest(RulesWorldMixin, DojoTestCase):
+class DeliveryListQueryReviewTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

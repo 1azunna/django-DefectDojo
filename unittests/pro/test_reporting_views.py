@@ -5,6 +5,7 @@ from dojo.pro.reporting import services
 from dojo.pro.reporting.constants import ReportStatus, Variable
 from dojo.pro.reporting.models import GeneratedReport, ReportBlock, ReportTemplate, ReportTheme
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 
 
@@ -18,7 +19,7 @@ def counts():
             ReportTheme.objects.count())
 
 
-class ReportingPagesTest(ReportingWorldMixin, TempMediaMixin, DojoTestCase):
+class ReportingPagesTest(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_reporting_world()

@@ -17,6 +17,7 @@ from dojo.pro.governance.models import LoginSettings
 from dojo.pro.identity import mfa
 from dojo.pro.identity.constants import CHALLENGE, OK, SESSION_STATE, SETUP
 from dojo.pro.identity.models import MFADevice, MFARecoveryCode, MFASettings
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_identity_mfa import CODES, KEY, PASSWORD, MFAWorld, totp_code
 
 TOKEN_URL = "/api/v2/api-token-auth/"
@@ -24,7 +25,7 @@ PROFILE_URL = "/api/v2/user_profile/"
 MFA_REQUIRED = {"detail": "Multi-factor authentication required."}
 
 
-class MFAGateTest(MFAWorld):
+class MFAGateTest(PinnedMfaClockMixin, MFAWorld):
     def sign_in(self, username, password=PASSWORD, url=None):
         return self.client.post(url or reverse("login"), {"username": username, "password": password})
 

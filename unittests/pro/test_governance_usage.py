@@ -15,6 +15,7 @@ from dojo.pro.governance import services, signals
 from dojo.pro.governance.models import UsageRecord
 from dojo.pro.hooks import ImportEvent
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -124,7 +125,7 @@ class UsageServiceTest(ProWorldMixin, DojoTestCase):
         self.assertEqual(0, services.authorized_usage_records(self.outsider).count())
 
 
-class UsageViewTest(ProWorldMixin, DojoTestCase):
+class UsageViewTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

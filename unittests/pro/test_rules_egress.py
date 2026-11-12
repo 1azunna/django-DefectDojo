@@ -28,6 +28,7 @@ from dojo.request_cache import begin_task_cache, end_task_cache
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
 SESSION = "dojo.pro.rules.egress.make_ssrf_safe_session"
@@ -639,7 +640,7 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertIsNotNone(rule.id)
 
 
-class JiraEgressTest(RulesWorldMixin, DojoTestCase):
+class JiraEgressTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

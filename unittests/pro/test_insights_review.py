@@ -6,10 +6,11 @@ from django.utils import timezone
 
 from dojo.models import Finding, Risk_Acceptance
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_insights_queries import InsightsWorldMixin
 
 
-class InsightsReviewTest(InsightsWorldMixin, DojoTestCase):
+class InsightsReviewTest(PinnedMfaClockMixin, InsightsWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_insights_world()

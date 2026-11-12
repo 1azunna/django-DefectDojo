@@ -21,6 +21,7 @@ from dojo.pro.identity.models import MFADevice, MFARecoveryCode, MFASettings
 from dojo.pro.shell import services as shell_services
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 PASSWORD = "correct-horse-battery-staple"
@@ -88,7 +89,7 @@ class MFAWorld(DojoTestCase):
         session.save()
 
 
-class MFASettingsTest(MFAWorld):
+class MFASettingsTest(PinnedMfaClockMixin, MFAWorld):
     def test_enrol_verify_and_codes_shown_once(self):
         self.client.force_login(self.reader)
         page = self.client.post(reverse("pro_mfa_setup"), {"password": PASSWORD})

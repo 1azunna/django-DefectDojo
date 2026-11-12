@@ -52,6 +52,7 @@ from dojo.pro.identity.sso import backends, http, pipeline, services
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import ConnectRecorder
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_identity_mfa import totp_code
@@ -265,7 +266,7 @@ class SSOWorld(DojoTestCase):
         self.assertContains(page, GENERIC)
 
 
-class SSORegistryTest(SSOWorld):
+class SSORegistryTest(PinnedMfaClockMixin, SSOWorld):
     def test_gallery_contract_matches_pro(self):
         self.configure_oidc()
         self.client.force_login(self.admin)
@@ -350,7 +351,7 @@ class SSORegistryTest(SSOWorld):
         self.assertEqual([], self.idp.requests)  # no page load calls the identity provider
 
 
-class SSOSettingsTest(SSOWorld):
+class SSOSettingsTest(PinnedMfaClockMixin, SSOWorld):
     def oidc_post(self, **overrides):
         data = {"key": CLIENT_ID, "secret": SECRET, "oidc_endpoint": ISSUER, "enabled": "on",
                 "claims-TOTAL_FORMS": "1", "claims-INITIAL_FORMS": "0", "claims-0-claim": "email",

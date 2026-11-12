@@ -11,6 +11,7 @@ from dojo.pro.remediation import services
 from dojo.pro.remediation.constants import ActionStatus
 from dojo.pro.remediation.models import RemediationActivity, RemediationCampaign, RemediationSettings
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_remediation_engine import RemediationWorldMixin
 
 KPI_KEYS = {"open_actions", "open_findings", "overdue", "at_risk", "due_soon", "unassigned", "blocked", "known_exploited",
@@ -27,7 +28,7 @@ def writes(queries):
             and q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
 
 
-class RemediationPagesTest(RemediationWorldMixin, DojoTestCase):
+class RemediationPagesTest(PinnedMfaClockMixin, RemediationWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_remediation_world()

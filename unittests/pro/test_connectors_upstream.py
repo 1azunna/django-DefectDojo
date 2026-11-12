@@ -20,6 +20,7 @@ from dojo.tools.api_cobalt.api_client import CobaltAPI
 from dojo.utils import prepare_for_view
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 SECRET = "cobalt-test-secret-value"
@@ -60,7 +61,7 @@ class ConnectorWorldMixin(ProWorldMixin):
         return services.save_connector(spec, data, user=cls.admin)
 
 
-class CatalogTest(ConnectorWorldMixin, DojoTestCase):
+class CatalogTest(PinnedMfaClockMixin, ConnectorWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -217,7 +218,7 @@ class ConfigurationTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIsNone(test.api_scan_configuration)
 
 
-class RecordsTest(ConnectorWorldMixin, DojoTestCase):
+class RecordsTest(PinnedMfaClockMixin, ConnectorWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

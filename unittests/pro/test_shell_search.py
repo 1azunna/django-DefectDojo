@@ -7,12 +7,13 @@ from django.utils.timezone import now
 from dojo.models import Dojo_User, Engagement, Finding, Product, Product_Type, Test, Test_Type
 from dojo.pro.shell.queries import quick_search
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin
 
 MARKER = "Zqshellmarker"
 
 
 @versioned_fixtures
-class ShellQuickSearchTests(DojoTestCase):
+class ShellQuickSearchTests(PinnedMfaClockMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

@@ -15,6 +15,7 @@ from dojo.pro.governance import audit, services
 from dojo.pro.governance.models import LoginSettings
 from dojo.pro.governance.ui.forms import LoginSettingsForm
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 PASSWORD = "correct-horse-battery-staple"
@@ -102,7 +103,7 @@ class LoginSettingsWorld(DojoTestCase):
         return {k: v for k, v in values.items() if v is not None}
 
 
-class LoginSettingsEditTest(LoginSettingsWorld):
+class LoginSettingsEditTest(PinnedMfaClockMixin, LoginSettingsWorld):
     def test_initial_contract(self):
         self.client.force_login(self.admin)
         data = self.client.get(reverse("pro_login_settings_data")).json()

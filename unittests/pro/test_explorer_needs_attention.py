@@ -9,6 +9,7 @@ from dojo.models import Product
 from dojo.pro.explorer import queries, services
 from dojo.pro.explorer.ui.forms import PriorityDataForm
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_explorer_vulnerabilities import writes
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -86,7 +87,7 @@ class NeedsAttentionQueriesTest(NeedsAttentionMixin, DojoTestCase):
         self.assertFalse(foreign.is_valid())
 
 
-class NeedsAttentionPagesTest(NeedsAttentionMixin, DojoTestCase):
+class NeedsAttentionPagesTest(PinnedMfaClockMixin, NeedsAttentionMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_assets()

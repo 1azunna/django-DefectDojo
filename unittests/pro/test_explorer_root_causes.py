@@ -8,6 +8,7 @@ from dojo.pro.explorer import rootcauses
 from dojo.pro.explorer.filtering import Condition
 from dojo.pro.explorer.models import RootCauseFeedback, RootCauseState
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_explorer_vulnerabilities import ExplorerWorldMixin, writes
 
 LIBFOO = "component:libfoo@1.0"
@@ -130,7 +131,7 @@ class RootCauseClusteringTest(RootCauseWorldMixin, DojoTestCase):
         self.assertFalse(rootcauses.can_manage(self.outsider, LIBFOO))
 
 
-class RootCausePagesTest(RootCauseWorldMixin, DojoTestCase):
+class RootCausePagesTest(PinnedMfaClockMixin, RootCauseWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_root_cause_world()

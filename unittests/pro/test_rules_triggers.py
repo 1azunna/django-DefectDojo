@@ -9,6 +9,7 @@ from dojo.pro.rules import signals, tasks
 from dojo.pro.rules.constants import DeliveryStatus
 from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond, manual
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
@@ -146,7 +147,7 @@ class PruneTest(RulesWorldMixin, DojoTestCase):
         self.assertTrue(RuleRun.objects.filter(id=fresh.id).exists())
 
 
-class FindingChangeEventTest(RulesWorldMixin, DojoTestCase):
+class FindingChangeEventTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

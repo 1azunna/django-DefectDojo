@@ -9,6 +9,7 @@ from django.utils import timezone
 from dojo.models import Development_Environment, Engagement, Finding, Test
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_explorer_vulnerabilities import writes
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -17,7 +18,7 @@ def _row_ids(response):
     return [row["test"].id for row in response.context["rows"]]
 
 
-class TestsListTest(ProWorldMixin, DojoTestCase):
+class TestsListTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

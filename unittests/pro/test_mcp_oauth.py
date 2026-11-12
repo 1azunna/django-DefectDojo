@@ -31,6 +31,7 @@ from dojo.pro.mcp_oauth.models import McpAuthorization, McpClient
 from dojo.pro.mcp_oauth.ui.views import McpAuthorizationView
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.sensei_fakes import ConnectRecorder
 from unittests.pro.test_identity_mfa import totp_code
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
@@ -542,7 +543,7 @@ class McpOAuthRevocationTest(McpOAuthWorld):
         self.assertEqual(401, self.mcp(body["access_token"], method="ping").status_code)
 
 
-class McpOAuthRegistrationTest(McpOAuthWorld):
+class McpOAuthRegistrationTest(PinnedMfaClockMixin, McpOAuthWorld):
     def test_registration_response_and_public_client(self):
         response = self.register()
         self.assertEqual(201, response.status_code)
@@ -670,7 +671,7 @@ class McpOAuthRegistrationTest(McpOAuthWorld):
                 self.assertEqual(200, response.status_code, (path, header))
 
 
-class McpOAuthPurgeTest(McpOAuthWorld):
+class McpOAuthPurgeTest(PinnedMfaClockMixin, McpOAuthWorld):
     def record_statements(self):
         statements = []
 

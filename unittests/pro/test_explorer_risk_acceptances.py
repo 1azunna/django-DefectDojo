@@ -12,6 +12,7 @@ from dojo.models import Engagement, Notes, Risk_Acceptance
 from dojo.pro.shell import services as shell_services
 from dojo.url.models import URL
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_explorer_vulnerabilities import writes
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -24,7 +25,7 @@ def _rows(response):
     return {row["ra"].id: row for row in response.context["rows"]}
 
 
-class RiskAcceptancesListTest(ProWorldMixin, DojoTestCase):
+class RiskAcceptancesListTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

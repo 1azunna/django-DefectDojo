@@ -22,6 +22,7 @@ from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.identity import ledger
 from dojo.pro.identity.models import DebugCapture, LoginAttempt
 from dojo.pro.identity.tasks import purge_login_attempts
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_identity_sso import WRITES, SSOWorld
 
@@ -41,7 +42,7 @@ def writes_in(ctx):
             and any(statement.strip().upper().startswith(WRITES) for statement in q["sql"].split(";"))]
 
 
-class LedgerTest(SSOWorld):
+class LedgerTest(PinnedMfaClockMixin, SSOWorld):
     def request(self, address=CLIENT_ADDRESS, **headers):
         return RequestFactory().get("/", REMOTE_ADDR=address, HTTP_USER_AGENT="Browser/1.0", **headers)
 

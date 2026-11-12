@@ -16,11 +16,12 @@ from dojo.pro.remediation.models import (
     RemediationActivity,
 )
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_remediation_engine import RemediationWorldMixin
 from unittests.pro.test_remediation_views import assert_denied
 
 
-class RemediationMergeTest(RemediationWorldMixin, DojoTestCase):
+class RemediationMergeTest(PinnedMfaClockMixin, RemediationWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_remediation_world()

@@ -42,6 +42,7 @@ from dojo.pro.prioritization.models import (
 )
 from dojo.tools.factory import get_parser
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 GOVULNCHECK = "Govulncheck Scanner V2"
@@ -472,7 +473,7 @@ class ReachabilityScoringTest(ReachabilityWorldTest):
         self.assertIn(exploited.risk, (RiskBand.NEEDS_ACTION, RiskBand.URGENT))
 
 
-class ReachabilityApiTest(ReachabilityWorldTest):
+class ReachabilityApiTest(PinnedMfaClockMixin, ReachabilityWorldTest):
     URL = "/api/v2/reachability/verdicts/"
 
     def setUp(self):
@@ -571,7 +572,7 @@ class ReachabilityApiTest(ReachabilityWorldTest):
         self.assertNotIn("reachability", response.json()["results"][0])
 
 
-class ReachabilityDisplayTest(ReachabilityWorldTest):
+class ReachabilityDisplayTest(PinnedMfaClockMixin, ReachabilityWorldTest):
     def setUp(self):
         super().setUp()
         self.finding = self.make_finding(self.test_a, "High", title="Shown")
@@ -668,7 +669,7 @@ class ReachabilityFilterTest(ReachabilityWorldTest):
         self.assertFalse(Filter({"reachability": ["sometimes"]}, queryset=base).is_valid())
 
 
-class ReachabilityListFilterTest(ReachabilityWorldTest):
+class ReachabilityListFilterTest(PinnedMfaClockMixin, ReachabilityWorldTest):
 
     """The Reachability filter wired into the OSS finding lists (FindingFilterHelper and ApiFindingFilter)."""
 
