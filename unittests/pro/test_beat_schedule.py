@@ -15,6 +15,8 @@ class ProBeatScheduleTest(DojoTestCase):
         self.assertFalse(app.conf.task_always_eager)
         entries = {key: entry for key, entry in settings.CELERY_BEAT_SCHEDULE.items() if key.startswith("pro-")}
         self.assertIn("pro-posture-ledger-daily", entries)
+        self.assertEqual("dojo.pro.sensei.tasks.poll_github_app_installations",
+                         entries["pro-sensei-github-app-poll"]["task"])
         for key, entry in entries.items():
             with self.subTest(entry=key):
                 task = import_string(entry["task"])

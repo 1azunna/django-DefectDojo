@@ -1318,6 +1318,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.sensei.tasks.prune_runs",
         "schedule": crontab(hour=4, minute=45),
     },
+    "pro-sensei-github-app-poll": {  # Pro: Sensei GitHub App installations and repository access (no webhook, D2.1)
+        "task": "dojo.pro.sensei.tasks.poll_github_app_installations",
+        "schedule": crontab(hour=5, minute=30),
+    },
     "pro-mcp-oauth-purge-clients": {
         "task": "dojo.pro.mcp_oauth.tasks.purge_expired_clients",
         "schedule": crontab(hour=5, minute=0),

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import UserList
 from dataclasses import dataclass
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -384,7 +385,14 @@ def repository_token(installation, full_name: str, *, session=None) -> str:
     return _mint(installation, repositories=[name], permissions=SENSEI_PERMISSIONS, session=session)
 
 
-def list_repositories(installation, *, session=None) -> list[dict]:
+class RepositoryList(UserList):
+
+    """The listed repositories; ``complete`` is False when the listing stopped at REPOSITORY_PAGES."""
+
+    complete = True
+
+
+def list_repositories(installation, *, session=None) -> RepositoryList:
     """
     The repositories the installation can push to, for the picker: a metadata-only token lists them, and since an
     App's access is the same on every repository of an installation, they are pushable only when the installation
@@ -393,9 +401,9 @@ def list_repositories(installation, *, session=None) -> list[dict]:
     """
     granted = installation.granted_permissions or {}
     if app_auth.missing_permissions(granted, {"contents": "write"}):
-        return []
+        return RepositoryList()
     token = _mint(installation, repositories=(), permissions=app_auth.LISTING_PERMISSIONS, session=session)
-    client, rows = _client(installation.registration, session), []
+    client, rows, complete = _client(installation.registration, session), [], False
     web_prefix = installation.registration.web_base_url.rstrip("/") + "/"
     for page in range(1, REPOSITORY_PAGES + 1):
         data, _r = client.request("GET", "/installation/repositories", bearer=token,
@@ -412,5 +420,8 @@ def list_repositories(installation, *, session=None) -> list[dict]:
                          "private": bool(item.get("private")),
                          "web_url": html_url[:500] if html_url.startswith(web_prefix) else ""})
         if len(items) < PAGE_SIZE:
+            complete = True
             break
-    return sorted(rows, key=lambda row: row["full_name"].casefold())
+    listed = RepositoryList(sorted(rows, key=lambda row: row["full_name"].casefold()))
+    listed.complete = complete
+    return listed

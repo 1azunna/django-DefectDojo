@@ -700,6 +700,102 @@ class GitHubAppReadOnlyTest(GitHubAppWorld):
         self.assertFalse(GitHubAppInstallation.objects.exists())
 
 
+class GitHubAppPollTest(GitHubAppWorld):
+
+    """The daily poll (no webhook, D2.1): installations with the JWT, repository access with a metadata-only token."""
+
+    LIST_INSTALLATIONS = {"method": "GET", "url": f"{API}/app/installations", "auth": jwt_check(CLIENT_ID),
+                          "params": {"per_page": 100, "page": 1}}
+
+    def listing(self, body, page=1):
+        return {"method": "GET", "url": f"{API}/installation/repositories", "auth": f"Bearer {INSTALLATION_TOKEN}",
+                "params": {"per_page": 100, "page": page}, "body": body}
+
+    def poll(self, expected):
+        transport = ScmTransport(expected)
+        with transport.installed():
+            result = tasks.poll_github_app_installations(async_user_id=None)
+        transport.assert_complete(self)
+        for request in transport.requests:
+            if request["url"].endswith("/access_tokens"):
+                # Never a write-capable token without a repository; the poll mints only the listing token
+                self.assertEqual({"permissions": {"metadata": "read"}}, request["json"])
+        return result, transport
+
+    def test_poll_refreshes_installations_and_marks_lost_repositories_not_configured(self):
+        registration = self.registration()
+        installation = self.installation(registration, granted_permissions={"metadata": "read"})
+        shop, api = self.app_repo(installation), self.app_repo(installation, "acme/api")
+        pat = self.repo(self.asset_a, "acme/pat-only")
+        result, _t = self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
+                                self.mint(repositories=(), permissions={"metadata": "read"}),
+                                self.listing(repos_body("acme/shop", "acme/new"))])
+        self.assertEqual({"registrations": 1, "installations": 1, "failed": 0}, result)
+        installation.refresh_from_db()
+        self.assertEqual(SENSEI_PERMISSIONS, installation.granted_permissions)
+        self.assertEqual(["acme/new", "acme/shop"], [row["full_name"] for row in installation.repositories])
+        shop.refresh_from_db()
+        api.refresh_from_db()
+        pat.refresh_from_db()
+        self.assertEqual((installation.id, "active", ""), (shop.installation_id, shop.status, shop.last_error))
+        self.assertEqual(("github_app", None, "not_configured", app_services.LOST_ACCESS),
+                         (api.connection_kind, api.installation_id, api.status, api.last_error))
+        self.assertEqual(("pat", "active"), (pat.connection_kind, pat.status))
+
+    def test_poll_keeps_a_vanished_installations_repositories_not_configured(self):
+        registration = self.registration()
+        repo = self.app_repo(self.installation(registration))
+        self.poll([{**self.LIST_INSTALLATIONS, "body": []}])
+        self.assertFalse(GitHubAppInstallation.objects.exists())
+        repo.refresh_from_db()
+        self.assertEqual(("github_app", None, "not_configured", app_services.REMOVED),
+                         (repo.connection_kind, repo.installation_id, repo.status, repo.last_error))
+
+    def test_poll_changes_nothing_when_github_fails_or_the_listing_is_truncated(self):
+        registration = self.registration()
+        installation = self.installation(registration)
+        repo = self.app_repo(installation, "acme/zzz-last")
+        result, _t = self.poll([{**self.LIST_INSTALLATIONS, "status": 500, "body": {"message": "down"}}])
+        self.assertEqual(1, result["failed"])
+        repo.refresh_from_db()
+        self.assertEqual((installation.id, "active"), (repo.installation_id, repo.status))
+        # A listing that stops at the page limit says nothing about the repositories after it
+        full_page = repos_body(*[f"acme/r{i:03d}" for i in range(100)])
+        with patch.object(github_app, "REPOSITORY_PAGES", 1):
+            self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
+                       self.mint(repositories=(), permissions={"metadata": "read"}), self.listing(full_page)])
+        repo.refresh_from_db()
+        self.assertEqual((installation.id, "active"), (repo.installation_id, repo.status))
+        self.assertEqual(100, len(GitHubAppInstallation.objects.get(pk=installation.pk).repositories))
+
+    def test_poll_without_contents_write_marks_every_repository_not_configured(self):
+        installation = self.installation(self.registration())
+        repo = self.app_repo(installation)
+        self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body(permissions={"metadata": "read"})]}])
+        repo.refresh_from_db()
+        self.assertEqual((None, "not_configured", app_services.LOST_ACCESS),
+                         (repo.installation_id, repo.status, repo.last_error))
+
+    def test_poll_skips_in_read_only_mode(self):
+        repo = self.app_repo(self.installation(self.registration()))
+        System_Settings.objects.update(read_only_mode=True)
+        from dojo.caching import reset_l1_cache  # noqa: PLC0415
+
+        reset_l1_cache()
+        try:
+            transport = ScmTransport([])
+            with transport.installed():
+                self.assertIsNone(tasks.poll_github_app_installations(async_user_id=None))
+            self.assertEqual([], transport.requests)
+        finally:
+            System_Settings.objects.update(read_only_mode=False)
+            reset_l1_cache()
+        repo.refresh_from_db()
+        self.assertEqual("active", repo.status)
+        self.assertTrue(DiagnosticEvent.objects.filter(operation="dojo.pro.sensei.tasks.poll_github_app_installations",
+                                                       status="skipped").exists())
+
+
 INSTALLATION = "Bearer " + INSTALLATION_TOKEN
 
 

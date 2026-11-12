@@ -35,6 +35,7 @@ MAX_REGISTRATIONS = 10
 MAX_ONBOARD = 100
 DISCONNECTED = "The GitHub App connection was disconnected."
 REMOVED = "The GitHub App was removed from this account."
+LOST_ACCESS = "The GitHub App can no longer push to this repository."
 
 
 def _dispatch(task, *args):
@@ -184,17 +185,20 @@ def _detach(installations, message: str) -> int:
         installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=message, updated_at=timezone.now())
 
 
-def sync_installations(registration_id) -> int:
-    """Celery only (polling, D2.1): upsert the App's installations; forget the ones GitHub no longer lists."""
+def sync_installations(registration_id) -> int | None:
+    """
+    Celery only (polling, D2.1): upsert the App's installations; forget the ones GitHub no longer lists, their
+    repositories kept, Not Configured. None when GitHub could not be asked (nothing is changed then).
+    """
     registration = GitHubAppRegistration.objects.filter(pk=registration_id).first()
     if registration is None:
-        return 0
+        return None
     try:
         rows = github_app.list_installations(registration)
     except GitHubAppError as exc:
         GitHubAppRegistration.objects.filter(pk=registration.pk).update(last_error=exc.message,
                                                                         last_checked_at=timezone.now())
-        return 0
+        return None
     with transaction.atomic():
         seen = {upsert_installation(registration, row).installation_id for row in rows}
         gone = registration.installations.exclude(installation_id__in=seen)
@@ -233,7 +237,11 @@ def finish_installation(user, raw_installation_id) -> GitHubAppInstallation:
 
 
 def refresh_repositories(installation_id) -> GitHubAppInstallation | None:
-    """Celery (or the setup callback): store the repositories the installation can push to, for the picker."""
+    """
+    Celery (or the setup callback): store the repositories the installation can push to, for the picker. When the
+    listing is complete, repositories onboarded through the installation that it no longer lists lose the
+    installation and become Not Configured (kept, as on disconnect); a failed or truncated listing changes none.
+    """
     installation = GitHubAppInstallation.objects.select_related("registration").filter(pk=installation_id).first()
     if installation is None:
         return None
@@ -242,9 +250,35 @@ def refresh_repositories(installation_id) -> GitHubAppInstallation | None:
     except GitHubAppError as exc:
         logger.info("Sensei GitHub App installation %s repositories: %s", installation.pk, exc.code)
         return installation
-    installation.repositories, installation.repositories_synced_at = rows, timezone.now()
-    installation.save(update_fields=["repositories", "repositories_synced_at"])
+    with transaction.atomic():
+        installation.repositories, installation.repositories_synced_at = list(rows), timezone.now()
+        installation.save(update_fields=["repositories", "repositories_synced_at"])
+        if rows.complete:
+            listed = {row["full_name"].casefold() for row in rows}
+            lost = [repo.id for repo in installation.sensei_repositories.only("id", "full_name")
+                    if repo.full_name.casefold() not in listed]
+            SenseiRepository.objects.filter(id__in=lost).update(
+                installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=LOST_ACCESS,
+                updated_at=timezone.now())
     return installation
+
+
+def poll_installations() -> dict:
+    """
+    Celery beat, daily (D2.1: no webhook): for every registered App, its installations (with the App's JWT) and
+    each installation's repositories (with a metadata-only listing token). Write-capable tokens are not minted here.
+    """
+    summary = {"registrations": 0, "installations": 0, "failed": 0}
+    for registration_id in GitHubAppRegistration.objects.order_by("id").values_list("id", flat=True)[:MAX_REGISTRATIONS]:
+        summary["registrations"] += 1
+        if sync_installations(registration_id) is None:
+            summary["failed"] += 1
+            continue
+        for installation_id in GitHubAppInstallation.objects.filter(registration_id=registration_id).values_list(
+                "id", flat=True):
+            refresh_repositories(installation_id)
+            summary["installations"] += 1
+    return summary
 
 
 def request_refresh(installation) -> None:

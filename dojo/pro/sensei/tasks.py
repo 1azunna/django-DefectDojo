@@ -62,3 +62,8 @@ def refresh_github_app_repositories(installation_id, **kwargs):
 @app.task(base=ProTask)
 def remove_github_app_installation(installation_id, user_id, **kwargs):
     app_services.remove_installation(installation_id, user_id)
+
+
+@app.task(base=ProTask)
+def poll_github_app_installations(**kwargs):
+    return app_services.poll_installations()
