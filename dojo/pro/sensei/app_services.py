@@ -187,8 +187,9 @@ def _detach(installations, message: str) -> int:
 
 def sync_installations(registration_id) -> int | None:
     """
-    Celery only (polling, D2.1): upsert the App's installations; forget the ones GitHub no longer lists, their
-    repositories kept, Not Configured. None when GitHub could not be asked (nothing is changed then).
+    Celery only (polling, D2.1; also verification and Refresh): upsert the App's installations. Only a complete
+    listing forgets the ones it does not list (their repositories kept, Not Configured); a listing that stopped at its
+    page cap removes nothing. None when GitHub could not be asked (nothing is changed then).
     """
     registration = GitHubAppRegistration.objects.filter(pk=registration_id).first()
     if registration is None:
@@ -201,9 +202,10 @@ def sync_installations(registration_id) -> int | None:
         return None
     with transaction.atomic():
         seen = {upsert_installation(registration, row).installation_id for row in rows}
-        gone = registration.installations.exclude(installation_id__in=seen)
-        _detach(gone, REMOVED)
-        gone.delete()
+        if rows.complete:
+            gone = registration.installations.exclude(installation_id__in=seen)
+            _detach(gone, REMOVED)
+            gone.delete()
         GitHubAppRegistration.objects.filter(pk=registration.pk).update(last_error="", last_checked_at=timezone.now())
     return len(seen)
 

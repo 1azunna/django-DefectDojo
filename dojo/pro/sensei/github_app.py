@@ -324,8 +324,16 @@ def get_installation(registration, installation_id: int, *, session=None) -> dic
     return data
 
 
-def list_installations(registration, *, session=None) -> list[dict]:
-    client, bearer, rows = _client(registration, session), app_bearer(registration), []
+class Listing(UserList):
+
+    """Listed rows; ``complete`` is False when the listing stopped at its page cap with more pages possible."""
+
+    complete = True
+
+
+def list_installations(registration, *, session=None) -> Listing:
+    """The App's installations; incomplete (``complete`` False) when the last page read was full at the cap."""
+    client, bearer, rows, complete = _client(registration, session), app_bearer(registration), [], False
     for page in range(1, INSTALLATION_PAGES + 1):
         data, _r = client.request("GET", "/app/installations", bearer=bearer,
                                   params={"per_page": PAGE_SIZE, "page": page})
@@ -333,8 +341,11 @@ def list_installations(registration, *, session=None) -> list[dict]:
             raise GitHubAppError(code="invalid_response", message=_("GitHub returned an invalid response."))
         rows.extend(item for item in data if isinstance(item, dict) and item.get("id"))
         if len(data) < PAGE_SIZE:
+            complete = True
             break
-    return rows
+    listed = Listing(rows)
+    listed.complete = complete
+    return listed
 
 
 def delete_installation(installation, *, session=None) -> None:
@@ -385,14 +396,7 @@ def repository_token(installation, full_name: str, *, session=None) -> str:
     return _mint(installation, repositories=[name], permissions=SENSEI_PERMISSIONS, session=session)
 
 
-class RepositoryList(UserList):
-
-    """The listed repositories; ``complete`` is False when the listing stopped at REPOSITORY_PAGES."""
-
-    complete = True
-
-
-def list_repositories(installation, *, session=None) -> RepositoryList:
+def list_repositories(installation, *, session=None) -> Listing:
     """
     The repositories the installation can push to, for the picker: a metadata-only token lists them, and since an
     App's access is the same on every repository of an installation, they are pushable only when the installation
@@ -401,7 +405,7 @@ def list_repositories(installation, *, session=None) -> RepositoryList:
     """
     granted = installation.granted_permissions or {}
     if app_auth.missing_permissions(granted, {"contents": "write"}):
-        return RepositoryList()
+        return Listing()
     token = _mint(installation, repositories=(), permissions=app_auth.LISTING_PERMISSIONS, session=session)
     client, rows, complete = _client(installation.registration, session), [], False
     web_prefix = installation.registration.web_base_url.rstrip("/") + "/"
@@ -422,6 +426,6 @@ def list_repositories(installation, *, session=None) -> RepositoryList:
         if len(items) < PAGE_SIZE:
             complete = True
             break
-    listed = RepositoryList(sorted(rows, key=lambda row: row["full_name"].casefold()))
+    listed = Listing(sorted(rows, key=lambda row: row["full_name"].casefold()))
     listed.complete = complete
     return listed

@@ -495,6 +495,34 @@ class GitHubAppInstallationTest(GitHubAppWorld):
         self.assertContains(page, "Permission update needed.")
         self.assertContains(page, "Review & approve")
 
+    def test_truncated_installation_listing_removes_nothing_and_a_complete_one_still_does(self):
+        registration = self.registration()
+        unlisted = self.installation(registration, installation_id=55, account_login="later-page")
+        repo = self.app_repo(unlisted, "later-page/repo")
+        page = {"method": "GET", "url": f"{API}/app/installations", "auth": jwt_check(CLIENT_ID)}
+        # Two pages of two, both full: GitHub may hold more installations after the page cap
+        transport = ScmTransport([
+            {**page, "params": {"per_page": 2, "page": 1}, "body": [installation_body(1, "a"), installation_body(2, "b")]},
+            {**page, "params": {"per_page": 2, "page": 2}, "body": [installation_body(3, "c"), installation_body(4, "d")]}])
+        with patch.object(github_app, "PAGE_SIZE", 2), patch.object(github_app, "INSTALLATION_PAGES", 2), \
+                transport.installed():
+            tasks.sync_github_app_installations(registration.id)
+        transport.assert_complete(self)
+        self.assertEqual([1, 2, 3, 4, 55], sorted(registration.installations.values_list("installation_id", flat=True)))
+        repo.refresh_from_db()
+        self.assertEqual((unlisted.id, "active", ""), (repo.installation_id, repo.status, repo.last_error))
+        # A complete listing (its last page not full) still forgets a vanished installation
+        transport = ScmTransport([
+            {**page, "params": {"per_page": 2, "page": 1}, "body": [installation_body(1, "a"), installation_body(2, "b")]},
+            {**page, "params": {"per_page": 2, "page": 2}, "body": [installation_body(3, "c")]}])
+        with patch.object(github_app, "PAGE_SIZE", 2), patch.object(github_app, "INSTALLATION_PAGES", 2), \
+                transport.installed():
+            self.assertEqual(3, tasks.sync_github_app_installations(registration.id))
+        transport.assert_complete(self)
+        self.assertEqual([1, 2, 3], sorted(registration.installations.values_list("installation_id", flat=True)))
+        repo.refresh_from_db()
+        self.assertEqual((None, "not_configured", app_services.REMOVED), (repo.installation_id, repo.status, repo.last_error))
+
     def test_repository_listing_hides_everything_without_contents_write(self):
         installation = self.installation(granted_permissions={"metadata": "read", "contents": "read"})
         transport = ScmTransport([])
