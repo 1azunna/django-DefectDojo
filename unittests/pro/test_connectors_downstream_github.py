@@ -98,7 +98,7 @@ class GitHubTicketingWorld(ProWorldMixin, DojoTestCase):
         finding = Finding.objects.get(pk=finding.id)
         severity_option = severity_option or gh.PRIORITY_OPTIONS[SEVERITY[finding.severity.lower()]]
         return [*([gh.resolve()] if resolve else []),
-                gh.create_issue(title=finding.title, labels=["defectdojo", f"security / {finding.severity}"],
+                gh.create_issue(title=services_downstream.title_text(finding.title), labels=["defectdojo", f"security / {finding.severity}"],
                                 marker=lambda: self.marker(finding)),
                 gh.add_item(),
                 gh.set_option("F_PRIORITY", severity_option),
@@ -1036,3 +1036,43 @@ class GitHubAppCredentialTest(GitHubTicketingWorld):
         self.assertIn("private_key", response.context["form"].errors)
         token_connector.refresh_from_db()
         self.assertEqual(("token", gh.TOKEN), (token_connector.auth_type, prepare_for_view(token_connector.secret)))
+
+
+class GitHubTitleSafetyTest(GitHubTicketingWorld):
+
+    """
+    GitHub issue titles render @mentions and issue references (#1, GH-1, owner/repo#1), not full Markdown: in a title
+    sent on create or update, each @ and each reference is broken with a zero-width joiner, and nothing else changes.
+    """
+
+    CRAFTED = "@octocat @acme/security fixes #12, GH-34 and other-org/repo#56"
+    ZWJ = "‍"
+
+    def assert_neutral(self, sent):
+        import re  # noqa: PLC0415
+
+        self.assertIsNone(re.search(r"@[A-Za-z0-9]|#\d|GH-\d|[\w.-]/[\w.-]+#\d", sent, flags=re.IGNORECASE), sent)
+        self.assertEqual(self.CRAFTED, sent.replace(self.ZWJ, ""), "only zero-width joiners were added")
+
+    def test_title_is_neutralised_on_create_and_update(self):
+        finding = self.finding("Critical")
+        Finding.objects.filter(pk=finding.id).update(title=self.CRAFTED)
+        _result, transport = self.push(finding, [gh.resolve(), gh.create_issue(), gh.add_item(),
+                                                 gh.set_option("F_PRIORITY", "OPT_P4"),
+                                                 gh.set_option("F_STATUS", "OPT_IP")])
+        self.assert_neutral(next(r for r in transport.requests if r["url"] == gh.ISSUES)["json"]["title"])
+        Finding.objects.filter(pk=finding.id).update(title=self.CRAFTED + " gh-7")
+        _result, transport = self.push(finding, [gh.patch_content()])
+        self.CRAFTED += " gh-7"
+        self.assert_neutral(transport.requests[0]["json"]["title"])
+
+    def test_group_title_is_neutralised(self):
+        from dojo.models import Finding_Group  # noqa: PLC0415
+
+        finding = self.finding("Critical")
+        group = Finding_Group.objects.create(name=self.CRAFTED, test=self.test_a, creator=self.admin)
+        group.findings.add(finding)
+        _result, transport = self.push(finding, [gh.resolve(), gh.create_issue(), gh.add_item(),
+                                                 gh.set_option("F_PRIORITY", "OPT_P4"),
+                                                 gh.set_option("F_STATUS", "OPT_IP")])
+        self.assert_neutral(next(r for r in transport.requests if r["url"] == gh.ISSUES)["json"]["title"])

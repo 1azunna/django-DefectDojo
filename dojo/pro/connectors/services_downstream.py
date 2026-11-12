@@ -153,6 +153,22 @@ def severity_label(severity: str) -> str:
 
 
 _BACKTICKS = re.compile(r"`+")
+_ZWJ = "\u200d"
+_TITLE_MENTION = re.compile(r"@(?=\w)")
+_TITLE_ISSUE = re.compile(r"#(?=\d)")
+_TITLE_GH = re.compile(r"\b(gh)-(?=\d)", re.IGNORECASE)
+
+
+def title_text(text) -> str:
+    """
+    An issue title from finding text. GitHub titles are not Markdown but do render @mentions and issue references
+    (#1, owner/repo#1, GH-1): a zero-width joiner after each @ and between # or GH and the number keeps the text as
+    it reads while nothing notifies or links.
+    """
+    text = " ".join(str(text or "").split())
+    text = _TITLE_MENTION.sub("@" + _ZWJ, text)
+    text = _TITLE_ISSUE.sub("#" + _ZWJ, text)
+    return _TITLE_GH.sub(lambda m: m.group(1) + _ZWJ + "-", text)
 
 
 def _fence(text: str, minimum: int) -> str:
@@ -188,14 +204,14 @@ def _section(title, text):
 def ticket_content(ticket: DownstreamTicket, finding, group=None) -> tuple[str, str, list[str]]:
     severity = _severity(group or finding)
     if group is not None:
-        title = group.name
+        title = title_text(group.name)
         lines = [f"**{_('Severity')}:** {severity}", "", f"### {_('Findings')}", ""]
         lines.extend(f"- {inline_text(member.title)} ({member.severity}): "
                      f"[{_('View')}]({_site_url(reverse('view_finding', args=(member.id,)))})"
                      for member in group.findings.order_by("id"))
         lines += ["", f"[{_('View in DefectDojo')}]({_site_url(reverse('view_finding_group', args=(group.id,)))})"]
     else:
-        title = finding.title
+        title = title_text(finding.title)
         lines = [f"**{_('Severity')}:** {severity}", ""]
         if finding.cwe:
             lines += [f"**CWE:** CWE-{finding.cwe}", ""]
