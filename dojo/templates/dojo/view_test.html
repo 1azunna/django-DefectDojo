@@ -1389,7 +1389,7 @@
 {% block postscript %}
     {{ block.super }}
     <script type="application/javascript" src="{% static "jquery.hotkeys/jquery.hotkeys.js" %}"></script>
-    <script src="{% static "dojo/js/pro/prioritization-risk.js" %}" defer></script>{# Pro: risk gauge tooltip #}
+    <script src="{% static "dojo/js/pro/prioritization-risk.js" %}?v={% static_v "dojo/js/pro/prioritization-risk.js" %}" defer></script>{# Pro: risk gauge tooltip #}
     <script type="application/javascript">
         {% block datatables_columns %}
             var percentSort = function(data, type, row, meta) {
