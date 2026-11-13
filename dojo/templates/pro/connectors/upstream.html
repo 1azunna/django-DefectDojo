@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static %}
+{% load i18n static display_tags %}
 {% block pro_page_key %}connectors-upstream{% endblock %}
 {% block pro_icon %}fa-solid fa-cloud-arrow-down{% endblock %}
 {% block pro_title %}{% trans "Upstream Connectors" %}{% endblock %}
@@ -97,4 +97,4 @@
 </section>
 </div>
 {% endblock %}
-{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static %}
+{% load i18n static display_tags %}
 {% block pro_page_key %}connectors-mcp-service{% endblock %}
 {% block pro_icon %}fa-solid fa-plug{% endblock %}
 {% block pro_title %}{% trans "DefectDojo MCP Service" %}{% endblock %}
@@ -141,4 +141,4 @@ Authorization: 0123456789abcdef0123456789abcdef01234567</pre>
 </section>
 </div>
 {% endblock %}
-{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static %}
+{% load i18n static display_tags %}
 {% block pro_page_key %}sensei-setup{% endblock %}
 {% block pro_icon %}fab fa-github{% endblock %}
 {% block pro_title %}{% trans "Create GitHub App" %}{% endblock %}
@@ -16,4 +16,4 @@
     </div>
 </section>
 {% endblock %}
-{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei_github_app.js' %}"></script>{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/sensei_github_app.js' %}?v={% static_v 'dojo/js/pro/sensei_github_app.js' %}"></script>{% endblock %}

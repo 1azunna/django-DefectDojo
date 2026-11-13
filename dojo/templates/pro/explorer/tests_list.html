@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize %}
+{% load i18n static humanize display_tags %}
 {% block pro_page_key %}tests{% endblock %}
 {% block pro_icon %}fa-solid fa-vial-virus{% endblock %}
 {% block pro_title %}{% trans "All Tests" %}{% endblock %}
@@ -83,5 +83,5 @@
 {% endif %}
 {% endblock %}
 {% block pro_scripts %}
-    <script src="{% static 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
 {% endblock %}

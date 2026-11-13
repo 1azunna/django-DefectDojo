@@ -39,6 +39,7 @@ from dojo.pro.connectors.models import (
     IssueTrackerMapping,
 )
 from dojo.pro.hooks import ImportEvent
+from dojo.templatetags.display_tags import static_v
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro import github_ticketing_fakes as gh
@@ -1099,6 +1100,29 @@ class GitHubAppCredentialTest(GitHubTicketingWorld):
             self.client.post(edit, {**data, "private_key": ""})
         connector.refresh_from_db()
         self.assertEqual(self.private_pem.strip(), prepare_for_view(connector.secret))
+
+    def test_form_renders_the_app_fields_and_a_fresh_script_and_saves_an_app_connector(self):
+        # The fields are toggled by connectors.js; a copy cached from before the App fields existed never shows them,
+        # so the page must name the script by its current version
+        self.client.force_login(self.admin)
+        script = f'connectors.js?v={static_v("dojo/js/pro/connectors.js")}"'
+        new = reverse("pro_connectors_downstream_new", args=["github"])
+        edit = reverse("pro_connectors_downstream_edit", args=["github", self.connector.id])
+        for url, app_panel in ((new, '<div class="flex flex-col gap-4" data-pro-auth-panel="app" hidden>'),
+                               (edit, '<div class="flex flex-col gap-4" data-pro-auth-panel="app">')):
+            with self.subTest(url=url):
+                content = self.client.get(url).content.decode()
+                for name in ("auth_type", "app_id", "installation_id", "private_key"):
+                    self.assertIn(f'name="{name}"', content)
+                self.assertIn('<option value="app"', content)
+                self.assertIn(app_panel, content)
+                self.assertIn(script, content)
+        data = {"label": "Rendered app", "location": "https://github.com/other", "auth_type": "app",
+                "app_id": "41", "installation_id": "42", "private_key": self.private_pem}
+        with fake_dns({"api.github.com": "140.82.112.6"}):
+            self.assertEqual(302, self.client.post(new, data).status_code)
+        saved = DownstreamConnector.objects.get(label="Rendered app")
+        self.assertEqual(("app", "41", "42"), (saved.auth_type, saved.app_id, saved.installation_id))
 
     def test_form_validates_the_app_fields_without_contacting_github(self):
         self.client.force_login(self.admin)

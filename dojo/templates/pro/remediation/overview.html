@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize pro_remediation %}
+{% load i18n static humanize pro_remediation display_tags %}
 {% block pro_page_key %}remediation-overview{% endblock %}
 {% block pro_icon %}fa-solid fa-screwdriver-wrench{% endblock %}
 {% block pro_title %}{% trans "Remediation Center" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'Open findings grouped into the changes that fix them, and how late that work runs.' %}" aria-label="{% trans 'Open findings grouped into the changes that fix them, and how late that work runs.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
@@ -124,5 +124,5 @@
 {{ chart_data|json_script:"rem-overview-data" }}
 {% endblock %}
 {% block pro_scripts %}
-    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}?v={% static_v 'dojo/js/pro/remediation.js' %}"></script>
 {% endblock %}

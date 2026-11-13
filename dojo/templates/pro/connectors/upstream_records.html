@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize pro_connectors %}
+{% load i18n static humanize pro_connectors display_tags %}
 {% block pro_page_key %}connectors-upstream-records{% endblock %}
 {% block pro_icon %}{{ spec.icon|default:"fa-solid fa-cloud-arrow-down" }}{% endblock %}
 {% block pro_title %}{% blocktrans with tool=display_name label=connector.label %}{{ tool }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
@@ -440,4 +440,4 @@
 {% endif %}
 </div>
 {% endblock %}
-{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

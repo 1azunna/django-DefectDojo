@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load i18n static %}
+{% load i18n static display_tags %}
 {# The sign-in card of dojo/login.html, for the MFA challenge and forced set-up. No navigation: the session is not verified yet. #}
 {% block add_styles %}
     {{ block.super }}
@@ -116,4 +116,4 @@
         </div>
     </div>
 {% endblock %}
-{% block postscript %}{{ block.super }}<script src="{% static 'dojo/js/pro/identity.js' %}"></script>{% endblock %}
+{% block postscript %}{{ block.super }}<script src="{% static 'dojo/js/pro/identity.js' %}?v={% static_v 'dojo/js/pro/identity.js' %}"></script>{% endblock %}

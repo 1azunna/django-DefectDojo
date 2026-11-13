@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static pro_remediation %}
+{% load i18n static pro_remediation display_tags %}
 {% block pro_page_key %}remediation-actions{% endblock %}
 {% block pro_icon %}fa-solid fa-list-check{% endblock %}
 {% block pro_title %}{% trans "Action Queue" %}<span class="text-text-muted text-sm cursor-help" tabindex="0" role="note" title="{% trans 'One row per change and location, sorted by the earliest due date. Each action closes every finding listed on it.' %}" aria-label="{% trans 'One row per change and location, sorted by the earliest due date. Each action closes every finding listed on it.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endblock %}
@@ -13,6 +13,6 @@
 {% include "pro/remediation/_action_table.html" %}
 {% endblock %}
 {% block pro_scripts %}
-    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
-    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}?v={% static_v 'dojo/js/pro/remediation.js' %}"></script>
 {% endblock %}

@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize pro_remediation %}
+{% load i18n static humanize pro_remediation display_tags %}
 {% block pro_page_key %}remediation-campaign{% endblock %}
 {% block pro_icon %}fa-solid fa-flag{% endblock %}
 {% block pro_title %}<span class="break-words">{{ campaign.title }}</span>{% endblock %}
@@ -20,6 +20,6 @@
 {% include "pro/remediation/_action_table.html" %}
 {% endblock %}
 {% block pro_scripts %}
-    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
-    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}?v={% static_v 'dojo/js/pro/remediation.js' %}"></script>
 {% endblock %}

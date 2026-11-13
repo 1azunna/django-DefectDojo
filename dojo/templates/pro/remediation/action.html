@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize pro_remediation pro_prioritization %}
+{% load i18n static humanize pro_remediation pro_prioritization display_tags %}
 {% block pro_page_key %}remediation-action{% endblock %}
 {% block pro_icon %}fa-solid fa-screwdriver-wrench{% endblock %}
 {% block pro_title %}<span class="break-words">{{ action.title }}</span>{% endblock %}
@@ -247,6 +247,6 @@
 {% if can_work %}{% include "pro/remediation/_dialogs.html" with bulk=False %}{% endif %}
 {% endblock %}
 {% block pro_scripts %}
-    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}"></script>
-    <script src="{% static 'dojo/js/pro/remediation.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/remediation.js' %}?v={% static_v 'dojo/js/pro/remediation.js' %}"></script>
 {% endblock %}

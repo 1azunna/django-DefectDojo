@@ -1,4 +1,4 @@
-{% load i18n static pro_connectors %}{% comment %}
+{% load i18n static pro_connectors display_tags %}{% comment %}
 Pro: "Push to Connector" among the findings list's bulk actions (one include in dojo/findings_list_snippet.html). The
 server checks the edit permission on every selected finding.
 {% endcomment %}{% pro_downstream_configured as downstream_configured %}{% if downstream_configured %}
@@ -8,5 +8,5 @@ server checks the edit permission on every selected finding.
         data-pro-push-empty="{% trans 'Select at least one finding.' %}">
     <i class="fa-solid fa-cloud-arrow-up"></i>
 </button>
-<script src="{% static 'dojo/js/pro/downstream-push.js' %}" defer></script>
+<script src="{% static 'dojo/js/pro/downstream-push.js' %}?v={% static_v 'dojo/js/pro/downstream-push.js' %}" defer></script>
 {% endif %}

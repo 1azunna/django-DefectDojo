@@ -1,9 +1,9 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static %}
+{% load i18n static display_tags %}
 {% block pro_page_key %}mfa-setup{% endblock %}
 {% block pro_icon %}fa-solid fa-key{% endblock %}
 {% block pro_title %}{% trans "Set Up MFA" %}{% endblock %}
 {% block pro_content %}
 <section class="dd-card" style="max-width:32rem"><div class="dd-card__body">{% include "pro/identity/_mfa_steps.html" %}</div></section>
 {% endblock %}
-{% block pro_scripts %}<script src="{% static 'dojo/js/pro/identity.js' %}"></script>{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/identity.js' %}?v={% static_v 'dojo/js/pro/identity.js' %}"></script>{% endblock %}

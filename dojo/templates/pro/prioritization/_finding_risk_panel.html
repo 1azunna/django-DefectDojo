@@ -1,4 +1,4 @@
-{% load i18n static pro_prioritization %}
+{% load i18n static pro_prioritization display_tags %}
 <div class="dd-grid dd-grid--2 pro-finding-risk my-3" data-pro-finding-risk>
     <section class="dd-card" aria-labelledby="pro-risk-title-{{ finding.id }}">
         <div class="dd-card__header">
@@ -140,4 +140,4 @@
         </div>
     </section>
 </div>
-<script src="{% static 'dojo/js/pro/prioritization-risk.js' %}" defer></script>
+<script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}" defer></script>
