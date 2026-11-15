@@ -18,7 +18,17 @@ from rest_framework.test import APIClient
 
 from dojo.authorization import query_filters
 from dojo.authorization.roles_permissions import Action, permission_to_action
-from dojo.models import Dojo_User, Engagement, Finding, Notifications, Product, Product_Type, Test, Test_Type
+from dojo.models import (
+    Dojo_User,
+    Engagement,
+    Finding,
+    Notifications,
+    Product,
+    Product_Type,
+    Test,
+    Test_Import,
+    Test_Type,
+)
 from dojo.pro.hierarchy import queries, services
 from dojo.pro.hierarchy.models import AssetLink, Relationship
 from dojo.pro.insights.queries import InsightScope
@@ -403,6 +413,70 @@ class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
                                                   response.content.decode(), re.DOTALL).group(1))["selected"])
         self.assertEqual(0, response.context["total"])
 
+    def restrict(self, user, *, hidden_finding_suffix, hidden_import_product):
+        """
+        Finding_View and Test_View narrower than Product_View for ``user``. The fork's legacy authorization cannot do
+        that (both follow product membership), so this registers overrides the way an RBAC plugin does
+        (``register_auth_filter(..., override=True)``): ``user`` loses the findings whose title ends with
+        ``hidden_finding_suffix`` and the test imports of ``hidden_import_product``.
+        """
+        findings = query_filters.get_auth_filter("finding.get_authorized_findings")
+        imports = query_filters.get_auth_filter("test.get_authorized_test_imports")
+
+        def restricted_findings(permission, queryset=None, user=None):
+            qs = findings(permission, queryset=queryset, user=user)
+            acting = user if user is not None else get_current_user()
+            return qs.exclude(title__iendswith=hidden_finding_suffix) if acting and acting.pk == restricted.pk else qs
+
+        def restricted_imports(permission):
+            qs = imports(permission)
+            acting = get_current_user()
+            return (qs.exclude(test__engagement__product=hidden_import_product)
+                    if acting and acting.pk == restricted.pk else qs)
+
+        restricted = user
+        query_filters.register_auth_filter("finding.get_authorized_findings", restricted_findings, override=True)
+        self.addCleanup(query_filters.register_auth_filter, "finding.get_authorized_findings", findings, override=True)
+        query_filters.register_auth_filter("test.get_authorized_test_imports", restricted_imports, override=True)
+        self.addCleanup(query_filters.register_auth_filter, "test.get_authorized_test_imports", imports, override=True)
+
+    def test_table_counts_only_authorized_findings_and_tests(self):
+        for product in (self.root, self.branch):
+            Test_Import.objects.create(test=Test.objects.filter(engagement__product=product).first(),
+                                       type=Test_Import.IMPORT_TYPE)
+        # The editor may view every asset, but not the first finding of each one, nor Root's imports.
+        self.restrict(self.editor, hidden_finding_suffix=" finding 0", hidden_import_product=self.root)
+        self.client.force_login(self.editor)
+        url = reverse("pro_asset_hierarchy")
+
+        def table(**params):
+            response = self.client.get(url, {"search": "AH ", "page_size": 25, **params})
+            self.assertEqual(200, response.status_code)
+            return [(row["product"].name, row["product"].active_findings, row["product"].last_scanned)
+                    for row in response.context["rows"]]
+
+        counts = {name: count for name, count, _scanned in table()}
+        # Root 1 - 1, Branch 2 - 1, Leaf 3 - 1, Contained 4 - 1, Base 5 - 1 (the total would be 1, 2, 3, 4, 5).
+        self.assertEqual({"AH Root": 0, "AH Branch": 1, "AH Leaf": 2, "AH Contained": 3, "AH Base": 4, "AH Spare": 0,
+                          "AH Other": 0}, counts)
+        scanned = {name: when is not None for name, _count, when in table()}
+        self.assertEqual((False, True), (scanned["AH Root"], scanned["AH Branch"]))
+        # The filter and the sort use the same authorized number.
+        self.assertEqual(["AH Branch"], [name for name, _c, _s in table(active_findings=1, active_findings_op="eq")])
+        self.assertEqual(["AH Base", "AH Contained", "AH Leaf", "AH Branch"],
+                         [name for name, _c, _s in table(o="-active_findings")][:4])
+        self.assertEqual(["AH Branch"], [name for name, _c, _s in table(last_scanned=timezone.localdate().isoformat(),
+                                                                         last_scanned_op="on")])
+        # The canvas counts agree: Root shows 0 direct and Branch + Leaf + Contained = 1 + 2 + 3 indirect.
+        root = self.client.get(reverse("pro_asset_hierarchy_tree"), {"roots": self.root.id}).json()["trees"][0]["root"]
+        self.assertEqual((0, 6), (root["direct_findings_count"], root["indirect_findings_count"]))
+        # Still a fixed number of queries: one matching asset or all seven.
+        with CaptureQueriesContext(connection) as one:
+            table(search="AH Spare")
+        with CaptureQueriesContext(connection) as many:
+            table()
+        self.assertEqual(len(one.captured_queries), len(many.captured_queries))
+
     def test_list_columns_query_count_is_constant(self):
         def count(ids):
             with CaptureQueriesContext(connection) as ctx:
@@ -600,6 +674,8 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertEqual(before, self.all_links())
 
     def test_unchecked_move_removes_crossing_links_of_every_type(self):
+        for product in (self.root, self.branch, self.leaf, self.spare, self.base):
+            product.authorized_users.add(self.owner)  # the owner may view every asset named below
         services.add_link(self.branch, self.spare, Relationship.CONTAINS)
         services.add_link(self.branch, self.base, Relationship.DERIVED_FROM)
         services.add_link(self.spare, self.branch, Relationship.DEPLOYS_TO)
@@ -614,6 +690,20 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         for text in ("AH Root parent AH Branch", "AH Branch parent AH Leaf", "AH Branch contains AH Spare",
                      "AH Branch derived from AH Base", "AH Spare deploys to AH Branch"):
             self.assertIn(text, description)
+
+    def test_move_notification_names_only_what_each_owner_can_see(self):
+        # The owner (Branch's asset manager) may view Branch only: Root and Leaf are not named to them.
+        self.branch.authorized_users.add(self.owner)
+        with patch("dojo.pro.hierarchy.services.create_notification") as notify, \
+                self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(302, self.edit(self.editor, self.branch, prod_type=self.org2.id).status_code)
+        notify.assert_called_once()
+        description = notify.call_args.kwargs["description"]
+        self.assertEqual(["ah-owner"], notify.call_args.kwargs["recipients"])
+        self.assertIn("AH Branch moved", description)
+        self.assertNotIn("AH Root", description)
+        self.assertNotIn("AH Leaf", description)
+        self.assertIn("2 other links, to assets you cannot see, were removed as well.", description)
 
     def test_move_with_children_keeps_inner_links_and_removes_outer_ones(self):
         services.add_link(self.branch, self.leaf, Relationship.CONTAINS)       # inside the moving subtree: kept

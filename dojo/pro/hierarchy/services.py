@@ -356,27 +356,36 @@ def on_organization_changed(asset: Product, old_organization_id, new_organizatio
 
 
 def _notify_links_removed(asset, removed):
-    """One notification to the owners of the assets at either end of the links the move removed."""
+    """
+    One notification to each owner (asset manager, team manager, technical contact) of an asset at either end of a
+    removed link. Each one names only the links whose two assets that owner may view, and counts the rest.
+    """
     ends = {link.source_id for link in removed} | {link.target_id for link in removed}
     products = Product.objects.filter(id__in=ends).select_related(
         "product_manager", "team_manager", "technical_contact")
     names = {product.id: product.name for product in products}
-    recipients = sorted({user.username for product in products
-                         for user in (product.product_manager, product.team_manager, product.technical_contact)
-                         if user is not None})
-    if not recipients:
-        return
+    owners = {user.pk: user for product in products
+              for user in (product.product_manager, product.team_manager, product.technical_contact)
+              if user is not None}
     labels = dict(Relationship.choices)
-    lines = "; ".join(sorted(f"{names.get(link.source_id, link.source_id)} {labels.get(link.relationship)} "
-                             f"{names.get(link.target_id, link.target_id)}" for link in removed))
-    create_notification(
-        event="other",
-        title=_("Asset hierarchy links removed"),
-        description=_("%(asset)s moved to another organization, so these links between organizations were removed: "
-                      "%(links)s.") % {"asset": asset.name, "links": lines},
-        url=reverse("view_product", args=[asset.id]),
-        recipients=recipients,
-    )
+    for owner in sorted(owners.values(), key=lambda user: user.username):
+        visible = set(queries.viewable_products(owner).filter(id__in=ends).values_list("id", flat=True))
+        shown = [link for link in removed if link.source_id in visible and link.target_id in visible]
+        lines = "; ".join(sorted(f"{names[link.source_id]} {labels.get(link.relationship)} {names[link.target_id]}"
+                                 for link in shown))
+        description = _("%(asset)s moved to another organization, so these links between organizations were removed: "
+                        "%(links)s.") % {"asset": asset.name if asset.id in visible else _("An asset"),
+                                         "links": lines or "-"}
+        if len(shown) < len(removed):
+            description += " " + _("%(n)s other links, to assets you cannot see, were removed as well.") % {
+                "n": len(removed) - len(shown)}
+        create_notification(
+            event="other",
+            title=_("Asset hierarchy links removed"),
+            description=description,
+            url=reverse("view_product", args=[asset.id]),
+            recipients=[owner.username],
+        )
 
 
 def _recalculate_organizations(organization_ids):

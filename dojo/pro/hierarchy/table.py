@@ -5,11 +5,13 @@ from django.db.models.functions import Coalesce
 from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.roles_permissions import Permissions
-from dojo.models import Finding, Product, Test_Import
+from dojo.finding.queries import get_authorized_findings
+from dojo.models import Product
 from dojo.pro.explorer.filtering import Column, apply_conditions
 from dojo.pro.explorer.queries import order_expressions
 from dojo.pro.hierarchy import queries
 from dojo.product_type.queries import get_authorized_product_types
+from dojo.test.queries import get_authorized_test_imports
 
 FIELDS = {
     "id": "id",
@@ -63,9 +65,14 @@ def organization_options(user):
 
 
 def rows(user, *, search="", conditions=(), order=None):
-    findings = (Finding.objects.filter(active=True, test__engagement__product_id=OuterRef("pk")).order_by()
-                .values("test__engagement__product_id").annotate(n=Count("id")).values("n")[:1])
-    last_import = (Test_Import.objects.filter(test__engagement__product_id=OuterRef("pk")).order_by("-created")
+    # Active Findings and Last Scanned read only what the user may see (the counts, the sort and the filter alike),
+    # as the roll-ups do: an authorized asset does not imply authorized findings or tests.
+    findings = (get_authorized_findings(Permissions.Finding_View, user)
+                .filter(active=True, test__engagement__product_id=OuterRef("pk")).order_by()
+                .values("test__engagement__product_id").annotate(n=Count("id", distinct=True)).values("n")[:1])
+    with impersonate(user):  # the OSS query reads the user from crum
+        imports = get_authorized_test_imports(Permissions.Test_View)
+    last_import = (imports.filter(test__engagement__product_id=OuterRef("pk")).order_by("-created")
                    .values("created")[:1])
     products = (queries.viewable_products(user).order_by()
                 .select_related("prod_type", "team_manager", "product_manager", "technical_contact",
