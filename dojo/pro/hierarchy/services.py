@@ -358,15 +358,21 @@ def on_organization_changed(asset: Product, old_organization_id, new_organizatio
 def _notify_links_removed(asset, removed):
     """
     One notification to each owner (asset manager, team manager, technical contact) of an asset at either end of a
-    removed link. Each one names only the links whose two assets that owner may view, and counts the rest.
+    removed link. Each one names only the links whose two assets that owner may view, and counts the rest. Its link
+    goes to the moved asset when the owner may view it, else to an asset of their own they may view, else nowhere:
+    no field of an owner's notification (title, description, url) names or points at an asset they cannot view.
     """
     ends = {link.source_id for link in removed} | {link.target_id for link in removed}
     products = Product.objects.filter(id__in=ends).select_related(
         "product_manager", "team_manager", "technical_contact")
     names = {product.id: product.name for product in products}
-    owners = {user.pk: user for product in products
-              for user in (product.product_manager, product.team_manager, product.technical_contact)
-              if user is not None}
+    owned: dict[int, list] = {}
+    owners = {}
+    for product in sorted(products, key=lambda product: (product.name.lower(), product.id)):
+        for user in (product.product_manager, product.team_manager, product.technical_contact):
+            if user is not None:
+                owners[user.pk] = user
+                owned.setdefault(user.pk, []).append(product.id)
     labels = dict(Relationship.choices)
     for owner in sorted(owners.values(), key=lambda user: user.username):
         visible = set(queries.viewable_products(owner).filter(id__in=ends).values_list("id", flat=True))
@@ -379,11 +385,12 @@ def _notify_links_removed(asset, removed):
         if len(shown) < len(removed):
             description += " " + _("%(n)s other links, to assets you cannot see, were removed as well.") % {
                 "n": len(removed) - len(shown)}
+        target = asset.id if asset.id in visible else next((i for i in owned[owner.pk] if i in visible), None)
         create_notification(
             event="other",
             title=_("Asset hierarchy links removed"),
             description=description,
-            url=reverse("view_product", args=[asset.id]),
+            url=reverse("view_product", args=[target]) if target is not None else None,
             recipients=[owner.username],
         )
 

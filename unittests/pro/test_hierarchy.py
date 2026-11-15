@@ -10,6 +10,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.db.models.signals import pre_save
 from django.http import QueryDict
+from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -25,6 +26,7 @@ from dojo.models import (
     Notifications,
     Product,
     Product_Type,
+    System_Settings,
     Test,
     Test_Import,
     Test_Type,
@@ -704,6 +706,32 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertNotIn("AH Root", description)
         self.assertNotIn("AH Leaf", description)
         self.assertIn("2 other links, to assets you cannot see, were removed as well.", description)
+
+    def test_move_notification_links_only_to_assets_the_owner_can_see(self):
+        # Leaf's owner may view Leaf only, so not the moved Branch; Branch's owner may view Branch only.
+        leaf_owner = Dojo_User.objects.create(username="ah-leaf-owner")
+        Product.objects.filter(id=self.leaf.id).update(product_manager=leaf_owner)
+        self.leaf.authorized_users.add(leaf_owner)
+        self.branch.authorized_users.add(self.owner)
+        with patch("dojo.pro.hierarchy.services.create_notification") as notify, \
+                self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(302, self.edit(self.editor, self.branch, prod_type=self.org2.id).status_code)
+        sent = {call.kwargs["recipients"][0]: call.kwargs for call in notify.call_args_list}
+        self.assertEqual({"ah-leaf-owner", "ah-owner"}, set(sent))
+        self.assertEqual(reverse("view_product", args=[self.branch.id]), sent["ah-owner"]["url"])
+        hidden = sent["ah-leaf-owner"]
+        self.assertEqual(reverse("view_product", args=[self.leaf.id]), hidden["url"])
+        # Every field, and every channel's rendering of them, is free of the moved asset's name, id and link.
+        system_settings = System_Settings.objects.get()
+        rendered = [str(value) for value in hidden.values()]
+        rendered += [render_to_string(f"notifications/{channel}/other.tpl",
+                                      {**hidden, "user": leaf_owner, "system_settings": system_settings})
+                     for channel in ("alert", "mail", "slack", "msteams", "webhooks")]
+        branch_url = reverse("view_product", args=[self.branch.id])
+        for text in rendered:
+            self.assertNotIn("AH Branch", text)
+            self.assertNotIn(branch_url, text)
+            self.assertIsNone(re.search(rf"(?<!\d){self.branch.id}(?!\d)", text), text)
 
     def test_move_with_children_keeps_inner_links_and_removes_outer_ones(self):
         services.add_link(self.branch, self.leaf, Relationship.CONTAINS)       # inside the moving subtree: kept
