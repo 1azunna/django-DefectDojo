@@ -307,10 +307,15 @@ class GitHubSecurityFetcher(Fetcher):
             default_branch = repo.get("default_branch") or ""
             visibility = repo.get("visibility") or ("private" if repo.get("private") else "public")
 
+            owner_login = (repo.get("owner") or {}).get("login") or full_name.split("/", 1)[0]
+
+            # Pro's names (REPO_NAME, REPO_FULL_NAME, REPO_URL), OWNER as in the GitHub connector, then this build's
             attributes = {
+                "REPO_NAME": name,
+                "REPO_FULL_NAME": full_name,
+                "REPO_URL": html_url,
+                "OWNER": owner_login,
                 "REPO_ID": repo_id,
-                "FULL_NAME": full_name,
-                "HTML_URL": html_url,
                 "DEFAULT_BRANCH": default_branch,
                 "VISIBILITY": visibility,
                 "ORGANIZATION": self.org,
@@ -326,7 +331,7 @@ class GitHubSecurityFetcher(Fetcher):
         return records
 
     def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report:
-        full_name = record.attributes.get("FULL_NAME") or record.vendor_name
+        full_name = record.attributes.get("REPO_FULL_NAME") or record.vendor_name
 
         if subtype.key == "code_scanning":
             buffer = ReportBuffer(full_name)
@@ -520,6 +525,7 @@ class GitHubRepositoriesFetcher(Fetcher):
             html_url = repo.get("html_url") or ""
             owner = repo.get("owner") or {}
             owner_login = owner.get("login") or ""
+            owner_id = owner.get("id")
             owner_type = owner.get("type") or ""
             archived = bool(repo.get("archived"))
             visibility = repo.get("visibility") or ("private" if repo.get("private") else "public")
@@ -532,12 +538,16 @@ class GitHubRepositoriesFetcher(Fetcher):
             if owner_type.lower() == "organization" and owner_login:
                 org_name = self._get_org_display_name(owner_login)
 
+            # Pro's names; OWNER is kept as an alias of USER_NAME, then the keys only this build has
             attributes = {
-                "REPO_ID": repo_id,
-                "FULL_NAME": full_name,
-                "DESCRIPTION": description,
-                "HTML_URL": html_url,
+                "ORGANIZATION_NAME": owner_login if owner_type.lower() == "organization" else "",
+                "OWNER_ID": str(owner_id) if owner_id is not None else "",
+                "REPOSITORY_ID": repo_id,
+                "USER_NAME": owner_login,
+                "REPO_URL": html_url,
+                "REPO_FULL_NAME": full_name,
                 "OWNER": owner_login,
+                "DESCRIPTION": description,
                 "OWNER_TYPE": owner_type,
                 "VISIBILITY": visibility,
                 "ARCHIVED": archived,

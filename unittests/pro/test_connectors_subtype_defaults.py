@@ -181,6 +181,54 @@ class SubtypeDefaultsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual((False, "Medium"), rows_2["code_scanning"])
         self.assertEqual((False, ""), rows_2["secret_scanning"])
 
+    def test_apply_leaves_another_connectors_records_untouched(self):
+        connector = self._make_ghas_connector()
+        other = self._make_ghas_connector(label="GHAS Other")
+        services.add_record(connector, vendor_id="101", vendor_name="repo-1", product=self.asset_a)
+        other_record = services.add_record(other, vendor_id="101", vendor_name="repo-1", product=self.asset_b)
+        other_record.tests.filter(subtype="dependabot").update(minimum_severity="Low")
+        before = {row.subtype: (row.enabled, row.minimum_severity) for row in other_record.tests.all()}
+        UpstreamConnector.objects.filter(pk=connector.pk).update(subtype_defaults={
+            "code_scanning": {"enabled": False, "minimum_severity": ""},
+            "dependabot": {"enabled": True, "minimum_severity": "Critical"},
+        })
+
+        response = self.client.post(reverse("pro_connectors_upstream_apply_subtype_defaults",
+                                            kwargs={"cid": connector.id}))
+
+        self.assertEqual(302, response.status_code)
+        record = UpstreamRecord.objects.get(connector=connector)
+        self.assertEqual((False, ""), (record.tests.get(subtype="code_scanning").enabled,
+                                       record.tests.get(subtype="code_scanning").minimum_severity))
+        self.assertEqual("Critical", record.tests.get(subtype="dependabot").minimum_severity)
+        self.assertEqual(before, {row.subtype: (row.enabled, row.minimum_severity)
+                                  for row in other_record.tests.all()})
+
+    def test_closing_a_subtype_deselected_by_apply_uses_its_stricter_row_minimum(self):
+        connector = self._make_fetch_connector()
+        UpstreamConnector.objects.filter(pk=connector.pk).update(subtype_defaults={
+            "fork": {"enabled": True, "minimum_severity": "High"}})
+        connector.refresh_from_db()
+        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
+            services.execute_operation(services.request_operation(connector, OperationType.DISCOVER, user=self.admin))
+            record = UpstreamRecord.objects.get(connector=connector, vendor_id="proj-1")
+            services.map_record(record, product=self.asset_a)
+            services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+            # The per-scan-type table now turns fork off, at the same High override, over a connector at Info
+            UpstreamConnector.objects.filter(pk=connector.pk).update(subtype_defaults={
+                "fork": {"enabled": False, "minimum_severity": "High"}})
+            connector.refresh_from_db()
+            services.apply_subtype_defaults(connector)
+            self.assertEqual((False, "High"), (record.tests.get(subtype="fork").enabled,
+                                               record.tests.get(subtype="fork").minimum_severity))
+            op = services.execute_operation(services.request_operation(connector, OperationType.SYNC, user=self.admin))
+
+        self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
+        close_row = op.imports.get(subtype="fork")
+        self.assertTrue(close_row.succeeded)
+        self.assertTrue(close_row.reimport)
+        self.assertEqual("High", close_row.test_import.import_settings["minimum_severity"])
+
     def test_apply_needs_the_change_permission(self):
         connector = self._make_ghas_connector()
         services.add_record(connector, vendor_id="101", vendor_name="repo-1", product=self.asset_a)

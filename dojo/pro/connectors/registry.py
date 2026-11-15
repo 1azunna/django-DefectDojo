@@ -703,10 +703,13 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             "scanning alerts on the organization's repositories, plus read-only Issues for issue import; classic: repo "
             "and security_events).",
         ),
+        # Pro's keys first; OWNER as in the GitHub connector, then the keys only this build has
         custom_attribute_keys=(
+            "REPO_NAME",
+            "REPO_FULL_NAME",
+            "REPO_URL",
+            "OWNER",
             "REPO_ID",
-            "FULL_NAME",
-            "HTML_URL",
             "DEFAULT_BRANCH",
             "VISIBILITY",
             "ORGANIZATION",
@@ -796,12 +799,16 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         default_organization="GitHub Connector",
         refresh_assets=True,
         record_key=KeySpec(_("Repository"), _("The GitHub repository.")),
+        # Pro's keys first; OWNER is kept as an alias of USER_NAME, then the keys only this build has
         custom_attribute_keys=(
-            "REPO_ID",
-            "FULL_NAME",
-            "DESCRIPTION",
-            "HTML_URL",
+            "ORGANIZATION_NAME",
+            "OWNER_ID",
+            "REPOSITORY_ID",
+            "USER_NAME",
+            "REPO_URL",
+            "REPO_FULL_NAME",
             "OWNER",
+            "DESCRIPTION",
             "OWNER_TYPE",
             "VISIBILITY",
             "ARCHIVED",

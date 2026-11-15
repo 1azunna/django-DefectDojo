@@ -134,7 +134,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(len(discovered), 1)
         self.assertEqual(discovered[0].vendor_id, "101")
         self.assertEqual(discovered[0].vendor_name, "active-repo")
-        self.assertEqual(discovered[0].attributes["FULL_NAME"], "acme/active-repo")
+        self.assertEqual(discovered[0].attributes["REPO_FULL_NAME"], "acme/active-repo")
 
     def test_code_scanning_imports_through_github_sast(self):
         connector = self._make_ghas_connector()
@@ -143,7 +143,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             connector=connector,
             vendor_id="101",
             vendor_name="repo-1",
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
             state=RecordState.GOOD,
             product=self.asset_a,
         )
@@ -178,7 +178,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             connector=connector,
             vendor_id="101",
             vendor_name="repo-1",
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
             state=RecordState.GOOD,
             product=self.asset_a,
         )
@@ -248,7 +248,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in spec.effective_subtypes if st.key == "code_scanning"][0]
         alert_payload = [
@@ -287,7 +287,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in spec.effective_subtypes if st.key == "dependabot"][0]
 
@@ -342,7 +342,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in spec.effective_subtypes if st.key == "dependabot"][0]
 
@@ -368,7 +368,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in spec.effective_subtypes if st.key == "dependabot"][0]
 
@@ -398,7 +398,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in spec.effective_subtypes if st.key == "secret_scanning"][0]
 
@@ -428,7 +428,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             connector=connector,
             vendor_id="101",
             vendor_name="repo-1",
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
             state=RecordState.GOOD,
             product=self.asset_a,
         )
@@ -575,7 +575,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
 
         with Path(FIXTURES_DIR / "issues.json").open(encoding="utf-8") as f:
@@ -613,7 +613,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             connector=connector,
             vendor_id="101",
             vendor_name="repo-1",
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
             state=RecordState.GOOD,
             product=self.asset_a,
         )
@@ -705,7 +705,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
         subtype = [st for st in get_spec("github-security").effective_subtypes if st.key == "dependabot"][0]
         page = {
@@ -819,7 +819,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
             vendor_name="repo-1",
             vendor_key_2="",
             kind=RecordKind.PROJECT,
-            attributes={"FULL_NAME": "test-org/repo-1"},
+            attributes={"REPO_FULL_NAME": "test-org/repo-1"},
         )
 
     @staticmethod
