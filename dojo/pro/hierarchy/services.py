@@ -56,15 +56,12 @@ class HierarchyError(Exception):
 
 class HierarchyTransactionRequiredError(HierarchyError):
 
-    """An Organization move of an asset with hierarchy links attempted outside a database transaction."""
+    """An Organization move of an existing asset attempted outside a database transaction."""
 
     def __init__(self, product=None):
-        super().__init__(_("This asset has hierarchy links, so moving it to another organization must run in a "
-                           "database transaction; nothing was saved."), "transaction_required", product)
-
-
-def has_links(product_id) -> bool:
-    return AssetLink.objects.filter(Q(source_id=product_id) | Q(target_id=product_id)).exists()
+        super().__init__(_("Moving an asset to another organization must run in a database transaction, so that its "
+                           "hierarchy is checked and updated under a lock; nothing was saved."),
+                         "transaction_required", product)
 
 
 class HierarchyPermissionError(HierarchyError):

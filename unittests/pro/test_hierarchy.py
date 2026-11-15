@@ -818,11 +818,26 @@ class HierarchyAutocommitTest(SimpleTestCase):
         self.assertEqual(self.org1.id, Product.objects.get(id=self.child.id).prod_type_id)
         self.assertEqual(self.parent.id, AssetLink.objects.get(relationship="parent", target_id=self.child.id).source_id)
 
-    def test_autocommit_move_of_an_unlinked_asset_still_works(self):
+    def test_autocommit_move_of_an_unlinked_asset_is_refused_before_the_update(self):
+        # Unlinked when the save starts is not enough: a link can appear before the UPDATE, so every move is refused.
         loner = Product.objects.get(id=self.loner.id)
         loner.prod_type = self.org2
+        with CaptureQueriesContext(connection) as ctx, \
+                self.assertRaisesMessage(services.HierarchyTransactionRequiredError, "must run in a database transaction"):
+            loner.save()
+        self.assertEqual([], [q["sql"] for q in ctx.captured_queries if q["sql"].startswith('UPDATE "dojo_product" ')])
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.loner.id).prod_type_id)
+
+    def test_autocommit_creation_of_an_asset_still_works(self):
+        self.assertFalse(connection.in_atomic_block)
+        created = Product.objects.create(name=f"{self.loner.name} new", prod_type=self.org2, description="n")
+        self.addCleanup(Product.objects.filter(id=created.id).delete)
+        self.assertEqual(self.org2.id, Product.objects.get(id=created.id).prod_type_id)
+        # An ordinary save of an existing asset (no Organization change) is not affected either.
+        loner = Product.objects.get(id=self.loner.id)
+        loner.description = "edited"
         loner.save()
-        self.assertEqual(self.org2.id, Product.objects.get(id=self.loner.id).prod_type_id)
+        self.assertEqual("edited", Product.objects.get(id=self.loner.id).description)
 
 
 class InsightsIncludeChildAssetsTest(HierarchyWorld, DojoTestCase):

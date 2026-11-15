@@ -9,10 +9,13 @@ it is a system action and is not checked). The whole move runs in the transactio
   hierarchy change takes), then the move is checked; a refusal raises PermissionDenied before the row is written.
   Every known path that moves an asset saves in a transaction: the asset form (``forms.saving``), API v2 and v3
   (``api.organization_write``), Django admin (its change view is atomic) and ``services.move_to_organization``.
-  Outside a transaction a move of an asset with hierarchy links is refused before the row is written
-  (HierarchyTransactionRequiredError: fail closed); an asset without links moves as before.
+  Outside a transaction every Organization change of an existing asset is refused before the row is written
+  (HierarchyTransactionRequiredError: fail closed). Creating an asset is not a move and is never checked.
 * post_save: ``services.on_organization_changed`` re-checks under the locks and only then removes the crossing links
   and moves the subtree, all in the same transaction; a refusal propagates and the transaction rolls the move back.
+  It runs only inside a transaction. With no acting user (trusted code: ``move_to_organization(user=None)``, or a
+  task / management command saving inside ``transaction.atomic()`` with no request user) the cleanup is a system
+  action, still under the Organization locks.
 
 The Organization at load time is remembered on the instance, so an ordinary save costs no query here.
 """
@@ -56,10 +59,8 @@ def check_organization_change(sender, instance, *, raw=False, **kwargs):
     if change is None:
         return
     if not connection.in_atomic_block:
-        # The lock cannot outlive an autocommit save: refuse a move that would change links, before the UPDATE.
-        if services.has_links(instance.pk):
-            raise services.HierarchyTransactionRequiredError(product=instance.pk)
-        return
+        # The lock cannot outlive an autocommit save, and links may appear between a check and the UPDATE: refuse.
+        raise services.HierarchyTransactionRequiredError(product=instance.pk)
     if getattr(instance, CHECKED, False):
         return  # services.move_to_organization locked and checked in this transaction
     services.lock_organizations(change)
@@ -73,13 +74,17 @@ def check_organization_change(sender, instance, *, raw=False, **kwargs):
 def on_product_saved(sender, instance, created, *, raw=False, **kwargs):
     change = None if created or raw else _organization_change(instance)
     move_children = bool(getattr(instance, MOVE_CHILDREN, False))
-    # An autocommit save got here only because the asset had no links when pre_save looked: anything found now was
-    # linked by a concurrent change after that, and is cleaned up as a system action (the move is already committed).
-    user = _acting_user(instance) if connection.in_atomic_block else None
+    user = _acting_user(instance)
     for name, value in ((LOADED_ORGANIZATION, instance.__dict__.get("prod_type_id")), (MOVE_CHILDREN, False),
                         (CHECKED, False), (ACTING_USER, None)):
         setattr(instance, name, value)
     if change is None:
+        return
+    if not connection.in_atomic_block:
+        # Only reachable when the pre_save receiver did not run (it refuses this save). The move is committed and
+        # cannot be checked under a lock any more, so no link is touched: never an unchecked system action.
+        logger.error("Asset hierarchy: asset %s changed Organization outside a transaction; its links were left "
+                     "as they are", instance.pk)
         return
     try:
         services.on_organization_changed(instance, *change, move_children=move_children, user=user)
