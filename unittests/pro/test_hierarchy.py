@@ -1,20 +1,24 @@
 """Asset Hierarchy (phase 1): links, rules, permissions, roll-ups, pages and the OSS touch points."""
 import json
 import re
+import uuid
 from unittest.mock import patch
 
 from crum import get_current_user, impersonate
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Q
 from django.db.models.signals import pre_save
 from django.http import QueryDict
+from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from dojo.authorization import query_filters
 from dojo.authorization.roles_permissions import Action, permission_to_action
-from dojo.models import Dojo_User, Engagement, Finding, Product, Product_Type, Test, Test_Type
+from dojo.models import Dojo_User, Engagement, Finding, Notifications, Product, Product_Type, Test, Test_Type
 from dojo.pro.hierarchy import queries, services
 from dojo.pro.hierarchy.models import AssetLink, Relationship
 from dojo.pro.insights.queries import InsightScope
@@ -675,7 +679,7 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertEqual(before, self.all_links())
 
     def test_link_added_after_the_pre_save_check_is_caught_under_the_lock(self):
-        """A save that could not hold the lock (autocommit) is re-checked under the lock after it is written."""
+        """The post-save cleanup re-checks under the lock; a refusal rolls back the transaction the save runs in."""
         for product in (self.branch, self.root, self.leaf):
             product.authorized_users.add(self.partial)
         self.org2.authorized_users.add(self.partial)
@@ -688,13 +692,137 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.addCleanup(pre_save.disconnect, sender=Product, dispatch_uid="ah_test_link_after_the_check")
         branch = Product.objects.get(id=self.branch.id)
         branch.prod_type = self.org2
-        with impersonate(self.partial), self.assertRaises(PermissionDenied):
-            branch.save()
+        with impersonate(self.partial), self.assertRaises(PermissionDenied), transaction.atomic():
+            branch.save()  # every known caller saves a move in a transaction (form, API v2 / v3, admin)
         pre_save.disconnect(sender=Product, dispatch_uid="ah_test_link_after_the_check")
-        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)  # put back
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)  # rolled back
+        # Nothing was removed: the rollback also takes back the link the receiver added in the same transaction.
         self.assertEqual({("AH Root", "parent", "AH Branch"), ("AH Branch", "parent", "AH Leaf"),
-                          ("AH Branch", "contains", "AH Spare"), ("AH Root", "contains", "AH Contained"),
-                          ("AH Root", "derived_from", "AH Base")}, self.all_links())
+                          ("AH Root", "contains", "AH Contained"), ("AH Root", "derived_from", "AH Base")},
+                         self.all_links())
+
+    def update_stack(self, call):
+        """Savepoint depth of the test before ``call``, and of the asset UPDATE ``call`` runs."""
+        base = len(connection.savepoint_ids)
+        statements = self.statements_of(call)
+        return base, next(len(stack) for sql, stack in statements if sql.startswith('UPDATE "dojo_product" SET'))
+
+    def test_api_v2_moves_a_linked_asset_in_one_transaction(self):
+        api = APIClient()
+        api.force_authenticate(self.editor)
+        url = reverse("product-detail", args=[self.branch.id])
+        base, update = self.update_stack(lambda: self.assertEqual(
+            200, api.patch(url, {"prod_type": self.org2.id}, format="json").status_code))
+        self.assertGreater(update, base, "the API v2 update does not run in its own transaction")
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.leaf))
+
+    def test_api_v2_move_refused_without_edit_on_a_linked_asset(self):
+        # Partial may edit Branch, Root and the destination, not Leaf (Branch's child): 403 and nothing changes.
+        for product in (self.branch, self.root):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.remove(self.editor)  # one member per Organization (the OSS duplicate-choices bug)
+        self.org2.authorized_users.add(self.partial)
+        before = self.all_links()
+        api = APIClient()
+        api.force_authenticate(self.partial)
+        response = api.patch(reverse("product-detail", args=[self.branch.id]), {"prod_type": self.org2.id},
+                             format="json")
+        self.assertEqual(403, response.status_code, response.content)
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(before, self.all_links())
+
+    def test_api_v3_moves_a_linked_asset_in_one_transaction_or_refuses(self):
+        for product in (self.branch, self.root):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        before = self.all_links()
+        url = f"/api/v3/assets/{self.branch.id}"
+        self.client.force_login(self.partial)
+        response = self.client.patch(url, {"organization": self.org2.id}, content_type="application/json")
+        self.assertEqual(403, response.status_code, response.content)
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(before, self.all_links())
+        self.client.force_login(self.editor)
+        base, update = self.update_stack(lambda: self.assertEqual(200, self.client.patch(
+            url, {"organization": self.org2.id}, content_type="application/json").status_code))
+        self.assertGreater(update, base, "the API v3 update does not run in its own transaction")
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.leaf))
+
+    def admin_move(self, user):
+        """Django admin change form for Branch, Organization set to Organization Two (admin mounted for the test)."""
+        url = f"/admin/dojo/product/{self.branch.id}/change/"
+        self.client.force_login(self.admin)  # the form's current values, read as the superuser
+        form = self.client.get(url).context["adminform"].form
+        data = {}
+        for name in form.fields:
+            value = form[name].value()
+            if value is None or value is False:
+                continue
+            data[name] = [str(v) for v in value] if isinstance(value, list | tuple) else value
+        data["prod_type"] = self.org2.id
+        self.client.force_login(user)
+        return self.client.post(url, data)
+
+    @override_settings(ROOT_URLCONF="unittests.pro.admin_login_urls")
+    def test_admin_moves_a_linked_asset_in_one_transaction(self):
+        base, update = self.update_stack(lambda: self.assertEqual(302, self.admin_move(self.admin).status_code))
+        self.assertGreater(update, base, "the admin change does not run in its own transaction")
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.leaf))
+
+
+class HierarchyAutocommitTest(SimpleTestCase):
+
+    """
+    Saves outside any transaction (autocommit), as an unknown caller would make them. A TestCase cannot do this (it
+    wraps every test in a transaction) and a TransactionTestCase's flush would empty the shared --keepdb test database,
+    so these tests commit their own rows and remove them afterwards (the pattern of test_dedupe_delete_commit_race).
+    """
+
+    databases = {"default"}
+
+    def setUp(self):
+        super().setUp()
+        suffix = uuid.uuid4().hex[:10]
+        self.notifications_before = set(Notifications.objects.values_list("id", flat=True))
+        self.org1 = Product_Type.objects.create(name=f"AH Auto One {suffix}")
+        self.org2 = Product_Type.objects.create(name=f"AH Auto Two {suffix}")
+        self.parent = Product.objects.create(name=f"AH Auto Parent {suffix}", prod_type=self.org1, description="p")
+        self.child = Product.objects.create(name=f"AH Auto Child {suffix}", prod_type=self.org1, description="c")
+        self.loner = Product.objects.create(name=f"AH Auto Loner {suffix}", prod_type=self.org1, description="l")
+        services.set_parent(self.child, self.parent, user=None)
+        self.addCleanup(self.remove_rows)
+
+    def remove_rows(self):
+        ids = [self.parent.id, self.child.id, self.loner.id]
+        AssetLink.objects.filter(Q(source_id__in=ids) | Q(target_id__in=ids)).delete()
+        AssetLink.pgh_event_models["delete"].objects.filter(
+            Q(source_id__in=ids) | Q(target_id__in=ids)).delete()
+        Product.objects.filter(id__in=ids).delete()
+        Product_Type.objects.filter(id__in=[self.org1.id, self.org2.id]).delete()
+        Notifications.objects.exclude(id__in=self.notifications_before).delete()
+
+    def test_autocommit_move_of_a_linked_asset_is_refused_before_the_update(self):
+        self.assertFalse(connection.in_atomic_block)
+        child = Product.objects.get(id=self.child.id)
+        child.prod_type = self.org2
+        with CaptureQueriesContext(connection) as ctx, \
+                self.assertRaisesMessage(services.HierarchyTransactionRequiredError, "must run in a database transaction"):
+            child.save()
+        self.assertEqual([], [q["sql"] for q in ctx.captured_queries if q["sql"].startswith('UPDATE "dojo_product" ')])
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.child.id).prod_type_id)
+        self.assertEqual(self.parent.id, AssetLink.objects.get(relationship="parent", target_id=self.child.id).source_id)
+
+    def test_autocommit_move_of_an_unlinked_asset_still_works(self):
+        loner = Product.objects.get(id=self.loner.id)
+        loner.prod_type = self.org2
+        loner.save()
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.loner.id).prod_type_id)
 
 
 class InsightsIncludeChildAssetsTest(HierarchyWorld, DojoTestCase):

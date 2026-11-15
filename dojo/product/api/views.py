@@ -116,6 +116,11 @@ class ProductViewSet(
             .distinct()
         )
 
+    def perform_update(self, serializer):
+        from dojo.pro.hierarchy.api.transactions import organization_write  # noqa: PLC0415 -- Pro: Asset Hierarchy
+        with organization_write(rest_framework=True):  # Pro: an Organization move is locked, checked and saved as one
+            super().perform_update(serializer)
+
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         if get_setting("ASYNC_OBJECT_DELETE"):

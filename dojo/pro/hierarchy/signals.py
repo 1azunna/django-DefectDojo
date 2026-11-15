@@ -1,18 +1,18 @@
 """
 Product receivers, connected from ``HierarchyConfig.ready`` (no OSS signal code changes).
 
-An asset whose Organization changes, by any path (the asset form, the OSS API, admin, a script), keeps the hierarchy
-within one Organization, and the change is checked against the acting user (the user ``services.move_to_organization``
-was given, else the current request's user; with neither it is a system action and is not checked):
+An asset whose Organization changes keeps the hierarchy within one Organization, and the change is checked against
+the acting user (the user ``services.move_to_organization`` was given, else the current request's user; with neither
+it is a system action and is not checked). The whole move runs in the transaction of the save:
 
-* pre_save: inside a transaction (the asset form saves in one, see ``forms.saving``; so does
-  ``services.move_to_organization``) the old and new Organization rows are locked first, so the check and everything
-  up to the commit run under the same locks the other hierarchy changes take. A refused move raises PermissionDenied
-  (a 403) before the row is written. Outside a transaction (autocommit: the OSS API, admin) the lock cannot outlive the
-  save, so this check is only the early refusal.
-* post_save: ``services.on_organization_changed`` locks again, checks again, and only then removes the crossing links
-  and moves the subtree. A refusal there (a link added after an unlocked pre-save check) puts the Organization back and
-  raises PermissionDenied.
+* pre_save: inside a transaction, the old and new Organization rows are locked first (ascending id, the lock every
+  hierarchy change takes), then the move is checked; a refusal raises PermissionDenied before the row is written.
+  Every known path that moves an asset saves in a transaction: the asset form (``forms.saving``), API v2 and v3
+  (``api.organization_write``), Django admin (its change view is atomic) and ``services.move_to_organization``.
+  Outside a transaction a move of an asset with hierarchy links is refused before the row is written
+  (HierarchyTransactionRequiredError: fail closed); an asset without links moves as before.
+* post_save: ``services.on_organization_changed`` re-checks under the locks and only then removes the crossing links
+  and moves the subtree, all in the same transaction; a refusal propagates and the transaction rolls the move back.
 
 The Organization at load time is remembered on the instance, so an ordinary save costs no query here.
 """
@@ -53,36 +53,40 @@ def _acting_user(instance):
 
 def check_organization_change(sender, instance, *, raw=False, **kwargs):
     change = None if raw else _organization_change(instance)
-    if change is None or getattr(instance, CHECKED, False):
+    if change is None:
         return
-    if connection.in_atomic_block:
-        services.lock_organizations(change)
+    if not connection.in_atomic_block:
+        # The lock cannot outlive an autocommit save: refuse a move that would change links, before the UPDATE.
+        if services.has_links(instance.pk):
+            raise services.HierarchyTransactionRequiredError(product=instance.pk)
+        return
+    if getattr(instance, CHECKED, False):
+        return  # services.move_to_organization locked and checked in this transaction
+    services.lock_organizations(change)
     try:
         services.check_organization_move(instance, change[1], move_children=bool(getattr(instance, MOVE_CHILDREN, False)),
                                          user=_acting_user(instance))
-    except services.HierarchyError as error:
+    except services.HierarchyPermissionError as error:
         raise PermissionDenied(error.detail) from None
 
 
 def on_product_saved(sender, instance, created, *, raw=False, **kwargs):
     change = None if created or raw else _organization_change(instance)
     move_children = bool(getattr(instance, MOVE_CHILDREN, False))
-    user = _acting_user(instance)
-    setattr(instance, LOADED_ORGANIZATION, instance.__dict__.get("prod_type_id"))
-    setattr(instance, MOVE_CHILDREN, False)
-    setattr(instance, CHECKED, False)
-    setattr(instance, ACTING_USER, None)
+    # An autocommit save got here only because the asset had no links when pre_save looked: anything found now was
+    # linked by a concurrent change after that, and is cleaned up as a system action (the move is already committed).
+    user = _acting_user(instance) if connection.in_atomic_block else None
+    for name, value in ((LOADED_ORGANIZATION, instance.__dict__.get("prod_type_id")), (MOVE_CHILDREN, False),
+                        (CHECKED, False), (ACTING_USER, None)):
+        setattr(instance, name, value)
     if change is None:
         return
     try:
         services.on_organization_changed(instance, *change, move_children=move_children, user=user)
-    except services.HierarchyError as error:
-        # Refused under the lock: the Organization was put back; the caller gets a 403.
+    except services.HierarchyPermissionError as error:
+        # Refused under the lock, inside the save's transaction: the caller's rollback undoes the move.
         setattr(instance, LOADED_ORGANIZATION, change[0])
         raise PermissionDenied(error.detail) from None
-    except Exception:
-        # Isolated, as every Pro receiver: the asset save itself has succeeded and must not fail here.
-        logger.exception("Asset hierarchy: could not apply the Organization change of asset %s", instance.pk)
 
 
 def connect():

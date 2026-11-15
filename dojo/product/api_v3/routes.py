@@ -69,6 +69,7 @@ from dojo.models import (
     Product_Type,
     SLA_Configuration,
 )
+from dojo.pro.hierarchy.api.transactions import organization_write  # Pro: Asset Hierarchy
 from dojo.product.api_v3.schemas import (
     AssetDetail,
     AssetReplace,
@@ -312,7 +313,8 @@ def build_assets_router(
         if tags is not _UNSET:
             instance.tags = tags if tags is not None else []
         try:
-            instance.save()
+            with organization_write(field="organization"):  # Pro: an Organization move is locked, checked and saved as one
+                instance.save()
         except DjangoValidationError as exc:
             raise _validation_from_django(exc) from exc
         if on_write is not None:
@@ -349,7 +351,8 @@ def build_assets_router(
         _apply_optional_relations_and_scalars(instance, data)
         instance.tags = tags if tags is not None else []
         try:
-            instance.save()
+            with organization_write(field="organization"):  # Pro: an Organization move is locked, checked and saved as one
+                instance.save()
         except DjangoValidationError as exc:
             raise _validation_from_django(exc) from exc
         if on_write is not None:
