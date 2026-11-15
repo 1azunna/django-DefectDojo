@@ -5,49 +5,43 @@
 {% block pro_title %}{% trans "Choose Repositories" %}{% endblock %}
 {% block pro_subtitle %}{{ installation.account_login|default:installation.installation_id }}{% endblock %}
 {% block pro_content %}
-<div class="flex flex-col gap-4" data-sensei-picker>
+<div class="flex flex-col gap-4" data-sensei-onboard>
     {% if installed %}
         <div class="dd-alert dd-alert--success" role="status" id="pro-sensei-app-flag"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><div><p class="m-0 font-semibold">{% trans "App Installed" %}</p><p class="m-0">{% trans "Select repositories to onboard." %}</p></div></div>
     {% endif %}
-    <section class="dd-card" aria-labelledby="pro-sensei-picker-title">
+    <section class="dd-card" aria-labelledby="pro-sensei-onboard-title">
         <header class="dd-card__header flex items-center justify-between gap-2">
-            <h2 class="dd-card__title" id="pro-sensei-picker-title">{% trans "Select the repositories to onboard." %}</h2>
-            <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="op" value="refresh"><button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Refresh List" %}</button></form>
+            <h2 class="dd-card__title" id="pro-sensei-onboard-title">{% trans "Select the repositories to onboard." %}</h2>
+            <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="op" value="refresh"><button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Re-check Access" %}</button></form>
         </header>
         <div class="dd-card__body flex flex-col gap-3">
-            <p class="m-0 text-sm">{% blocktrans %}Only repositories Sensei has <strong>push access</strong> to are listed; repositories without push access are hidden, because remediation works by pushing a branch and opening a pull request. A pull request will be opened against each repository's <strong>default branch</strong> (shown below).{% endblocktrans %}</p>
-            <p class="m-0 text-sm">{% blocktrans %}This list comes from the connection used for onboarding. Repositories already onboarded are marked <strong>Configured</strong>. To onboard one that is not listed, grant this connection access to it first.{% endblocktrans %}</p>
+            <p class="m-0 text-sm">{% blocktrans %}Enter each repository as <strong>owner/repo</strong>. Sensei checks on GitHub that this installation can reach each one before saving it; the installation's repositories are never listed. Remediation works by pushing a branch and opening a pull request, so the installation must grant <strong>push access</strong>. A pull request will be opened against each repository's <strong>default branch</strong>.{% endblocktrans %}</p>
             <a class="text-sm" href="{{ manage_url }}" target="_blank" rel="noopener noreferrer">{% blocktrans with installation_id=installation.installation_id %}Manage repository access for {{ installation_id }}{% endblocktrans %}</a>
-            {% if installation.repositories_synced_at %}<p class="m-0 text-sm text-text-muted">{% trans "Listed" %} {{ installation.repositories_synced_at|date:"DATETIME_FORMAT" }}</p>{% endif %}
             <form method="post" class="flex flex-col gap-4" autocomplete="off">
                 {% csrf_token %}
                 {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>{% endif %}
-                {% with field=form.product %}{% include "pro/connectors/_field.html" %}{% endwith %}
-                {% for error in form.repositories.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
-                {% if rows %}
-                <div class="dd-table-wrap">
-                    <table class="dd-table" id="pro-sensei-picker">
-                        <thead><tr><th scope="col"><span class="sr-only">{% trans "Select" %}</span></th><th scope="col">{% trans "Repository" %}</th><th scope="col">{% trans "Default Branch" %}</th><th scope="col">{% trans "Private" %}</th></tr></thead>
-                        <tbody>
-                        {% for row in rows %}
-                            <tr>
-                                <td><input type="checkbox" class="dd-checkbox" name="repositories" value="{{ row.full_name }}" id="pro-sensei-repo-{{ forloop.counter }}"{% if row.full_name in selected %} checked{% endif %} data-sensei-pick></td>
-                                <td><label for="pro-sensei-repo-{{ forloop.counter }}">{{ row.full_name }}</label>{% if row.configured %} <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Configured" %}</span>{% endif %}</td>
-                                <td>{{ row.default_branch|default:"—" }}</td>
-                                <td>{% if row.private %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
-                            </tr>
-                        {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-                {% else %}
-                <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-code-branch" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No repositories are listed yet. Refresh the list, or grant this connection access to repositories on GitHub." %}</p></div>
+                {% if results %}
+                <div class="dd-alert dd-alert--danger" role="alert" id="pro-sensei-onboard-errors"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>
+                    <p class="m-0 font-semibold">{% trans "Not onboarded" %}</p>
+                    <ul class="m-0 pl-4">{% for row in results %}<li><code>{{ row.full_name }}</code>: {{ row.error }}</li>{% endfor %}</ul>
+                </div></div>
                 {% endif %}
+                {% with field=form.installation %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.product %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.repositories %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 <div class="flex gap-3">
                     <a class="dd-btn dd-btn--outlined" href="{% url 'pro_sensei_github_app_setup' %}?provider=github">{% trans "Back" %}</a>
-                    <button type="submit" class="dd-btn dd-btn--primary" data-sensei-configure data-template="{% blocktrans with count='%(count)s' %}Configure {{ count }} Repo(s){% endblocktrans %}">{% blocktrans with count=selected|length %}Configure {{ count }} Repo(s){% endblocktrans %}</button>
+                    <button type="submit" class="dd-btn dd-btn--primary" data-sensei-configure data-template="{% blocktrans with count='%(count)s' %}Configure {{ count }} Repo(s){% endblocktrans %}">{% trans "Configure Repo(s)" %}</button>
                 </div>
             </form>
+            {% if configured %}
+            <div class="flex flex-col gap-2">
+                <p class="m-0 font-semibold">{% trans "Configured" %}</p>
+                <ul class="flex flex-wrap gap-2 m-0 p-0 list-none" id="pro-sensei-onboarded">
+                {% for repo in configured %}<li><span class="dd-tag dd-tag--ok dd-tag--sm">{{ repo.full_name }}</span></li>{% endfor %}
+                </ul>
+            </div>
+            {% endif %}
         </div>
     </section>
 </div>

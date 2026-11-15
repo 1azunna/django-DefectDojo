@@ -1,7 +1,11 @@
 """
 Sensei GitHub App connections: registering the App (manifest flow or manual entry), its installations, onboarding
-repositories through it and disconnecting it. No HTTP here except through ``github_app``, which only Celery tasks
-and the two GitHub callback views call.
+repositories through it and disconnecting it. No HTTP here except through ``github_app``, which Celery tasks, the two
+GitHub callback views and the onboarding form (one access check per typed repository) call.
+
+An installation's repositories are never listed (owner decision 2026-11-15). A repository is typed as owner/repo and
+onboarded once GitHub mints a token for that one repository that can only read metadata; the poll, Refresh and the
+setup callback re-check onboarded repositories the same way.
 
 The manifest flow's ``state`` is ``secrets.token_urlsafe(32)``, kept in the user's session with the user's id, the
 GitHub host, the organization and the time. The callback pops it before anything else (single use, whatever happens
@@ -19,6 +23,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro import github_app as app_auth
 from dojo.pro.diagnostics.constants import Status
 from dojo.pro.sensei import github_app
 from dojo.pro.sensei.constants import ConnectionKind, RepositoryStatus, ScmProvider
@@ -32,7 +37,15 @@ logger = logging.getLogger(__name__)
 MANIFEST_SESSION_KEY = "pro_sensei_github_manifest"
 MANIFEST_TTL = timedelta(hours=1)  # GitHub's code lasts an hour too
 MAX_REGISTRATIONS = 10
-MAX_ONBOARD = 100
+# Repositories per onboarding form: each one is checked on GitHub while the user waits
+MAX_ONBOARD = 10
+# Access checks per poll (one token request each, against GitHub's 2,000 token requests per hour per App); a larger
+# estate is spread over the following days
+MAX_VERIFY_PER_RUN = 200
+# A definite answer that the installation cannot reach the repository: 404 (no installation), 422 (no access)
+NO_ACCESS = frozenset({"installation_not_found", "permission_missing", "validation_failed", "not_found", "unscoped"})
+# GitHub asks to slow down: the rest of the run waits for the next one
+STOP_RUN = frozenset({"rate_limited", "forbidden"})
 DISCONNECTED = "The GitHub App connection was disconnected."
 REMOVED = "The GitHub App was removed from this account."
 LOST_ACCESS = "The GitHub App can no longer push to this repository."
@@ -185,11 +198,22 @@ def _detach(installations, message: str) -> int:
         installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=message, updated_at=timezone.now())
 
 
+def _lacks_push(installation) -> bool:
+    return bool(app_auth.missing_permissions(installation.granted_permissions, {"contents": "write"}))
+
+
+def _detach_without_push(installations) -> int:
+    """Repositories of installations that no longer grant contents: write: nothing can push to them."""
+    lacking = [installation for installation in installations if _lacks_push(installation)]
+    return _detach(lacking, LOST_ACCESS) if lacking else 0
+
+
 def sync_installations(registration_id) -> int | None:
     """
-    Celery only (polling, D2.1; also verification and Refresh): upsert the App's installations. Only a complete
-    listing forgets the ones it does not list (their repositories kept, Not Configured); a listing that stopped at its
-    page cap removes nothing. None when GitHub could not be asked (nothing is changed then).
+    Celery only (polling, D2.1; also verification and Refresh): upsert the App's installations, with the App's JWT.
+    Only a complete listing forgets the ones it does not list (their repositories kept, Not Configured); a listing
+    that stopped at its page cap removes nothing. An installation that no longer grants contents: write loses its
+    repositories (kept, Not Configured). None when GitHub could not be asked (nothing is changed then).
     """
     registration = GitHubAppRegistration.objects.filter(pk=registration_id).first()
     if registration is None:
@@ -201,7 +225,9 @@ def sync_installations(registration_id) -> int | None:
                                                                         last_checked_at=timezone.now())
         return None
     with transaction.atomic():
-        seen = {upsert_installation(registration, row).installation_id for row in rows}
+        installations = [upsert_installation(registration, row) for row in rows]
+        seen = {installation.installation_id for installation in installations}
+        _detach_without_push(installations)
         if rows.complete:
             gone = registration.installations.exclude(installation_id__in=seen)
             _detach(gone, REMOVED)
@@ -213,7 +239,8 @@ def sync_installations(registration_id) -> int | None:
 def finish_installation(user, raw_installation_id) -> GitHubAppInstallation:
     """
     The setup URL callback. GitHub's installation_id is never trusted: it is looked up with each registered App's
-    JWT (GitHub, synchronously, D2.5) and accepted only when one of them owns it. Its repositories are listed too.
+    JWT (GitHub, synchronously, D2.5) and accepted only when one of them owns it. The repositories onboarded through
+    it are re-checked by a task.
     """
     try:
         installation_id = int(str(raw_installation_id or ""))
@@ -231,59 +258,89 @@ def finish_installation(user, raw_installation_id) -> GitHubAppInstallation:
             continue
         with transaction.atomic():
             installation = upsert_installation(registration, data)
-        refresh_repositories(installation.id)
+            _detach_without_push([installation])
+            request_verify(installation)
         _event("github_app.install", _("Installed on %(account)s") % {"account": installation.account_login},
                user=user, product=None, related_object=registration)
         return installation
     raise GitHubAppError(code="unknown_installation", message=_("No App registered on this instance has this installation."))
 
 
-def refresh_repositories(installation_id) -> GitHubAppInstallation | None:
+def _lose(repo) -> None:
+    SenseiRepository.objects.filter(pk=repo.pk, installation_id=repo.installation_id).update(
+        installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=LOST_ACCESS, updated_at=timezone.now())
+
+
+def verify_repositories(*, registration_ids=None, installation_id=None, day=None) -> dict:
     """
-    Celery (or the setup callback): store the repositories the installation can push to, for the picker. When the
-    listing is complete, repositories onboarded through the installation that it no longer lists lose the
-    installation and become Not Configured (kept, as on disconnect); a failed or truncated listing changes none.
+    Celery only (the poll, Refresh, the setup callback's task): re-check repositories onboarded through the App, each
+    with a token for that one repository that can only read metadata. A definite "no access" (404, 422, or a
+    repository of another account) makes the repository Not Configured (kept, never deleted); any other error (5xx,
+    network, rate limit) changes nothing, and a rate limit ends the run. At most MAX_VERIFY_PER_RUN are checked per
+    run, starting each day further along the list, so a larger estate is covered over the following days.
     """
-    installation = GitHubAppInstallation.objects.select_related("registration").filter(pk=installation_id).first()
-    if installation is None:
-        return None
-    try:
-        rows = github_app.list_repositories(installation)
-    except GitHubAppError as exc:
-        logger.info("Sensei GitHub App installation %s repositories: %s", installation.pk, exc.code)
-        return installation
-    with transaction.atomic():
-        installation.repositories, installation.repositories_synced_at = list(rows), timezone.now()
-        installation.save(update_fields=["repositories", "repositories_synced_at"])
-        if rows.complete:
-            listed = {row["full_name"].casefold() for row in rows}
-            lost = [repo.id for repo in installation.sensei_repositories.only("id", "full_name")
-                    if repo.full_name.casefold() not in listed]
-            SenseiRepository.objects.filter(id__in=lost).update(
-                installation=None, status=RepositoryStatus.NOT_CONFIGURED, last_error=LOST_ACCESS,
-                updated_at=timezone.now())
-    return installation
+    repos = SenseiRepository.objects.filter(connection_kind=ConnectionKind.GITHUB_APP, installation__isnull=False)
+    if registration_ids is not None:
+        repos = repos.filter(installation__registration_id__in=registration_ids)
+    if installation_id is not None:
+        repos = repos.filter(installation_id=installation_id)
+    ids = list(repos.order_by("id").values_list("id", flat=True))
+    summary = {"verified": 0, "lost": 0, "transient": 0, "deferred": 0}
+    start = 0 if len(ids) <= MAX_VERIFY_PER_RUN else (
+        (day or timezone.localdate()).toordinal() * MAX_VERIFY_PER_RUN) % len(ids)
+    window = (ids[start:] + ids[:start])[:MAX_VERIFY_PER_RUN]
+    summary["deferred"] = len(ids) - len(window)
+    for index, repo_id in enumerate(window):
+        repo = SenseiRepository.objects.select_related("installation__registration").filter(
+            pk=repo_id, connection_kind=ConnectionKind.GITHUB_APP, installation__isnull=False).first()
+        if repo is None:
+            continue
+        try:
+            github_app.verify_repository(repo.installation, repo.full_name)
+        except GitHubAppError as exc:
+            if exc.code in NO_ACCESS:
+                _lose(repo)
+                summary["lost"] += 1
+                continue
+            logger.info("Sensei GitHub App repository %s access check: %s", repo.pk, exc.code)
+            summary["transient"] += 1
+            if exc.code in STOP_RUN:
+                summary["deferred"] += len(window) - index - 1
+                break
+            continue
+        summary["verified"] += 1
+    return summary
+
+
+def refresh_registration(registration_id) -> int | None:
+    """Celery only (Refresh): the App's installations with its JWT, then its onboarded repositories re-checked."""
+    count = sync_installations(registration_id)
+    if count is not None:
+        verify_repositories(registration_ids=[registration_id])
+    return count
 
 
 def poll_installations() -> dict:
     """
-    Celery beat, daily (D2.1: no webhook): for every registered App, its installations (with the App's JWT) and
-    each installation's repositories (with a metadata-only listing token). Write-capable tokens are not minted here.
+    Celery beat, daily (D2.1: no webhook): every registered App's installations (with the App's JWT), then the
+    repositories onboarded through the Apps GitHub answered for, each re-checked alone (``verify_repositories``).
+    No installation's repositories are listed, and no write-capable token is minted here.
     """
     summary = {"registrations": 0, "installations": 0, "failed": 0}
+    synced = []
     for registration_id in GitHubAppRegistration.objects.order_by("id").values_list("id", flat=True)[:MAX_REGISTRATIONS]:
         summary["registrations"] += 1
-        if sync_installations(registration_id) is None:
+        count = sync_installations(registration_id)
+        if count is None:
             summary["failed"] += 1
             continue
-        for installation_id in GitHubAppInstallation.objects.filter(registration_id=registration_id).values_list(
-                "id", flat=True):
-            refresh_repositories(installation_id)
-            summary["installations"] += 1
+        synced.append(registration_id)
+        summary["installations"] += count
+    summary.update(verify_repositories(registration_ids=synced))
     return summary
 
 
-def request_refresh(installation) -> None:
+def request_verify(installation) -> None:
     from dojo.pro.sensei import tasks  # noqa: PLC0415 -- tasks imports this module
 
     _dispatch(tasks.refresh_github_app_repositories, installation.id)
@@ -359,43 +416,69 @@ def origin_mismatch(registration) -> bool:
 
 # ----------------------------------------------------------------------------------------------- onboarding
 
-def onboard(installation, product, full_names, *, user) -> list[SenseiRepository]:
+def onboard(installation, product, full_names, *, user) -> list[dict]:
     """
-    Onboard repositories through the App onto ``product``: only names from the installation's own list are accepted.
-    A repository already linked with an access token on the same GitHub is switched to the App and its token is
-    cleared (Pro: "the pasted token is removed and the connection is used from then on").
+    Onboard typed owner/repo names through the App onto ``product`` (names already validated by the form). Each
+    repository must belong to the installation's account, checked before any request, and is saved only once GitHub
+    mints a token for that one repository that can only read metadata (``verify_repository``); a refusal is that
+    row's error and saves nothing for it. After an error that is not a refusal (5xx, network, rate limit) the
+    remaining rows are not checked. A repository already linked with an access token on the same GitHub is switched to
+    the App and its token is cleared (Pro: "the pasted token is removed and the connection is used from then on").
+    One row per name: {"full_name", "repo" (saved, or None), "error"}.
     """
-    listed = {row["full_name"]: row for row in installation.repositories or [] if isinstance(row, dict)}
-    wanted = [name for name in dict.fromkeys(full_names or []) if name in listed][:MAX_ONBOARD]
-    if not wanted:
-        raise SenseiError(_("Select at least one repository from the list."))
+    if _lacks_push(installation):
+        raise SenseiError(_("The GitHub App installation does not grant Contents (write), so Sensei cannot push to "
+                            "its repositories. Approve the App's requested permissions on GitHub."))
     registration = installation.registration
-    api_base = "" if registration.api_base_url == github_app.app_auth.endpoints("github.com")[1] \
-        else registration.api_base_url
-    done = []
-    with transaction.atomic():
-        for name in wanted:
-            row = listed[name]
-            repo = SenseiRepository.objects.select_for_update().filter(
-                product=product, provider=ScmProvider.GITHUB, full_name=name).first()
-            if repo is not None and (repo.api_base_url or "") != api_base:
-                raise SenseiError(_("%(repo)s is already linked to this asset on another GitHub host.") % {"repo": name})
-            replaced = repo is not None and bool(repo.access_token)
-            if repo is None:
-                repo = SenseiRepository(product=product, provider=ScmProvider.GITHUB, full_name=name, created_by=user)
-            repo.api_base_url = api_base
-            repo.connection_kind, repo.installation = ConnectionKind.GITHUB_APP, installation
-            repo.access_token = repo.token_base_url = repo.token_provider = ""
-            repo.default_branch, repo.web_url = row.get("default_branch") or "", row.get("web_url") or ""
-            repo.status, repo.last_error = RepositoryStatus.NOT_CONFIGURED, ""
-            repo.save()
-            _dispatch_check(repo)
-            if replaced:
-                _event("repo.token_replaced_by_app", _("%(repo)s now uses the GitHub App; its access token was "
-                                                       "removed") % {"repo": name}, user=user, product=product,
-                       related_object=repo)
+    api_base = "" if registration.api_base_url == app_auth.endpoints("github.com")[1] else registration.api_base_url
+    account = installation.account_login or ""
+    rows, stopped = [], False
+    for name in list(dict.fromkeys(full_names or []))[:MAX_ONBOARD]:
+        row = {"full_name": name, "repo": None, "error": ""}
+        rows.append(row)
+        if not account or name.partition("/")[0].casefold() != account.casefold():
+            row["error"] = _("%(repo)s is not a repository of %(account)s, the account this installation is on.") % {
+                "repo": name, "account": account or installation.installation_id}
+            continue
+        existing = SenseiRepository.objects.filter(product=product, provider=ScmProvider.GITHUB,
+                                                   full_name__iexact=name).first()
+        if existing is not None and (existing.api_base_url or "") != api_base:
+            row["error"] = _("%(repo)s is already linked to this asset on another GitHub host.") % {"repo": name}
+            continue
+        if stopped:
+            row["error"] = _("Not checked. Nothing was saved for it: submit it again.")
+            continue
+        try:
+            github_app.verify_repository(installation, name)
+        except GitHubAppError as exc:
+            if exc.code in NO_ACCESS:
+                row["error"] = _("The GitHub App installation cannot access %(repo)s, or it does not exist. Grant the "
+                                 "installation access to it on GitHub.") % {"repo": name}
             else:
-                _event("repo.link", _("Linked %(repo)s through the GitHub App") % {"repo": name}, user=user,
-                       product=product, related_object=repo)
-            done.append(repo)
-    return done
+                row["error"], stopped = _("%(error)s Nothing was saved for it.") % {"error": exc.message}, True
+            continue
+        row["repo"] = _save_app_repository(installation, product, name, api_base, user=user)
+    return rows
+
+
+def _save_app_repository(installation, product, name, api_base, *, user) -> SenseiRepository:
+    with transaction.atomic():
+        repo = SenseiRepository.objects.select_for_update().filter(
+            product=product, provider=ScmProvider.GITHUB, full_name__iexact=name).first()
+        replaced = repo is not None and bool(repo.access_token)
+        if repo is None:
+            repo = SenseiRepository(product=product, provider=ScmProvider.GITHUB, full_name=name, created_by=user)
+        repo.api_base_url = api_base
+        repo.connection_kind, repo.installation = ConnectionKind.GITHUB_APP, installation
+        repo.access_token = repo.token_base_url = repo.token_provider = ""
+        repo.status, repo.last_error = RepositoryStatus.NOT_CONFIGURED, ""
+        repo.save()
+        _dispatch_check(repo)
+        if replaced:
+            _event("repo.token_replaced_by_app", _("%(repo)s now uses the GitHub App; its access token was "
+                                                   "removed") % {"repo": repo.full_name}, user=user, product=product,
+                   related_object=repo)
+        else:
+            _event("repo.link", _("Linked %(repo)s through the GitHub App") % {"repo": repo.full_name}, user=user,
+                   product=product, related_object=repo)
+    return repo

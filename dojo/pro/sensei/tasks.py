@@ -51,12 +51,12 @@ def verify_github_app(registration_id, **kwargs):
 
 @app.task(base=ProTask)
 def sync_github_app_installations(registration_id, **kwargs):
-    return app_services.sync_installations(registration_id)
+    return app_services.refresh_registration(registration_id)
 
 
 @app.task(base=ProTask)
 def refresh_github_app_repositories(installation_id, **kwargs):
-    app_services.refresh_repositories(installation_id)
+    return app_services.verify_repositories(installation_id=installation_id)
 
 
 @app.task(base=ProTask)

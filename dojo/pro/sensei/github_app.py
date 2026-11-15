@@ -10,9 +10,10 @@ only. Failures raise ``GitHubAppError`` with a fixed code and message, never Git
 Celery tasks make these calls, except the two callback views GitHub sends the browser back to (the manifest
 conversion and the installation lookup), which call GitHub while the user waits (owner decision D2.5).
 
-Tokens (owner decisions D2.2 and D2.3): each job mints its own installation token, limited to the one repository
-it works on and to SENSEI_PERMISSIONS, and never caches it. The only token not limited to a repository is the one
-that lists an installation's repositories for the picker, and it can only read metadata.
+Tokens (owner decisions D2.2 and D2.3, kept on 2026-11-15): each job mints its own installation token, limited to the
+one repository it works on and to SENSEI_PERMISSIONS, and never caches it. An installation's repositories are never
+listed (owner decision 2026-11-15): a repository is typed as owner/repo, and its access is checked by minting a token
+for that one repository that can only read metadata (``verify_repository``), which is then dropped unused.
 """
 from __future__ import annotations
 
@@ -40,13 +41,15 @@ API_VERSION = "2022-11-28"
 READ_CHUNK_BYTES = 64 * 1024
 # Least privilege for the fix agent (D2.2): read and write code on a sensei/ branch and open the pull request
 SENSEI_PERMISSIONS = {"contents": "write", "metadata": "read", "pull_requests": "write"}
+# The access check of one repository (onboarding, the poll): GitHub mints it only when the installation can reach it
+VERIFY_PERMISSIONS = {"metadata": "read"}
 PERMISSION_LABELS = {"contents": _("Contents"), "metadata": _("Metadata"), "pull_requests": _("Pull requests")}
 NAME_MAX = 34  # GitHub's limit on an App's name
 INSTALLATION_PAGES = 5
-REPOSITORY_PAGES = 10
 PAGE_SIZE = 100
 DEFAULT_HOST = "https://github.com"
 _ORG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _CODE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,99}$")
 
@@ -98,6 +101,17 @@ def check_host(host: Host, policy: egress.EgressPolicy | None = None) -> None:
 
 def valid_org(org: str) -> bool:
     return bool(_ORG.match(org or ""))
+
+
+def split_full_name(full_name: str) -> tuple[str, str] | None:
+    """
+    (owner, repo) of a GitHub ``owner/repo``, or None: an account login, one slash, and a repository name of GitHub's
+    characters (letters, digits, ``.``, ``-``, ``_``) with no ``..``. A URL, a path or surrounding space never pass.
+    """
+    owner, sep, name = (full_name or "").partition("/")
+    if not sep or not _ORG.match(owner) or not _REPO.match(name) or ".." in name or name == ".":
+        return None
+    return owner, name
 
 
 def site_url(path: str = "") -> str:
@@ -385,47 +399,28 @@ def _mint(installation, *, repositories, permissions, session=None) -> str:
     return token
 
 
-def repository_token(installation, full_name: str, *, session=None) -> str:
-    """One job's installation token: limited to ``full_name``'s repository and SENSEI_PERMISSIONS, never cached."""
-    owner, _sep, name = (full_name or "").partition("/")
-    if not name or "/" in name:
+def _repository_name(installation, full_name: str) -> str:
+    """The repository part of ``full_name``, once it is a valid owner/repo of the installation's own account."""
+    parts = split_full_name(full_name)
+    if parts is None:
         raise GitHubAppError(code="unscoped", message=_("A GitHub App token is only requested for one repository."))
-    if installation.account_login and owner.casefold() != installation.account_login.casefold():
+    if installation.account_login and parts[0].casefold() != installation.account_login.casefold():
         raise GitHubAppError(code="installation_not_found", message=_(
             "GitHub did not find the App installation, or the repository is not one it can access."))
-    return _mint(installation, repositories=[name], permissions=SENSEI_PERMISSIONS, session=session)
+    return parts[1]
 
 
-def list_repositories(installation, *, session=None) -> Listing:
+def repository_token(installation, full_name: str, *, session=None) -> str:
+    """One job's installation token: limited to ``full_name``'s repository and SENSEI_PERMISSIONS, never cached."""
+    return _mint(installation, repositories=[_repository_name(installation, full_name)],
+                 permissions=SENSEI_PERMISSIONS, session=session)
+
+
+def verify_repository(installation, full_name: str, *, session=None) -> None:
     """
-    The repositories the installation can push to, for the picker: a metadata-only token lists them, and since an
-    App's access is the same on every repository of an installation, they are pushable only when the installation
-    grants contents: write. Archived repositories, which nothing can push to, are left out (Pro: "repositories
-    without push access are hidden").
+    Whether the installation can reach ``full_name``: GitHub mints a token for that one repository, able only to
+    read metadata, or refuses (``installation_not_found`` for a 404 or a 422 naming the repository). The token is
+    not used or kept.
     """
-    granted = installation.granted_permissions or {}
-    if app_auth.missing_permissions(granted, {"contents": "write"}):
-        return Listing()
-    token = _mint(installation, repositories=(), permissions=app_auth.LISTING_PERMISSIONS, session=session)
-    client, rows, complete = _client(installation.registration, session), [], False
-    web_prefix = installation.registration.web_base_url.rstrip("/") + "/"
-    for page in range(1, REPOSITORY_PAGES + 1):
-        data, _r = client.request("GET", "/installation/repositories", bearer=token,
-                                  params={"per_page": PAGE_SIZE, "page": page})
-        items = _dict(data).get("repositories")
-        if not isinstance(items, list):
-            raise GitHubAppError(code="invalid_response", message=_("GitHub returned an invalid response."))
-        for item in items:
-            # Not item["permissions"]["push"]: it describes the listing token, which only reads metadata
-            if not isinstance(item, dict) or item.get("archived") or not isinstance(item.get("full_name"), str):
-                continue
-            html_url = str(item.get("html_url") or "")
-            rows.append({"full_name": item["full_name"][:255], "default_branch": str(item.get("default_branch") or "")[:255],
-                         "private": bool(item.get("private")),
-                         "web_url": html_url[:500] if html_url.startswith(web_prefix) else ""})
-        if len(items) < PAGE_SIZE:
-            complete = True
-            break
-    listed = Listing(sorted(rows, key=lambda row: row["full_name"].casefold()))
-    listed.complete = complete
-    return listed
+    _mint(installation, repositories=[_repository_name(installation, full_name)], permissions=VERIFY_PERMISSIONS,
+          session=session)

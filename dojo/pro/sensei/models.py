@@ -214,8 +214,8 @@ class GitHubAppInstallation(models.Model):
 
     """
     One installation of a registered App on a user or organization account, as GitHub last reported it (looked up
-    with the App's JWT, never taken from a callback's query string). ``repositories`` is the last list of the
-    repositories it can push to, refreshed by a Celery task.
+    with the App's JWT, never taken from a callback's query string). Its repositories are never listed (owner
+    decision 2026-11-15): each one is typed as owner/repo and checked on GitHub alone.
     """
 
     registration = models.ForeignKey(GitHubAppRegistration, on_delete=models.CASCADE, related_name="installations")
@@ -225,8 +225,6 @@ class GitHubAppInstallation(models.Model):
     repository_selection = models.CharField(max_length=16, blank=True)
     granted_permissions = models.JSONField(default=dict, blank=True)
     suspended_at = models.DateTimeField(null=True, blank=True)
-    repositories = models.JSONField(default=list, blank=True)
-    repositories_synced_at = models.DateTimeField(null=True, blank=True)
     last_synced_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

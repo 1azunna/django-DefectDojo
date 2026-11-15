@@ -7,9 +7,9 @@ requests through its own egress-checked transport and maps these errors to its o
 - ``app_jwt(issuer, pem)``: the App's JWT (RS256, issued 60 s in the past for clock drift, valid 9 minutes; GitHub
   allows 10). GitHub recommends the client ID as ``iss``; the App ID is accepted too.
 - ``access_token_request(installation_id, repositories=..., permissions=...)``: the path and body of
-  ``POST /app/installations/{installation_id}/access_tokens``. Every token names its permissions explicitly, and every
-  token that can do more than read metadata names its repositories (UnscopedTokenError otherwise), so no token can
-  write to every repository of an installation.
+  ``POST /app/installations/{installation_id}/access_tokens``. Every token names its permissions and its repositories
+  explicitly (UnscopedTokenError otherwise): no token covers every repository of an installation, not even to read
+  metadata (owner decision 2026-11-15; nothing lists an installation's repositories).
 - ``missing_permissions(granted, required)``, ``permission_refusal(detail)``: what an installation lacks, and which
   kind of 422 GitHub answered a token request with.
 - ``endpoints(host, port)``: the web origin and REST base of github.com, a GHE.com tenant or a GitHub Enterprise
@@ -21,8 +21,6 @@ import re
 import time
 
 APP_JWT_SECONDS = 9 * 60
-# The only token that may cover every repository of an installation: it lists them (GET /installation/repositories)
-LISTING_PERMISSIONS = {"metadata": "read"}
 PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
 _GHE_COM = re.compile(r"^[a-z0-9-]+\.ghe\.com$")
 
@@ -34,7 +32,7 @@ class AppKeyError(ValueError):
 
 class UnscopedTokenError(ValueError):
 
-    """A token request without explicit permissions, or able to write without naming its repositories."""
+    """A token request without explicit permissions, or without naming its repositories."""
 
 
 def load_private_key(pem: str):
@@ -65,11 +63,11 @@ def access_token_request(installation_id, *, repositories=(), permissions) -> tu
     if not permissions:
         msg = "An installation token is always requested with explicit permissions."
         raise UnscopedTokenError(msg)
-    if not repositories and permissions != LISTING_PERMISSIONS:
-        msg = "An installation token that can do more than read metadata is always limited to named repositories."
+    if not repositories:
+        msg = "An installation token is always limited to named repositories."
         raise UnscopedTokenError(msg)
-    body = {"repositories": repositories, "permissions": permissions} if repositories else {"permissions": permissions}
-    return f"/app/installations/{int(installation_id)}/access_tokens", body
+    return f"/app/installations/{int(installation_id)}/access_tokens", {"repositories": repositories,
+                                                                         "permissions": permissions}
 
 
 def missing_permissions(granted, required: dict) -> dict:

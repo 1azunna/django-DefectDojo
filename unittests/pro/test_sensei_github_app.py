@@ -13,6 +13,7 @@ import re
 import time
 from datetime import timedelta
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from django.db import connection
 from django.test import override_settings
@@ -113,12 +114,9 @@ def installation_body(installation_id=INSTALLATION_ID, login="acme", permissions
             "permissions": SENSEI_PERMISSIONS if permissions is None else permissions}
 
 
-def repos_body(*names, archived=()):
-    return {"total_count": len(names) + len(archived), "repositories": [
-        {"full_name": name, "default_branch": "main", "private": True, "archived": False,
-         "html_url": f"https://github.com/{name}", "permissions": {"push": False}} for name in names] + [
-        {"full_name": name, "default_branch": "main", "private": False, "archived": True,
-         "html_url": f"https://github.com/{name}"} for name in archived]}
+METADATA = {"metadata": "read"}
+NO_ACCESS_422 = {"message": "There is at least one repository that does not exist or is not accessible to the parent "
+                            "installation."}
 
 
 @contextlib.contextmanager
@@ -142,14 +140,33 @@ def captured_logs():
 
 
 class SocketGuard:
+
+    """
+    Every socket is refused and recorded, and every token request any test sends through the fake transport is
+    recorded too: no test may see a token requested without naming its repositories (owner decision 2026-11-15).
+    """
+
     def setUp(self):
         super().setUp()
         self.sockets = ConnectRecorder()
         self.enterContext(self.sockets.installed())
+        self.unscoped_mints = []
+        handle = ScmTransport.handle
+
+        def recording(transport, session, method, url, *args, **kwargs):
+            if urlsplit(url).hostname == "storage.googleapis.com":
+                # OSS fetches its open-source message when a page renders (cached after the first page): never GitHub
+                return ScmTransport._respond({"status": 404, "body": None}, method, url)
+            if url.endswith("/access_tokens") and not (kwargs.get("json") or {}).get("repositories"):
+                self.unscoped_mints.append(f"{method} {url} {kwargs.get('json')!r}")
+            return handle(transport, session, method, url, *args, **kwargs)
+
+        self.enterContext(patch.object(ScmTransport, "handle", recording))
 
     def tearDown(self):
         # OSS fetches its open-source message (storage.googleapis.com) when a page renders; the guard refused it
         self.assertEqual([], [a for a in self.sockets.addresses if a != "storage.googleapis.com"], "a socket was opened")
+        self.assertEqual([], self.unscoped_mints, "a token was requested without naming its repositories")
         super().tearDown()
 
 
@@ -166,11 +183,7 @@ class GitHubAppWorld(SocketGuard, PinnedMfaClockMixin, SenseiRepositoryWorld):
 
     def installation(self, registration=None, **fields):
         values = {"installation_id": INSTALLATION_ID, "account_login": "acme", "account_type": "Organization",
-                  "granted_permissions": SENSEI_PERMISSIONS,
-                  "repositories": [{"full_name": "acme/shop", "default_branch": "main", "private": True,
-                                    "web_url": "https://github.com/acme/shop"},
-                                   {"full_name": "acme/api", "default_branch": "trunk", "private": False,
-                                    "web_url": ""}]}
+                  "granted_permissions": SENSEI_PERMISSIONS}
         values.update(fields)
         return GitHubAppInstallation.objects.create(registration=registration or self.registration(), **values)
 
@@ -181,13 +194,25 @@ class GitHubAppWorld(SocketGuard, PinnedMfaClockMixin, SenseiRepositoryWorld):
         values.update(fields)
         return SenseiRepository.objects.create(**values)
 
-    def mint(self, repositories=("shop",), permissions=None, issuer=CLIENT_ID, base=API, status=201, body=None):
-        expected = {"permissions": permissions or SENSEI_PERMISSIONS}
-        if repositories:
-            expected = {"repositories": list(repositories), **expected}
-        return {"method": "POST", "url": f"{base}/app/installations/{INSTALLATION_ID}/access_tokens",
+    def mint(self, repositories=("shop",), permissions=None, issuer=CLIENT_ID, base=API, status=201, body=None,
+             installation_id=INSTALLATION_ID):
+        expected = {"repositories": list(repositories), "permissions": permissions or SENSEI_PERMISSIONS}
+        return {"method": "POST", "url": f"{base}/app/installations/{installation_id}/access_tokens",
                 "auth": jwt_check(issuer), "json": expected, "status": status,
                 "body": body or {"token": INSTALLATION_TOKEN, "expires_at": "2099-01-01T00:00:00Z"}}
+
+    def verify(self, name="shop", status=201, body=None, installation_id=INSTALLATION_ID):
+        """The access check: a token for this one repository that can only read its metadata."""
+        return self.mint(repositories=(name,), permissions=METADATA, status=status, body=body,
+                         installation_id=installation_id)
+
+    def onboard(self, installation, names, expected=(), product=None):
+        transport = ScmTransport(list(expected))
+        with transport.installed(), patch(REPO_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]), {
+                "installation": installation.id, "product": (product or self.asset_a).id, "repositories": names})
+        transport.assert_complete(self)
+        return response, transport, dispatch
 
     def start_manifest(self, org="acme", host=""):
         with fake_dns(DNS):
@@ -432,29 +457,26 @@ class GitHubAppInstallationTest(GitHubAppWorld):
         transport.assert_complete(self)
         return response, transport
 
-    def test_setup_callback_verifies_the_installation_with_the_jwt_and_lists_repositories(self):
+    def test_setup_callback_verifies_the_installation_with_the_jwt_and_mints_no_token(self):
         registration = self.registration()
         self.client.force_login(self.admin)
-        response, transport = self.installed(str(INSTALLATION_ID), [
-            {"method": "GET", "url": f"{API}/app/installations/{INSTALLATION_ID}", "auth": jwt_check(CLIENT_ID),
-             "body": installation_body()},
-            self.mint(repositories=(), permissions={"metadata": "read"}),
-            {"method": "GET", "url": f"{API}/installation/repositories", "auth": f"Bearer {INSTALLATION_TOKEN}",
-             "params": {"per_page": 100, "page": 1}, "body": repos_body("acme/shop", "acme/api", archived=["acme/old"])}])
+        # The callback asks GitHub one thing, with the App's JWT; onboarded repositories are re-checked in a task
+        with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            response, _t = self.installed(str(INSTALLATION_ID), [
+                {"method": "GET", "url": f"{API}/app/installations/{INSTALLATION_ID}", "auth": jwt_check(CLIENT_ID),
+                 "body": installation_body()}])
         installation = GitHubAppInstallation.objects.get(registration=registration)
         self.assertEqual(f"{reverse('pro_sensei_github_app_repositories', args=[installation.id])}?app=installed",
                          response["Location"])
-        self.assertEqual(["acme/api", "acme/shop"], [row["full_name"] for row in installation.repositories])
         self.assertEqual(SENSEI_PERMISSIONS, installation.granted_permissions)
-        # The listing token can only read metadata: the only token ever minted without a repository
-        listing = next(r for r in transport.requests if r["url"].endswith("/access_tokens"))
-        self.assertEqual({"permissions": {"metadata": "read"}}, listing["json"])
-        picker = self.client.get(response["Location"])
-        self.assertContains(picker, "App Installed")
-        self.assertContains(picker, "Select repositories to onboard.")
-        self.assertContains(picker, "Manage repository access for 77")
-        self.assertContains(picker, 'href="https://github.com/organizations/acme/settings/installations/77"')
-        self.assertNotContains(picker, "acme/old")
+        self.assertEqual([((tasks.refresh_github_app_repositories, installation.id), {"force_async": True})],
+                         [(c.args, c.kwargs) for c in dispatch.call_args_list])
+        page = self.client.get(response["Location"])
+        self.assertContains(page, "App Installed")
+        self.assertContains(page, "Manage repository access for 77")
+        self.assertContains(page, 'href="https://github.com/organizations/acme/settings/installations/77"')
+        self.assertContains(page, 'name="repositories"')
+        self.assertContains(page, f'<option value="{installation.id}" selected>')
 
     def test_setup_callback_rejects_a_spoofed_installation_id(self):
         self.registration()
@@ -503,7 +525,9 @@ class GitHubAppInstallationTest(GitHubAppWorld):
         # Two pages of two, both full: GitHub may hold more installations after the page cap
         transport = ScmTransport([
             {**page, "params": {"per_page": 2, "page": 1}, "body": [installation_body(1, "a"), installation_body(2, "b")]},
-            {**page, "params": {"per_page": 2, "page": 2}, "body": [installation_body(3, "c"), installation_body(4, "d")]}])
+            {**page, "params": {"per_page": 2, "page": 2}, "body": [installation_body(3, "c"), installation_body(4, "d")]},
+            # Refresh then re-checks the repository onboarded through the installation it kept
+            self.verify("repo", installation_id=55)])
         with patch.object(github_app, "PAGE_SIZE", 2), patch.object(github_app, "INSTALLATION_PAGES", 2), \
                 transport.installed():
             tasks.sync_github_app_installations(registration.id)
@@ -522,13 +546,6 @@ class GitHubAppInstallationTest(GitHubAppWorld):
         self.assertEqual([1, 2, 3], sorted(registration.installations.values_list("installation_id", flat=True)))
         repo.refresh_from_db()
         self.assertEqual((None, "not_configured", app_services.REMOVED), (repo.installation_id, repo.status, repo.last_error))
-
-    def test_repository_listing_hides_everything_without_contents_write(self):
-        installation = self.installation(granted_permissions={"metadata": "read", "contents": "read"})
-        transport = ScmTransport([])
-        with transport.installed():
-            self.assertEqual([], github_app.list_repositories(installation))
-        self.assertEqual([], transport.requests)
 
     def test_remove_installation_runs_in_a_task_and_keeps_repositories(self):
         installation = self.installation()
@@ -549,29 +566,90 @@ class GitHubAppInstallationTest(GitHubAppWorld):
 
 
 class GitHubAppOnboardingTest(GitHubAppWorld):
-    def test_onboarding_via_app_clears_pat_and_lists_only_the_installations_repositories(self):
+    def test_onboarding_by_owner_repo_verifies_each_with_a_single_repository_metadata_token(self):
         installation = self.installation()
         pat = self.repo(self.asset_a, "acme/shop")
         self.client.force_login(self.admin)
-        with patch(REPO_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]), {
-                "product": self.asset_a.id, "repositories": ["acme/shop", "acme/api"]})
+        # Trimmed, one per line or comma separated, deduplicated without regard to case
+        response, transport, dispatch = self.onboard(installation, "  acme/shop \n\nacme/api, ACME/Shop\n", [
+            self.verify("shop"), self.verify("api")])
         self.assertEqual(302, response.status_code, response.content[:400])
+        self.assertEqual(f"{reverse('pro_sensei')}?tab=targets", response["Location"])
+        self.assertEqual([{"repositories": ["shop"], "permissions": METADATA},
+                          {"repositories": ["api"], "permissions": METADATA}], [r["json"] for r in transport.requests])
         pat.refresh_from_db()
         self.assertEqual(("github_app", installation.id, "", "", ""),
                          (pat.connection_kind, pat.installation_id, pat.access_token, pat.token_base_url, pat.token_provider))
         api = SenseiRepository.objects.get(full_name="acme/api")
-        self.assertEqual(("trunk", "github_app", "not_configured"), (api.default_branch, api.connection_kind, api.status))
+        self.assertEqual(("github_app", installation.id, "not_configured", self.asset_a.id),
+                         (api.connection_kind, api.installation_id, api.status, api.product_id))
+        self.assertEqual(2, SenseiRepository.objects.count())
         self.assertEqual({pat.id, api.id}, {c.args[1] for c in dispatch.call_args_list})
         self.assertTrue(DiagnosticEvent.objects.filter(operation="repo.token_replaced_by_app", object_id=pat.id).exists())
-        # A name the installation did not list is never onboarded
-        response = self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]), {
-            "product": self.asset_a.id, "repositories": ["evil/elsewhere"]})
-        self.assertEqual(200, response.status_code)
-        self.assertFalse(SenseiRepository.objects.filter(full_name="evil/elsewhere").exists())
+        self.assertTrue(DiagnosticEvent.objects.filter(operation="repo.link", object_id=api.id).exists())
         page = self.client.get(reverse("pro_sensei_github_app_repositories", args=[installation.id]))
         self.assertContains(page, "Configured")
         self.assertContains(page, 'class="dd-select')
+        self.assertContains(page, 'class="font-mono dd-input w-full"')
+
+    def test_a_repository_of_another_owner_is_refused_before_any_request(self):
+        installation = self.installation()
+        self.client.force_login(self.admin)
+        response, transport, _d = self.onboard(installation, "evil/shop\nAcme-Other/api")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([], transport.requests)
+        self.assertContains(response, "evil/shop is not a repository of acme, the account this installation is on.")
+        self.assertFalse(SenseiRepository.objects.exists())
+
+    def test_github_refusing_a_repository_is_a_row_error_and_saves_nothing_for_it(self):
+        installation = self.installation()
+        self.client.force_login(self.admin)
+        response, _t, dispatch = self.onboard(installation, "acme/gone\nacme/hidden\nacme/api", [
+            self.verify("gone", status=404, body={"message": "Not Found"}),
+            self.verify("hidden", status=422, body=NO_ACCESS_422), self.verify("api")])
+        self.assertEqual(200, response.status_code)
+        for name in ("acme/gone", "acme/hidden"):
+            self.assertContains(response, f"The GitHub App installation cannot access {name}, or it does not exist.")
+        self.assertNotContains(response, "not accessible to the parent installation")
+        self.assertEqual(["acme/api"], list(SenseiRepository.objects.values_list("full_name", flat=True)))
+        self.assertEqual(1, len(dispatch.call_args_list))
+        # The refused rows stay in the box to correct and submit again; the saved one is gone from it
+        self.assertContains(response, "acme/gone\nacme/hidden</textarea>")
+        self.assertContains(response, "1 repositories onboarded. Sensei is checking access.")
+
+    def test_a_transient_error_saves_nothing_and_checks_no_further_row(self):
+        installation = self.installation()
+        self.client.force_login(self.admin)
+        response, _t, _d = self.onboard(installation, "acme/shop\nacme/api", [
+            self.verify("shop", status=502, body={"message": "Bad Gateway"})])
+        self.assertEqual(200, response.status_code)
+        self.assertContains(response, "GitHub returned an error (HTTP 502).")
+        self.assertContains(response, "Not checked. Nothing was saved for it: submit it again.")
+        self.assertFalse(SenseiRepository.objects.exists())
+
+    def test_invalid_repository_names_are_refused_without_a_request(self):
+        installation = self.installation()
+        self.client.force_login(self.admin)
+        for text in ("https://github.com/acme/shop", "acme", "acme/shop/tree", "acme/..", "acme/a..b", "../shop",
+                     "acme/.", "acme/sh op", "-acme/shop", "acme/shop?x=1", "git@github.com:acme/shop.git",
+                     "acme/" + "x" * 101, "a" * 40 + "/shop", "acme/shop%2F", "", "  \n , "):
+            with self.subTest(text=text):
+                response, transport, _d = self.onboard(installation, text)
+                self.assertEqual(200, response.status_code)
+                self.assertEqual([], transport.requests)
+        self.assertContains(self.onboard(installation, "acme/shop\nacme/../x")[0],
+                            "Enter each repository as owner/repo, for example acme/shop: acme/../x")
+        too_many = "\n".join(f"acme/r{i}" for i in range(app_services.MAX_ONBOARD + 1))
+        self.assertContains(self.onboard(installation, too_many)[0], "Enter at most 10 repositories at a time.")
+        self.assertFalse(SenseiRepository.objects.exists())
+
+    def test_onboarding_without_contents_write_sends_nothing(self):
+        installation = self.installation(granted_permissions={"metadata": "read", "contents": "read"})
+        self.client.force_login(self.admin)
+        response, transport, _d = self.onboard(installation, "acme/shop")
+        self.assertEqual([], transport.requests)
+        self.assertContains(response, "The GitHub App installation does not grant Contents (write)")
+        self.assertFalse(SenseiRepository.objects.exists())
 
     def test_onboarding_needs_edit_on_the_asset(self):
         installation = self.installation()
@@ -579,8 +657,12 @@ class GitHubAppOnboardingTest(GitHubAppWorld):
         assert_denied(self, self.client.get(reverse("pro_sensei_github_app_repositories", args=[installation.id])))
         for user in (self.writer, self.outsider):
             self.client.force_login(user)
-            assert_denied(self, self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]),
-                                                 {"product": self.asset_a.id, "repositories": ["acme/shop"]}))
+            transport = ScmTransport([])
+            with transport.installed():
+                assert_denied(self, self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]),
+                                                     {"installation": installation.id, "product": self.asset_a.id,
+                                                      "repositories": "acme/shop"}))
+            self.assertEqual([], transport.requests)
         self.assertFalse(SenseiRepository.objects.exists())
 
     def test_check_repository_through_the_app_mints_a_repository_scoped_token(self):
@@ -613,11 +695,21 @@ class GitHubAppOnboardingTest(GitHubAppWorld):
             for name in ("", "acme", "acme/a/b", "other/shop"):
                 with self.subTest(name=name), self.assertRaises(github_app.GitHubAppError):
                     github_app.repository_token(installation, name)
+            for name in ("", "acme", "acme/a/b", "other/shop", "acme/.."):
+                with self.subTest(name=name), self.assertRaises(github_app.GitHubAppError):
+                    github_app.verify_repository(installation, name)
         self.assertEqual([], transport.requests)
-        with self.assertRaises(app_auth.UnscopedTokenError):
-            app_auth.access_token_request(INSTALLATION_ID, repositories=[], permissions=SENSEI_PERMISSIONS)
+        # No token without named repositories, not even one that only reads metadata (owner decision 2026-11-15)
+        for permissions in (SENSEI_PERMISSIONS, METADATA):
+            for repositories in ((), [""], None):
+                with self.subTest(permissions=permissions, repositories=repositories), \
+                        self.assertRaises(app_auth.UnscopedTokenError):
+                    app_auth.access_token_request(INSTALLATION_ID, repositories=repositories, permissions=permissions)
         with self.assertRaises(app_auth.UnscopedTokenError):
             app_auth.access_token_request(INSTALLATION_ID, repositories=["shop"], permissions={})
+        self.assertEqual((f"/app/installations/{INSTALLATION_ID}/access_tokens",
+                          {"repositories": ["shop"], "permissions": METADATA}),
+                         app_auth.access_token_request(INSTALLATION_ID, repositories=["shop"], permissions=METADATA))
 
     def test_disconnect_keeps_repositories_not_configured(self):
         registration = self.registration()
@@ -716,28 +808,35 @@ class GitHubAppReadOnlyTest(GitHubAppWorld):
             self.assertIn("reason=read_only", response["Location"])
             response = self.client.get(reverse("pro_sensei_github_app_installed"), {"installation_id": "77"})
             self.assertIn("reason=read_only", response["Location"])
+            installation = self.installation(registration)
+            repo = self.app_repo(installation)
             transport = ScmTransport([])
             with transport.installed():
                 self.assertIsNone(tasks.verify_github_app(registration.id))
                 self.assertIsNone(tasks.sync_github_app_installations(registration.id))
+                self.assertIsNone(tasks.refresh_github_app_repositories(installation.id))
+                self.client.post(reverse("pro_sensei_github_app_repositories", args=[installation.id]), {
+                    "installation": installation.id, "product": self.asset_a.id, "repositories": "acme/api"})
             self.assertEqual([], transport.requests)
         finally:
             System_Settings.objects.update(read_only_mode=False)
             reset_l1_cache()
         self.assertEqual(1, GitHubAppRegistration.objects.count())
-        self.assertFalse(GitHubAppInstallation.objects.exists())
+        self.assertEqual([installation.id], list(GitHubAppInstallation.objects.values_list("id", flat=True)))
+        self.assertEqual([repo.id], list(SenseiRepository.objects.values_list("id", flat=True)))
+        repo.refresh_from_db()
+        self.assertEqual((installation.id, "active"), (repo.installation_id, repo.status))
 
 
 class GitHubAppPollTest(GitHubAppWorld):
 
-    """The daily poll (no webhook, D2.1): installations with the JWT, repository access with a metadata-only token."""
+    """
+    The daily poll (no webhook, D2.1): installations with the App's JWT, then each onboarded repository re-checked
+    with a token for that one repository that only reads metadata. No installation's repositories are ever listed.
+    """
 
     LIST_INSTALLATIONS = {"method": "GET", "url": f"{API}/app/installations", "auth": jwt_check(CLIENT_ID),
                           "params": {"per_page": 100, "page": 1}}
-
-    def listing(self, body, page=1):
-        return {"method": "GET", "url": f"{API}/installation/repositories", "auth": f"Bearer {INSTALLATION_TOKEN}",
-                "params": {"per_page": 100, "page": page}, "body": body}
 
     def poll(self, expected):
         transport = ScmTransport(expected)
@@ -746,63 +845,107 @@ class GitHubAppPollTest(GitHubAppWorld):
         transport.assert_complete(self)
         for request in transport.requests:
             if request["url"].endswith("/access_tokens"):
-                # Never a write-capable token without a repository; the poll mints only the listing token
-                self.assertEqual({"permissions": {"metadata": "read"}}, request["json"])
+                # The poll mints no write-capable token: one repository, metadata only
+                self.assertEqual(METADATA, request["json"]["permissions"])
+                self.assertEqual(1, len(request["json"]["repositories"]))
         return result, transport
 
-    def test_poll_refreshes_installations_and_marks_lost_repositories_not_configured(self):
+    def assert_kept(self, repo, installation):
+        repo.refresh_from_db()
+        self.assertEqual((installation.id, "active", ""), (repo.installation_id, repo.status, repo.last_error))
+
+    def assert_lost(self, repo, message=app_services.LOST_ACCESS):
+        repo.refresh_from_db()
+        self.assertEqual(("github_app", None, "not_configured", message),
+                         (repo.connection_kind, repo.installation_id, repo.status, repo.last_error))
+
+    def test_poll_marks_a_repository_github_refuses_not_configured(self):
         registration = self.registration()
         installation = self.installation(registration, granted_permissions={"metadata": "read"})
-        shop, api = self.app_repo(installation), self.app_repo(installation, "acme/api")
+        shop, api, hidden = (self.app_repo(installation), self.app_repo(installation, "acme/api"),
+                             self.app_repo(installation, "acme/hidden"))
+        renamed = self.app_repo(installation, "other/repo")
         pat = self.repo(self.asset_a, "acme/pat-only")
         result, _t = self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
-                                self.mint(repositories=(), permissions={"metadata": "read"}),
-                                self.listing(repos_body("acme/shop", "acme/new"))])
-        self.assertEqual({"registrations": 1, "installations": 1, "failed": 0}, result)
+                                self.verify("shop"), self.verify("api", status=404, body={"message": "Not Found"}),
+                                self.verify("hidden", status=422, body=NO_ACCESS_422)])
+        self.assertEqual({"registrations": 1, "installations": 1, "failed": 0, "verified": 1, "lost": 3,
+                          "transient": 0, "deferred": 0}, result)
         installation.refresh_from_db()
         self.assertEqual(SENSEI_PERMISSIONS, installation.granted_permissions)
-        self.assertEqual(["acme/new", "acme/shop"], [row["full_name"] for row in installation.repositories])
-        shop.refresh_from_db()
-        api.refresh_from_db()
+        self.assert_kept(shop, installation)
+        for repo in (api, hidden, renamed):  # a repository of another account is refused without a request
+            self.assert_lost(repo)
+        self.assertTrue(SenseiRepository.objects.filter(pk__in=[api.pk, hidden.pk, renamed.pk]).count() == 3,
+                        "never deleted")
         pat.refresh_from_db()
-        self.assertEqual((installation.id, "active", ""), (shop.installation_id, shop.status, shop.last_error))
-        self.assertEqual(("github_app", None, "not_configured", app_services.LOST_ACCESS),
-                         (api.connection_kind, api.installation_id, api.status, api.last_error))
         self.assertEqual(("pat", "active"), (pat.connection_kind, pat.status))
+
+    def test_poll_changes_nothing_on_transient_errors_and_stops_at_the_rate_limit(self):
+        registration = self.registration()
+        installation = self.installation(registration)
+        first, second, third = (self.app_repo(installation, f"acme/r{i}") for i in range(3))
+        result, _t = self.poll([{**self.LIST_INSTALLATIONS, "status": 500, "body": {"message": "down"}}])
+        self.assertEqual(1, result["failed"])
+        self.assert_kept(first, installation)
+        result, _t = self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
+                                self.verify("r0", status=503, body={"message": "unavailable"}),
+                                self.verify("r1", status=429, body={"message": "slow down"})])
+        self.assertEqual((0, 0, 2, 1), (result["verified"], result["lost"], result["transient"], result["deferred"]))
+        for repo in (first, second, third):
+            self.assert_kept(repo, installation)
 
     def test_poll_keeps_a_vanished_installations_repositories_not_configured(self):
         registration = self.registration()
         repo = self.app_repo(self.installation(registration))
         self.poll([{**self.LIST_INSTALLATIONS, "body": []}])
         self.assertFalse(GitHubAppInstallation.objects.exists())
-        repo.refresh_from_db()
-        self.assertEqual(("github_app", None, "not_configured", app_services.REMOVED),
-                         (repo.connection_kind, repo.installation_id, repo.status, repo.last_error))
-
-    def test_poll_changes_nothing_when_github_fails_or_the_listing_is_truncated(self):
-        registration = self.registration()
-        installation = self.installation(registration)
-        repo = self.app_repo(installation, "acme/zzz-last")
-        result, _t = self.poll([{**self.LIST_INSTALLATIONS, "status": 500, "body": {"message": "down"}}])
-        self.assertEqual(1, result["failed"])
-        repo.refresh_from_db()
-        self.assertEqual((installation.id, "active"), (repo.installation_id, repo.status))
-        # A listing that stops at the page limit says nothing about the repositories after it
-        full_page = repos_body(*[f"acme/r{i:03d}" for i in range(100)])
-        with patch.object(github_app, "REPOSITORY_PAGES", 1):
-            self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
-                       self.mint(repositories=(), permissions={"metadata": "read"}), self.listing(full_page)])
-        repo.refresh_from_db()
-        self.assertEqual((installation.id, "active"), (repo.installation_id, repo.status))
-        self.assertEqual(100, len(GitHubAppInstallation.objects.get(pk=installation.pk).repositories))
+        self.assert_lost(repo, app_services.REMOVED)
 
     def test_poll_without_contents_write_marks_every_repository_not_configured(self):
         installation = self.installation(self.registration())
         repo = self.app_repo(installation)
         self.poll([{**self.LIST_INSTALLATIONS, "body": [installation_body(permissions={"metadata": "read"})]}])
-        repo.refresh_from_db()
-        self.assertEqual((None, "not_configured", app_services.LOST_ACCESS),
-                         (repo.installation_id, repo.status, repo.last_error))
+        self.assert_lost(repo)
+
+    def test_poll_bounds_its_requests_and_spreads_them_over_the_repositories(self):
+        installation = self.installation(self.registration())
+        repos = [self.app_repo(installation, f"acme/r{i}") for i in range(3)]
+        seen = []
+        for day in range(3):
+            # Same URL for every repository: the requests' bodies are compared below, not matched in the table
+            transport = ScmTransport([{**self.verify(f"r{i}"), "json": None} for i in range(3)])
+            with patch.object(app_services, "MAX_VERIFY_PER_RUN", 2), transport.installed():
+                result = app_services.verify_repositories(day=timezone.localdate() + timedelta(days=day))
+            self.assertEqual((2, 1), (result["verified"], result["deferred"]))
+            self.assertEqual([], transport.unexpected + transport.mismatches)
+            seen.append([r["json"]["repositories"][0] for r in transport.requests])
+        self.assertEqual({"r0", "r1", "r2"}, {name for names in seen for name in names})
+        self.assertEqual(3, len({tuple(names) for names in seen}), seen)
+        for repo in repos:
+            self.assert_kept(repo, installation)
+
+    def test_refresh_and_the_setup_callback_recheck_onboarded_repositories(self):
+        registration = self.registration()
+        installation = self.installation(registration)
+        repo = self.app_repo(installation)
+        transport = ScmTransport([{**self.LIST_INSTALLATIONS, "body": [installation_body()]},
+                                  self.verify("shop", status=404, body={"message": "Not Found"})])
+        self.client.force_login(self.admin)
+        with patch(DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("pro_sensei_github_app_refresh", args=[registration.id]))
+        with transport.installed():
+            for call in dispatch.call_args_list:
+                call.args[0](*call.args[1:])
+        transport.assert_complete(self)
+        self.assert_lost(repo)
+        again = self.app_repo(installation, "acme/api")
+        transport = ScmTransport([self.verify("api")])
+        with transport.installed():
+            self.assertEqual({"verified": 1, "lost": 0, "transient": 0, "deferred": 0},
+                             tasks.refresh_github_app_repositories(installation.id))
+        transport.assert_complete(self)
+        self.assert_kept(again, installation)
 
     def test_poll_skips_in_read_only_mode(self):
         repo = self.app_repo(self.installation(self.registration()))

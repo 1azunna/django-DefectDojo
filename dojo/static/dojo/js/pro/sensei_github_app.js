@@ -1,6 +1,6 @@
 /*
  * Sensei GitHub App pages: hand the manifest to GitHub, the manual-setup toggle, the disconnect dialog, the App
- * settings URLs toggle and the repository picker's count. Every server string is set with textContent.
+ * settings URLs toggle and the onboarding form's count. Every server string is set with textContent.
  */
 (function () {
     'use strict';
@@ -55,14 +55,17 @@
         }, true);
 
         var configure = document.querySelector('[data-sensei-configure]');
-        if (configure) {
-            var picks = document.querySelectorAll('[data-sensei-pick]');
+        var names = document.querySelector('[data-sensei-repo-names]');
+        if (configure && names) {
+            // Counts the typed names as the server splits them (lines, commas, spaces; case-insensitive duplicates)
             var count = function () {
-                var n = Array.prototype.filter.call(picks, function (box) { return box.checked; }).length;
+                var seen = {};
+                names.value.split(/[\s,]+/).forEach(function (name) { if (name) { seen[name.toLowerCase()] = true; } });
+                var n = Object.keys(seen).length;
                 configure.textContent = configure.getAttribute('data-template').replace('%(count)s', String(n));
                 configure.disabled = n === 0;
             };
-            picks.forEach(function (box) { box.addEventListener('change', count); });
+            names.addEventListener('input', count);
             count();
         }
     }

@@ -48,7 +48,7 @@ from dojo.pro.sensei.ui.forms import (
     GitHubAppCreateForm,
     GitHubAppManualForm,
     RepositoryForm,
-    RepositoryPickerForm,
+    RepositoryOnboardForm,
     ThreatModelForm,
 )
 from dojo.product.queries import get_authorized_products
@@ -408,34 +408,44 @@ def github_app_remove_installation(request, installation_id):
 @login_required
 @require_http_methods(["GET", "POST"])
 def github_app_repositories(request, installation_id):
-    """Pro's repository picker for one installation."""
+    """
+    Onboard repositories through an installation: typed as owner/repo, each checked on GitHub while the user waits
+    (owner decision 2026-11-15: an installation's repositories are never listed). Re-check Access re-checks the
+    repositories already onboarded through it, in a task.
+    """
     _require_setup_viewer(request.user)
     installation = get_object_or_404(GitHubAppInstallation.objects.select_related("registration"), pk=installation_id)
     if request.method == "POST" and request.POST.get("op") == "refresh":
         with transaction.atomic():
-            app_services.request_refresh(installation)
-        messages.success(request, _("Refreshing the repository list. Reload in a moment."))
+            app_services.request_verify(installation)
+        messages.success(request, _("Checking access to the onboarded repositories on GitHub. Reload in a moment."))
         return redirect("pro_sensei_github_app_repositories", installation.id)
-    form = RepositoryPickerForm(request.POST or None, user=request.user, installation=installation)
+    form = RepositoryOnboardForm(request.POST or None, user=request.user, initial={"installation": installation.pk})
+    results = []
     if request.method == "POST" and form.is_valid():
         product = form.cleaned_data["product"]
         _require_editor(request.user, product)
         try:
-            repos = app_services.onboard(installation, product, form.cleaned_data["repositories"], user=request.user)
+            results = app_services.onboard(form.cleaned_data["installation"], product, form.cleaned_data["repositories"],
+                                           user=request.user)
         except services.SenseiError as exc:
             form.add_error(None, exc.message)
         else:
-            messages.success(request, _("%(count)s repositories onboarded. Sensei is checking access.")
-                             % {"count": len(repos)})
-            return redirect(f"{reverse('pro_sensei')}?tab=targets")
-    configured = set(SenseiRepository.objects.filter(installation=installation).values_list("full_name", flat=True))
+            done = [row for row in results if row["repo"] is not None]
+            if done:
+                messages.success(request, _("%(count)s repositories onboarded. Sensei is checking access.")
+                                 % {"count": len(done)})
+            if len(done) == len(results):
+                return redirect(f"{reverse('pro_sensei')}?tab=targets")
+            # The refused rows stay in the box, to correct and submit again
+            form = RepositoryOnboardForm(user=request.user, initial={
+                "installation": form.cleaned_data["installation"].pk, "product": product.pk,
+                "repositories": "\n".join(row["full_name"] for row in results if row["repo"] is None)})
+    configured = queries.authorized_repositories(request.user).filter(installation=installation).order_by("full_name")
     add_breadcrumb(title=_("Choose Repositories"), top_level=False, request=request)
     return render(request, "pro/sensei/github_app_repositories.html", {
-        "installation": installation, "form": form,
-        "rows": [{**row, "configured": row["full_name"] in configured} for row in installation.repositories or []
-                 if isinstance(row, dict)],
-        "selected": set(form["repositories"].value() or []),
-        "manage_url": github_app.installation_url(installation),
+        "installation": installation, "form": form, "results": [row for row in results if row["error"]],
+        "configured": configured, "manage_url": github_app.installation_url(installation),
         "installed": request.GET.get("app") == "installed",
     })
 

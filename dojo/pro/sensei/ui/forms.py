@@ -9,6 +9,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product
 from dojo.pro.connectors.ui.forms import style_widgets
 from dojo.pro.sensei import llm, scm
+from dojo.pro.sensei.app_services import MAX_ONBOARD
 from dojo.pro.sensei.constants import (
     DEFAULT_BASE_URLS,
     DESIGN_EXTENSIONS,
@@ -20,7 +21,8 @@ from dojo.pro.sensei.constants import (
     Provider,
     ScmProvider,
 )
-from dojo.pro.sensei.models import AIModelSettings, SenseiRepository
+from dojo.pro.sensei.github_app import split_full_name
+from dojo.pro.sensei.models import AIModelSettings, GitHubAppInstallation, SenseiRepository
 from dojo.pro.sensei.queries import editable_products
 from dojo.product.queries import get_authorized_products
 from dojo.utils import dojo_crypto_encrypt
@@ -439,16 +441,43 @@ class GitHubAppManualForm(forms.Form):
         return value
 
 
-class RepositoryPickerForm(forms.Form):
+class RepositoryOnboardForm(forms.Form):
 
-    """Pro's repository picker: repositories from the installation's own list, onboarded onto one asset."""
+    """
+    Repositories onboarded through a GitHub App installation, typed as owner/repo onto one asset. Nothing lists an
+    installation's repositories (owner decision 2026-11-15): each name is checked on GitHub by ``app_services.onboard``.
+    """
 
+    installation = forms.ModelChoiceField(queryset=GitHubAppInstallation.objects.none(), label=_("GitHub App Installation"))
     product = forms.ModelChoiceField(queryset=Product.objects.none(), label=_("Asset"))
-    repositories = forms.MultipleChoiceField(label=_("Repositories"), choices=(), widget=forms.CheckboxSelectMultiple)
+    repositories = forms.CharField(
+        label=_("Repositories"), max_length=4000,
+        help_text=_("One owner/repo per line, for example acme/shop. Each must belong to the account the installation "
+                    "is on, and the installation must have access to it."),
+        widget=forms.Textarea(attrs={"rows": 6, "class": "font-mono", "autocomplete": "off", "spellcheck": "false",
+                                     "placeholder": "acme/shop", "data-sensei-repo-names": ""}))
 
-    def __init__(self, *args, user, installation, **kwargs):
+    def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["installation"].queryset = GitHubAppInstallation.objects.select_related("registration").order_by(
+            "account_login", "id")
+        self.fields["installation"].label_from_instance = lambda item: (
+            f"{item.account_login or item.installation_id} ({item.registration.name})")
         self.fields["product"].queryset = editable_products(user).order_by("name")
-        self.fields["repositories"].choices = [(row["full_name"], row["full_name"])
-                                               for row in installation.repositories or [] if isinstance(row, dict)]
         style_widgets(self)
+
+    def clean_repositories(self):
+        """Trimmed, split on lines, commas and spaces, deduplicated without regard to case; owner/repo only."""
+        names = {}
+        for item in re.split(r"[\s,]+", self.cleaned_data.get("repositories") or ""):
+            if item:
+                names.setdefault(item.casefold(), item)
+        invalid = [name for name in names.values() if split_full_name(name) is None]
+        if invalid:
+            raise forms.ValidationError(_("Enter each repository as owner/repo, for example acme/shop: %(names)s")
+                                        % {"names": ", ".join(invalid[:5])})
+        if not names:
+            raise forms.ValidationError(_("Enter at least one repository as owner/repo."))
+        if len(names) > MAX_ONBOARD:
+            raise forms.ValidationError(_("Enter at most %(count)s repositories at a time.") % {"count": MAX_ONBOARD})
+        return list(names.values())
