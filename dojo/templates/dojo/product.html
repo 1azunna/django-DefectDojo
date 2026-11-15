@@ -4,6 +4,7 @@
 {% load navigation_tags %}
 {% load display_tags %}
 {% load authorization_tags %}
+{% load pro_hierarchy %}{# Pro: Asset Hierarchy columns #}
 {% block content %}
     {{ block.super }}
     <div class="row">
@@ -43,6 +44,7 @@
                 </div>
             </div>
             {% if prod_list %}
+                {% pro_hierarchy_columns prod_list as pro_hier %}{# Pro: one query pair for the page's parents and children #}
                 <div class="clearfix">
                     {% include "dojo/paging_snippet.html" with page=prod_list page_size=True %}
                 </div>
@@ -55,6 +57,7 @@
                             {% comment %} The display field is translated in the function. No need to translate here as well{% endcomment %}
                             <th>{% dojo_sort request labels.ASSET_LABEL 'name' 'asc' %}</th>
                             <th>Tags</th>
+                            {% include "pro/hierarchy/_list_header.html" %}{# Pro: PARENT ASSET / CHILD ASSETS #}
                             <th> Criticality</th>
                             <th> Metadata</th>
                             <th class="text-center">Eng.</th>
@@ -204,6 +207,7 @@
                                   {% include "dojo/snippets/tags.html" with tags=prod.tags.all %}
                                 </td>
                                 <!-- End of Tags Column -->
+                                {% include "pro/hierarchy/_list_cells.html" with row=pro_hier|pro_hierarchy_row:prod.id %}{# Pro: PARENT ASSET / CHILD ASSETS #}
                                 <td class="text-center">{{ prod.business_criticality|business_criticality_icon }}</td>
                                 <td>
                                   {{ prod.platform|platform_icon }}

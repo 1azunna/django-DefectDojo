@@ -60,6 +60,8 @@ class ProductForm(forms.ModelForm):
                 "Finding SLA expiration dates are currently being recalculated. "
                 "This field cannot be changed until the calculation is complete."
             )
+        from dojo.pro.hierarchy import forms as pro_hierarchy  # noqa: PLC0415 -- Pro: Parent Asset, Move Children Along
+        pro_hierarchy.add_fields(self)
 
     class Meta:
         model = Product
@@ -70,6 +72,16 @@ class ProductForm(forms.ModelForm):
     def clean_tags(self):
         tag_validator(self.cleaned_data.get("tags"))
         return self.cleaned_data.get("tags")
+
+    def clean(self):
+        from dojo.pro.hierarchy import forms as pro_hierarchy  # noqa: PLC0415 -- Pro: Parent Asset, Move Children Along
+        return pro_hierarchy.clean(self, super().clean())
+
+    def save(self, *args, **kwargs):
+        product = super().save(*args, **kwargs)
+        from dojo.pro.hierarchy import forms as pro_hierarchy  # noqa: PLC0415 -- Pro: Parent Asset, saved after the asset
+        pro_hierarchy.save(self)
+        return product
 
 
 class DeleteProductForm(forms.ModelForm):

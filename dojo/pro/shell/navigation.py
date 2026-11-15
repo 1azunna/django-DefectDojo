@@ -250,6 +250,8 @@ def _explore() -> NavSection:
         )),
         NavItem("organizations", _labels("ORG_PLURAL_LABEL"), "fa-bag-shopping", ("product_type",)),
         NavItem("assets", _labels("ASSET_PLURAL_LABEL"), "fa-boxes-stacked", children=(
+            NavItem("assets.hierarchy", _("Hierarchy"), "fa-diagram-project", ("pro_asset_hierarchy",),
+                    keywords=("parent", "children", "tree")),
             NavItem("assets.all", _("All"), "fa-list", ("product",)),
             NavItem("assets.needs_attention", _("Needs Attention"), "fa-clipboard-check", ("pro_assets_needs_attention",)),
         )),

@@ -1,0 +1,5 @@
+{% load i18n humanize %}{% comment %}Pro: direct / indirect active finding counts of the asset (Pro's Findings card chips). Needs: pro_hier, prod.{% endcomment %}
+<span class="pull-right pro-hier-counts">
+  <a href="{% url 'product_open_findings' prod.id %}" class="label label-default" aria-label="{% blocktrans with n=pro_hier.direct %}{{ n }} direct findings{% endblocktrans %}" title="{% trans 'Active findings on this asset itself.' %}"><i class="fa-solid fa-house" aria-hidden="true"></i> {{ pro_hier.direct|intcomma }}</a>
+  <a href="{% url 'pro_asset_hierarchy' %}?assets={{ prod.id }}" class="label label-default" aria-label="{% blocktrans with n=pro_hier.indirect %}{{ n }} indirect findings{% endblocktrans %}" title="{% trans 'Active findings on the assets nested under this one.' %}"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> {{ pro_hier.indirect|intcomma }}</a>
+</span>

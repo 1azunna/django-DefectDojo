@@ -1,0 +1,344 @@
+"""
+Changes to the asset hierarchy. Every change goes through here: the hierarchy page, the OSS asset form, and (from
+later phases) the API, change plans, connectors and suggestions.
+
+Rules (checked in the application, D5; the database enforces only "one parent per asset" and "no self link"):
+
+* a new link of any type joins two assets of the same Organization;
+* no loops, per link type;
+* only ``parent`` links are made by people (``set_parent``); the other types come from connectors and
+  suggestions through ``add_link``.
+
+Serialisation: a change locks its Organization row(s) with SELECT ... FOR UPDATE, in ascending id order, before it
+reads the links it checks, so two concurrent changes in one Organization run one after the other and cannot together
+build a loop or a second parent.
+
+Permissions (D2): Product_Edit on every asset involved (the asset, its old parent, its new parent, children that
+move), and for an Organization move also Product_Type_Add_Product on the destination. ``user=None`` is a system
+caller (a connector) and skips them.
+"""
+from __future__ import annotations
+
+import logging
+from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from django.db import IntegrityError, transaction
+from django.urls import reverse
+from django.utils.translation import gettext as _
+
+from dojo.models import Product, Product_Type
+from dojo.notifications.helper import create_notification
+from dojo.pro.hierarchy import queries
+from dojo.pro.hierarchy.models import AssetLink, Origin, Relationship
+
+logger = logging.getLogger(__name__)
+
+# Set while services move a subtree to another Organization: the Product post_save receiver must not treat each
+# moved descendant's save as an Organization change of its own.
+_carrying: ContextVar[bool] = ContextVar("pro_hierarchy_carrying", default=False)
+
+
+class HierarchyError(Exception):
+
+    """A change the rules refuse (HTTP 400). ``detail`` is shown to the user."""
+
+    status = 400
+
+    def __init__(self, detail, code="invalid", product=None):
+        super().__init__(detail)
+        self.detail = detail
+        self.code = code
+        self.product = product
+
+
+class HierarchyPermissionError(HierarchyError):
+    status = 403
+
+    def __init__(self, detail=None, product=None):
+        super().__init__(detail or _("No permission to edit this asset."), "permission_denied", product)
+
+
+def cross_organization_message(relationship):
+    return _("Relationship '%(relationship)s' cannot cross organizations: both assets must belong to the same "
+             "organization") % {"relationship": relationship}
+
+
+def cycle_message(relationship):
+    return _("Relationship '%(relationship)s' would create a cycle: an asset cannot be linked below one of its own "
+             "descendants") % {"relationship": relationship}
+
+
+# --------------------------------------------------------------------------------------------------
+# Building blocks
+# --------------------------------------------------------------------------------------------------
+
+def lock_organizations(organization_ids):
+    """SELECT ... FOR UPDATE on the Organization rows, in ascending id order (the serialisation point)."""
+    ids = sorted({i for i in organization_ids if i is not None})
+    return list(Product_Type.objects.select_for_update().filter(id__in=ids).order_by("id")
+                .values_list("id", flat=True))
+
+
+def require_edit(user, product_ids):
+    """Product_Edit on every asset in ``product_ids``, else HierarchyPermissionError naming the first one missing."""
+    if user is None:
+        return
+    wanted = {i for i in product_ids if i is not None}
+    missing = sorted(wanted - queries.editable_ids(user, wanted))
+    if missing:
+        raise HierarchyPermissionError(product=missing[0])
+
+
+def _organizations_of(*product_ids):
+    return dict(Product.objects.filter(id__in=[i for i in product_ids if i is not None])
+                .values_list("id", "prod_type_id"))
+
+
+def _lock_for(*product_ids):
+    """Lock the Organizations of ``product_ids``; read again under the lock in case one moved in between."""
+    locked: set[int] = set()
+    while True:
+        orgs = _organizations_of(*product_ids)
+        wanted = set(orgs.values())
+        newly = set(lock_organizations(wanted - locked)) if not wanted <= locked else set()
+        if not newly:
+            return orgs
+        locked |= newly
+
+
+def _would_loop(source_id, target_id, relationship) -> bool:
+    """True when ``target`` already reaches ``source`` over ``relationship`` links (every link, visible or not)."""
+    edges: dict[int, list[int]] = {}
+    for src, tgt in AssetLink.objects.filter(relationship=relationship).values_list("source_id", "target_id"):
+        edges.setdefault(src, []).append(tgt)
+    seen = {target_id}
+    queue = deque([target_id])
+    while queue:
+        node = queue.popleft()
+        if node == source_id:
+            return True
+        for nxt in edges.get(node, ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+def parent_descendants(product_id) -> list[int]:
+    """Every asset below ``product_id`` over ``parent`` links (visible or not), breadth-first."""
+    edges: dict[int, list[int]] = {}
+    for src, tgt in AssetLink.objects.filter(relationship=Relationship.PARENT).values_list("source_id", "target_id"):
+        edges.setdefault(src, []).append(tgt)
+    found, queue = [], deque([product_id])
+    seen = {product_id}
+    while queue:
+        for child in edges.get(queue.popleft(), ()):
+            if child not in seen:
+                seen.add(child)
+                found.append(child)
+                queue.append(child)
+    return found
+
+
+def _check_new_link(source_id, target_id, relationship):
+    if source_id == target_id:
+        raise HierarchyError(cycle_message(relationship), "cycle")
+    orgs = _organizations_of(source_id, target_id)
+    if orgs.get(source_id) != orgs.get(target_id):
+        raise HierarchyError(cross_organization_message(relationship), "cross_organization")
+    if _would_loop(source_id, target_id, relationship):
+        raise HierarchyError(cycle_message(relationship), "cycle")
+    return orgs[source_id]
+
+
+# --------------------------------------------------------------------------------------------------
+# Parent links (people: the hierarchy page and the asset form)
+# --------------------------------------------------------------------------------------------------
+
+def set_parent(child: Product, parent: Product | None, *, user, origin=Origin.MANUAL):
+    """
+    Nest ``child`` under ``parent`` (replacing its current parent), or detach it with ``parent=None`` while keeping
+    its own subtree. Returns the new link, or None when detached.
+    """
+    with transaction.atomic():
+        _lock_for(child.id, parent.id if parent else None)
+        current = AssetLink.objects.filter(relationship=Relationship.PARENT, target_id=child.id).first()
+        if parent is None:
+            if current is None:
+                return None
+            require_edit(user, [child.id, current.source_id])
+            current.delete()
+            return None
+        if current is not None and current.source_id == parent.id:
+            require_edit(user, [child.id, parent.id])
+            return current
+        require_edit(user, [child.id, parent.id, current.source_id if current else None])
+        if current is not None:
+            # The old link goes first: the loop check must not walk it, and the one-parent index must not see two.
+            current.delete()
+        _check_new_link(parent.id, child.id, Relationship.PARENT)
+        try:
+            with transaction.atomic():
+                return AssetLink.objects.create(source_id=parent.id, target_id=child.id,
+                                                relationship=Relationship.PARENT, origin=origin,
+                                                created_by=user if getattr(user, "pk", None) else None)
+        except IntegrityError:
+            raise HierarchyError(_("This asset already has a parent."), "parent_exists") from None
+
+
+def add_child(parent: Product, child: Product, *, user):
+    return set_parent(child, parent, user=user)
+
+
+def remove_parent(asset: Product, *, orphan_children: bool, user):
+    """
+    Remove From Hierarchy: detach ``asset`` from its parent and take it out of the tree. Its children either move
+    under the former parent (``orphan_children=False``) or become top-level assets (``True``).
+    """
+    with transaction.atomic():
+        _lock_for(asset.id)
+        link = AssetLink.objects.filter(relationship=Relationship.PARENT, target_id=asset.id).first()
+        if link is None:
+            raise HierarchyError(_("This asset has no parent to detach from."), "no_parent")
+        child_links = list(AssetLink.objects.filter(relationship=Relationship.PARENT, source_id=asset.id))
+        require_edit(user, [asset.id, link.source_id, *(c.target_id for c in child_links)])
+        former_parent = link.source_id
+        link.delete()
+        for child_link in child_links:
+            if orphan_children:
+                child_link.delete()
+            else:
+                child_link.source_id = former_parent
+                child_link.save(update_fields=["source"])
+
+
+# --------------------------------------------------------------------------------------------------
+# Other link types (connectors and suggestions; phases 2-4)
+# --------------------------------------------------------------------------------------------------
+
+def add_link(source: Product, target: Product, relationship, *, user=None, origin=Origin.CONNECTOR):
+    """
+    Create a link of any type under the same rules (same Organization, no loop of that type). ``parent`` goes
+    through ``set_parent``. Returns the link (an existing identical link is returned unchanged).
+    """
+    relationship = Relationship(relationship)
+    if relationship == Relationship.PARENT:
+        return set_parent(target, source, user=user, origin=origin)
+    with transaction.atomic():
+        _lock_for(source.id, target.id)
+        existing = AssetLink.objects.filter(source_id=source.id, target_id=target.id, relationship=relationship).first()
+        if existing is not None:
+            return existing
+        require_edit(user, [source.id, target.id])
+        _check_new_link(source.id, target.id, relationship)
+        return AssetLink.objects.create(source_id=source.id, target_id=target.id, relationship=relationship,
+                                        origin=origin, created_by=user if getattr(user, "pk", None) else None)
+
+
+def remove_link(source: Product, target: Product, relationship, *, user=None):
+    with transaction.atomic():
+        _lock_for(source.id, target.id)
+        require_edit(user, [source.id, target.id])
+        AssetLink.objects.filter(source_id=source.id, target_id=target.id, relationship=relationship).delete()
+
+
+# --------------------------------------------------------------------------------------------------
+# Moving an asset to another Organization (D7)
+# --------------------------------------------------------------------------------------------------
+
+def check_organization_move(asset: Product, organization_id, *, move_children: bool, user):
+    """
+    Permission check for moving ``asset`` (and, with ``move_children``, every asset below it) to
+    ``organization_id``. Raises HierarchyPermissionError. The asset form calls it before saving.
+    """
+    if user is None:
+        return
+    if not queries.can_add_to_organization(user, organization_id):
+        raise HierarchyPermissionError(_("No permission to add assets to this organization."))
+    require_edit(user, [asset.id, *(parent_descendants(asset.id) if move_children else ())])
+
+
+def move_to_organization(asset: Product, organization: Product_Type, *, move_children=True, user):
+    """Pro's Organization move: checks, then saves the asset; ``on_organization_changed`` does the rest."""
+    check_organization_move(asset, organization.id, move_children=move_children, user=user)
+    asset.prod_type = organization
+    asset._pro_hierarchy_move_children = move_children
+    asset.save()
+
+
+@contextmanager
+def carrying():
+    token = _carrying.set(True)
+    try:
+        yield
+    finally:
+        _carrying.reset(token)
+
+
+def is_carrying() -> bool:
+    return _carrying.get()
+
+
+def on_organization_changed(asset: Product, old_organization_id, new_organization_id, *, move_children: bool):
+    """
+    After ``asset`` moved Organization (its row is already saved). With ``move_children`` its subtree follows it and
+    the links inside it are kept; without, its children stay behind as top-level assets. A ``parent`` link left
+    crossing Organizations is removed (audited by pghistory) and the owners of the assets that lost one are notified
+    once. Other link types are left in place, as in Pro.
+    """
+    removed: list[AssetLink] = []
+    moved: list[int] = []
+    with transaction.atomic():
+        lock_organizations([old_organization_id, new_organization_id])
+        if move_children:
+            moved = parent_descendants(asset.id)
+            with carrying():
+                for descendant in Product.objects.filter(id__in=moved).exclude(prod_type_id=new_organization_id):
+                    descendant.prod_type_id = new_organization_id
+                    descendant.save()
+        else:
+            for link in AssetLink.objects.filter(relationship=Relationship.PARENT, source_id=asset.id):
+                removed.append(link)
+                link.delete()
+        parent_link = (AssetLink.objects.filter(relationship=Relationship.PARENT, target_id=asset.id)
+                       .exclude(source__prod_type_id=new_organization_id).first())
+        if parent_link is not None:
+            removed.append(parent_link)
+            parent_link.delete()
+    if removed:
+        transaction.on_commit(lambda: _notify_links_removed(asset, removed), robust=True)
+    affected = [old_organization_id, new_organization_id]
+    transaction.on_commit(lambda: _recalculate_organizations(affected), robust=True)
+    return {"descendants_moved": len(moved), "parent_links_removed": len(removed)}
+
+
+def _notify_links_removed(asset, removed):
+    """One notification to the owners of the assets that lost their parent link."""
+    targets = Product.objects.filter(id__in={link.target_id for link in removed}).select_related(
+        "product_manager", "team_manager", "technical_contact")
+    recipients = sorted({user.username for product in targets
+                         for user in (product.product_manager, product.team_manager, product.technical_contact)
+                         if user is not None})
+    if not recipients:
+        return
+    names = ", ".join(sorted(product.name for product in targets))
+    create_notification(
+        event="other",
+        title=_("Asset hierarchy links removed"),
+        description=_("%(asset)s moved to another organization, so these assets lost their parent asset and are now "
+                      "top-level assets: %(names)s.") % {"asset": asset.name, "names": names},
+        url=reverse("view_product", args=[asset.id]),
+        recipients=recipients,
+    )
+
+
+def _recalculate_organizations(organization_ids):
+    """Priority uses Organization-wide totals, so both Organizations are rescored (in the background)."""
+    from dojo.celery_dispatch import dojo_dispatch_task  # noqa: PLC0415 -- celery app import order
+    from dojo.pro.prioritization.tasks import recalculate_products_task  # noqa: PLC0415 -- celery app import order
+
+    product_ids = list(Product.objects.filter(prod_type_id__in=organization_ids).values_list("id", flat=True))
+    if product_ids:
+        dojo_dispatch_task(recalculate_products_task, product_ids, force_async=True)

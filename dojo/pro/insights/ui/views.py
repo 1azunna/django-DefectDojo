@@ -81,6 +81,7 @@ def _filter_bar(request, form, valid):
         "selected_orgs": list(selected.get("product_types", ())),
         "selected_assets": list(selected.get("products", ())),
         "selected_tags": list(selected.get("tags", ())),
+        "include_child_assets": bool(selected.get("include_child_assets")),
     }
 
 

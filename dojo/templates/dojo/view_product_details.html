@@ -4,12 +4,14 @@
 {% load humanize %}
 {% load display_tags %}
 {% load authorization_tags %}
+{% load pro_hierarchy %}{# Pro: Asset Hierarchy #}
 {% block add_styles %}
     {{ block.super }}
   .chart {height: 160px}
 {% endblock %}
 {% block content %}
     {{ block.super }}
+{% pro_asset_hierarchy prod as pro_hier %}{# Pro: parent, children and direct / indirect counts #}
 <div class="row">
   <div class="col-md-8">
     <div class="panel panel-default">
@@ -18,6 +20,7 @@
           <h3 class="pull-left"><i class="fa-solid fa-align-left dd-card-icon" aria-hidden="true"></i>{% trans "Description" %}</h3>
           <div class="dropdown pull-right">
             <div class="btn-group">
+              {% include "pro/hierarchy/_asset_detail_button.html" %}{# Pro: open the asset in the hierarchy #}
               <button class="btn btn-primary dropdown-toggle" type="button" id="dropdownMenu1" data-toggle="dropdown" aria-expanded="true" aria-label="{% trans 'Options' %}">
                 <span class="fa-solid fa-bars"></span>
                 <span class="caret"></span>
@@ -122,7 +125,7 @@
 <div class="col-md-12">
   <div class="panel panel-default">
     <div class="panel-heading">
-      <h3 class="panel-title"><span class="fa-solid fa-chart-pie dd-card-icon" aria-hidden="true"></span>{% trans "Metrics" %}</h3>
+      <h3 class="panel-title"><span class="fa-solid fa-chart-pie dd-card-icon" aria-hidden="true"></span>{% trans "Metrics" %}{% include "pro/hierarchy/_asset_detail_counts.html" %}{# Pro: direct / indirect findings #}</h3>
     </div>
     <table class="table table-condensed metrics-severity-counts">
       <tbody>
@@ -369,6 +372,7 @@
             <td><strong>{{ labels.ORG_LABEL }}</strong></td>
             <td><a title="{{ labels.ORG_LABEL }}" href="{% url 'view_product_type' prod.prod_type.id %}">{{ prod.prod_type }}</a></td>
           </tr>
+          {% include "pro/hierarchy/_asset_detail_rows.html" %}{# Pro: Parent Asset / Child Assets #}
           <tr>
             <td><strong>{% trans "Platform" %}</strong></td>
             <td>{{ prod.platform.name|notspecified }}</td>

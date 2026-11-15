@@ -2873,3 +2873,84 @@ html .select2-container--default .select2-results__option--highlighted.select2-r
   background: var(--dd-listbox-option-selected-focus-bg); color: var(--dd-listbox-option-selected-focus-text);
 }
 html .select2-container--default .select2-results__message { color: var(--dd-listbox-overlay-text); }
+
+/* Asset Hierarchy page (pro/hierarchy/hierarchy.html, js/pro/hierarchy.js): rail | canvas | panel. */
+.dd-hier { --dd-hier-related: #4f6fb0; display: grid; grid-template-columns: 15rem minmax(0, 1fr) 22rem; min-height: 24rem; height: 70vh; border-top: 1px solid var(--dd-line); }
+html.dojo-dark .dd-hier { --dd-hier-related: #7d9be0; }
+@media (max-width: 1100px) { .dd-hier { grid-template-columns: 1fr; height: auto; } .dd-hier__canvas { min-height: 26rem; } }
+.dd-hier-selected-chip { background: color-mix(in srgb, var(--dd-hier-related, #4f6fb0) 16%, transparent); color: var(--dd-text); font-weight: 600; }
+.dd-hier-selected-bar { padding: .6rem .75rem; border-radius: 6px; background: var(--dd-accent-soft); color: var(--dd-text); font-size: .875rem; }
+.dd-hier-children-icon { color: var(--dd-accent); }
+.dd-hier-card tr.is-selected, .dd-hier-card .dd-table tr.is-selected td { background: var(--dd-elev); }
+.dd-hier__rail { padding: .75rem; border-right: 1px solid var(--dd-line); overflow-y: auto; font-size: .875rem; color: var(--dd-muted); }
+.dd-hier__rail-head { margin: 0 0 1rem; color: var(--dd-text); overflow-wrap: anywhere; }
+.dd-hier__rail-title { margin: 1rem 0 .35rem; font-family: var(--dd-font-mono, monospace); font-size: .75rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dd-text); }
+.dd-hier__actions, .dd-hier__show, .dd-hier__legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .1rem; }
+.dd-hier__action { display: flex; width: 100%; align-items: center; gap: .45rem; padding: .3rem .4rem; border: 0; border-radius: 4px; background: transparent; color: var(--dd-text); text-align: left; font: inherit; cursor: pointer; }
+.dd-hier__action:hover:not(:disabled), .dd-hier__action.is-active { background: var(--dd-elev); }
+.dd-hier__action.is-active { box-shadow: inset 3px 0 0 var(--dd-accent); font-weight: 600; }
+.dd-hier__action:disabled { color: var(--dd-faint); opacity: .7; cursor: not-allowed; }
+.dd-hier__action--danger:not(:disabled) { color: var(--dd-danger); }
+.dd-hier__show label { display: flex; align-items: center; gap: .5rem; padding: .2rem 0; color: var(--dd-text); cursor: pointer; }
+.dd-hier__legend li { display: flex; align-items: center; gap: .5rem; padding: .15rem 0; }
+.dd-hier__swatch { width: .6rem; height: .6rem; border-radius: 2px; }
+.dd-hier__swatch--selected { background: var(--dd-accent); }
+.dd-hier__swatch--related { background: var(--dd-hier-related); }
+.dd-hier__canvas { position: relative; overflow: hidden; background-color: var(--dd-ground); background-image: radial-gradient(var(--dd-line-2) 1px, transparent 1px); background-size: 22px 22px; cursor: grab; }
+.dd-hier__canvas.is-panning { cursor: grabbing; }
+.dd-hier__svg { display: block; width: 100%; height: 100%; touch-action: none; }
+.dd-hier__empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; color: var(--dd-muted); pointer-events: none; }
+.dd-hier__empty i { font-size: 1.75rem; color: var(--dd-faint); }
+.dd-hier__empty[hidden] { display: none; }
+.dd-hier__zoom { position: absolute; left: .75rem; bottom: .75rem; display: flex; gap: .35rem; }
+.dd-hier-edge { fill: none; stroke: var(--dd-muted); stroke-width: 1.25; }
+.dd-hier-edge.is-related { stroke: var(--dd-hier-related); stroke-width: 2; }
+.dd-hier-arrow { fill: var(--dd-muted); }
+.dd-hier-edge-label rect { fill: var(--dd-panel); stroke: var(--dd-muted); stroke-width: 1; }
+.dd-hier-edge-label text { fill: var(--dd-text); font-size: 12px; }
+.dd-hier-handle { fill: var(--dd-panel); stroke: var(--dd-muted); stroke-width: 1.25; }
+.dd-hier-node.is-root .dd-hier-handle--out { stroke: var(--dd-accent); }
+.dd-hier-node { cursor: pointer; }
+.dd-hier-card { box-sizing: border-box; height: 100%; padding: .55rem .75rem; border: 1px solid var(--dd-line); border-top: 3px solid var(--dd-hier-related); border-radius: 6px; background: var(--dd-panel); color: var(--dd-text); font-size: 13px; line-height: 1.35; overflow: hidden; }
+.dd-hier-card.is-root { border-top-color: var(--dd-accent); }
+.dd-hier-card.is-selected { border: 2px solid var(--dd-hier-related); border-top-width: 3px; }
+.dd-hier-card.is-root.is-selected { border-color: var(--dd-accent); }
+.dd-hier-card:focus-visible { outline: 2px solid var(--dd-link); outline-offset: 2px; }
+.dd-hier-card__org { font-family: var(--dd-font-mono, monospace); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dd-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dd-hier-card__org i { color: var(--dd-hier-related); }
+.dd-hier-card.is-root .dd-hier-card__org i { color: var(--dd-accent); }
+.dd-hier-card__name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dd-hier-card__meta { font-family: var(--dd-font-mono, monospace); font-size: 12px; color: var(--dd-muted); }
+.dd-hier-card__counts { display: flex; gap: .9rem; margin-top: .1rem; font-size: 12px; }
+.dd-hier-control rect { fill: var(--dd-elev); stroke: var(--dd-line-2); }
+.dd-hier-control text { fill: var(--dd-text); font-size: 11px; font-weight: 600; }
+.dd-hier-control:hover rect, .dd-hier-control:focus rect { fill: var(--dd-elev-2); }
+.dd-hier__panel { border-left: 1px solid var(--dd-line); overflow-y: auto; font-size: .875rem; color: var(--dd-text); }
+.dd-hier__panel > [data-ah-overview] { padding: 1rem; }
+.dd-hier__panel-title { margin: 0 0 .75rem; font-size: .95rem; font-weight: 600; }
+.dd-hier__steps { margin: 0 0 .75rem; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .5rem; color: var(--dd-muted); }
+.dd-hier__note { margin: 0; color: var(--dd-muted); }
+.dd-hier-panel__head { display: flex; justify-content: space-between; align-items: flex-start; padding: .9rem 1rem; border-top: 3px solid var(--dd-hier-related); border-bottom: 1px solid var(--dd-line); }
+.dd-hier-panel__head.is-root { border-top-color: var(--dd-accent); }
+.dd-hier-panel__org { font-family: var(--dd-font-mono, monospace); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--dd-hier-related); }
+.dd-hier-panel__head.is-root .dd-hier-panel__org { color: var(--dd-accent); }
+.dd-hier-panel__name { font-weight: 600; font-size: 1rem; overflow-wrap: anywhere; }
+.dd-hier-panel__id { font-family: var(--dd-font-mono, monospace); font-size: .75rem; color: var(--dd-muted); }
+.dd-hier-panel__close { color: var(--dd-accent); }
+.dd-hier-panel__body { padding: .75rem 1rem; display: flex; flex-direction: column; gap: .5rem; }
+.dd-hier-panel__row { display: flex; justify-content: space-between; gap: 1rem; padding: .35rem 0; border-bottom: 1px solid var(--dd-line); color: var(--dd-muted); }
+.dd-hier-panel__row span:last-child { color: var(--dd-text); text-align: right; }
+.dd-hier-panel__subtitle { margin-top: .5rem; font-weight: 600; }
+.dd-hier-panel__links { list-style: none; margin: .25rem 0 0; padding: 0 0 0 1rem; display: flex; flex-direction: column; gap: .45rem; }
+.dd-hier-panel__links a { color: var(--dd-text); text-decoration: none; }
+.dd-hier-panel__links a:hover { color: var(--dd-link); text-decoration: underline; }
+.dd-hier-panel__back { display: flex; width: 100%; align-items: center; gap: .5rem; padding: .6rem 1rem; border: 0; border-bottom: 1px solid var(--dd-line); background: transparent; color: var(--dd-text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.dd-hier-switch { display: flex; align-items: center; gap: .5rem; color: var(--dd-text); cursor: pointer; }
+.dd-hier-field__label { display: block; margin-top: .25rem; font-size: .95rem; color: var(--dd-text); }
+.dd-hier-required { color: var(--dd-danger); }
+.dd-hier-tabs { display: flex; }
+.dd-hier-tabs .dd-segmented__item { flex: 1; }
+.dd-hier-tabpanel { display: flex; flex-direction: column; gap: .5rem; }
+.dd-hier-tabpanel[hidden] { display: none; }
+.dd-hier-help { margin: 0; color: var(--dd-muted); }
+.dd-hier-submit { margin-top: .5rem; justify-content: center; }

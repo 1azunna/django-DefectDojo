@@ -1040,6 +1040,7 @@ INSTALLED_APPS = (
     "dojo.pro.sensei",  # Pro: Sensei + AI (#34)
     "oauth2_provider",  # Pro: MCP OAuth 2.1 authorization server (django-oauth-toolkit)
     "dojo.pro.mcp_oauth",  # Pro: MCP OAuth
+    "dojo.pro.hierarchy",  # Pro: Asset Hierarchy
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",

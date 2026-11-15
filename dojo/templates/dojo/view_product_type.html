@@ -3,6 +3,7 @@
 {% load i18n %}
 {% load display_tags %}
 {% load authorization_tags %}
+{% load pro_hierarchy %}{# Pro: Asset Hierarchy columns #}
 
 {% block content %}
     {{ block.super }}
@@ -78,6 +79,7 @@
                     {% include "dojo/filter_snippet.html" with form=prod_filter.form %}
                 </div>
                 {% if products %}
+                    {% pro_hierarchy_columns products as pro_hier %}{# Pro: one query pair for the page's parents and children #}
                     <div class="clearfix pagination-in-panel">
                         {% include "dojo/paging_snippet.html" with page=products page_size=True %}
                     </div>
@@ -87,6 +89,7 @@
                             <tr>
                                 <th>Name</th>
                                 <th class="text-center">{% trans "Tags" %}</th>
+                                {% include "pro/hierarchy/_list_header.html" %}{# Pro: PARENT ASSET / CHILD ASSETS #}
                                 <th class="text-center">{% trans "Criticality" %}</th>
                                 <th class="text-center">{% trans "Metadata" %}</th>
                                 <th class="text-center">{% trans "Active (Verified) Findings" %}</th>
@@ -101,6 +104,7 @@
                                         {% include "dojo/snippets/tags.html" with tags=product.tags.all %}
                                     </td>
                                     <!-- End of Tags Column -->
+                                    {% include "pro/hierarchy/_list_cells.html" with row=pro_hier|pro_hierarchy_row:product.id %}{# Pro: PARENT ASSET / CHILD ASSETS #}
                                     <td class="text-center">{{ product.business_criticality|business_criticality_icon }}</td>
                                     <td class="text-center">
                                     {{ product.platform|platform_icon }}

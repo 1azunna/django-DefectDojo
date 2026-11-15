@@ -1,0 +1,152 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+Pro's Asset Hierarchy page, table-first (the variant the Pro demo runs): the asset table with row checkboxes, then
+the canvas between the action rail and the overview / node panel. Ticked assets become the roots the canvas draws
+(?assets=<id>,<id> deep-links them). hierarchy.js draws the tree as SVG with textContent only and posts changes
+to pro_asset_hierarchy_change.
+{% endcomment %}
+{% block pro_page_key %}asset-hierarchy{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Asset Hierarchy" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Pick assets to map, then select a node to change where it sits." %}{% endblock %}
+{% block pro_actions %}
+    <span class="dd-tag dd-hier-selected-chip" data-ah-selected-chip{% if not selected %} hidden{% endif %}>{% blocktrans count n=selected|length %}{{ n }} Selected{% plural %}{{ n }} Selected{% endblocktrans %}</span>
+    <button type="button" class="dd-btn dd-btn--secondary" data-ah-toggle-list aria-expanded="true" aria-controls="ah-list">
+        <i class="fa-solid fa-chevron-up" aria-hidden="true" data-ah-toggle-icon></i> <span data-ah-toggle-label>{% trans "Hide Asset List" %}</span>
+    </button>
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card dd-hier-card" aria-label="{% trans 'Asset Hierarchy' %}">
+    <div class="dd-card__body flex flex-col gap-3" id="ah-list" data-ah-list>
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="ah-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="ah-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="asset-hierarchy" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if selected %}?assets={{ selected|join:',' }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}" data-ah-keep-selection><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <div class="dd-hier-selected-bar" data-ah-selected-bar{% if not selected %} hidden{% endif %}><strong data-ah-selected-text>{% blocktrans count n=selected|length %}{{ n }} Selected{% plural %}{{ n }} Selected{% endblocktrans %}</strong></div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="ah-top" %}
+        <div class="dd-table-wrap" data-pro-table="asset-hierarchy">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><input type="checkbox" class="dd-checkbox" data-ah-pick-page aria-label="{% trans 'Select all assets on this page' %}"></th>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with p=row.product parent=row.hierarchy.parent %}
+                        <tr data-asset-id="{{ p.id }}"{% if p.id in selected %} class="is-selected"{% endif %}>
+                            <td class="w-8"><input type="checkbox" class="dd-checkbox" data-ah-pick value="{{ p.id }}"{% if p.id in selected %} checked{% endif %} aria-label="{% blocktrans with name=p.name %}Select {{ name }}{% endblocktrans %}"></td>
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=p.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'view_product' p.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Asset" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_asset_hierarchy' %}?assets={{ p.id }}"><i class="fa-solid fa-diagram-project fa-fw" aria-hidden="true"></i> {% trans "View Hierarchy" %}</a>
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="id" class="tabular-nums">{{ p.id }}</td>
+                            <td data-col="name"><a href="{% url 'view_product' p.id %}" style="color: var(--dd-link);">{{ p.name }}</a></td>
+                            <td data-col="tags">{% for tag in p.tags.all %}<span class="dd-tag dd-tag--neutral">{{ tag.name }}</span> {% endfor %}</td>
+                            <td data-col="parent">{% if parent %}<a href="{% url 'view_product' parent.0 %}" style="color: var(--dd-link);">{{ parent.1 }}</a>{% endif %}</td>
+                            <td data-col="children" class="tabular-nums">{% if row.hierarchy.children %}{{ row.hierarchy.children }} <i class="fa-solid fa-diagram-project dd-hier-children-icon" aria-hidden="true"></i>{% endif %}</td>
+                            <td data-col="organization"><a href="{% url 'view_product_type' p.prod_type_id %}" style="color: var(--dd-link);">{{ p.prod_type.name }}</a></td>
+                            <td data-col="metadata">{{ p.platform|platform_icon }}{{ p.lifecycle|lifecycle_icon }}{{ p.origin|origin_icon }}{{ p.external_audience|external_audience_icon }}{{ p.internet_accessible|internet_accessible_icon }}</td>
+                            <td data-col="business_criticality">{{ p.get_business_criticality_display|default:"" }}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if p.active_findings %}<a href="{% url 'product_open_findings' p.id %}">{{ p.active_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="team_manager" hidden>{{ p.team_manager|default:"" }}</td>
+                            <td data-col="product_manager" hidden>{{ p.product_manager|default:"" }}</td>
+                            <td data-col="technical_contact" hidden>{{ p.technical_contact|default:"" }}</td>
+                            <td data-col="last_scanned" class="whitespace-nowrap">{{ p.last_scanned|date:"M. d, Y h:i A"|default:"" }}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:2 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-boxes-stacked dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% trans "No assets match these filters." %}</p>
+                                {% else %}
+                                    <p class="dd-empty__title">{% trans "No assets found." %}</p>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="ah-bottom" %}
+    </div>
+
+    <div class="dd-hier" data-ah-workspace>
+        <aside class="dd-hier__rail" aria-label="{% trans 'Hierarchy actions' %}">
+            <p class="dd-hier__rail-head" data-ah-rail-head>{% trans "Select an asset on the canvas to act on it." %}</p>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-bolt" aria-hidden="true"></i> {% trans "Actions" %}</h2>
+            <ul class="dd-hier__actions">
+                <li><button type="button" class="dd-hier__action" data-ah-action="open" disabled title="{% trans 'Leave the canvas and open this asset.' %}"><i class="fa-solid fa-arrow-up-right-from-square fa-fw" aria-hidden="true"></i> {% trans "Open Asset" %}</button></li>
+                <li><button type="button" class="dd-hier__action" data-ah-action="edit" disabled title="{% trans "Change this asset's details." %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Asset" %}</button></li>
+                <li><button type="button" class="dd-hier__action" data-ah-action="add_child" disabled title="{% trans 'Nest an existing asset under this one, or create a new one.' %}"><i class="fa-solid fa-plus fa-fw" aria-hidden="true"></i> {% trans "Add Child" %}</button></li>
+                <li><button type="button" class="dd-hier__action" data-ah-action="change_parent" disabled title="{% trans 'Move this asset under a different parent.' %}"><i class="fa-solid fa-up-down-left-right fa-fw" aria-hidden="true"></i> {% trans "Change Parent" %}</button></li>
+                <li><button type="button" class="dd-hier__action dd-hier__action--danger" data-ah-action="remove" disabled title="{% trans 'Detach this asset from its parent.' %}"><i class="fa-solid fa-link-slash fa-fw" aria-hidden="true"></i> {% trans "Remove From Hierarchy" %}</button></li>
+            </ul>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Show On Nodes" %}</h2>
+            <ul class="dd-hier__show">
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="asset_id"> {% trans "Asset ID" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="organization_id"> {% trans "Organization ID" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="organization_name" checked> {% trans "Organization Name" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="type"> {% trans "Type" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="child_count" checked> {% trans "Child Count" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-ah-show="vulnerabilities" checked> {% trans "Vulnerabilities" %}</label></li>
+            </ul>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-palette" aria-hidden="true"></i> {% trans "Legend" %}</h2>
+            <ul class="dd-hier__legend">
+                <li><span class="dd-hier__swatch dd-hier__swatch--selected" aria-hidden="true"></span> {% trans "Selected" %}</li>
+                <li><span class="dd-hier__swatch dd-hier__swatch--related" aria-hidden="true"></span> {% trans "Related" %}</li>
+            </ul>
+        </aside>
+
+        <div class="dd-hier__canvas" data-ah-canvas>
+            <svg class="dd-hier__svg" data-ah-svg role="img" aria-label="{% trans 'Asset hierarchy' %}"></svg>
+            <div class="dd-hier__empty" data-ah-empty>
+                <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                <span>{% trans "Nothing to map yet." %}</span>
+            </div>
+            <div class="dd-hier__zoom">
+                <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon dd-btn--sm" data-ah-zoom="out" aria-label="{% trans 'Zoom Out' %}" title="{% trans 'Zoom Out' %}"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
+                <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon dd-btn--sm" data-ah-zoom="in" aria-label="{% trans 'Zoom In' %}" title="{% trans 'Zoom In' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+                <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon dd-btn--sm" data-ah-zoom="fit" aria-label="{% trans 'Fit View' %}" title="{% trans 'Fit View' %}"><i class="fa-solid fa-down-left-and-up-right-to-center" aria-hidden="true"></i></button>
+            </div>
+        </div>
+
+        <aside class="dd-hier__panel" data-ah-panel aria-live="polite">
+            <div data-ah-overview>
+                <h2 class="dd-hier__panel-title">{% trans "Hierarchy Overview" %}</h2>
+                <ol class="dd-hier__steps">
+                    <li>{% trans "Pick the assets to focus on in the list above. Each one becomes a starting point on the canvas." %}</li>
+                    <li>{% trans "The canvas draws what is nested under them. Load Parents pulls in what sits above, and Load pulls in more children." %}</li>
+                    <li>{% trans "Select a node to see its details, then choose an action on the left to change where it sits." %}</li>
+                </ol>
+                <p class="dd-hier__note">{% trans "Nesting one asset under another rolls its findings up into the parent, so the hierarchy is what reporting follows." %}</p>
+            </div>
+            <div data-ah-node hidden></div>
+        </aside>
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{{ hier_config|json_script:"ah-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/hierarchy.js' %}?v={% static_v 'dojo/js/pro/hierarchy.js' %}"></script>
+{% endblock %}

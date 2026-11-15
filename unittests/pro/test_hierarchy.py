@@ -1,0 +1,584 @@
+"""Asset Hierarchy (phase 1): links, rules, permissions, roll-ups, pages and the OSS touch points."""
+import json
+import re
+from unittest.mock import patch
+
+from crum import get_current_user
+from django.db import IntegrityError, connection, transaction
+from django.http import QueryDict
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from django.utils import timezone
+
+from dojo.authorization import query_filters
+from dojo.authorization.roles_permissions import Action, permission_to_action
+from dojo.models import Dojo_User, Engagement, Finding, Product, Product_Type, Test, Test_Type
+from dojo.pro.hierarchy import queries, services
+from dojo.pro.hierarchy.models import AssetLink, Relationship
+from dojo.pro.insights.queries import InsightScope
+from dojo.pro.insights.ui.forms import InsightsFilterForm
+from dojo.pro.shell.navigation import registry
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
+
+WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
+
+
+class HierarchyWorld:
+
+    """
+    Organization One: Root -> Branch -> Leaf (parent links), Root contains Contained, Root derived_from Base, plus
+    Spare (no links). Organization Two: Other. Active findings: Root 1, Branch 2, Leaf 3, Contained 4, Base 5
+    (and one inactive finding on Root).
+    """
+
+    @classmethod
+    def build_world(cls):
+        cls.admin = Dojo_User.objects.create(username="ah-admin", is_superuser=True, is_staff=True)
+        cls.editor = Dojo_User.objects.create(username="ah-editor")
+        cls.partial = Dojo_User.objects.create(username="ah-partial")
+        cls.reader = Dojo_User.objects.create(username="ah-reader")
+        cls.outsider = Dojo_User.objects.create(username="ah-outsider")
+        cls.owner = Dojo_User.objects.create(username="ah-owner")
+        cls.test_type, _ = Test_Type.objects.get_or_create(name="AH Unit Scan")
+        cls.org1 = Product_Type.objects.create(name="AH Org One")
+        cls.org2 = Product_Type.objects.create(name="AH Org Two")
+        cls.org1.authorized_users.add(cls.editor, cls.reader)
+        cls.org2.authorized_users.add(cls.editor)
+
+        def asset(name, org, **fields):
+            return Product.objects.create(name=name, prod_type=org, description=name, **fields)
+
+        cls.root = asset("AH Root", cls.org1)
+        cls.branch = asset("AH Branch", cls.org1, product_manager=cls.owner)
+        cls.leaf = asset("AH Leaf", cls.org1)
+        cls.contained = asset("AH Contained", cls.org1)
+        cls.base = asset("AH Base", cls.org1)
+        cls.spare = asset("AH Spare", cls.org1)
+        cls.other = asset("AH Other", cls.org2)
+        services.set_parent(cls.branch, cls.root, user=None)
+        services.set_parent(cls.leaf, cls.branch, user=None)
+        services.add_link(cls.root, cls.contained, Relationship.CONTAINS)
+        services.add_link(cls.root, cls.base, Relationship.DERIVED_FROM)
+        for product, count in ((cls.root, 1), (cls.branch, 2), (cls.leaf, 3), (cls.contained, 4), (cls.base, 5)):
+            test = cls.make_test(product)
+            for i in range(count):
+                cls.make_finding(test, f"{product.name} finding {i}")
+        cls.make_finding(cls.make_test(cls.root), "AH Root closed", active=False)
+
+    @classmethod
+    def make_test(cls, product):
+        engagement = Engagement.objects.create(name=f"Eng {product.name}", product=product,
+                                               target_start=timezone.now(), target_end=timezone.now())
+        return Test.objects.create(engagement=engagement, test_type=cls.test_type, scan_type=cls.test_type.name,
+                                   target_start=timezone.now(), target_end=timezone.now())
+
+    @classmethod
+    def make_finding(cls, test, title, *, active=True):
+        finding = Finding(test=test, title=title, severity="High", reporter=cls.admin, active=active, verified=True,
+                          description="d", mitigation="m", impact="i")
+        finding.save_no_options()
+        return finding
+
+    def links(self):
+        return set(AssetLink.objects.values_list("source_id", "relationship", "target_id"))
+
+    def parent_of(self, product):
+        return AssetLink.objects.filter(relationship="parent", target=product).values_list("source_id", flat=True).first()
+
+    def read_only(self, user):
+        """
+        A view-only role for ``user``. The fork's legacy authorization has none (membership grants view and edit), so
+        this registers an override the way an RBAC plugin does (``register_auth_filter(..., override=True)``): the
+        user keeps every View result and gets nothing for Edit / Add.
+        """
+        for key in ("product.get_authorized_products", "product_type.get_authorized_product_types"):
+            original = query_filters.get_auth_filter(key)
+
+            def restricted(permission, user=None, _original=original, _key=key):
+                acting = user if user is not None else get_current_user()
+                if (acting is not None and acting.pk == self.reader_pk
+                        and permission_to_action(permission) != Action.View):
+                    model = Product if _key.startswith("product.") else Product_Type
+                    return model.objects.none()
+                return _original(permission, user=user) if _key.startswith("product.") else _original(permission)
+
+            query_filters.register_auth_filter(key, restricted, override=True)
+            self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
+        self.reader_pk = user.pk
+
+
+class HierarchyRulesTest(HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def test_single_parent(self):
+        services.set_parent(self.leaf, self.root, user=self.admin)
+        self.assertEqual([self.root.id], list(AssetLink.objects.filter(relationship="parent", target=self.leaf)
+                                              .values_list("source_id", flat=True)))
+        # The database refuses a second parent link even past the services.
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            AssetLink.objects.create(source=self.branch, target=self.leaf, relationship="parent")
+
+    def test_set_parent_rejects_cycle(self):
+        before = self.links()
+        with self.assertRaisesMessage(services.HierarchyError, "would create a cycle"):
+            services.set_parent(self.root, self.leaf, user=self.admin)  # Leaf sits two levels below Root
+        with self.assertRaisesMessage(services.HierarchyError, "would create a cycle"):
+            services.set_parent(self.root, self.root, user=self.admin)
+        # A deep chain: Root -> Branch -> Leaf -> s1 -> ... -> s6; Root under s6 is still a loop.
+        previous = self.leaf
+        for i in range(6):
+            step = Product.objects.create(name=f"AH Step {i}", prod_type=self.org1, description="s")
+            services.set_parent(step, previous, user=self.admin)
+            previous = step
+        chain = self.links()
+        with self.assertRaises(services.HierarchyError) as caught:
+            services.set_parent(self.root, previous, user=self.admin)
+        self.assertEqual("cycle", caught.exception.code)
+        self.assertEqual(chain, self.links())
+        self.assertTrue(before <= chain)
+        # The other types are checked per type: Base derived_from Root would close a derived_from loop.
+        with self.assertRaisesMessage(services.HierarchyError, "Relationship 'derived_from' would create a cycle"):
+            services.add_link(self.base, self.root, Relationship.DERIVED_FROM)
+
+    def test_set_parent_rejects_cross_organization(self):
+        before = self.links()
+        with self.assertRaisesMessage(services.HierarchyError,
+                                      "Relationship 'parent' cannot cross organizations: both assets must belong to "
+                                      "the same organization"):
+            services.set_parent(self.other, self.root, user=self.admin)
+        with self.assertRaisesMessage(services.HierarchyError, "Relationship 'contains' cannot cross organizations"):
+            services.add_link(self.root, self.other, Relationship.CONTAINS)
+        self.assertEqual(before, self.links())
+
+    def test_remove_move_up_and_orphan(self):
+        with self.assertRaisesMessage(services.HierarchyError, "This asset has no parent to detach from."):
+            services.remove_parent(self.root, orphan_children=False, user=self.admin)
+        services.remove_parent(self.branch, orphan_children=False, user=self.admin)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertEqual(self.root.id, self.parent_of(self.leaf))  # moved up under the former parent
+        services.set_parent(self.branch, self.root, user=self.admin)
+        services.set_parent(self.leaf, self.branch, user=self.admin)
+        services.remove_parent(self.branch, orphan_children=True, user=self.admin)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.leaf))  # orphaned: a top-level asset
+
+    def test_set_parent_none_keeps_the_subtree(self):
+        services.set_parent(self.branch, None, user=self.admin)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertEqual(self.branch.id, self.parent_of(self.leaf))
+
+    def test_parent_delete_leaves_child_root(self):
+        self.root.delete()
+        self.assertTrue(Product.objects.filter(id=self.branch.id).exists())
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertEqual(self.branch.id, self.parent_of(self.leaf))
+        self.assertFalse(AssetLink.objects.filter(source_id=self.root.id).exists())
+
+    def test_changes_lock_organizations_in_id_order_before_reading_links(self):
+        """
+        Two concurrent changes in one Organization serialise on its row: each locks it (FOR UPDATE) before it reads
+        the links it checks. (Two live transactions would need a TransactionTestCase, whose flush would empty the
+        shared --keepdb test database; this asserts the lock order instead.)
+        """
+        with CaptureQueriesContext(connection) as ctx:
+            services.set_parent(self.spare, self.root, user=self.admin)
+        statements = [q["sql"] for q in ctx.captured_queries]
+        lock = next((i for i, sql in enumerate(statements)
+                     if "FOR UPDATE" in sql and "dojo_product_type" in sql), None)
+        self.assertIsNotNone(lock, "the Organization row is not locked")
+        first_link_read = next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql)
+        self.assertLess(lock, first_link_read)
+        # A move between Organizations locks both rows in one statement, in ascending id order.
+        with CaptureQueriesContext(connection) as ctx:
+            services.on_organization_changed(self.spare, self.org2.id, self.org1.id, move_children=True)
+        locks = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"] and "dojo_product_type" in q["sql"]]
+        self.assertEqual(1, len(locks))
+        self.assertRegex(locks[0], r'ORDER BY (1|"dojo_product_type"\."id") ASC FOR UPDATE')
+
+
+class HierarchyPermissionTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # Partial: an asset-level member of Branch and Spare only (not of Root, Branch's current parent).
+        cls.branch.authorized_users.add(cls.partial)
+        cls.spare.authorized_users.add(cls.partial)
+
+    def post(self, user, **body):
+        self.client.force_login(user)
+        return self.client.post(reverse("pro_asset_hierarchy_change"), json.dumps(body),
+                                content_type="application/json")
+
+    def test_change_requires_edit_on_both_assets(self):
+        move = {"op": "set_parent", "asset": self.branch.id, "parent": self.spare.id}
+        before = self.links()
+        # Outsider: the assets do not exist for them.
+        self.assertEqual(404, self.post(self.outsider, **move).status_code)
+        # Reader (view only): 403 with Pro's reason, nothing changed.
+        self.read_only(self.reader)
+        response = self.post(self.reader, **move)
+        self.assertEqual(403, response.status_code)
+        self.assertEqual("No permission to edit this asset.", response.json()["detail"])
+        # Editor missing one side: may edit Branch and Spare, not Root (Branch's current parent).
+        self.assertEqual(403, self.post(self.partial, **move).status_code)
+        # ... and a new parent they cannot even see is a 404.
+        self.assertEqual(404, self.post(self.partial, op="set_parent", asset=self.spare.id,
+                                        parent=self.leaf.id).status_code)
+        self.assertEqual(before, self.links())
+        # Editor of every asset involved, and a superuser.
+        self.assertEqual(200, self.post(self.editor, **move).status_code)
+        self.assertEqual(self.spare.id, self.parent_of(self.branch))
+        self.assertEqual(200, self.post(self.admin, op="set_parent", asset=self.branch.id,
+                                        parent=self.root.id).status_code)
+        self.assertEqual(self.root.id, self.parent_of(self.branch))
+
+    def test_change_reports_rule_errors(self):
+        response = self.post(self.admin, op="set_parent", asset=self.root.id, parent=self.leaf.id)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("cycle", response.json()["code"])
+        response = self.post(self.admin, op="set_parent", asset=self.other.id, parent=self.root.id)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("cross_organization", response.json()["code"])
+        response = self.post(self.admin, op="remove", asset=self.root.id, orphan_children=True)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("This asset has no parent to detach from.", response.json()["detail"])
+        self.client.force_login(self.admin)
+        self.assertEqual(405, self.client.get(reverse("pro_asset_hierarchy_change")).status_code)
+
+    def test_tree_marks_what_the_user_may_edit(self):
+        self.read_only(self.reader)
+        self.client.force_login(self.reader)
+        tree = self.client.get(reverse("pro_asset_hierarchy_tree"), {"roots": self.root.id}).json()["trees"][0]
+        self.assertFalse(tree["root"]["permissions"]["has_edit_permission"])
+        self.client.force_login(self.editor)
+        tree = self.client.get(reverse("pro_asset_hierarchy_tree"), {"roots": self.root.id}).json()["trees"][0]
+        self.assertTrue(tree["root"]["permissions"]["has_edit_permission"])
+
+
+class HierarchyReadTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # Partial sees Root and Leaf only (asset-level membership); Branch, between them, is hidden.
+        cls.root.authorized_users.add(cls.partial)
+        cls.leaf.authorized_users.add(cls.partial)
+
+    def test_rollup_counts_direct_and_indirect(self):
+        counts = queries.rollup(self.admin, [self.root.id, self.branch.id, self.leaf.id, self.base.id])
+        # Root: 1 own active finding; below it over parent + contains: Branch 2 + Leaf 3 + Contained 4.
+        # Base (derived_from) does not roll up; the inactive finding is not counted.
+        self.assertEqual((1, 9), counts[self.root.id])
+        self.assertEqual((2, 3), counts[self.branch.id])
+        self.assertEqual((3, 0), counts[self.leaf.id])
+        self.assertEqual((5, 0), counts[self.base.id])
+        # A finding reachable over two paths counts once: Branch also contains Leaf.
+        services.add_link(self.branch, self.leaf, Relationship.CONTAINS)
+        self.assertEqual((1, 9), queries.rollup(self.admin, [self.root.id])[self.root.id])
+
+    def test_graph_hides_unauthorized_ancestors(self):
+        self.client.force_login(self.partial)
+        body = self.client.get(reverse("pro_asset_hierarchy_tree"), {"roots": f"{self.leaf.id},{self.branch.id}"})
+        data = body.json()
+        self.assertEqual([self.leaf.id], [tree["root"]["id"] for tree in data["trees"]])
+        root = data["trees"][0]["root"]
+        self.assertIsNone(root["parent_id"])
+        self.assertFalse(root["has_parent"])
+        self.assertNotIn("AH Branch", body.content.decode())
+        up = self.client.get(reverse("pro_asset_hierarchy_parents"), {"node": self.leaf.id}).json()
+        self.assertEqual(self.leaf.id, up["tree"]["root"]["id"])
+        self.assertEqual([], up["tree"]["nodes"])
+        self.assertEqual(404, self.client.get(reverse("pro_asset_hierarchy_children"),
+                                              {"node": self.branch.id}).status_code)
+
+    def test_hidden_assets_omitted_from_counts(self):
+        # Branch is hidden, so neither its findings nor Leaf's (reached only through it) count for Root.
+        tree = queries.load_tree(self.partial, [self.root.id])["trees"][0]
+        self.assertEqual(1, tree["root"]["direct_findings_count"])
+        self.assertEqual(0, tree["root"]["indirect_findings_count"])
+        self.assertEqual(0, tree["root"]["total_children"])
+        self.assertEqual([], tree["nodes"])
+        self.assertEqual({self.root.id: {"parent": None, "children": 0},
+                          self.leaf.id: {"parent": None, "children": 0}},
+                         queries.list_columns(self.partial, [self.root.id, self.leaf.id]))
+        # The superuser sees all of it.
+        self.assertEqual(9, queries.load_tree(self.admin, [self.root.id])["trees"][0]["root"]["indirect_findings_count"])
+
+    def test_tree_follows_every_link_type_and_pages_children(self):
+        tree = queries.load_tree(self.admin, [self.root.id], depth=3, per_level=2)["trees"][0]
+        codes = {(e["source_id"], e["target_id"]): e["relationship_code"] for e in tree["edges"]}
+        # Root's children sorted by name: Base (derived_from), Branch (parent); Contained is on the next page.
+        self.assertEqual("derived_from", codes[self.root.id, self.base.id])
+        self.assertEqual("parent", codes[self.root.id, self.branch.id])
+        self.assertTrue(tree["root"]["has_more_children"])
+        self.assertEqual(3, tree["root"]["total_children"])
+        more = queries.expand_down(self.admin, self.root.id, limit=2, offset=2)
+        self.assertEqual([self.contained.id], [n["id"] for n in more["nodes"]])
+        self.assertFalse(more["has_more"])
+        self.assertEqual(["parent", "contains", "derived_from", "deploys_to"],
+                         [r["code"] for r in queries.relationships()])
+
+    def test_graph_query_count_is_bounded(self):
+        """Three levels below Branch cost the same queries for one child and grandchild as for sixteen of each."""
+        def count(user, roots):
+            with CaptureQueriesContext(connection) as ctx:
+                queries.load_tree(user, roots, depth=3, per_level=100)
+            return len(ctx.captured_queries)
+
+        def kid(name, parent):
+            product = Product.objects.create(name=name, prod_type=self.org1, description="k")
+            services.set_parent(product, parent, user=None)
+            return product
+
+        kid("AH Grandkid", self.leaf)
+        small = count(self.admin, [self.branch.id])
+        for i in range(15):
+            kid(f"AH Grandkid {i}", kid(f"AH Kid {i}", self.branch))
+        tree = queries.load_tree(self.admin, [self.branch.id], depth=3, per_level=100)["trees"][0]
+        self.assertEqual(32, len(tree["nodes"]))
+        self.assertEqual(small, count(self.admin, [self.branch.id]))
+
+    def test_get_does_not_write(self):
+        self.client.force_login(self.editor)
+        urls = [
+            reverse("pro_asset_hierarchy") + f"?assets={self.root.id}",
+            reverse("pro_asset_hierarchy_tree") + f"?roots={self.root.id}",
+            reverse("pro_asset_hierarchy_children") + f"?node={self.root.id}",
+            reverse("pro_asset_hierarchy_parents") + f"?node={self.leaf.id}",
+            reverse("pro_asset_hierarchy_options") + f"?node={self.branch.id}&mode=parent",
+            reverse("product") + "?o=parent&has_children=true",
+            reverse("view_product_type", args=[self.org1.id]) + "?o=-children",
+            reverse("view_product", args=[self.root.id]),
+            reverse("edit_product", args=[self.branch.id]),
+        ]
+        self.client.get(urls[0])  # first request: session and login bookkeeping
+        for url in urls:
+            with CaptureQueriesContext(connection) as ctx:
+                response = self.client.get(url)
+            self.assertEqual(200, response.status_code, url)
+            writes = [q["sql"] for q in ctx.captured_queries
+                      if WRITES.search(q["sql"]) and "django_session" not in q["sql"]]
+            self.assertEqual([], writes, url)
+
+    def test_options_exclude_loops_and_other_organizations(self):
+        parents = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "parent")}
+        self.assertNotIn(self.branch.id, parents)
+        self.assertNotIn(self.leaf.id, parents)  # a descendant: would be a loop
+        self.assertNotIn(self.other.id, parents)  # another Organization
+        self.assertIn(self.spare.id, parents)
+        children = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "child")}
+        self.assertNotIn(self.root.id, children)  # an ancestor
+        self.assertNotIn(self.leaf.id, children)  # already a child
+        self.assertIn(self.spare.id, children)
+
+
+class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def test_hierarchy_page_and_deep_link(self):
+        self.client.force_login(self.editor)
+        response = self.client.get(reverse("pro_asset_hierarchy"), {"assets": f"{self.root.id},{self.other.id},999999"})
+        self.assertEqual(200, response.status_code)
+        config = json.loads(re.search(r'<script id="ah-config" type="application/json">(.*?)</script>',
+                                      response.content.decode(), re.DOTALL).group(1))
+        self.assertEqual(sorted([self.root.id, self.other.id]), config["selected"])
+        self.assertEqual(reverse("pro_asset_hierarchy_tree"), config["urls"]["tree"])
+        rows = {row["product"].id: row["hierarchy"] for row in response.context["rows"]}
+        self.assertEqual((self.root.id, "AH Root"), rows[self.branch.id]["parent"])
+        self.assertEqual(1, rows[self.root.id]["children"])
+        self.client.force_login(self.outsider)
+        response = self.client.get(reverse("pro_asset_hierarchy"), {"assets": self.root.id})
+        self.assertEqual([], json.loads(re.search(r'<script id="ah-config" type="application/json">(.*?)</script>',
+                                                  response.content.decode(), re.DOTALL).group(1))["selected"])
+        self.assertEqual(0, response.context["total"])
+
+    def test_list_columns_query_count_is_constant(self):
+        def count(ids):
+            with CaptureQueriesContext(connection) as ctx:
+                queries.list_columns(self.admin, ids)
+            return len(ctx.captured_queries)
+
+        self.assertEqual(count([self.root.id]), count(list(Product.objects.values_list("id", flat=True))))
+
+    def test_asset_list_and_organization_page_query_counts(self):
+        """
+        The two columns read the link table the same number of times for one asset as for a page of linked assets.
+        (The statements are counted, not the page total: the OSS Organization page already runs one findings count
+        per row of its own.)
+        """
+        self.client.force_login(self.admin)
+
+        def link_reads(url, params):
+            with CaptureQueriesContext(connection) as ctx:
+                self.assertEqual(200, self.client.get(url, params).status_code)
+            return len([q for q in ctx.captured_queries if "pro_hierarchy_assetlink" in q["sql"]])
+
+        self.client.get(reverse("product"))
+        for url in (reverse("product"), reverse("view_product_type", args=[self.org1.id])):
+            one = link_reads(url, {"name": "AH Leaf"})
+            many = link_reads(url, {"name": "AH ", "page_size": 25})
+            self.assertEqual(one, many, url)
+            self.assertLessEqual(many, 2, url)
+
+    def test_asset_list_shows_and_filters_the_hierarchy(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("product"), {"name": "AH ", "page_size": 25})
+        html = response.content.decode()
+        self.assertIn("Parent Asset", html)
+        self.assertIn("Child Assets", html)
+        self.assertIn(f'<a href="{reverse("view_product", args=[self.root.id])}">AH Root</a>', html)
+        names = lambda r: [p.name for p in r.context["prod_list"]]  # noqa: E731
+        response = self.client.get(reverse("product"), {"name": "AH ", "has_parent": "true"})
+        self.assertEqual(["AH Branch", "AH Leaf"], sorted(names(response)))
+        response = self.client.get(reverse("product"), {"name": "AH ", "has_children": "true"})
+        self.assertEqual(["AH Branch", "AH Root"], sorted(names(response)))
+        response = self.client.get(reverse("product"), {"name": "AH ", "has_parent": "true", "o": "parent"})
+        self.assertEqual(["AH Leaf", "AH Branch"], names(response))  # by parent name: "AH Branch" < "AH Root"
+        response = self.client.get(reverse("view_product_type", args=[self.org1.id]),
+                                   {"has_children": "true", "o": "children"})
+        self.assertEqual(["AH Root", "AH Branch"], [p.name for p in response.context["products"]])  # 1 child, 3
+
+    def test_asset_detail_shows_parent_children_and_counts(self):
+        self.client.force_login(self.admin)
+        html = self.client.get(reverse("view_product", args=[self.branch.id])).content.decode()
+        self.assertIn(f'<a href="{reverse("view_product", args=[self.root.id])}">AH Root</a>', html)
+        self.assertIn(f'{reverse("pro_asset_hierarchy")}?assets={self.branch.id}', html)
+        self.assertIn('aria-label="2 direct findings"', html)
+        self.assertIn('aria-label="3 indirect findings"', html)
+        html = self.client.get(reverse("view_product", args=[self.root.id])).content.decode()
+        self.assertIn('aria-label="9 indirect findings"', html)
+
+    def test_nav_has_hierarchy_under_assets(self):
+        assets = next(item for section in registry() for item in section.items if item.key == "assets")
+        self.assertEqual(["assets.hierarchy", "assets.all", "assets.needs_attention"],
+                         [child.key for child in assets.children])
+        self.assertEqual(("pro_asset_hierarchy",), assets.children[0].url_names)
+
+
+class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # One member per Organization: with two, the OSS form's Organization choices (an authorized queryset OR'd
+        # with the current Organization) hold duplicates and the form fails with MultipleObjectsReturned, a
+        # pre-existing OSS defect that has nothing to do with the hierarchy.
+        cls.org1.authorized_users.remove(cls.reader)
+
+    def form_data(self, product, **overrides):
+        data = {"name": product.name, "description": product.description, "prod_type": product.prod_type_id,
+                "sla_configuration": product.sla_configuration_id, "business_criticality": "",
+                "platform": "", "lifecycle": "", "origin": "", "user_records": "", "revenue": "",
+                "enable_product_tag_inheritance": "", "enable_simple_risk_acceptance": "",
+                "enable_full_risk_acceptance": "on", "pro_parent": self.parent_of(product) or "",
+                "product_manager": product.product_manager_id or ""}
+        data.update(overrides)
+        return {k: v for k, v in data.items() if v is not None}
+
+    def edit(self, user, product, **overrides):
+        self.client.force_login(user)
+        return self.client.post(reverse("edit_product", args=[product.id]), self.form_data(product, **overrides))
+
+    def test_parent_field_saves_through_services(self):
+        self.client.force_login(self.editor)
+        response = self.client.post(reverse("new_product"), {
+            "name": "AH New", "description": "n", "prod_type": self.org1.id,
+            "sla_configuration": self.root.sla_configuration_id, "pro_parent": self.leaf.id,
+            "enable_full_risk_acceptance": "on"})
+        self.assertEqual(302, response.status_code)
+        new = Product.objects.get(name="AH New")
+        self.assertEqual(self.leaf.id, self.parent_of(new))
+        # Clearing the field detaches Branch and keeps Leaf under it.
+        self.assertEqual(302, self.edit(self.editor, self.branch, pro_parent="").status_code)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertEqual(self.branch.id, self.parent_of(self.leaf))
+        # A parent in another Organization, or below the asset, is refused and nothing changes.
+        response = self.edit(self.editor, self.spare, pro_parent=self.other.id)
+        self.assertEqual(200, response.status_code)
+        self.assertIn("cannot cross organizations", str(response.context["form"].errors["pro_parent"]))
+        response = self.edit(self.editor, self.branch, pro_parent=self.leaf.id)  # Leaf is Branch's child
+        self.assertEqual(200, response.status_code)
+        self.assertIn("pro_parent", response.context["form"].errors)
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.spare))
+
+    def test_org_change_moves_children_along(self):
+        response = self.edit(self.editor, self.branch, prod_type=self.org2.id, pro_move_children="on")
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.leaf.id).prod_type_id)
+        self.assertEqual(self.branch.id, self.parent_of(self.leaf))  # links inside the subtree are kept
+        self.assertIsNone(self.parent_of(self.branch))  # the crossing link to Root is removed
+
+    def test_org_change_drops_crossing_links_and_notifies(self):
+        with patch("dojo.pro.hierarchy.services.create_notification") as notify, \
+                self.captureOnCommitCallbacks(execute=True):
+            response = self.edit(self.editor, self.branch, prod_type=self.org2.id)  # Move Children Along unticked
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(self.org2.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.leaf.id).prod_type_id)  # stays behind
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertIsNone(self.parent_of(self.leaf))  # a top-level asset in Organization One
+        notify.assert_called_once()
+        self.assertEqual(["ah-owner"], notify.call_args.kwargs["recipients"])
+        # Any other save path (here a plain ORM save) also drops the crossing link.
+        self.leaf.refresh_from_db()
+        services.set_parent(self.spare, self.leaf, user=None)
+        self.spare.prod_type = self.org2
+        self.spare.save()
+        self.assertIsNone(self.parent_of(self.spare))
+
+    def test_parent_the_user_cannot_edit_is_kept(self):
+        # Partial may edit Branch only: its parent Root is hidden from them. The field is locked, Root is not named,
+        # and saving the asset keeps the link.
+        self.branch.authorized_users.add(self.partial)
+        self.client.force_login(self.partial)
+        page = self.client.get(reverse("edit_product", args=[self.branch.id]))
+        self.assertTrue(page.context["form"].fields["pro_parent"].disabled)
+        self.assertNotIn("AH Root", page.content.decode())
+        response = self.edit(self.partial, self.branch, name="AH Branch renamed", pro_parent="")
+        self.assertEqual(302, response.status_code)
+        self.assertEqual("AH Branch renamed", Product.objects.get(id=self.branch.id).name)
+        self.assertEqual(self.root.id, self.parent_of(self.branch))
+
+    def test_org_move_requires_edit_on_every_descendant(self):
+        # Partial may edit Branch and both Organizations' assets except Leaf (Branch's child).
+        self.branch.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        response = self.edit(self.partial, self.branch, prod_type=self.org2.id, pro_move_children="on")
+        self.assertEqual(200, response.status_code)
+        self.assertIn("No permission to edit this asset.", str(response.context["form"].errors))
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(self.root.id, self.parent_of(self.branch))
+
+
+class InsightsIncludeChildAssetsTest(HierarchyWorld, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def findings(self, **params):
+        form = InsightsFilterForm(self.query(**params), user=self.admin)
+        self.assertTrue(form.is_valid(), form.errors)
+        return InsightScope(user=self.admin, filters=form.filters).findings.filter(active=True).count(), form
+
+    def query(self, **params):
+        query = QueryDict(mutable=True)
+        query["products"] = str(self.root.id)
+        for key, value in params.items():
+            query[key] = value
+        return query
+
+    def test_include_child_assets_switch(self):
+        off, form = self.findings()
+        self.assertEqual(1, off)  # Root's own active finding only: the switch is off by default
+        self.assertNotIn("include_child_assets", form.filters.as_params())
+        on, form = self.findings(include_child_assets="true")
+        self.assertEqual(1 + 2 + 3 + 4, on)  # plus Branch, Leaf and Contained; Base (derived_from) is not a child
+        self.assertEqual("true", form.filters.as_params()["include_child_assets"])
+        self.assertEqual(str(self.root.id), form.filters.as_params()["products"])  # the selection itself is kept
+        invalid = InsightsFilterForm(self.query(include_child_assets="maybe"), user=self.admin)
+        self.assertFalse(invalid.is_valid())

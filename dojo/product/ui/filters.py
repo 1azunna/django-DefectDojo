@@ -19,6 +19,7 @@ from dojo.labels import get_labels
 from dojo.location.feature import locations_enabled
 from dojo.location.status import ProductLocationStatus
 from dojo.models import Product, Product_Type
+from dojo.pro.hierarchy import filters as pro_hierarchy  # Pro: Asset Hierarchy filters and sorts
 from dojo.product.queries import get_authorized_products
 from dojo.product_attributes.choices import (
     lifecycle_value_choices,
@@ -104,6 +105,9 @@ class ProductFilterHelper(FilterSet):
     not_tag = CharFilter(field_name="tags__name", lookup_expr="icontains", label="Not tag name contains", exclude=True)
     outside_of_sla = ProductSLAFilter(label="Outside of SLA")
     has_tags = BooleanFilter(field_name="tags", lookup_expr="isnull", exclude=True, label="Has tags")
+    # Pro: Asset Hierarchy (only parents and children the user can see count)
+    has_parent = BooleanFilter(method=pro_hierarchy.has_parent, label="Has parent asset")
+    has_children = BooleanFilter(method=pro_hierarchy.has_children, label="Has child assets")
     if locations_enabled():
         location_status = MultipleChoiceFilter(
             field_name="locations__status",
@@ -137,7 +141,7 @@ class ProductFilterHelper(FilterSet):
                 host=self.data.get("endpoints__host"),
             ).distinct()
 
-    o = OrderingFilter(
+    o = pro_hierarchy.HierarchyOrderingFilter(  # Pro: adds the parent / child-count sorts
         # tuple-mapping retains order
         fields=(
             ("name", "name"),
@@ -150,6 +154,7 @@ class ProductFilterHelper(FilterSet):
             ("external_audience", "external_audience"),
             ("internet_accessible", "internet_accessible"),
             ("findings_count", "findings_count"),
+            *pro_hierarchy.ORDERING_FIELDS,  # Pro: Asset Hierarchy
         ),
         field_labels={
             "name": labels.ASSET_FILTERS_NAME_LABEL,
@@ -162,6 +167,7 @@ class ProductFilterHelper(FilterSet):
             "external_audience": "External Audience ",
             "internet_accessible": "Internet Accessible ",
             "findings_count": "Findings Count ",
+            **pro_hierarchy.ORDERING_LABELS,  # Pro: Asset Hierarchy
         },
     )
 

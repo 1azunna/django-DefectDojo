@@ -100,6 +100,14 @@ class InsightFilters:
     product_type_ids: tuple[int, ...] = ()
     product_ids: tuple[int, ...] = ()
     tags: tuple[str, ...] = ()
+    # "Include Child Assets" (off by default): the selected assets' visible descendants over parent / contains links.
+    include_child_assets: bool = False
+    child_product_ids: tuple[int, ...] = ()
+
+    @property
+    def scoped_product_ids(self) -> tuple[int, ...]:
+        """The assets the numbers cover: the selection, plus its child assets when the switch is on."""
+        return tuple(sorted({*self.product_ids, *self.child_product_ids}))
 
     @property
     def bucket(self) -> str:
@@ -119,6 +127,8 @@ class InsightFilters:
             params["products"] = ",".join(map(str, self.product_ids))
         if self.tags:
             params["tags"] = ",".join(self.tags)
+        if self.include_child_assets:
+            params["include_child_assets"] = "true"
         return params
 
 
@@ -220,7 +230,7 @@ class InsightScope:
         if self.filters.product_type_ids:
             qs = qs.filter(**{f"{PRODUCT_TYPE}_id__in": self.filters.product_type_ids})
         if self.filters.product_ids:
-            qs = qs.filter(**{f"{PRODUCT}_id__in": self.filters.product_ids})
+            qs = qs.filter(**{f"{PRODUCT}_id__in": self.filters.scoped_product_ids})
         if self.filters.tags:
             # A subquery, not a join: a finding with two matching tags is still one finding.
             qs = qs.filter(pk__in=self._tagged_finding_ids())
@@ -235,7 +245,7 @@ class InsightScope:
         if self.filters.product_type_ids:
             qs = qs.filter(engagement__product__prod_type_id__in=self.filters.product_type_ids)
         if self.filters.product_ids:
-            qs = qs.filter(engagement__product_id__in=self.filters.product_ids)
+            qs = qs.filter(engagement__product_id__in=self.filters.scoped_product_ids)
         if self.filters.tags:
             qs = qs.filter(pk__in=Finding.objects.filter(tags__name__in=self.filters.tags).values("test_id"))
         return qs

@@ -2,11 +2,12 @@
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from dojo.pro.hierarchy.queries import expand_with_descendants
 from dojo.pro.insights.constants import DATE_RANGES, MAX_FILTER_IDS, MAX_TAG_LENGTH, MAX_TAGS
 from dojo.pro.insights.models import InsightsSettings
 from dojo.pro.insights.queries import InsightFilters, authorized_product_types, authorized_products
 
-FILTER_PARAMS = ("date_range", "product_types", "products", "tags")
+FILTER_PARAMS = ("date_range", "product_types", "products", "tags", "include_child_assets")
 
 
 def _joined(query_dict, name) -> str:
@@ -29,6 +30,7 @@ class InsightsFilterForm(forms.Form):
     product_types = forms.CharField(required=False)
     products = forms.CharField(required=False)
     tags = forms.CharField(required=False)
+    include_child_assets = forms.CharField(required=False)
 
     def __init__(self, query_dict, *, user):
         self.user = user
@@ -75,14 +77,28 @@ class InsightsFilterForm(forms.Form):
             raise forms.ValidationError(_("Tags are at most %(n)d characters.") % {"n": MAX_TAG_LENGTH})
         return tuple(tags)
 
+    def clean_include_child_assets(self):
+        value = (self.cleaned_data.get("include_child_assets") or "").split(",")[-1].strip().lower()
+        if value in {"", "false", "0", "off"}:
+            return False
+        if value in {"true", "1", "on"}:
+            return True
+        raise forms.ValidationError(_("Enter true or false."))
+
     @property
     def filters(self) -> InsightFilters:
         if not self.is_valid():
             msg = "InsightsFilterForm.filters read before a successful validation"
             raise ValueError(msg)
         data = self.cleaned_data
+        include = bool(data["include_child_assets"])
+        children = ()
+        if include and data["products"]:
+            children = tuple(i for i in expand_with_descendants(self.user, data["products"])
+                             if i not in data["products"])
         return InsightFilters(date_range=data["date_range"], product_type_ids=data["product_types"],
-                              product_ids=data["products"], tags=data["tags"])
+                              product_ids=data["products"], tags=data["tags"], include_child_assets=include,
+                              child_product_ids=children)
 
     def error_list(self) -> list[str]:
         return [f"{name.replace('_', ' ').title()}: {message}"

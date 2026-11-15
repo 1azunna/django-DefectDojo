@@ -1,0 +1,9 @@
+{% load i18n display_tags %}{% comment %}Pro: the asset detail page's Parent Asset / Child Assets rows. Needs: pro_hier.{% endcomment %}
+<tr>
+  <td><strong>{% trans "Parent Asset" %}</strong></td>
+  <td>{% if pro_hier.parent %}<a href="{% url 'view_product' pro_hier.parent.id %}">{{ pro_hier.parent.name }}</a>{% else %}{{ None|notspecified }}{% endif %}</td>
+</tr>
+<tr>
+  <td><strong>{% trans "Child Assets" %}</strong></td>
+  <td>{{ pro_hier.children }}</td>
+</tr>

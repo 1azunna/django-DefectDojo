@@ -28,6 +28,10 @@ valid; invalid filters render the error instead of any number.
         </div>
         {% include "pro/insights/_multiselect.html" with name="product_types" placeholder=_("Select Organizations") options=org_options selected=selected_orgs noun=_("Organizations") %}
         {% include "pro/insights/_multiselect.html" with name="products" placeholder=_("Select Assets") options=asset_options selected=selected_assets noun=_("Assets") %}
+        <label class="dd-ins-child-switch" title="{% trans 'Also count the findings of the assets nested under the selected assets.' %}">
+            <input type="checkbox" class="dd-checkbox" name="include_child_assets" value="true"{% if include_child_assets %} checked{% endif %}>
+            <span>{% trans "Include Child Assets" %}</span>
+        </label>
         <div class="dd-input dd-ins-tags" data-ins-tags>
             {% for tag in selected_tags %}
                 <span class="dd-ins-chip" data-ins-chip><span>{{ tag }}</span><input type="hidden" name="tags" value="{{ tag }}"><button type="button" data-ins-chip-remove aria-label="{% blocktrans %}Remove tag {{ tag }}{% endblocktrans %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></span>

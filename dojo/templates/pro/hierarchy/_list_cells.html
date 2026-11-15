@@ -1,0 +1,2 @@
+{% comment %}Pro: PARENT ASSET / CHILD ASSETS cells. Needs: row (from the pro_hierarchy_row filter).{% endcomment %}<td>{% if row.parent %}<a href="{% url 'view_product' row.parent.0 %}">{{ row.parent.1 }}</a>{% endif %}</td>
+<td class="text-center">{% if row.children %}{{ row.children }} <i class="fa-solid fa-diagram-project" style="color: var(--dd-accent);" aria-hidden="true"></i>{% endif %}</td>

@@ -50,7 +50,7 @@ def scope_params(scope: InsightScope) -> dict[str, list]:
     if scope.filters.product_type_ids:
         params[PRODUCT_TYPE_PARAM] = list(scope.filters.product_type_ids)
     if scope.filters.product_ids:
-        params[PRODUCT_PARAM] = list(scope.filters.product_ids)
+        params[PRODUCT_PARAM] = list(scope.filters.scoped_product_ids)
     if scope.filters.tags:
         params["tags"] = list(scope.filters.tags)
     return params
