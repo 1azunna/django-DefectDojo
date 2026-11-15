@@ -43,6 +43,8 @@ READ_CHUNK_BYTES = 64 * 1024
 SENSEI_PERMISSIONS = {"contents": "write", "metadata": "read", "pull_requests": "write"}
 # The access check of one repository (onboarding, the poll): GitHub mints it only when the installation can reach it
 VERIFY_PERMISSIONS = {"metadata": "read"}
+ACCOUNT_UNKNOWN = ("The GitHub App installation's account is not known, so no token is requested for its repositories. "
+                   "Refresh the App's installations.")
 PERMISSION_LABELS = {"contents": _("Contents"), "metadata": _("Metadata"), "pull_requests": _("Pull requests")}
 NAME_MAX = 34  # GitHub's limit on an App's name
 INSTALLATION_PAGES = 5
@@ -400,11 +402,17 @@ def _mint(installation, *, repositories, permissions, session=None) -> str:
 
 
 def _repository_name(installation, full_name: str) -> str:
-    """The repository part of ``full_name``, once it is a valid owner/repo of the installation's own account."""
+    """
+    The repository part of ``full_name``, once it is a valid owner/repo of the installation's own account. Fails
+    closed: without the installation's account login nothing is requested (``account_unknown``); a malformed name is
+    ``unscoped``. Both are local data, not GitHub's answer.
+    """
     parts = split_full_name(full_name)
     if parts is None:
         raise GitHubAppError(code="unscoped", message=_("A GitHub App token is only requested for one repository."))
-    if installation.account_login and parts[0].casefold() != installation.account_login.casefold():
+    if not installation.account_login:
+        raise GitHubAppError(code="account_unknown", message=_(ACCOUNT_UNKNOWN))
+    if parts[0].casefold() != installation.account_login.casefold():
         raise GitHubAppError(code="installation_not_found", message=_(
             "GitHub did not find the App installation, or the repository is not one it can access."))
     return parts[1]

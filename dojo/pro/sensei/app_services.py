@@ -42,8 +42,13 @@ MAX_ONBOARD = 10
 # Access checks per poll (one token request each, against GitHub's 2,000 token requests per hour per App); a larger
 # estate is spread over the following days
 MAX_VERIFY_PER_RUN = 200
-# A definite answer that the installation cannot reach the repository: 404 (no installation), 422 (no access)
-NO_ACCESS = frozenset({"installation_not_found", "permission_missing", "validation_failed", "not_found", "unscoped"})
+# A definite answer that the installation cannot reach the repository, established by GitHub: 404 (no installation),
+# 422 (no access), or a repository of another account than the installation's known one
+NO_ACCESS = frozenset({"installation_not_found", "permission_missing", "validation_failed", "not_found"})
+# Local data that cannot be checked (a malformed stored name, an installation without its account login): nothing is
+# requested and nothing changes
+UNVERIFIABLE = frozenset({"unscoped", "account_unknown"})
+ACCOUNT_UNKNOWN = github_app.ACCOUNT_UNKNOWN
 # GitHub asks to slow down: the rest of the run waits for the next one
 STOP_RUN = frozenset({"rate_limited", "forbidden"})
 DISCONNECTED = "The GitHub App connection was disconnected."
@@ -275,8 +280,10 @@ def verify_repositories(*, registration_ids=None, installation_id=None, day=None
     """
     Celery only (the poll, Refresh, the setup callback's task): re-check repositories onboarded through the App, each
     with a token for that one repository that can only read metadata. A definite "no access" (404, 422, or a
-    repository of another account) makes the repository Not Configured (kept, never deleted); any other error (5xx,
-    network, rate limit) changes nothing, and a rate limit ends the run. At most MAX_VERIFY_PER_RUN are checked per
+    repository of another account) makes the repository Not Configured (kept, never deleted); local data that cannot
+    be checked (a malformed name, an installation without its account login) changes nothing, is recorded as a
+    failed Diagnostics event and counted as invalid; any other error (5xx, network, rate limit) changes nothing, and
+    a rate limit ends the run. At most MAX_VERIFY_PER_RUN are checked per
     run, starting each day further along the list, so a larger estate is covered over the following days.
     """
     repos = SenseiRepository.objects.filter(connection_kind=ConnectionKind.GITHUB_APP, installation__isnull=False)
@@ -285,13 +292,13 @@ def verify_repositories(*, registration_ids=None, installation_id=None, day=None
     if installation_id is not None:
         repos = repos.filter(installation_id=installation_id)
     ids = list(repos.order_by("id").values_list("id", flat=True))
-    summary = {"verified": 0, "lost": 0, "transient": 0, "deferred": 0}
+    summary = {"verified": 0, "lost": 0, "transient": 0, "deferred": 0, "invalid": 0}
     start = 0 if len(ids) <= MAX_VERIFY_PER_RUN else (
         (day or timezone.localdate()).toordinal() * MAX_VERIFY_PER_RUN) % len(ids)
     window = (ids[start:] + ids[:start])[:MAX_VERIFY_PER_RUN]
     summary["deferred"] = len(ids) - len(window)
     for index, repo_id in enumerate(window):
-        repo = SenseiRepository.objects.select_related("installation__registration").filter(
+        repo = SenseiRepository.objects.select_related("installation__registration", "product").filter(
             pk=repo_id, connection_kind=ConnectionKind.GITHUB_APP, installation__isnull=False).first()
         if repo is None:
             continue
@@ -301,6 +308,11 @@ def verify_repositories(*, registration_ids=None, installation_id=None, day=None
             if exc.code in NO_ACCESS:
                 _lose(repo)
                 summary["lost"] += 1
+                continue
+            if exc.code in UNVERIFIABLE:
+                _event("github_app.verify_repository", exc.message, user=None, product=repo.product,
+                       related_object=repo, status=Status.FAILED)
+                summary["invalid"] += 1
                 continue
             logger.info("Sensei GitHub App repository %s access check: %s", repo.pk, exc.code)
             summary["transient"] += 1
@@ -436,9 +448,12 @@ def onboard(installation, product, full_names, *, user) -> list[dict]:
     for name in list(dict.fromkeys(full_names or []))[:MAX_ONBOARD]:
         row = {"full_name": name, "repo": None, "error": ""}
         rows.append(row)
-        if not account or name.partition("/")[0].casefold() != account.casefold():
+        if not account:
+            row["error"] = _(ACCOUNT_UNKNOWN)
+            continue
+        if name.partition("/")[0].casefold() != account.casefold():
             row["error"] = _("%(repo)s is not a repository of %(account)s, the account this installation is on.") % {
-                "repo": name, "account": account or installation.installation_id}
+                "repo": name, "account": account}
             continue
         existing = SenseiRepository.objects.filter(product=product, provider=ScmProvider.GITHUB,
                                                    full_name__iexact=name).first()

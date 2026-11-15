@@ -19,6 +19,7 @@ from django.db import connection
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 
 from dojo.models import System_Settings
 from dojo.pro import github_app as app_auth
@@ -870,7 +871,7 @@ class GitHubAppPollTest(GitHubAppWorld):
                                 self.verify("shop"), self.verify("api", status=404, body={"message": "Not Found"}),
                                 self.verify("hidden", status=422, body=NO_ACCESS_422)])
         self.assertEqual({"registrations": 1, "installations": 1, "failed": 0, "verified": 1, "lost": 3,
-                          "transient": 0, "deferred": 0}, result)
+                          "transient": 0, "deferred": 0, "invalid": 0}, result)
         installation.refresh_from_db()
         self.assertEqual(SENSEI_PERMISSIONS, installation.granted_permissions)
         self.assert_kept(shop, installation)
@@ -942,10 +943,55 @@ class GitHubAppPollTest(GitHubAppWorld):
         again = self.app_repo(installation, "acme/api")
         transport = ScmTransport([self.verify("api")])
         with transport.installed():
-            self.assertEqual({"verified": 1, "lost": 0, "transient": 0, "deferred": 0},
+            self.assertEqual({"verified": 1, "lost": 0, "transient": 0, "deferred": 0, "invalid": 0},
                              tasks.refresh_github_app_repositories(installation.id))
         transport.assert_complete(self)
         self.assert_kept(again, installation)
+
+    def test_a_blank_account_login_fails_closed_everywhere(self):
+        installation = self.installation(self.registration(), account_login="")
+        repo = self.app_repo(installation)
+        self.client.force_login(self.admin)
+        transport = ScmTransport([])
+        with transport.installed():
+            # The fix agent's job and its pull request
+            with self.assertRaises(scm.ScmError) as raised:
+                scm.client_for(repo)
+            self.assertEqual(app_services.ACCOUNT_UNKNOWN, raised.exception.message)
+            for mint in (github_app.repository_token, github_app.verify_repository):
+                with self.subTest(mint=mint.__name__), self.assertRaises(github_app.GitHubAppError) as raised:
+                    mint(installation, "acme/shop")
+                self.assertEqual("account_unknown", raised.exception.code)
+            # The re-check: cannot verify, so nothing changes
+            result = tasks.refresh_github_app_repositories(installation.id)
+        self.assertEqual([], transport.requests, "no token is requested for an installation without an account")
+        self.assertEqual({"verified": 0, "lost": 0, "transient": 0, "deferred": 0, "invalid": 1}, result)
+        self.assert_kept(repo, installation)
+        event = DiagnosticEvent.objects.get(operation="github_app.verify_repository", object_id=repo.id)
+        self.assertEqual(("failed", app_services.ACCOUNT_UNKNOWN), (event.status, event.summary))
+        # Onboarding: a row error before any request
+        response, transport, _d = self.onboard(installation, "acme/api")
+        self.assertEqual([], transport.requests)
+        self.assertContains(response, escape(app_services.ACCOUNT_UNKNOWN))
+        self.assertFalse(SenseiRepository.objects.filter(full_name="acme/api").exists())
+
+    def test_malformed_stored_names_are_never_detached(self):
+        installation = self.installation(self.registration())
+        bad = [self.app_repo(installation, name) for name in ("acme", "acme/a..b", "acme/sh op")]
+        gone = self.app_repo(installation, "acme/gone")
+        foreign = self.app_repo(installation, "other/repo")
+        transport = ScmTransport([self.verify("gone", status=404, body={"message": "Not Found"})])
+        with transport.installed():
+            result = tasks.refresh_github_app_repositories(installation.id)
+        transport.assert_complete(self)
+        self.assertEqual({"verified": 0, "lost": 2, "transient": 0, "deferred": 0, "invalid": 3}, result)
+        for repo in bad:
+            self.assert_kept(repo, installation)
+            self.assertTrue(DiagnosticEvent.objects.filter(operation="github_app.verify_repository", object_id=repo.id,
+                                                           status="failed").exists())
+        # GitHub's 404, and a repository of another account than the installation's known one, still detach
+        self.assert_lost(gone)
+        self.assert_lost(foreign)
 
     def test_poll_skips_in_read_only_mode(self):
         repo = self.app_repo(self.installation(self.registration()))
