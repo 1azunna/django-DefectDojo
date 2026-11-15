@@ -30,8 +30,9 @@ from dojo.utils_ssrf import SSRFError
 
 OPENAI = "openai"
 KEEP_HELP = _("Leave blank to keep the saved value.")
-GITHUB_FULL_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
-GITLAB_FULL_NAME = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.][A-Za-z0-9_.-]*){1,20}$")
+# Used with fullmatch, after the form strips the typed text
+GITHUB_FULL_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
+GITLAB_FULL_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.][A-Za-z0-9_.-]*){1,20}")
 
 
 class OptionSelect(forms.Select):
@@ -257,7 +258,7 @@ class RepositoryForm(forms.Form):
         provider = cleaned.get("provider")
         full_name = (cleaned.get("full_name") or "").strip().strip("/")
         pattern = GITHUB_FULL_NAME if provider == ScmProvider.GITHUB else GITLAB_FULL_NAME
-        if full_name and not pattern.match(full_name):
+        if full_name and not pattern.fullmatch(full_name):
             self.add_error("full_name", _("Enter the repository as owner/name (GitHub) or group/project (GitLab)."))
         cleaned["full_name"] = full_name
         token = cleaned.get("access_token")

@@ -22,7 +22,7 @@ import time
 
 APP_JWT_SECONDS = 9 * 60
 PERMISSION_LEVELS = {"read": 1, "write": 2, "admin": 3}
-_GHE_COM = re.compile(r"^[a-z0-9-]+\.ghe\.com$")
+_GHE_COM = re.compile(r"[a-z0-9-]+\.ghe\.com")  # fullmatch
 
 
 class AppKeyError(ValueError):
@@ -96,6 +96,6 @@ def endpoints(host: str, port: int | None = None) -> tuple[str, str]:
     netloc = host if port in {None, 443} else f"{host}:{port}"
     if host in {"github.com", "www.github.com"}:
         return "https://github.com", "https://api.github.com"
-    if _GHE_COM.match(host):
+    if _GHE_COM.fullmatch(host):
         return f"https://{host}", f"https://api.{host}"
     return f"https://{netloc}", f"https://{netloc}/api/v3"

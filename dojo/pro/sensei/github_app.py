@@ -50,10 +50,11 @@ NAME_MAX = 34  # GitHub's limit on an App's name
 INSTALLATION_PAGES = 5
 PAGE_SIZE = 100
 DEFAULT_HOST = "https://github.com"
-_ORG = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
-_CODE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,99}$")
+# Always used with fullmatch: "$" with match() also accepts a trailing newline
+_ORG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
+_CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 
 
 class GitHubAppError(Exception):
@@ -102,7 +103,7 @@ def check_host(host: Host, policy: egress.EgressPolicy | None = None) -> None:
 
 
 def valid_org(org: str) -> bool:
-    return bool(_ORG.match(org or ""))
+    return bool(_ORG.fullmatch(org or ""))
 
 
 def split_full_name(full_name: str) -> tuple[str, str] | None:
@@ -111,7 +112,7 @@ def split_full_name(full_name: str) -> tuple[str, str] | None:
     characters (letters, digits, ``.``, ``-``, ``_``) with no ``..``. A URL, a path or surrounding space never pass.
     """
     owner, sep, name = (full_name or "").partition("/")
-    if not sep or not _ORG.match(owner) or not _REPO.match(name) or ".." in name or name == ".":
+    if not sep or not _ORG.fullmatch(owner) or not _REPO.fullmatch(name) or ".." in name or name == ".":
         return None
     return owner, name
 
@@ -164,14 +165,14 @@ def install_url(registration) -> str:
     html_url = (registration.html_url or "").rstrip("/")
     if html_url.startswith(registration.web_base_url.rstrip("/") + "/"):
         return f"{html_url}/installations/new"
-    if registration.slug and _SLUG.match(registration.slug):
+    if registration.slug and _SLUG.fullmatch(registration.slug):
         return f"{registration.web_base_url.rstrip('/')}/apps/{registration.slug}/installations/new"
     return ""
 
 
 def settings_url(registration) -> str:
     """The App's settings page on GitHub (Pro: "Open App settings on GitHub")."""
-    if not registration.slug or not _SLUG.match(registration.slug):
+    if not registration.slug or not _SLUG.fullmatch(registration.slug):
         return ""
     base = registration.web_base_url.rstrip("/")
     if registration.owner_type == "Organization" and valid_org(registration.owner_login):
@@ -291,7 +292,7 @@ def convert_manifest(host: Host, code: str, *, session=None) -> dict:
     ``POST /app-manifests/{code}/conversions`` (no authentication; the code is single-use and lasts an hour): the new
     App's id, slug, client id and secret, webhook secret, private key (``pem``), html_url and owner.
     """
-    if not _CODE.match(code or ""):
+    if not _CODE.fullmatch(code or ""):
         raise GitHubAppError(code="code_invalid", message=_("GitHub's code is not valid."))
     data, _r = AppClient(host.api_base, session=session).request("POST", f"/app-manifests/{code}/conversions")
     data = _dict(data)

@@ -993,6 +993,29 @@ class GitHubAppPollTest(GitHubAppWorld):
         self.assert_lost(gone)
         self.assert_lost(foreign)
 
+    def test_stored_names_with_trailing_whitespace_are_invalid_and_never_requested(self):
+        installation = self.installation(self.registration())
+        names = ("acme/repo\n", "acme/tab\t", "acme/space ", "acme\n/repo", "acme/repo\r\n")
+        repos = [self.app_repo(installation, name) for name in names]
+        transport = ScmTransport([])
+        with transport.installed():
+            result = tasks.refresh_github_app_repositories(installation.id)
+            for repo in repos:
+                with self.subTest(name=repo.full_name):
+                    self.assertIsNone(github_app.split_full_name(repo.full_name))
+                    with self.assertRaises(scm.ScmError):  # the fix agent's job
+                        scm.client_for(repo)
+                    with self.assertRaises(github_app.GitHubAppError) as raised:
+                        github_app.verify_repository(installation, repo.full_name)
+                    self.assertEqual("unscoped", raised.exception.code)
+        self.assertEqual([], transport.requests, "a malformed stored name is never sent to GitHub")
+        self.assertEqual({"verified": 0, "lost": 0, "transient": 0, "deferred": 0, "invalid": len(names)}, result)
+        for repo in repos:
+            self.assert_kept(repo, installation)
+            self.assertEqual(SenseiRepository.objects.get(pk=repo.pk).full_name, repo.full_name, "never normalized")
+        for login in ("acme\n", "acme "):
+            self.assertFalse(github_app.valid_org(login))
+
     def test_poll_skips_in_read_only_mode(self):
         repo = self.app_repo(self.installation(self.registration()))
         System_Settings.objects.update(read_only_mode=True)
