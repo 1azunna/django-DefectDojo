@@ -67,6 +67,9 @@ class UpstreamConnector(models.Model):
     auto_map = models.BooleanField(default=False, verbose_name=_("Enable Auto-Mapping"))
     auto_map_organization = models.ForeignKey("dojo.Product_Type", null=True, blank=True,
                                               on_delete=models.SET_NULL, related_name="+")
+    # {subtype key: {"enabled": bool, "minimum_severity": "" or a severity}}, copied onto a record's subtype rows
+    # when the record is mapped (Pro's per-scan-type defaults)
+    subtype_defaults = models.JSONField(default=dict, blank=True)
     created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+", help_text=_("Scheduled imports are attributed to this user."))
     created = models.DateTimeField(auto_now_add=True)

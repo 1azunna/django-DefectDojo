@@ -205,6 +205,8 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
             continue
         if name in data:
             setattr(connector, name, data[name])
+    if "subtype_defaults" in data:
+        connector.subtype_defaults = data["subtype_defaults"]
     if spec.supports_discovery:
         for name in ("discovery_interval_hours", "discovery_time"):
             if connector.pk and name in spec.immutable_fields:
@@ -239,6 +241,35 @@ def delete_connector(connector: UpstreamConnector) -> None:
 # --------------------------------------------------------------------------------------------------
 # Records
 # --------------------------------------------------------------------------------------------------
+
+def subtype_default(connector: UpstreamConnector, key: str) -> dict:
+    """The enabled flag and minimum severity a new subtype row of this connector starts with."""
+    default = (connector.subtype_defaults or {}).get(key) or {}
+    severity = default.get("minimum_severity") or ""
+    return {
+        "enabled": default.get("enabled", True) is not False,
+        "minimum_severity": severity if severity in Finding.SEVERITIES else "",
+    }
+
+
+@transaction.atomic
+def apply_subtype_defaults(connector: UpstreamConnector) -> int:
+    """
+    Copy the connector's per-subtype defaults onto the subtype rows of its existing records; returns the rows
+    changed. A row whose test was deleted keeps its enabled flag, as on the records page: re-mapping re-enables it.
+    """
+    spec = spec_for(connector)
+    changed = 0
+    for subtype in spec.effective_subtypes:
+        default = subtype_default(connector, subtype.key)
+        rows = UpstreamRecordTest.objects.filter(record__connector=connector, subtype=subtype.key)
+        changed += rows.exclude(minimum_severity=default["minimum_severity"]).update(
+            minimum_severity=default["minimum_severity"])
+        changed += (rows.exclude(enabled=default["enabled"])
+                    .exclude(imported_at__isnull=False, test__isnull=True)
+                    .update(enabled=default["enabled"]))
+    return changed
+
 
 def _detach_configuration(config: Product_API_Scan_Configuration | None) -> None:
     if config is None:
@@ -278,7 +309,7 @@ def map_record(record: UpstreamRecord, *, product, engagement=None) -> UpstreamR
             UpstreamRecordTest.objects.get_or_create(
                 record=record,
                 subtype=subtype.key,
-                defaults={"enabled": True},
+                defaults=subtype_default(connector, subtype.key),
             )
     else:
         _detach_configuration(record.api_scan_configuration)
@@ -291,7 +322,7 @@ def map_record(record: UpstreamRecord, *, product, engagement=None) -> UpstreamR
             UpstreamRecordTest.objects.get_or_create(
                 record=record,
                 subtype=subtype.key,
-                defaults={"enabled": True},
+                defaults=subtype_default(connector, subtype.key),
             )
 
     # Clears imported_at on rows whose test was deleted
@@ -972,7 +1003,7 @@ def _import_record(connector: UpstreamConnector, spec: ConnectorSpec, record: Up
     test = row.test if row.test_id and row.test and row.test.engagement_id == engagement.id else None
     # auto_create_context only lets the facade create the "Development" environment when it is missing
     options = {"user": user, "scan_file": None, "scan_type": spec.scan_type, "api_scan_configuration": config,
-               "minimum_severity": connector.minimum_severity, "environment": "Development",
+               "minimum_severity": _minimum_severity(row, connector), "environment": "Development",
                "auto_create_context": True}
     first_subtype = spec.effective_subtypes[0] if spec.effective_subtypes else None
     if first_subtype and first_subtype.parser:

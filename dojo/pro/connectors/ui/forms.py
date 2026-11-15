@@ -112,6 +112,9 @@ class SecretTextarea(forms.Textarea):
         return None
 
 
+IMMUTABLE_HELP = _("This cannot be modified after creating a connection.")
+
+
 class UpstreamConnectorForm(forms.Form):
 
     """The New / Edit Connector form, built from the catalog spec of the tool."""
@@ -220,6 +223,29 @@ class UpstreamConnectorForm(forms.Form):
 
         if spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS:
             self.fields.pop("minimum_severity", None)
+
+        # Only a field that is really locked after creation says so; an editable field never does
+        for name in {*spec.immutable_fields, *(f.name for f in spec.import_fields if f.immutable)}:
+            if name in self.fields:
+                self.fields[name].help_text = f"{self.fields[name].help_text} {IMMUTABLE_HELP}".strip()
+
+        # Per Scan Type: Pro's per-subtype defaults, for a connector with more than one scan type
+        self.subtype_specs = []
+        if "minimum_severity" in self.fields and len(spec.effective_subtypes) > 1:
+            stored = (connector.subtype_defaults or {}) if connector is not None else {}
+            inherit = (_("Inherit (Minimum: %(min)s)") % {"min": connector.minimum_severity}
+                       if connector is not None and connector.minimum_severity else _("Inherit (Connector Default)"))
+            for subtype in spec.effective_subtypes:
+                default = stored.get(subtype.key) or {}
+                self.fields[f"subtype_{subtype.key}_enabled"] = forms.BooleanField(
+                    label=subtype.label, required=False, initial=default.get("enabled", True) is not False,
+                    widget=forms.CheckboxInput(attrs={"aria-label": _("Enable %(type)s") % {"type": subtype.label}}))
+                self.fields[f"subtype_{subtype.key}_minimum_severity"] = forms.ChoiceField(
+                    label=subtype.label, required=False, initial=default.get("minimum_severity") or "",
+                    choices=(("", inherit), *MINIMUM_SEVERITY_CHOICES),
+                    widget=forms.Select(attrs={"aria-label": _("Severity Override for %(type)s")
+                                                             % {"type": subtype.label}}))
+                self.subtype_specs.append(subtype)
 
         if connector is not None and not self.is_bound:
             self.initial.update(self._initial_from(connector))
@@ -399,7 +425,28 @@ class UpstreamConnectorForm(forms.Form):
             if cleaned.get("auto_map") and not cleaned.get("auto_map_organization"):
                 self.add_error("auto_map_organization", _("Select an organization for auto-mapped assets."))
 
+        # The selects always post, so their absence means the table was not on the page (an unchecked box is off)
+        if any(f"subtype_{subtype.key}_minimum_severity" in self.data for subtype in self.subtype_specs):
+            severities = [level for level, _label in MINIMUM_SEVERITY_CHOICES]
+            floor = cleaned.get("minimum_severity") or "Info"
+            defaults = {}
+            for subtype in self.subtype_specs:
+                severity = cleaned.get(f"subtype_{subtype.key}_minimum_severity") or ""
+                if severity and floor in severities and severities.index(severity) < severities.index(floor):
+                    self.add_error(f"subtype_{subtype.key}_minimum_severity",
+                                   _("Minimum severity must be at or above the connector's setting (%(min)s).")
+                                   % {"min": floor})
+                defaults[subtype.key] = {"enabled": bool(cleaned.get(f"subtype_{subtype.key}_enabled")),
+                                         "minimum_severity": severity}
+            cleaned["subtype_defaults"] = defaults
+
         return cleaned
+
+    def subtype_rows(self):
+        """Bound fields per scan type for the Per Scan Type table."""
+        return [{"label": subtype.label, "scan_type": subtype.scan_type,
+                 "enabled": self[f"subtype_{subtype.key}_enabled"],
+                 "severity": self[f"subtype_{subtype.key}_minimum_severity"]} for subtype in self.subtype_specs]
 
     def schedule_rows(self):
         """Bound fields per schedule section, for the template."""

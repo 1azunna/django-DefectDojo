@@ -9,6 +9,8 @@ urlpatterns = [
     path("connections/upstream/edit/<int:cid>", views.upstream_edit, name="pro_connectors_upstream_edit"),
     path("connections/upstream/<int:cid>/delete", views.upstream_delete, name="pro_connectors_upstream_delete"),
     path("connections/upstream/<int:cid>/records", views.upstream_records, name="pro_connectors_upstream_records"),
+    path("connections/upstream/<int:cid>/subtype-defaults/apply", views.upstream_apply_subtype_defaults,
+         name="pro_connectors_upstream_apply_subtype_defaults"),
     path("connections/upstream/<int:cid>/run/<slug:operation>", views.upstream_run,
          name="pro_connectors_upstream_run"),
     path("connections/upstream/<int:cid>/records/add", views.upstream_record_add,

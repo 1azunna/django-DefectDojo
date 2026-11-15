@@ -145,6 +145,19 @@ def upstream_edit(request, cid):
 
 
 @require_POST
+@user_is_configuration_authorized(CHANGE_PERMISSION)
+def upstream_apply_subtype_defaults(request, cid):
+    connector = _connector_or_404(cid)
+    try:
+        changed = services.apply_subtype_defaults(connector)
+    except services.ConnectorError:
+        raise Http404
+    messages.success(request, _("Per-scan-type settings applied to existing records (%(count)s changed).")
+                     % {"count": changed})
+    return redirect("pro_connectors_upstream_edit", cid=connector.id)
+
+
+@require_POST
 @user_is_configuration_authorized(DELETE_PERMISSION)
 def upstream_delete(request, cid):
     connector = _connector_or_404(cid)

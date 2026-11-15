@@ -72,6 +72,35 @@
                         {% include "pro/connectors/_field.html" %}
                     {% endif %}
                 {% endfor %}
+                {% with subtype_rows=form.subtype_rows %}{% if subtype_rows %}
+                <div class="flex flex-col gap-2" data-pro-subtype-defaults>
+                    <p class="font-semibold m-0">{% trans "Per Scan Type" %}</p>
+                    <p class="text-sm text-text-muted m-0">{% blocktrans %}Enable or disable each scan type, and optionally override the connector's Minimum Severity above. Applied to each scan type when a new asset is mapped.{% endblocktrans %}</p>
+                    <div class="dd-table-wrap">
+                        <table class="dd-table dd-table--compact">
+                            <thead>
+                                <tr>
+                                    <th scope="col">{% trans "Scan Type" %}</th>
+                                    <th scope="col" class="text-center">{% trans "Enabled" %}</th>
+                                    <th scope="col">{% trans "Severity Override" %}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                            {% for row in subtype_rows %}
+                                <tr>
+                                    <td title="{{ row.scan_type }}">{{ row.label }}</td>
+                                    <td class="text-center">{{ row.enabled }}</td>
+                                    <td>{{ row.severity }}{% for error in row.severity.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}</td>
+                                </tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if connector %}
+                    <button type="submit" form="pro-apply-subtype-defaults" class="dd-btn dd-btn--outlined dd-btn--sm self-start" title="{% trans 'Copies the saved per-scan-type settings onto every existing record of this connector. Save changes first.' %}"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> {% trans "Apply to All Existing Records" %}</button>
+                    {% endif %}
+                </div>
+                {% endif %}{% endwith %}
                 <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                     <div>
                         <p class="m-0">{% if spec.engine == "oss_api" %}{% blocktrans with tool=spec.display_name scan_type=spec.scan_type %}Findings are imported with the open-source "{{ scan_type }}" importer, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% else %}{% blocktrans with tool=spec.display_name %}Findings are retrieved and imported from {{ tool }}, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% endif %}</p>
@@ -123,6 +152,9 @@
 
             <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
         </form>
+        {% if connector and form.subtype_specs %}
+        <form method="post" id="pro-apply-subtype-defaults" action="{% url 'pro_connectors_upstream_apply_subtype_defaults' cid=connector.id %}" data-pro-confirm="{% trans 'Apply the saved per-scan-type settings to every existing record of this connector?' %}">{% csrf_token %}</form>
+        {% endif %}
     </div>
 </section>
 {% endblock %}
