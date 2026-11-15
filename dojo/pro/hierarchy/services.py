@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
@@ -248,24 +249,56 @@ def remove_link(source: Product, target: Product, relationship, *, user=None):
 # Moving an asset to another Organization (D7)
 # --------------------------------------------------------------------------------------------------
 
+def moving_assets(asset_id, *, move_children: bool) -> set[int]:
+    """The assets an Organization move takes along: the asset, plus every asset below it with Move Children Along."""
+    return {asset_id, *(parent_descendants(asset_id) if move_children else ())}
+
+
+def crossing_links(asset_id, organization_id, *, move_children: bool) -> list[dict]:
+    """
+    The links, of every type, that an Organization move of ``asset_id`` would leave crossing Organizations: one end
+    among the assets that move, the other end an asset that stays in another Organization. Links inside the moving
+    set, and links to assets already in the destination, are not crossing.
+    """
+    moving = moving_assets(asset_id, move_children=move_children)
+    rows = (AssetLink.objects.filter(Q(source_id__in=moving) | Q(target_id__in=moving))
+            .values("id", "source_id", "target_id", "relationship", "source__prod_type_id", "target__prod_type_id"))
+    crossing = []
+    for row in rows:
+        if (row["source_id"] in moving) == (row["target_id"] in moving):
+            continue
+        other, organization = ((row["target_id"], row["target__prod_type_id"]) if row["source_id"] in moving
+                               else (row["source_id"], row["source__prod_type_id"]))
+        if organization != organization_id:
+            crossing.append({**row, "other": other})
+    return crossing
+
+
 def check_organization_move(asset: Product, organization_id, *, move_children: bool, user):
     """
-    Permission check for moving ``asset`` (and, with ``move_children``, every asset below it) to
-    ``organization_id``. Raises HierarchyPermissionError. The asset form calls it before saving.
+    Permission check for moving ``asset`` (and, with ``move_children``, every asset below it) to ``organization_id``:
+    Product_Type_Add_Product on the destination, and Product_Edit on every asset that moves and on the other end of
+    every link the move removes (D2: every asset whose hierarchy changes). Raises HierarchyPermissionError; the asset
+    form, ``move_to_organization`` and the Product pre_save receiver call it before the move is saved.
     """
     if user is None:
         return
     if not queries.can_add_to_organization(user, organization_id):
         raise HierarchyPermissionError(_("No permission to add assets to this organization."))
-    require_edit(user, [asset.id, *(parent_descendants(asset.id) if move_children else ())])
+    others = {link["other"] for link in crossing_links(asset.id, organization_id, move_children=move_children)}
+    require_edit(user, [*sorted(moving_assets(asset.id, move_children=move_children)), *sorted(others)])
 
 
 def move_to_organization(asset: Product, organization: Product_Type, *, move_children=True, user):
-    """Pro's Organization move: checks, then saves the asset; ``on_organization_changed`` does the rest."""
-    check_organization_move(asset, organization.id, move_children=move_children, user=user)
-    asset.prod_type = organization
-    asset._pro_hierarchy_move_children = move_children
-    asset.save()
+    """Pro's Organization move: under the Organization locks, check, then save; ``on_organization_changed`` follows."""
+    with transaction.atomic():
+        current = Product.objects.filter(id=asset.id).values_list("prod_type_id", flat=True).first()
+        lock_organizations([current, organization.id])
+        check_organization_move(asset, organization.id, move_children=move_children, user=user)
+        asset.prod_type = organization
+        asset._pro_hierarchy_move_children = move_children
+        asset._pro_hierarchy_checked = True
+        asset.save()
 
 
 @contextmanager
@@ -284,51 +317,49 @@ def is_carrying() -> bool:
 def on_organization_changed(asset: Product, old_organization_id, new_organization_id, *, move_children: bool):
     """
     After ``asset`` moved Organization (its row is already saved). With ``move_children`` its subtree follows it and
-    the links inside it are kept; without, its children stay behind as top-level assets. A ``parent`` link left
-    crossing Organizations is removed (audited by pghistory) and the owners of the assets that lost one are notified
-    once. Other link types are left in place, as in Pro.
+    the links inside it are kept; without, its children stay behind as top-level assets. Every link, of every type,
+    left crossing Organizations is removed (audited by pghistory), and the owners of the assets at both ends are
+    notified once.
     """
-    removed: list[AssetLink] = []
     moved: list[int] = []
     with transaction.atomic():
         lock_organizations([old_organization_id, new_organization_id])
+        crossing = crossing_links(asset.id, new_organization_id, move_children=move_children)
+        removed = list(AssetLink.objects.filter(id__in=[link["id"] for link in crossing]))
+        for link in removed:
+            link.delete()
         if move_children:
             moved = parent_descendants(asset.id)
             with carrying():
                 for descendant in Product.objects.filter(id__in=moved).exclude(prod_type_id=new_organization_id):
                     descendant.prod_type_id = new_organization_id
                     descendant.save()
-        else:
-            for link in AssetLink.objects.filter(relationship=Relationship.PARENT, source_id=asset.id):
-                removed.append(link)
-                link.delete()
-        parent_link = (AssetLink.objects.filter(relationship=Relationship.PARENT, target_id=asset.id)
-                       .exclude(source__prod_type_id=new_organization_id).first())
-        if parent_link is not None:
-            removed.append(parent_link)
-            parent_link.delete()
     if removed:
         transaction.on_commit(lambda: _notify_links_removed(asset, removed), robust=True)
     affected = [old_organization_id, new_organization_id]
     transaction.on_commit(lambda: _recalculate_organizations(affected), robust=True)
-    return {"descendants_moved": len(moved), "parent_links_removed": len(removed)}
+    return {"descendants_moved": len(moved), "links_removed": len(removed)}
 
 
 def _notify_links_removed(asset, removed):
-    """One notification to the owners of the assets that lost their parent link."""
-    targets = Product.objects.filter(id__in={link.target_id for link in removed}).select_related(
+    """One notification to the owners of the assets at either end of the links the move removed."""
+    ends = {link.source_id for link in removed} | {link.target_id for link in removed}
+    products = Product.objects.filter(id__in=ends).select_related(
         "product_manager", "team_manager", "technical_contact")
-    recipients = sorted({user.username for product in targets
+    names = {product.id: product.name for product in products}
+    recipients = sorted({user.username for product in products
                          for user in (product.product_manager, product.team_manager, product.technical_contact)
                          if user is not None})
     if not recipients:
         return
-    names = ", ".join(sorted(product.name for product in targets))
+    labels = dict(Relationship.choices)
+    lines = "; ".join(sorted(f"{names.get(link.source_id, link.source_id)} {labels.get(link.relationship)} "
+                             f"{names.get(link.target_id, link.target_id)}" for link in removed))
     create_notification(
         event="other",
         title=_("Asset hierarchy links removed"),
-        description=_("%(asset)s moved to another organization, so these assets lost their parent asset and are now "
-                      "top-level assets: %(names)s.") % {"asset": asset.name, "names": names},
+        description=_("%(asset)s moved to another organization, so these links between organizations were removed: "
+                      "%(links)s.") % {"asset": asset.name, "links": lines},
         url=reverse("view_product", args=[asset.id]),
         recipients=recipients,
     )

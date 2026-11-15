@@ -113,10 +113,20 @@ def clean(form, cleaned_data):
             services.check_organization_move(product, organization.id, move_children=move_children, user=user)
         except services.HierarchyError as error:
             form.add_error(MOVE_CHILDREN if move_children and MOVE_CHILDREN in form.fields else "prod_type",
-                           error.detail)
+                           _move_refused(user, error))
         # Read by the Product post_save receiver: the subtree follows the asset only when asked to.
         product._pro_hierarchy_move_children = move_children
     return cleaned_data
+
+
+def _move_refused(user, error):
+    """The form error for a refused Organization move: who blocks it, named only when the user may see it."""
+    name = queries.viewable_products(user).filter(id=error.product).values_list("name", flat=True).first() \
+        if error.product else None
+    if name is None:
+        return error.detail
+    return _("%(detail)s Moving this asset would change the hierarchy of %(name)s, which you are not allowed to edit, "
+             "so nothing was saved.") % {"detail": error.detail, "name": name}
 
 
 def save(form):

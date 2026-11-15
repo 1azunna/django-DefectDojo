@@ -3,7 +3,8 @@ import json
 import re
 from unittest.mock import patch
 
-from crum import get_current_user
+from crum import get_current_user, impersonate
+from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
@@ -545,14 +546,80 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertEqual(self.root.id, self.parent_of(self.branch))
 
     def test_org_move_requires_edit_on_every_descendant(self):
-        # Partial may edit Branch and both Organizations' assets except Leaf (Branch's child).
+        # Partial may edit Branch, its parent Root and the destination, but not Leaf (Branch's child): taking the
+        # subtree along needs edit on every asset in it.
         self.branch.authorized_users.add(self.partial)
+        self.root.authorized_users.add(self.partial)
         self.org2.authorized_users.add(self.partial)
         response = self.edit(self.partial, self.branch, prod_type=self.org2.id, pro_move_children="on")
         self.assertEqual(200, response.status_code)
         self.assertIn("No permission to edit this asset.", str(response.context["form"].errors))
         self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
         self.assertEqual(self.root.id, self.parent_of(self.branch))
+
+    def all_links(self):
+        return {(s, r, t) for s, r, t in AssetLink.objects.values_list("source__name", "relationship", "target__name")}
+
+    def test_unchecked_move_refused_when_a_child_is_not_editable(self):
+        # Partial may edit Branch, its parent Root and the destination, but not Leaf (Branch's child, hidden to them).
+        for product in (self.branch, self.root):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        before = self.all_links()
+        response = self.edit(self.partial, self.branch, prod_type=self.org2.id, pro_parent="")
+        self.assertEqual(200, response.status_code)
+        self.assertIn("No permission to edit this asset.", str(response.context["form"].errors["prod_type"]))
+        # The service refuses too, and so does any other save of the asset by that user (a 403 for a request).
+        with self.assertRaisesMessage(services.HierarchyPermissionError, "No permission to edit this asset."):
+            services.move_to_organization(self.branch, self.org2, move_children=False, user=self.partial)
+        branch = Product.objects.get(id=self.branch.id)
+        branch.prod_type = self.org2
+        with impersonate(self.partial), self.assertRaises(PermissionDenied):
+            branch.save()
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(before, self.all_links())
+
+    def test_move_refused_when_a_linked_asset_is_not_editable(self):
+        # A link of another type counts as well: Branch contains Spare, which Partial may not edit.
+        services.add_link(self.branch, self.spare, Relationship.CONTAINS)
+        for product in (self.branch, self.root, self.leaf):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        before = self.all_links()
+        response = self.edit(self.partial, self.branch, prod_type=self.org2.id, pro_move_children="on")
+        self.assertEqual(200, response.status_code)
+        self.assertIn("No permission to edit this asset.", str(response.context["form"].errors))
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.leaf.id).prod_type_id)
+        self.assertEqual(before, self.all_links())
+
+    def test_unchecked_move_removes_crossing_links_of_every_type(self):
+        services.add_link(self.branch, self.spare, Relationship.CONTAINS)
+        services.add_link(self.branch, self.base, Relationship.DERIVED_FROM)
+        services.add_link(self.spare, self.branch, Relationship.DEPLOYS_TO)
+        with patch("dojo.pro.hierarchy.services.create_notification") as notify, \
+                self.captureOnCommitCallbacks(execute=True):
+            response = self.edit(self.editor, self.branch, prod_type=self.org2.id)  # Move Children Along unticked
+        self.assertEqual(302, response.status_code)
+        # Every link between Branch and an asset left in Organization One is gone; the others are untouched.
+        self.assertEqual({("AH Root", "contains", "AH Contained"), ("AH Root", "derived_from", "AH Base")},
+                         self.all_links())
+        description = notify.call_args.kwargs["description"]
+        for text in ("AH Root parent AH Branch", "AH Branch parent AH Leaf", "AH Branch contains AH Spare",
+                     "AH Branch derived from AH Base", "AH Spare deploys to AH Branch"):
+            self.assertIn(text, description)
+
+    def test_move_with_children_keeps_inner_links_and_removes_outer_ones(self):
+        services.add_link(self.branch, self.leaf, Relationship.CONTAINS)       # inside the moving subtree: kept
+        services.add_link(self.leaf, self.spare, Relationship.DERIVED_FROM)    # to an asset left behind: removed
+        services.add_link(self.spare, self.leaf, Relationship.DEPLOYS_TO)      # from an asset left behind: removed
+        response = self.edit(self.editor, self.root, prod_type=self.org2.id, pro_move_children="on")
+        self.assertEqual(302, response.status_code)
+        for product in (self.root, self.branch, self.leaf):
+            self.assertEqual(self.org2.id, Product.objects.get(id=product.id).prod_type_id)
+        # Root's contains / derived_from links to Contained and Base (left in Organization One) are removed too.
+        self.assertEqual({("AH Root", "parent", "AH Branch"), ("AH Branch", "parent", "AH Leaf"),
+                          ("AH Branch", "contains", "AH Leaf")}, self.all_links())
 
 
 class InsightsIncludeChildAssetsTest(HierarchyWorld, DojoTestCase):
