@@ -6,6 +6,7 @@ from unittest.mock import patch
 from crum import get_current_user, impersonate
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
+from django.db.models.signals import pre_save
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -19,6 +20,7 @@ from dojo.pro.hierarchy.models import AssetLink, Relationship
 from dojo.pro.insights.queries import InsightScope
 from dojo.pro.insights.ui.forms import InsightsFilterForm
 from dojo.pro.shell.navigation import registry
+from dojo.product.ui.forms import ProductForm
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin
 
@@ -620,6 +622,79 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         # Root's contains / derived_from links to Contained and Base (left in Organization One) are removed too.
         self.assertEqual({("AH Root", "parent", "AH Branch"), ("AH Branch", "parent", "AH Leaf"),
                           ("AH Branch", "contains", "AH Leaf")}, self.all_links())
+
+    def statements_of(self, call):
+        """Run ``call``; return [(sql, savepoint stack when it ran)] (the pattern of test_sensei_agent)."""
+        statements = []
+
+        def record(execute, sql, params, many, context):
+            statements.append((sql, tuple(connection.savepoint_ids)))
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(record):
+            call()
+        return statements
+
+    def test_organization_move_locks_before_the_check_and_holds_through_cleanup(self):
+        def move():
+            self.assertEqual(302, self.edit(self.editor, self.branch, prod_type=self.org2.id).status_code)
+
+        statements = self.statements_of(move)
+        sqls = [sql for sql, _stack in statements]
+        update = next(i for i, sql in enumerate(sqls) if sql.startswith('UPDATE "dojo_product" SET'))
+        lock = next((i for i, sql in enumerate(sqls[:update])
+                     if "FOR UPDATE" in sql and "dojo_product_type" in sql), None)
+        self.assertIsNotNone(lock, "the Organization rows are not locked before the asset is saved")
+        # Under the lock and before the save: the permission check reads the links the move would remove.
+        self.assertTrue(any("pro_hierarchy_assetlink" in sql for sql in sqls[lock:update]))
+        delete = next(i for i, sql in enumerate(sqls) if sql.startswith('DELETE FROM "pro_hierarchy_assetlink"'))
+        self.assertLess(update, delete)
+        # One transaction from the lock to the cleanup: every statement in between runs inside the lock's savepoint.
+        base = statements[lock][1]
+        self.assertTrue(base, "the lock is not taken inside a transaction")
+        for sql, stack in statements[lock:delete + 1]:
+            self.assertEqual(base, stack[:len(base)], sql)
+        self.assertIsNone(self.parent_of(self.branch))
+
+    def test_link_added_after_validation_refuses_the_move(self):
+        # Partial may edit Branch, Root, Leaf and the destination: the form validates an unticked move.
+        for product in (self.branch, self.root, self.leaf):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        with impersonate(self.partial):
+            form = ProductForm(self.form_data(self.branch, prod_type=self.org2.id, pro_parent=""),
+                               instance=Product.objects.get(id=self.branch.id))
+            self.assertTrue(form.is_valid(), form.errors)
+            # Before the save, another caller links Branch to Spare, which Partial may not edit.
+            services.add_link(self.branch, self.spare, Relationship.CONTAINS)
+            before = self.all_links()
+            with CaptureQueriesContext(connection) as ctx, self.assertRaises(PermissionDenied):
+                form.save()
+        self.assertEqual([], [q["sql"] for q in ctx.captured_queries if q["sql"].startswith('UPDATE "dojo_product" ')])
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)
+        self.assertEqual(before, self.all_links())
+
+    def test_link_added_after_the_pre_save_check_is_caught_under_the_lock(self):
+        """A save that could not hold the lock (autocommit) is re-checked under the lock after it is written."""
+        for product in (self.branch, self.root, self.leaf):
+            product.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+
+        def link_after_the_check(sender, instance, **kwargs):  # runs after the hierarchy pre_save receiver
+            if instance.pk == self.branch.id:
+                services.add_link(self.branch, self.spare, Relationship.CONTAINS)
+
+        pre_save.connect(link_after_the_check, sender=Product, dispatch_uid="ah_test_link_after_the_check")
+        self.addCleanup(pre_save.disconnect, sender=Product, dispatch_uid="ah_test_link_after_the_check")
+        branch = Product.objects.get(id=self.branch.id)
+        branch.prod_type = self.org2
+        with impersonate(self.partial), self.assertRaises(PermissionDenied):
+            branch.save()
+        pre_save.disconnect(sender=Product, dispatch_uid="ah_test_link_after_the_check")
+        self.assertEqual(self.org1.id, Product.objects.get(id=self.branch.id).prod_type_id)  # put back
+        self.assertEqual({("AH Root", "parent", "AH Branch"), ("AH Branch", "parent", "AH Leaf"),
+                          ("AH Branch", "contains", "AH Spare"), ("AH Root", "contains", "AH Contained"),
+                          ("AH Root", "derived_from", "AH Base")}, self.all_links())
 
 
 class InsightsIncludeChildAssetsTest(HierarchyWorld, DojoTestCase):

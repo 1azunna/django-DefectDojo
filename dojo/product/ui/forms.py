@@ -78,9 +78,10 @@ class ProductForm(forms.ModelForm):
         return pro_hierarchy.clean(self, super().clean())
 
     def save(self, *args, **kwargs):
-        product = super().save(*args, **kwargs)
         from dojo.pro.hierarchy import forms as pro_hierarchy  # noqa: PLC0415 -- Pro: Parent Asset, saved after the asset
-        pro_hierarchy.save(self)
+        with pro_hierarchy.saving():  # Pro: an Organization move is checked, saved and cleaned up under one lock
+            product = super().save(*args, **kwargs)
+            pro_hierarchy.save(self)
         return product
 
 

@@ -10,6 +10,7 @@ checks permissions and the rules again under the Organization lock.
 from crum import get_current_request, get_current_user
 from django import forms
 from django.contrib import messages
+from django.db import transaction
 from django.templatetags.static import static
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
@@ -127,6 +128,14 @@ def _move_refused(user, error):
         return error.detail
     return _("%(detail)s Moving this asset would change the hierarchy of %(name)s, which you are not allowed to edit, "
              "so nothing was saved.") % {"detail": error.detail, "name": name}
+
+
+def saving():
+    """
+    The transaction ProductForm.save runs in: an Organization move is then checked under the Organization row locks
+    (taken by the Product pre_save receiver), saved and cleaned up before anything commits; a refusal saves nothing.
+    """
+    return transaction.atomic()
 
 
 def save(form):

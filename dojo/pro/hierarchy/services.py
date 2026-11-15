@@ -298,6 +298,7 @@ def move_to_organization(asset: Product, organization: Product_Type, *, move_chi
         asset.prod_type = organization
         asset._pro_hierarchy_move_children = move_children
         asset._pro_hierarchy_checked = True
+        asset._pro_hierarchy_user = user
         asset.save()
 
 
@@ -314,26 +315,38 @@ def is_carrying() -> bool:
     return _carrying.get()
 
 
-def on_organization_changed(asset: Product, old_organization_id, new_organization_id, *, move_children: bool):
+def on_organization_changed(asset: Product, old_organization_id, new_organization_id, *, move_children: bool,
+                            user=None):
     """
-    After ``asset`` moved Organization (its row is already saved). With ``move_children`` its subtree follows it and
-    the links inside it are kept; without, its children stay behind as top-level assets. Every link, of every type,
-    left crossing Organizations is removed (audited by pghistory), and the owners of the assets at both ends are
-    notified once.
+    After ``asset`` moved Organization (its row is already saved). Under the Organization row locks, in one
+    transaction: check ``user`` again (``None``: a system action, not checked), then remove every link, of every type,
+    left crossing Organizations (audited by pghistory) and, with ``move_children``, move the subtree along, keeping the
+    links inside it; without, the children stay behind as top-level assets. The owners of the assets at both ends of a
+    removed link are notified once.
+
+    When the check refuses (a link was added after the pre-save check of a save that could not hold the lock), no link
+    is touched, the asset's Organization is put back and HierarchyPermissionError is raised; inside a transaction the
+    caller's rollback undoes the save as well.
     """
     moved: list[int] = []
-    with transaction.atomic():
-        lock_organizations([old_organization_id, new_organization_id])
-        crossing = crossing_links(asset.id, new_organization_id, move_children=move_children)
-        removed = list(AssetLink.objects.filter(id__in=[link["id"] for link in crossing]))
-        for link in removed:
-            link.delete()
-        if move_children:
-            moved = parent_descendants(asset.id)
-            with carrying():
-                for descendant in Product.objects.filter(id__in=moved).exclude(prod_type_id=new_organization_id):
-                    descendant.prod_type_id = new_organization_id
-                    descendant.save()
+    try:
+        with transaction.atomic():
+            lock_organizations([old_organization_id, new_organization_id])
+            check_organization_move(asset, new_organization_id, move_children=move_children, user=user)
+            crossing = crossing_links(asset.id, new_organization_id, move_children=move_children)
+            removed = list(AssetLink.objects.filter(id__in=[link["id"] for link in crossing]))
+            for link in removed:
+                link.delete()
+            if move_children:
+                moved = parent_descendants(asset.id)
+                with carrying():
+                    for descendant in Product.objects.filter(id__in=moved).exclude(prod_type_id=new_organization_id):
+                        descendant.prod_type_id = new_organization_id
+                        descendant.save()
+    except HierarchyPermissionError:
+        Product.objects.filter(id=asset.id).update(prod_type_id=old_organization_id)
+        asset.prod_type_id = old_organization_id
+        raise
     if removed:
         transaction.on_commit(lambda: _notify_links_removed(asset, removed), robust=True)
     affected = [old_organization_id, new_organization_id]
