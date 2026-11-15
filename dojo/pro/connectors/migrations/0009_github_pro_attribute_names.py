@@ -54,16 +54,29 @@ def add_pro_attribute_names(apps, schema_editor):
     record_model.objects.bulk_update(changed, ["attributes"], batch_size=500)
 
 
-def remove_pro_attribute_names(apps, schema_editor):
-    """Remove only the keys the forward step added: a Pro-named key still equal to the value it was copied from."""
+# The keys the 0008-era fetchers wrote and read, each with the Pro-named key that holds the same value
+LEGACY_KEYS = {
+    "github": (("REPO_ID", "REPOSITORY_ID"), ("FULL_NAME", "REPO_FULL_NAME"), ("HTML_URL", "REPO_URL"),
+               ("OWNER", "USER_NAME")),
+    "github-security": (("FULL_NAME", "REPO_FULL_NAME"), ("HTML_URL", "REPO_URL")),
+}
+
+
+def restore_legacy_attribute_names(apps, schema_editor):
+    """
+    Fill each legacy key a record lacks from its Pro-named equivalent; never delete a key.
+
+    A Pro-named key may have been stored before the forward step ran, so removing one could lose data. The ones
+    left behind are harmless to the 0008-era code, which reads only the legacy keys.
+    """
     record_model, records = _github_records(apps)
     changed = []
     for record in records.iterator(chunk_size=500):
         attributes = dict(record.attributes or {})
-        derived = pro_named_attributes(record.connector.connector_key, attributes)
-        added = [key for key, value in derived.items() if key in attributes and attributes[key] == value]
-        if added:
-            record.attributes = {key: value for key, value in attributes.items() if key not in added}
+        missing = {legacy: attributes[pro] for legacy, pro in LEGACY_KEYS.get(record.connector.connector_key, ())
+                   if legacy not in attributes and attributes.get(pro) is not None}
+        if missing:
+            record.attributes = {**attributes, **missing}
             changed.append(record)
     record_model.objects.bulk_update(changed, ["attributes"], batch_size=500)
 
@@ -75,5 +88,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(add_pro_attribute_names, remove_pro_attribute_names),
+        migrations.RunPython(add_pro_attribute_names, restore_legacy_attribute_names),
     ]

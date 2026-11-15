@@ -227,25 +227,52 @@ class GitHubAttributeNamesTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(once, self._attributes(records))
         self.assertEqual("renamed-org", once["org"]["USER_NAME"])
 
-    def test_migration_backward_removes_only_the_keys_it_added(self):
+    def test_migration_backward_keeps_every_key_and_restores_the_legacy_keys(self):
         records, originals = self._stored_records()
 
         MIGRATION.add_pro_attribute_names(django_apps, None)
-        MIGRATION.remove_pro_attribute_names(django_apps, None)
-        self.assertEqual(originals, self._attributes(records))
-        MIGRATION.remove_pro_attribute_names(django_apps, None)
-        self.assertEqual(originals, self._attributes(records))
+        forward = self._attributes(records)
+        MIGRATION.restore_legacy_attribute_names(django_apps, None)
+        # Every legacy key is back with its original value, and nothing is deleted
+        self.assertEqual(forward, self._attributes(records))
+        for key, original in originals.items():
+            self.assertEqual(original, {k: v for k, v in self._attributes(records)[key].items() if k in original})
+        MIGRATION.restore_legacy_attribute_names(django_apps, None)
+        self.assertEqual(forward, self._attributes(records))
 
-        # Records a later discovery rewrote with Pro's names (no old keys left) keep them
+        # Records a later discovery rewrote with Pro's names get the legacy keys the 0008-era code reads
         rediscovered = {
             "ghas": {"REPO_NAME": "repo-1", "REPO_FULL_NAME": "test-org/repo-1", "OWNER": "test-org",
-                     "REPO_ID": "101", "HAS_ISSUES": True},
+                     "REPO_URL": "https://github.com/test-org/repo-1", "REPO_ID": "101", "HAS_ISSUES": True},
             "user": {"REPOSITORY_ID": "401", "REPO_FULL_NAME": "alice/my-tool", "USER_NAME": "alice",
-                     "OWNER": "alice", "OWNER_ID": "5001", "OWNER_TYPE": "User", "ORGANIZATION_NAME": ""},
+                     "REPO_URL": "https://github.com/alice/my-tool", "OWNER_ID": "5001", "OWNER_TYPE": "User",
+                     "ORGANIZATION_NAME": ""},
         }
         for key, attributes in rediscovered.items():
             UpstreamRecord.objects.filter(pk=records[key].pk).update(attributes=attributes)
-        MIGRATION.remove_pro_attribute_names(django_apps, None)
+        MIGRATION.restore_legacy_attribute_names(django_apps, None)
         after = self._attributes(records)
-        self.assertEqual(rediscovered["ghas"], after["ghas"])
-        self.assertEqual(rediscovered["user"], after["user"])
+        self.assertEqual({**rediscovered["ghas"], "FULL_NAME": "test-org/repo-1",
+                          "HTML_URL": "https://github.com/test-org/repo-1"}, after["ghas"])
+        self.assertEqual({**rediscovered["user"], "REPO_ID": "401", "FULL_NAME": "alice/my-tool",
+                          "HTML_URL": "https://github.com/alice/my-tool", "OWNER": "alice"}, after["user"])
+
+    def test_migration_rollback_keeps_a_pro_key_that_predates_it(self):
+        records, originals = self._stored_records()
+        # USER_NAME and REPO_FULL_NAME were already stored, with the same values as OWNER and FULL_NAME
+        before = {**originals["org"], "USER_NAME": "corp-org", "REPO_FULL_NAME": "corp-org/service-x"}
+        UpstreamRecord.objects.filter(pk=records["org"].pk).update(attributes=before)
+        # A Pro key that differs from its legacy key: neither is overwritten
+        differing = {**originals["user"], "USER_NAME": "alice-renamed"}
+        UpstreamRecord.objects.filter(pk=records["user"].pk).update(attributes=differing)
+
+        MIGRATION.add_pro_attribute_names(django_apps, None)
+        MIGRATION.add_pro_attribute_names(django_apps, None)
+        MIGRATION.restore_legacy_attribute_names(django_apps, None)
+
+        after = UpstreamRecord.objects.get(pk=records["org"].pk).attributes
+        self.assertEqual("corp-org", after["USER_NAME"])
+        self.assertEqual("corp-org/service-x", after["REPO_FULL_NAME"])
+        self.assertEqual(before, {key: value for key, value in after.items() if key in before})
+        user_after = UpstreamRecord.objects.get(pk=records["user"].pk).attributes
+        self.assertEqual(("alice", "alice-renamed"), (user_after["OWNER"], user_after["USER_NAME"]))
