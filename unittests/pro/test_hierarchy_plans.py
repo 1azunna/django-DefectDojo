@@ -1154,3 +1154,53 @@ class PlanDryRunBoundsTest(PlanMixin, DojoTestCase):
         # 800, 600 and 400 ms left: each statement ran with a timeout of whole steps under it; at 200 ms it stopped.
         self.assertEqual([750, 500, 250], timeouts)
         self.assertEqual(0, ChangePlan.objects.count())  # the transaction is still usable
+
+
+class PlanPreloadTest(PlanMixin, DojoTestCase):
+
+    """The dry run preloads what its operations read, and nothing else."""
+
+    def big_tree(self):
+        big = Product.objects.create(name="AH Big", prod_type=self.org1, description="b")
+        kids = []
+        for i in range(3):
+            kid = Product.objects.create(name=f"AH Big Kid {i}", prod_type=self.org1, description="k")
+            services.set_parent(kid, big, user=None)
+            kids.append(kid)
+            for j in range(15):
+                grand = Product.objects.create(name=f"AH Big Grand {i}-{j:02d}", prod_type=self.org1, description="g")
+                services.set_parent(grand, kid, user=None)
+        return big, kids
+
+    def test_a_move_without_children_reads_only_its_own_links(self):
+        big, kids = self.big_tree()
+        alone = [{"op": "set_organization", "asset": big.id, "organization": self.org2.id, "move_children": False}]
+        along = [{"op": "set_organization", "asset": big.id, "organization": self.org2.id, "move_children": True}]
+        budget = 40  # fewer rows than the subtree has assets (3 children, 45 grandchildren)
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", budget):
+            body = self.create(self.editor, alone).json()
+            self.assertEqual([], body["diff"]["errors"])
+            self.assertEqual(["too_large"], [e["code"] for e in self.create(self.editor, along).json()["diff"]["errors"]])
+            plan = self.apply_now(self.editor, ChangePlan.objects.get(id=body["id"]))
+        self.assertEqual("applied", plan.status, plan.result)
+        self.assertEqual(self.org2.id, Product.objects.get(id=big.id).prod_type_id)
+        for kid in kids:  # left behind as top-level assets, their own children still under them
+            self.assertEqual((self.org1.id, None), (Product.objects.get(id=kid.id).prod_type_id, self.parent_of(kid)))
+            self.assertEqual(15, AssetLink.objects.filter(relationship="parent", source=kid).count())
+
+    def test_set_fields_reads_no_parent_chain(self):
+        with CaptureQueriesContext(connection) as ctx:
+            diff = plans.DryRun(self.editor).run([{"op": "set_fields", "asset": a.id, "fields": {"user_records": 1}}
+                                                  for a in (self.leaf, self.branch, self.spare)])
+        self.assertEqual([], diff["errors"])
+        self.assertEqual([], [q["sql"][:80] for q in ctx.captured_queries if WALK in q["sql"]])
+
+    def test_a_move_clears_the_parent_link_it_removes_for_later_operations(self):
+        # Moving Branch to Org Two removes Root -> Branch; nesting Branch under Other then starts from no parent.
+        body = self.create(self.editor, [{"op": "set_parent", "asset": self.branch.id, "parent": self.other.id},
+                                         {"op": "set_organization", "asset": self.branch.id,
+                                          "organization": self.org2.id}]).json()
+        self.assertEqual([], body["diff"]["errors"])
+        self.assertEqual([("parent", None, self.other.id, "", "AH Other")],
+                         [(c["field"], c["from"], c["to"], c["from_label"], c["to_label"])
+                          for c in body["diff"]["changes"] if c["field"] == "parent"])

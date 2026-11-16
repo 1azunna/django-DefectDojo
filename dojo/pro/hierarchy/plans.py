@@ -578,11 +578,13 @@ class DryRun:
             self.loaded_up |= set(chunk) | {p for p, _c in edges} | {c for _p, c in edges}
 
     def _load_subtrees(self, ids):
-        """The subtrees below ``ids`` (one walk per LOAD_CHUNK roots), their rows and their links."""
+        """
+        The subtrees below ``ids`` (one walk per LOAD_CHUNK roots), their rows and their links: what a move with
+        move_children takes along. The roots' own parents are not read: a move removes that link from the links.
+        """
         roots = sorted({i for i in ids if isinstance(i, int) and i not in self.loaded_down})
         if not roots:
             return
-        self._load_parents_up(roots)
         nodes = set(roots)
         for chunk in chunks(roots):
             edges = self._count(queries.parent_edges(chunk, up=False, limit=self._left()))
@@ -723,16 +725,29 @@ class DryRun:
 
     def _preload_hierarchy(self, ops):
         """
-        Before any operation runs, everything the operations reach, in set-based statements by LOAD_CHUNK ids: the
-        assets named, their parent chains, the subtrees and links of the assets that move, every one of those
-        assets' view and Product_Edit rights, Product_Type_Add_Product on the Organizations named, and the names the
-        plan creates that exist already. The operations then read nothing, or almost nothing, more.
+        Before any operation runs, what the operations read, in set-based statements by LOAD_CHUNK ids, and nothing
+        they do not read:
+
+        * every asset named (asset and parent of any operation), with its view and Product_Edit rights: each
+          operation checks them;
+        * the parent chains of set_parent's assets and parents and of create_asset's parents (the current parent and
+          the loop check walk them), and the rows of those assets' current parents (their Product_Edit and label);
+        * for set_organization with move_children (the default), the subtree it takes along with its rows and
+          links; without move_children, only the asset's own links and the assets at their other end (the links the
+          move removes, and Product_Edit on those assets);
+        * Product_Type_Add_Product on the Organizations named (create_asset and set_organization);
+        * the names create_organization and create_asset would create that exist already.
+
+        The operations then read nothing, or almost nothing, more.
         """
         named = self._referenced(ops, "asset") | self._referenced(ops, "parent")
         self._load(named)
-        self._load_parents_up(named)
-        self._load(set(self.loaded_up))
-        self._load_subtrees(self._referenced(ops, "asset", {"set_organization"}))
+        nested = self._referenced(ops, "asset", {"set_parent"})
+        self._load_parents_up(nested | self._referenced(ops, "parent", {"set_parent", "create_asset"}))
+        self._load({self.db_parent[i] for i in nested if i in self.db_parent})
+        moves = [op for op in ops if op.name == "set_organization" and not op.errors]
+        self._load_subtrees(self._referenced([op for op in moves if op.values.get("move_children", True)], "asset"))
+        self._load_links(self._referenced([op for op in moves if not op.values.get("move_children", True)], "asset"))
         organizations = sorted({i for i in (*self.lookups["org_id"], *self.lookups["org_name"].values())
                                 if isinstance(i, int)})
         with impersonate(self.user):
@@ -1030,7 +1045,9 @@ class DryRun:
             self._forbid(op, "asset", services.HierarchyPermissionError().detail)
         for link in crossing:
             self.links_removed.add(link["id"])
-            if link["relationship"] == Relationship.PARENT and self.parent.get(link["target_id"]) == link["source_id"]:
+            if link["relationship"] == Relationship.PARENT:
+                # A parent link the plan has not removed yet is its target's parent until phase 3 (parents are set
+                # after every move), so removing it leaves the target without one.
                 self.parent[link["target_id"]] = None
             if self.visible.get(link["source_id"]) and self.visible.get(link["target_id"]):
                 self.diff["parent_links_removed"].append({
