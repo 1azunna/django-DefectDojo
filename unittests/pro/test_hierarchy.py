@@ -523,7 +523,21 @@ class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertEqual(["AH Leaf", "AH Branch"], names(response))  # by parent name: "AH Branch" < "AH Root"
         response = self.client.get(reverse("view_product_type", args=[self.org1.id]),
                                    {"has_children": "true", "o": "children"})
-        self.assertEqual(["AH Root", "AH Branch"], [p.name for p in response.context["products"]])  # 1 child, 3
+        # One visible child each: the tie is broken by name.
+        self.assertEqual(["AH Branch", "AH Root"], [p.name for p in response.context["products"]])
+
+    def test_hierarchy_sorts_break_ties_by_name_then_id(self):
+        # Six children of Root, created in reverse name order: their parent name and child count (0) all tie.
+        for letter in "FEDCBA":
+            kid = Product.objects.create(name=f"AH Tie {letter}", prod_type=self.org1, description="t")
+            services.set_parent(kid, self.root, user=None)
+        self.client.force_login(self.admin)
+        expected = [f"AH Tie {letter}" for letter in "ABCDEF"]
+        for order in ("parent", "-parent", "children", "-children"):
+            for url in (reverse("product"), reverse("view_product_type", args=[self.org1.id])):
+                response = self.client.get(url, {"name": "AH Tie", "o": order, "page_size": 25})
+                key = "prod_list" if url == reverse("product") else "products"
+                self.assertEqual(expected, [p.name for p in response.context[key]], (order, url))
 
     def test_asset_list_datatable_has_an_entry_per_column(self):
         # DataTables needs one "columns" entry per table column, in order, or the page warns "Incorrect column

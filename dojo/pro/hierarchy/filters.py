@@ -29,7 +29,13 @@ def has_children(queryset, name, value):
 
 class HierarchyOrderingFilter(OrderingFilter):
 
-    """The OSS ordering filter, plus the two annotations the hierarchy sorts need, added only when asked for."""
+    """
+    The OSS ordering filter, plus the two annotations the hierarchy sorts need, added only when asked for. A parent name
+    or a child count is shared by many assets, so those sorts end with the asset's name, then its id, ascending (the
+    list's default order whatever the direction asked for), and assets that tie always come back in the same order.
+    """
+
+    TIE_BREAK = ("name", "id")
 
     def filter(self, qs, value):
         keys = {v.lstrip("-") for v in value or () if v}
@@ -37,4 +43,7 @@ class HierarchyOrderingFilter(OrderingFilter):
             qs = qs.annotate(pro_parent_name=queries.parent_name_subquery(get_current_user()))
         if "children" in keys:
             qs = qs.annotate(pro_child_count=queries.child_count_subquery(get_current_user()))
-        return super().filter(qs, value)
+        qs = super().filter(qs, value)
+        if keys & {"parent", "children"}:
+            qs = qs.order_by(*qs.query.order_by, *self.TIE_BREAK)
+        return qs
