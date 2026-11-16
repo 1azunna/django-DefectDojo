@@ -15,8 +15,10 @@ from __future__ import annotations
 from collections import deque
 
 from crum import impersonate
-from django.db.models import Count, Exists, IntegerField, OuterRef, Q, Subquery, Value
-from django.db.models.functions import Coalesce, Lower
+from django.contrib.postgres.fields import ArrayField
+from django.db import connection
+from django.db.models import Case, Count, Exists, F, Func, IntegerField, OuterRef, Q, Subquery, Value, When, Window
+from django.db.models.functions import Cast, Coalesce, Lower, RowNumber
 from django.urls import reverse
 
 from dojo.authorization.roles_permissions import Permissions
@@ -74,13 +76,9 @@ class Graph:
         self.user = user
         self.out: dict[int, list[tuple[int, str]]] = {}
         self.into: dict[int, list[tuple[int, str]]] = {}
-        self.names: dict[int, str] = {}
-        for source, target, relationship, source_name, target_name in visible_links(user).values_list(
-                "source_id", "target_id", "relationship", "source__name", "target__name"):
+        for source, target, relationship in visible_links(user).values_list("source_id", "target_id", "relationship"):
             self.out.setdefault(source, []).append((target, relationship))
             self.into.setdefault(target, []).append((source, relationship))
-            self.names[source] = source_name
-            self.names[target] = target_name
 
     def parent(self, node) -> int | None:
         return next((s for s, rel in self.into.get(node, ()) if rel == Relationship.PARENT), None)
@@ -187,106 +185,181 @@ def relationships():
     return [{key: str(value) for key, value in row.items()} for row in RELATIONSHIPS]
 
 
+# Every node of one tree response, all trees together. Pro's schema bounds depth, children per node and roots but
+# documents no total, so this cap is ours: a tree is grown breadth-first and stops when it is reached; the nodes
+# cut off keep has_more_children (loaded fewer than total_children), so a client expands them with
+# expand_tree_down. The database never returns more link rows per query than the nodes still allowed.
+MAX_NODES = 2000
+
+LINK_TABLE = AssetLink._meta.db_table
+
+
+def _walk(user, origins, relationship_types, select, *, findings=False):
+    """
+    Run ``select`` in the database over ``walk(origin, node)``: each visible asset below each of ``origins`` over
+    visible links of ``relationship_types`` (each pair once, never the origin itself; a loop across types ends).
+    With ``findings``, ``found(fid, pid, severity)`` holds the user's active findings. Returns the rows of
+    ``select``, which aggregates, so nothing grows with the size of the subtrees.
+    """
+    visible_sql, params = viewable_products(user).order_by().values("id").query.sql_with_params()
+    ctes = [f"visible(id) AS ({visible_sql})",
+            f"""walk(origin, node) AS (
+                SELECT l.source_id, l.target_id FROM {LINK_TABLE} l
+                WHERE l.source_id = ANY(%s) AND l.relationship = ANY(%s) AND l.target_id <> l.source_id
+                  AND l.source_id IN (SELECT id FROM visible) AND l.target_id IN (SELECT id FROM visible)
+                UNION
+                SELECT w.origin, l.target_id FROM walk w JOIN {LINK_TABLE} l ON l.source_id = w.node
+                WHERE l.relationship = ANY(%s) AND l.target_id <> w.origin
+                  AND l.target_id IN (SELECT id FROM visible))"""]
+    params = [*params, list(origins), [str(t) for t in relationship_types], [str(t) for t in relationship_types]]
+    if findings:
+        found_sql, found_params = (get_authorized_findings(Permissions.Finding_View, user).filter(active=True)
+                                   .order_by().values_list("id", "test__engagement__product_id", "severity")
+                                   .query.sql_with_params())
+        ctes.append(f"found(fid, pid, severity) AS ({found_sql})")
+        params += found_params
+    with connection.cursor() as cursor:
+        cursor.execute(f"WITH RECURSIVE {', '.join(ctes)} {select}", params)
+        return cursor.fetchall()
+
+
+def indirect_counts(user, product_ids) -> dict[int, int]:
+    """Active findings of each asset's visible descendants over ``parent`` and ``contains`` (Q4), each once."""
+    if not product_ids:
+        return {}
+    return dict(_walk(user, product_ids, ROLLUP, "SELECT w.origin, COUNT(DISTINCT f.fid) FROM walk w "
+                      "JOIN found f ON f.pid = w.node GROUP BY w.origin", findings=True))
+
+
 class TreeBuilder:
 
     """
-    Builds Pro's Node / Edge dicts for nodes the caller picked, with their counts, in a fixed number of queries
-    whatever the size of the trees (names come with the graph; ``facts`` is three queries for every tree at once).
-    ``relationship_types``: the link types followed down (empty: every type); ``total_children`` counts the same.
+    Builds Pro's Node / Edge dicts. Trees grow breadth-first, all trees of a response together: one query per level
+    reads the next window of children of every node on the frontier (sorted by name, at most ``per_level`` each),
+    limited to the nodes still allowed (``MAX_NODES`` in all). ``facts`` then reads what every placed node shows in a
+    fixed number of queries. ``relationship_types``: the link types followed down (empty: every type);
+    ``total_children`` counts the same types.
     """
 
-    def __init__(self, user, graph: Graph | None = None, relationship_types=None):
+    def __init__(self, user, relationship_types=None, budget=None):
         self.user = user
-        self.graph = graph or Graph(user)
         self.relationship_types = tuple(relationship_types) if relationship_types else None
         self.labels = dict(Relationship.choices)
+        self.budget = MAX_NODES if budget is None else budget
 
-    def children(self, node):
-        return self.graph.children(node, self.relationship_types)
+    def links(self):
+        links = visible_links(self.user)
+        return links.filter(relationship__in=self.relationship_types) if self.relationship_types else links
 
-    def sorted_children(self, node):
-        names = self.graph.names
-        return sorted(self.children(node), key=lambda cr: (names[cr[0]].lower(), cr[0], cr[1]))
+    def take(self, n=1):
+        self.budget -= n
+
+    def child_rows(self, sources, low, high, limit):
+        """Children ranked ``low`` < rank <= ``high`` of each of ``sources``, in frontier order; at most ``limit``."""
+        if limit <= 0 or not sources:
+            return []
+        position = Func(Cast(Value(list(sources)), ArrayField(IntegerField())), F("source_id"),
+                        function="array_position", output_field=IntegerField())
+        return list(self.links().filter(source_id__in=sources)
+                    .annotate(rank=Window(RowNumber(), partition_by=[F("source_id")],
+                                          order_by=[Lower("target__name").asc(), F("target_id").asc(),
+                                                    F("relationship").asc()]))
+                    .filter(rank__gt=low, rank__lte=high)
+                    .annotate(position=position).order_by("position", "rank")
+                    .values_list("source_id", "target_id", "relationship")[:limit])
 
     def edge(self, source, target, relationship):
         return {"source_id": source, "target_id": target, "relationship_code": relationship,
                 "relationship_label": str(self.labels.get(relationship, relationship))}
 
+    def grow(self, starts, depth, per_level, *, offset=0):
+        """
+        ``starts``: ``[(placed, edges, node)]``, each node already placed in its tree. Breadth-first, every tree at
+        once; ``offset`` skips that many children of the start nodes only. Stops when no node is allowed any more.
+        """
+        frontier = list(starts)
+        for level in range(depth):
+            if not frontier or self.budget <= 0:
+                break
+            low = offset if level == 0 else 0
+            sources = list(dict.fromkeys(node for _placed, _edges, node in frontier))
+            rows: dict[int, list] = {}
+            for source, target, relationship in self.child_rows(sources, low, low + per_level, self.budget):
+                rows.setdefault(source, []).append((target, relationship))
+            following = []
+            for placed, edges, node in frontier:
+                loaded = low
+                for target, relationship in rows.get(node, ()):
+                    if target not in placed:
+                        if self.budget <= 0:
+                            break
+                        level_above = placed[node]["level"]
+                        placed[target] = {"parent_id": node, "relationship": relationship,
+                                          "level": level_above + 1 if level_above is not None else 1}
+                        self.take()
+                        following.append((placed, edges, target))
+                    edges.append(self.edge(node, target, relationship))
+                    loaded += 1
+                placed[node]["loaded_children"] = loaded
+            frontier = following
+
     def facts(self, ids) -> dict[int, dict]:
-        """Name, Organization, counts and edit permission of visible assets among ``ids``."""
-        ids = set(ids)
-        info = {row["id"]: row for row in viewable_products(self.user).filter(id__in=list(ids)).values(
+        """Name, Organization, counts, child count, visible parent and edit permission (six queries)."""
+        ids = list(set(ids))
+        info = {row["id"]: row for row in viewable_products(self.user).filter(id__in=ids).values(
             "id", "name", "prod_type_id", "prod_type__name")}
-        subtrees = {pid: self.graph.descendants(pid) for pid in info}
-        counts = direct_counts(self.user, set(info).union(*subtrees.values()))
-        editable = editable_ids(self.user, list(info))
-        return {pid: {**row, "direct": counts.get(pid, 0),
-                      "indirect": sum(counts.get(d, 0) for d in subtrees[pid]), "editable": pid in editable}
+        ids = list(info)
+        direct = direct_counts(self.user, ids)
+        indirect = indirect_counts(self.user, ids)
+        editable = editable_ids(self.user, ids)
+        totals = dict(self.links().filter(source_id__in=ids).order_by().values_list("source_id")
+                      .annotate(n=Count("id")))
+        parents = dict(visible_links(self.user).filter(relationship=Relationship.PARENT, target_id__in=ids)
+                       .values_list("target_id", "source_id"))
+        return {pid: {**row, "direct": direct.get(pid, 0), "indirect": indirect.get(pid, 0),
+                      "total": totals.get(pid, 0), "parent": parents.get(pid), "editable": pid in editable}
                 for pid, row in info.items()}
 
     def node(self, pid, place, fact):
-        total = len(self.children(pid))
         return {
             "id": pid,
             "name": fact["name"],
             "url": reverse("view_product", args=[pid]),
-            "parent_id": place.get("parent_id"),
+            "parent_id": place["parent_id"] if "parent_id" in place else fact["parent"],
             "relationship": place.get("relationship"),
             "level": place.get("level"),
-            "has_more_children": total > place.get("loaded_children", 0),
-            "total_children": total,
+            "has_more_children": fact["total"] > place.get("loaded_children", 0),
+            "total_children": fact["total"],
             "findings_count": fact["direct"],
             "direct_findings_count": fact["direct"],
             "indirect_findings_count": fact["indirect"],
             "asset_type": None,
             "asset_type_label": None,
             "asset_type_icon": None,
-            "has_parent": self.graph.parent(pid) is not None,
+            "has_parent": fact["parent"] is not None,
             "permissions": {"organization": fact["prod_type_id"], "organization_label": fact["prod_type__name"],
                             "has_view_permission": True, "has_edit_permission": fact["editable"]},
         }
 
-    def nodes(self, placed: dict[int, dict], facts=None) -> dict[int, dict]:
-        """``placed``: ``{id: {"parent_id", "relationship", "level", "loaded_children"}}`` -> Pro nodes."""
-        facts = self.facts(placed) if facts is None else facts
-        return {pid: self.node(pid, place, facts[pid]) for pid, place in placed.items() if pid in facts}
-
     def tree(self, root, placed, edges, facts) -> dict:
-        nodes = self.nodes(placed, facts)
+        nodes = {pid: self.node(pid, place, facts[pid]) for pid, place in placed.items() if pid in facts}
         return {"root": nodes[root], "nodes": [nodes[n] for n in placed if n != root and n in nodes], "edges": edges}
 
-    def grow(self, start_nodes, depth, per_level, placed, edges, *, offset=0):
-        """Breadth-first from ``start_nodes`` (already placed), at most ``per_level`` children per node per level."""
-        frontier = list(start_nodes)
-        for _level in range(depth):
-            following = []
-            for node in frontier:
-                children = self.sorted_children(node)
-                window = children[offset:offset + per_level] if node in start_nodes else children[:per_level]
-                loaded = 0
-                for child, relationship in window:
-                    edges.append(self.edge(node, child, relationship))
-                    loaded += 1
-                    if child in placed:
-                        continue
-                    placed[child] = {"parent_id": node, "relationship": relationship,
-                                     "level": placed[node]["level"] + 1 if placed[node]["level"] is not None else 1}
-                    following.append(child)
-                placed[node]["loaded_children"] = (offset if node in start_nodes else 0) + loaded
-            frontier = following
-            if not frontier:
-                break
-
     def trees(self, roots, depth, per_level) -> list[dict]:
-        """One Tree per root (roots already known visible), all from one ``facts`` call."""
-        grown = []
-        for root in roots:
-            placed = {root: {"parent_id": self.graph.parent(root), "relationship": None, "level": None}}
-            edges: list[dict] = []
-            self.grow([root], depth, per_level, placed, edges)
-            grown.append((root, placed, edges))
+        """One Tree per root (roots known visible; each counts against the cap), grown together."""
+        roots = roots[:max(self.budget, 0)]
+        self.take(len(roots))
+        grown = [(root, {root: {"relationship": None, "level": None}}, []) for root in roots]
+        self.grow([(placed, edges, root) for root, placed, edges in grown], depth, per_level)
         facts = self.facts({pid for _root, placed, _edges in grown for pid in placed})
         return [self.tree(root, placed, edges, facts) for root, placed, edges in grown if root in facts]
+
+    def up(self, node):
+        """The visible link above ``node``: over ``parent``, or over ``relationship_types`` in their order."""
+        wanted = self.relationship_types or (Relationship.PARENT,)
+        order = Case(*(When(relationship=t, then=Value(i)) for i, t in enumerate(wanted)), output_field=IntegerField())
+        return (visible_links(self.user).filter(target_id=node, relationship__in=wanted)
+                .order_by(order, Lower("source__name"), "source_id").values_list("source_id", "relationship").first())
 
 
 def _visible_ids(user, ids):
@@ -302,75 +375,81 @@ def load_tree(user, root_ids, *, depth=3, per_level=5, relationship_types=None):
 
 
 def expand_down(user, node_id, *, depth=1, limit=10, offset=0, relationship_types=None):
-    """Pro's ``expand_tree_down``: the next page of a node's children (and ``depth`` - 1 levels below them)."""
+    """
+    Pro's ``expand_tree_down``: the next page of a node's children (and ``depth`` - 1 levels below them). The node
+    itself is read too (for ``total``), so it counts against the cap although it is not returned.
+    """
     if node_id not in _visible_ids(user, [node_id]):
         return None
     builder = TreeBuilder(user, relationship_types=relationship_types)
     placed = {node_id: {"parent_id": None, "relationship": None, "level": 0}}
+    builder.take()
     edges: list[dict] = []
-    builder.grow([node_id], depth, limit, placed, edges, offset=offset)
-    nodes = builder.nodes(placed)
-    total = len(builder.children(node_id))
+    builder.grow([(placed, edges, node_id)], depth, limit, offset=offset)
+    facts = builder.facts(placed)
+    nodes = {pid: builder.node(pid, place, facts[pid]) for pid, place in placed.items() if pid in facts}
+    total = facts[node_id]["total"]
     return {"nodes": [nodes[n] for n in placed if n != node_id and n in nodes], "edges": edges,
             "has_more": total > offset + limit, "total": total}
 
 
 def expand_up(user, node_id, *, depth_up=2, per_level=10, depth_down=0, relationship_types=None):
     """
-    Pro's ``expand_tree_up``: the visible ancestors of a node (``parent`` links), each with its first children, the
-    path down to the node, and ``depth_down`` levels below the node.
+    Pro's ``expand_tree_up``: the visible ancestors of a node (over ``parent``, or over ``relationship_types`` when
+    given: the first listed type found, then the first source by name), each with its first children, the path
+    down to the node, and ``depth_down`` levels below the node. The path is placed first, so it is always drawn.
     """
     if node_id not in _visible_ids(user, [node_id]):
         return None
     builder = TreeBuilder(user, relationship_types=relationship_types)
-    chain = builder.graph.ancestors(node_id)[:depth_up]
-    top = chain[-1] if chain else node_id
-    placed = {top: {"parent_id": builder.graph.parent(top), "relationship": None, "level": None}}
+    chain: list[tuple[int, str]] = []  # (ancestor, relationship to the asset below it), nearest first
+    below = node_id
+    while len(chain) < depth_up and (link := builder.up(below)) is not None:
+        if link[0] == node_id or any(link[0] == a for a, _r in chain):
+            break
+        chain.append(link)
+        below = link[0]
+    path = [a for a, _r in reversed(chain)] + [node_id]
+    placed = {path[0]: {"relationship": None, "level": None}}
+    for level, (asset, (above, relationship)) in enumerate(zip(path[1:], reversed(chain), strict=True), start=1):
+        placed[asset] = {"parent_id": above, "relationship": relationship, "level": level}
+    builder.take(len(placed))
     edges: list[dict] = []
-    for ancestor in reversed(chain):
-        builder.grow([ancestor], 1, per_level, placed, edges)
-        # The path down to the target is always drawn, even past the per-level window.
-        below = next((a for a in [*chain, node_id] if builder.graph.parent(a) == ancestor), None)
-        if below is not None and below not in placed:
-            relationship = Relationship.PARENT
-            edges.append(builder.edge(ancestor, below, relationship))
-            level = placed[ancestor]["level"]
-            placed[below] = {"parent_id": ancestor, "relationship": relationship,
-                             "level": level + 1 if level is not None else 1}
+    for above in path[:-1]:
+        builder.grow([(placed, edges, above)], 1, per_level)
+    for asset in path[1:]:
+        place = placed[asset]
+        if not any(e["source_id"] == place["parent_id"] and e["target_id"] == asset for e in edges):
+            edges.append(builder.edge(place["parent_id"], asset, place["relationship"]))
     if depth_down:
-        builder.grow([node_id], depth_down, per_level, placed, edges)
-    nodes = builder.nodes(placed)
-    return {"tree": {"root": nodes[top], "nodes": [nodes[n] for n in placed if n != top and n in nodes],
-                     "edges": edges},
-            "highlight_node_id": node_id, "target_level": len(chain)}
-
-
-def parent_roots(graph: Graph) -> set[int]:
-    """Visible assets heading a parent tree: a visible child over ``parent``, and no visible parent."""
-    children = {target for links in graph.out.values() for target, rel in links if rel == Relationship.PARENT}
-    return {source for source, links in graph.out.items()
-            if source not in children and any(rel == Relationship.PARENT for _target, rel in links)}
+        builder.grow([(placed, edges, node_id)], depth_down, per_level)
+    facts = builder.facts(placed)
+    tree = builder.tree(path[0], placed, edges, facts)
+    return {"tree": tree, "highlight_node_id": node_id, "target_level": len(chain)}
 
 
 def load_forest(user, *, depth=3, per_level=5, max_roots=25, relationship_types=None):
     """
-    Pro's ``load_forest``: every parent tree the user can see. Roots head a parent tree (children but no parent),
-    ordered by Organization name, then name. Traversal follows ``parent`` only unless ``relationship_types`` names
-    others. ``unconnected_count``: visible assets with no visible link of a followed type.
+    Pro's ``load_forest``: every parent tree the user can see. Roots head a parent tree (a visible child over
+    ``parent`` and no visible parent), ordered by Organization name, then name. Traversal follows ``parent`` only
+    unless ``relationship_types`` names others. ``unconnected_count``: visible assets with no visible link of a
+    followed type. Roots and counts are SQL; the trees share the node cap.
     """
     relationship_types = tuple(relationship_types) if relationship_types else (Relationship.PARENT,)
     builder = TreeBuilder(user, relationship_types=relationship_types)
-    roots = parent_roots(builder.graph)
-    ordered = list(viewable_products(user).filter(id__in=list(roots)).order_by("prod_type__name", "name", "id")
-                   .values_list("id", flat=True)[:max_roots]) if roots else []
-    connected = set()
-    for source, links in builder.graph.out.items():
-        for target, relationship in links:
-            if relationship in relationship_types:
-                connected.update((source, target))
-    unconnected = viewable_products(user).count() - len(connected)
+    roots = viewable_products(user).filter(visible_child_exists(user)).exclude(visible_parent_exists(user))
+    total = roots.count()
+    ordered = list(roots.order_by("prod_type__name", "name", "id").values_list("id", flat=True)[:max_roots])
+    unconnected = (viewable_products(user).exclude(_link_exists(user, relationship_types, outgoing=True))
+                   .exclude(_link_exists(user, relationship_types, outgoing=False)).count())
     return {"trees": builder.trees(ordered, depth, per_level), "relationships": relationships(),
-            "total_roots": len(roots), "has_more_roots": len(roots) > max_roots, "unconnected_count": unconnected}
+            "total_roots": total, "has_more_roots": total > max_roots, "unconnected_count": unconnected}
+
+
+def _link_exists(user, relationship_types, *, outgoing):
+    visible = viewable_products(user).order_by().values("id")
+    links = AssetLink.objects.filter(relationship__in=relationship_types, source_id__in=visible, target_id__in=visible)
+    return Exists(links.filter(source_id=OuterRef("pk")) if outgoing else links.filter(target_id=OuterRef("pk")))
 
 
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
@@ -380,44 +459,50 @@ def node_stats(user, node_id):
     """
     Pro's ``node_stats`` for one visible asset: its active findings (direct), those of its visible descendants over
     ``parent`` and ``contains`` (indirect, each finding once; Q4), by severity, and its visible descendants over
-    ``parent`` only (``descendant_count``, the schema's "Parent relationship only").
+    ``parent`` only (``descendant_count``, the schema's "Parent relationship only"). Aggregated in the database.
     """
     if node_id not in _visible_ids(user, [node_id]):
         return None
-    graph = Graph(user)
-    below = graph.descendants(node_id)
     direct = dict.fromkeys(SEVERITIES, 0)
+    direct.update(get_authorized_findings(Permissions.Finding_View, user).filter(
+        active=True, test__engagement__product_id=node_id).order_by().values_list("severity")
+        .annotate(n=Count("id", distinct=True)))
     indirect = dict.fromkeys(SEVERITIES, 0)
-    rows = (get_authorized_findings(Permissions.Finding_View, user).filter(
-        active=True, test__engagement__product_id__in=[node_id, *below]).order_by()
-        .values_list("test__engagement__product_id", "severity").annotate(n=Count("id", distinct=True)))
-    for product_id, severity, count in rows:
-        bucket = direct if product_id == node_id else indirect
-        bucket[severity] = bucket.get(severity, 0) + count
+    indirect.update(_walk(user, [node_id], ROLLUP, "SELECT f.severity, COUNT(DISTINCT f.fid) FROM walk w "
+                          "JOIN found f ON f.pid = w.node GROUP BY f.severity", findings=True))
+    descendants = _walk(user, [node_id], (Relationship.PARENT,), "SELECT COUNT(DISTINCT node) FROM walk")[0][0]
     return {"node_id": node_id, "direct_findings": sum(direct.values()), "indirect_findings": sum(indirect.values()),
-            "descendant_count": len(graph.descendants(node_id, relationships=(Relationship.PARENT,))),
-            "direct_by_severity": direct, "indirect_by_severity": indirect}
+            "descendant_count": descendants, "direct_by_severity": direct, "indirect_by_severity": indirect}
+
+
+def _max_depth(user):
+    """Levels below the deepest visible parent-tree root (one row from the database)."""
+    visible_sql, params = viewable_products(user).order_by().values("id").query.sql_with_params()
+    sql = f"""WITH RECURSIVE visible(id) AS ({visible_sql}),
+        links AS (SELECT source_id, target_id FROM {LINK_TABLE} WHERE relationship = %s
+                  AND source_id IN (SELECT id FROM visible) AND target_id IN (SELECT id FROM visible)),
+        walk(node, depth, path) AS (
+            SELECT l.target_id, 1, ARRAY[l.source_id, l.target_id] FROM links l
+            WHERE NOT EXISTS (SELECT 1 FROM links p WHERE p.target_id = l.source_id)
+            UNION ALL
+            SELECT l.target_id, w.depth + 1, w.path || l.target_id FROM walk w JOIN links l ON l.source_id = w.node
+            WHERE NOT l.target_id = ANY(w.path))
+        SELECT COALESCE(MAX(depth), 0) FROM walk"""
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [*params, str(Relationship.PARENT)])
+        return cursor.fetchone()[0]
 
 
 def structure_summary(user, *, limit=25):
     """
     Pro's ``structure_summary`` over what the user can view: totals, assets outside any parent tree, names that
-    collide case-insensitively, and Organizations with no visible asset. Counts are complete; examples are capped.
+    collide case-insensitively, and Organizations with no visible asset. Counts are SQL aggregates (complete);
+    examples are capped at ``limit``; no tree is built.
     """
     assets = viewable_products(user).order_by()
     with impersonate(user):
         organizations = get_authorized_product_types(Permissions.Product_Type_View).order_by()
-    graph = Graph(user)
-    roots = parent_roots(graph)
-    depth = 0
-    for root in roots:
-        level, frontier, seen = 0, [root], {root}
-        while frontier:
-            below = {child for node in frontier for child, _rel in graph.children(node, (Relationship.PARENT,))}
-            frontier = list(below - seen)
-            seen |= below
-            level += 1 if frontier else 0
-        depth = max(depth, level)
+    roots = assets.filter(visible_child_exists(user)).exclude(visible_parent_exists(user))
     orphans = assets.filter(~visible_parent_exists(user), ~visible_child_exists(user))
     duplicates = (assets.annotate(lowered=Lower("name")).values("lowered").annotate(n=Count("id")).filter(n__gte=2)
                   .order_by("lowered"))
@@ -428,8 +513,8 @@ def structure_summary(user, *, limit=25):
         groups.setdefault(name.lower(), []).append((pid, name))
     empty = organizations.filter(~Exists(assets.filter(prod_type_id=OuterRef("pk")).values("id")))
     return {
-        "totals": {"organizations": organizations.count(), "assets": assets.count(), "roots": len(roots),
-                   "max_depth": depth},
+        "totals": {"organizations": organizations.count(), "assets": assets.count(), "roots": roots.count(),
+                   "max_depth": _max_depth(user)},
         "orphans": {"count": orphans.count(), "examples": [
             {"id": pid, "name": name, "url": reverse("view_product", args=[pid])}
             for pid, name in orphans.order_by("name", "id").values_list("id", "name")[:limit]]},

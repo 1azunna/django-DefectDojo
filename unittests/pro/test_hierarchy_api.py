@@ -1,5 +1,7 @@
 """Asset Hierarchy (phase 2): Pro's v2 hierarchy API (tree reads, remove_parent, bulk_update) and its schema."""
 import json
+from collections import Counter
+from unittest.mock import patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -153,6 +155,14 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
         self.assertEqual(2, levels[self.leaf.id])
         self.assertEqual(3, levels[grandkid.id])  # depth_down loads the target's children
         self.assertEqual(None, data["tree"]["root"]["level"])
+        # relationship_types applies upward too: Contained has no parent, but Root contains it.
+        alone = self.read(self.editor, "expand_tree_up", target_node_id=self.contained.id).json()
+        self.assertEqual((self.contained.id, 0), (alone["tree"]["root"]["id"], alone["target_level"]))
+        up = self.read(self.editor, "expand_tree_up", target_node_id=self.contained.id,
+                       relationship_types=["contains"]).json()
+        self.assertEqual((self.root.id, 1), (up["tree"]["root"]["id"], up["target_level"]))
+        self.assertIn({"source_id": self.root.id, "target_id": self.contained.id, "relationship_code": "contains",
+                       "relationship_label": "contains"}, up["tree"]["edges"])
         top = self.read(self.editor, "expand_tree_up", target_node_id=self.leaf.id, depth_up=0, depth_down=1).json()
         self.assertEqual((self.leaf.id, 0), (top["tree"]["root"]["id"], top["target_level"]))
         self.assertEqual([grandkid.id], [n["id"] for n in top["tree"]["nodes"]])
@@ -242,6 +252,10 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
                 self.assertEqual(400, response.status_code, response.content)
                 self.assertEqual({field, "message"}, set(response.json()))
                 self.assertTrue(response.json()["message"].startswith(field), response.json()["message"])
+        # Pro's documented v2 validation body (custom_fields' 400 example): the field map plus a "message" sentence.
+        response = self.read(self.editor, "load_tree", root_node_ids=[self.root.id], initial_depth=11)
+        self.assertEqual({"initial_depth": ["Ensure this value is less than or equal to 10."],
+                          "message": "initial_depth: Ensure this value is less than or equal to 10."}, response.json())
         # The upper limits themselves are accepted.
         for endpoint, body in (("load_tree", {"root_node_ids": [self.root.id], "initial_depth": 10,
                                               "nodes_per_level": 100}),
@@ -274,14 +288,86 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
                 result[endpoint] = len(ctx.captured_queries)
             return result
 
+        self.kid("AH Grandkid", self.leaf)  # the small tree is as deep as the large one: queries follow levels
         small = counts()
         for i in range(15):
             self.kid(f"AH Grandkid {i}", self.kid(f"AH Kid {i}", self.branch))
             self.kid(f"AH Other Kid {i}", self.other)
         tree = self.read(self.editor, "load_tree", root_node_ids=[self.root.id], initial_depth=5,
                          nodes_per_level=100).json()["trees"][0]
-        self.assertEqual(34, len(tree["nodes"]))
+        self.assertEqual(35, len(tree["nodes"]))
         self.assertEqual(small, counts())
+
+    def big_tree(self):
+        """Under Spare: 6 children, 36 grandchildren, 216 great-grandchildren (258 assets, parent links only)."""
+        levels, created = [[self.spare]], 0
+        for depth in range(3):
+            products = Product.objects.bulk_create([
+                Product(name=f"AH Cap {depth} {i} {j}", prod_type=self.org1, description="c")
+                for i, _parent in enumerate(levels[-1]) for j in range(6)])
+            AssetLink.objects.bulk_create([
+                AssetLink(source=levels[-1][k // 6], target=product, relationship="parent")
+                for k, product in enumerate(products)])
+            levels.append(products)
+            created += len(products)
+        return created
+
+    def rows_read(self, endpoint, **body):
+        """The response, and the rows each database query returned while serving it."""
+        rows = []
+
+        def record(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            rows.append(context["cursor"].rowcount)
+            return result
+
+        with connection.execute_wrapper(record):
+            response = self.read(self.editor, endpoint, **body)
+        self.assertEqual(200, response.status_code, response.content)
+        return response.json(), rows
+
+    def test_tree_size_is_capped_and_reads_are_bounded(self):
+        self.assertEqual(258, self.big_tree())
+        wide = {"initial_depth": 3, "nodes_per_level": 100}
+        # Under the cap the tree comes back whole, with nothing left to expand.
+        data, rows = self.rows_read("load_tree", root_node_ids=[self.spare.id], **wide)
+        tree = data["trees"][0]
+        self.assertEqual(258, len(tree["nodes"]))
+        self.assertFalse(any(n["has_more_children"] for n in [tree["root"], *tree["nodes"]]))
+        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 100):
+            # Over the cap: exactly 100 nodes, breadth-first, the cut-off ones flagged; no query returns more rows.
+            data, rows = self.rows_read("load_tree", root_node_ids=[self.spare.id], **wide)
+            tree = data["trees"][0]
+            self.assertEqual(99, len(tree["nodes"]))
+            self.assertEqual(99, len(tree["edges"]))
+            self.assertEqual({1: 6, 2: 36, 3: 57}, Counter(n["level"] for n in tree["nodes"]))
+            # 57 great-grandchildren fit: nine grandchildren keep all six, the tenth three, the other 26 none.
+            cut = [n for n in tree["nodes"] if n["has_more_children"]]
+            self.assertEqual((27, {2}, {6}), (len(cut), {n["level"] for n in cut},
+                                              {n["total_children"] for n in cut}))
+            self.assertLessEqual(max(rows), 100)
+            forest, rows = self.rows_read("load_forest", **wide)
+            self.assertEqual(100, sum(1 + len(t["nodes"]) for t in forest["trees"]))
+            self.assertLessEqual(max(rows), 100)
+            down, rows = self.rows_read("expand_tree_down", node_id=self.spare.id, depth=3, limit=100)
+            # The node expanded is read too, so it counts: 99 below it.
+            self.assertEqual((99, 6, False), (len(down["nodes"]), down["total"], down["has_more"]))
+            self.assertLessEqual(max(rows), 100)
+        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 20):
+            # The path (Spare, the child) first, then Spare's other 5 children, then 13 of the child's 42 below it.
+            kid = tree["nodes"][0]["id"]
+            up, rows = self.rows_read("expand_tree_up", target_node_id=kid, depth_up=1, depth_down=2,
+                                      nodes_per_level=100)
+            self.assertEqual((self.spare.id, 20), (up["tree"]["root"]["id"], 1 + len(up["tree"]["nodes"])))
+            self.assertTrue(next(n for n in up["tree"]["nodes"] if n["id"] == kid)["total_children"] == 6)
+            self.assertLessEqual(max(rows), 20)
+        # Counts over the whole subtree are aggregated in the database: one row per asset asked about, at most.
+        stats, rows = self.rows_read("node_stats", node_id=self.spare.id)
+        self.assertEqual((258, 0), (stats["descendant_count"], stats["indirect_findings"]))
+        self.assertLessEqual(max(rows), 5)
+        summary, rows = self.rows_read("structure_summary", limit=5)
+        self.assertEqual({"organizations": 2, "assets": 265, "roots": 2, "max_depth": 3}, summary["totals"])
+        self.assertLessEqual(max(rows), 5)
 
     def test_authentication_token_and_pro_error_bodies(self):
         url = f"{API}load_tree/"
