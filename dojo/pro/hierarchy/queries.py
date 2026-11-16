@@ -12,7 +12,6 @@ Nothing here writes.
 """
 from __future__ import annotations
 
-from collections import deque
 from contextlib import contextmanager
 
 from crum import impersonate
@@ -23,6 +22,7 @@ from django.db import OperationalError, connection, transaction
 from django.db.models import Case, Count, Exists, F, Func, IntegerField, OuterRef, Q, Subquery, Value, When, Window
 from django.db.models.functions import Cast, Coalesce, Lower, RowNumber
 from django.urls import reverse
+from django.utils.translation import gettext as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
@@ -71,62 +71,54 @@ def direct_counts(user, product_ids) -> dict[int, int]:
     return dict(rows)
 
 
-class Graph:
-
-    """The links the user can see, loaded once (one query), walked in Python."""
-
-    def __init__(self, user):
-        self.user = user
-        self.out: dict[int, list[tuple[int, str]]] = {}
-        self.into: dict[int, list[tuple[int, str]]] = {}
-        for source, target, relationship in visible_links(user).values_list("source_id", "target_id", "relationship"):
-            self.out.setdefault(source, []).append((target, relationship))
-            self.into.setdefault(target, []).append((source, relationship))
-
-    def parent(self, node) -> int | None:
-        return next((s for s, rel in self.into.get(node, ()) if rel == Relationship.PARENT), None)
-
-    def children(self, node, relationships=None) -> list[tuple[int, str]]:
-        return [(t, rel) for t, rel in self.out.get(node, ()) if relationships is None or rel in relationships]
-
-    def descendants(self, node, relationships=ROLLUP) -> set[int]:
-        seen: set[int] = set()
-        queue = deque([node])
-        while queue:
-            for child, _rel in self.children(queue.popleft(), relationships):
-                if child != node and child not in seen:
-                    seen.add(child)
-                    queue.append(child)
-        return seen
-
-    def ancestors(self, node) -> list[int]:
-        """Parent, grandparent, ... (``parent`` links only)."""
-        chain = []
-        current = self.parent(node)
-        while current is not None and current not in chain and current != node:
-            chain.append(current)
-            current = self.parent(current)
-        return chain
+def rollup(user, product_ids) -> dict[int, tuple[int, int]]:
+    """``{asset id: (direct, indirect)}`` for visible assets among ``product_ids`` (aggregated in the database)."""
+    visible = list(viewable_products(user).filter(id__in=list(product_ids)).values_list("id", flat=True))
+    direct, indirect = direct_counts(user, visible), indirect_counts(user, visible)
+    return {pid: (direct.get(pid, 0), indirect.get(pid, 0)) for pid in visible}
 
 
-def rollup(user, product_ids, graph: Graph | None = None) -> dict[int, tuple[int, int]]:
-    """``{asset id: (direct, indirect)}`` for visible assets among ``product_ids``."""
-    graph = graph or Graph(user)
-    visible = set(viewable_products(user).filter(id__in=list(product_ids)).values_list("id", flat=True))
-    subtrees = {pid: graph.descendants(pid) for pid in visible}
-    counts = direct_counts(user, visible.union(*subtrees.values()) if subtrees else visible)
-    return {pid: (counts.get(pid, 0), sum(counts.get(d, 0) for d in subtrees[pid])) for pid in visible}
+# "Include Child Assets" adds at most this many child assets to an Insights scope; beyond it the numbers are shown as
+# unavailable, never computed on a part of the hierarchy.
+MAX_CHILD_ASSETS = 2000
 
 
-def expand_with_descendants(user, product_ids) -> tuple[int, ...]:
-    """``product_ids`` plus their visible descendants over ``parent`` and ``contains`` ("Include Child Assets")."""
+class ChildAssetsUnavailableError(Exception):
+
+    """The child assets of an Insights selection could not be read: too many, or the read ran past its timeout."""
+
+    def __init__(self, detail, code):
+        super().__init__(detail)
+        self.detail = detail
+        self.code = code
+
+
+def child_asset_ids(user, product_ids) -> tuple[int, ...]:
+    """
+    The visible descendants over ``parent`` and ``contains`` of ``product_ids``, not themselves ("Include Child
+    Assets"): one recursive walk in the database, under the statement timeout, reading at most MAX_CHILD_ASSETS + 1
+    rows. Raises ChildAssetsUnavailableError when there are more, or when the read times out.
+    """
     if not product_ids:
         return ()
-    graph = Graph(user)
-    expanded = set(product_ids)
-    for pid in product_ids:
-        expanded |= graph.descendants(pid)
-    return tuple(sorted(expanded))
+    try:
+        with statement_timeout():
+            rows = _walk(user, product_ids, ROLLUP, "SELECT DISTINCT node FROM walk WHERE node <> ALL(%s) LIMIT %s",
+                         select_params=[list(product_ids), MAX_CHILD_ASSETS + 1])
+    except ReadTimeoutError:
+        raise ChildAssetsUnavailableError(_("The child assets took too long to read, so these numbers are "
+                                            "unavailable. Select fewer assets or turn off Include Child Assets."),
+                                          "timeout") from None
+    if len(rows) > MAX_CHILD_ASSETS:
+        raise ChildAssetsUnavailableError(_("The selected assets have more than %(max)s child assets, so these numbers "
+                                            "are unavailable. Select fewer assets or turn off Include Child Assets.")
+                                          % {"max": MAX_CHILD_ASSETS}, "too_many_child_assets")
+    return tuple(sorted(node for (node,) in rows))
+
+
+def has_children(product_id) -> bool:
+    """Whether any asset is nested under ``product_id`` (visible or not: an Organization move carries them all)."""
+    return AssetLink.objects.filter(relationship=Relationship.PARENT, source_id=product_id).exists()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -248,25 +240,30 @@ def _sql(queryset, empty):
 VISIBLE_NONE = "SELECT NULL::integer WHERE false"
 
 
-def _walk(user, origins, relationship_types, select, *, findings=False, up=False, select_params=()):
+def _walk(user, origins, relationship_types, select, *, findings=False, up=False, select_params=(), every_link=False):
     """
     Run ``select`` in the database over ``walk(origin, node)``: each visible asset below each of ``origins`` (above
     them with ``up``) over visible links of ``relationship_types`` (each pair once, never the origin itself; a loop
-    across types ends). With ``findings``, ``found(fid, pid, severity)`` holds the user's active findings. Returns the
-    rows of ``select`` (whose own parameters are ``select_params``), which aggregates or limits, so nothing grows with
-    the size of the subtrees.
+    across types ends). ``every_link``: every link, visible or not (the services' rules; ``user`` is not used). With
+    ``findings``, ``found(fid, pid, severity)`` holds the user's active findings. Returns the rows of ``select``
+    (whose own parameters are ``select_params``), which aggregates or limits, so nothing grows with the size of the
+    subtrees.
     """
     near, far = ("target_id", "source_id") if up else ("source_id", "target_id")
-    visible_sql, params = _sql(viewable_products(user).order_by().values("id"), VISIBLE_NONE)
-    ctes = [f"visible(id) AS ({visible_sql})",
-            f"""walk(origin, node) AS (
+    if every_link:
+        ctes, params = [], []
+        first_visible = next_visible = ""
+    else:
+        visible_sql, visible_params = _sql(viewable_products(user).order_by().values("id"), VISIBLE_NONE)
+        ctes, params = [f"visible(id) AS ({visible_sql})"], list(visible_params)
+        first_visible = "AND l.source_id IN (SELECT id FROM visible) AND l.target_id IN (SELECT id FROM visible)"
+        next_visible = f"AND l.{far} IN (SELECT id FROM visible)"
+    ctes.append(f"""walk(origin, node) AS (
                 SELECT l.{near}, l.{far} FROM {LINK_TABLE} l
-                WHERE l.{near} = ANY(%s) AND l.relationship = ANY(%s) AND l.target_id <> l.source_id
-                  AND l.source_id IN (SELECT id FROM visible) AND l.target_id IN (SELECT id FROM visible)
+                WHERE l.{near} = ANY(%s) AND l.relationship = ANY(%s) AND l.target_id <> l.source_id {first_visible}
                 UNION
                 SELECT w.origin, l.{far} FROM walk w JOIN {LINK_TABLE} l ON l.{near} = w.node
-                WHERE l.relationship = ANY(%s) AND l.{far} <> w.origin
-                  AND l.{far} IN (SELECT id FROM visible))"""]
+                WHERE l.relationship = ANY(%s) AND l.{far} <> w.origin {next_visible})""")
     params = [*params, list(origins), [str(t) for t in relationship_types], [str(t) for t in relationship_types]]
     if findings:
         found_sql, found_params = _sql(get_authorized_findings(Permissions.Finding_View, user).filter(active=True)
@@ -615,18 +612,27 @@ def structure_summary(user, *, limit=25):
 OPTIONS_PAGE = 50  # assets one picker request returns; the picker asks again with ?q= while the user types
 
 
-def link_options(user, node_id, mode, *, search="", limit=OPTIONS_PAGE):
+def link_options(user, node_id, mode, *, search="", limit=OPTIONS_PAGE, organization_id=None):
     """
-    Assets the Change Parent / Add Child pickers offer (Pro's ``products/editable``): visible and editable, in the
-    node's Organization, never the node itself. ``parent`` also leaves out the node's visible descendants over
-    ``parent`` (a loop); ``child`` leaves out its visible ancestors over ``parent`` and its current children. The
-    exclusion is a recursive walk in the database, and at most ``limit`` + 1 rows are read, so ``{"results": [...],
-    "has_more": bool}`` costs the same for any size of hierarchy. ``None`` when the node is not visible.
+    Assets the Change Parent / Add Child pickers and the asset form's Parent Asset offer (Pro's
+    ``products/editable``): visible and editable, in the node's Organization (or ``organization_id``: the form's chosen
+    one), never the node itself. ``parent`` also leaves out the node's visible descendants over ``parent`` (a loop);
+    ``child`` leaves out its visible ancestors over ``parent`` and its current children. ``node_id`` None: a new
+    asset (``parent`` with ``organization_id`` only). The exclusion is a recursive walk in the database, and at most
+    ``limit`` + 1 rows are read, so ``{"results": [...], "has_more": bool}`` costs the same for any size of
+    hierarchy. ``None`` when the node is not visible.
     """
-    node = viewable_products(user).filter(id=node_id).values("id", "prod_type_id").first()
-    if node is None:
-        return None
-    candidates = get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=node["prod_type_id"])
+    if node_id is None:
+        if mode != "parent" or organization_id is None:
+            return None
+        node = {"id": 0, "prod_type_id": organization_id}
+    else:
+        node = viewable_products(user).filter(id=node_id).values("id", "prod_type_id").first()
+        if node is None:
+            return None
+    node_id = node["id"]
+    organization = organization_id if organization_id is not None else node["prod_type_id"]
+    candidates = get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=organization)
     if search:
         candidates = candidates.filter(Q(name__icontains=search))
     if mode == "child":

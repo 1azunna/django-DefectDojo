@@ -2,25 +2,25 @@
 The Parent Asset and Move Children Along fields of the OSS New / Edit Asset form (``dojo.product.ui.forms.ProductForm``
 calls ``add_fields``, ``clean`` and ``save``; each call is one ``Pro:`` line there).
 
-The form has no user argument, so the user comes from crum, as for its Organization choices. Parent Asset offers the
-assets the user may edit, except the asset itself and its descendants; hierarchy-form.js shows only those of the
-chosen Organization and keeps the field locked until one is chosen. The change is saved through ``services``, which
-checks permissions and the rules again under the Organization lock.
+The form has no user argument, so the user comes from crum, as for its Organization choices. Parent Asset is a
+remote-search picker: the page holds only the current parent (or none), and hierarchy-form.js loads one page of the
+assets the user may edit in the chosen Organization (``queries.link_options``: never the asset itself or its
+descendants), asking again while the user types and when the Organization changes. The submitted id is checked by
+``services.validate_parent`` under the hierarchy statement timeout, and saved through ``services.set_parent``, which
+checks the rules again under the Organization lock.
 """
 from crum import get_current_request, get_current_user
 from django import forms
 from django.contrib import messages
 from django.db import transaction
 from django.templatetags.static import static
+from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 
-from dojo.authorization.roles_permissions import Permissions
-from dojo.models import Product
 from dojo.pro.hierarchy import queries, services
 from dojo.pro.hierarchy.models import AssetLink, Relationship
-from dojo.product.queries import get_authorized_products
 
 PARENT = "pro_parent"
 MOVE_CHILDREN = "pro_move_children"
@@ -28,23 +28,28 @@ MOVE_CHILDREN = "pro_move_children"
 
 class ParentAssetSelect(forms.Select):
 
-    """A select whose options carry their Organization, plus the script that filters them by the chosen one."""
-
-    def __init__(self, *args, organizations=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.organizations = organizations or {}
-
-    def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
-        option = super().create_option(name, value, label, selected, index, subindex=subindex, attrs=attrs)
-        key = getattr(value, "value", value)
-        if key in self.organizations:
-            option["attrs"]["data-organization"] = self.organizations[key]
-        return option
+    """The picker's select (only the current choice is rendered), plus the script that loads the options."""
 
     def render(self, name, value, attrs=None, renderer=None):
         html = super().render(name, value, attrs=attrs, renderer=renderer)
         script = format_html('<script src="{}" defer></script>', static("dojo/js/pro/hierarchy-form.js"))
         return mark_safe(html + script)
+
+
+class ParentAssetField(forms.Field):
+
+    """An asset id or None; which ids are allowed is decided by ``services.validate_parent`` in ``clean``."""
+
+    widget = ParentAssetSelect
+
+    def to_python(self, value):
+        if value in self.empty_values:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            raise forms.ValidationError(_("Select a valid choice. That choice is not one of the available choices."),
+                                        code="invalid_choice") from None
 
 
 def _current_parent(product):
@@ -57,36 +62,36 @@ def _current_parent(product):
 def add_fields(form):
     user = get_current_user()
     product = form.instance
-    excluded = {product.pk, *services.parent_descendants(product.pk)} if product.pk else set()
-    choices = (get_authorized_products(Permissions.Product_Edit, user).exclude(id__in=[i for i in excluded if i])
-               .order_by("name") if user is not None else Product.objects.none())
-    organizations = dict(choices.values_list("id", "prod_type_id"))
     current = _current_parent(product)
-    field = forms.ModelChoiceField(
-        label=_("Parent Asset"), queryset=choices, required=False, empty_label=_("Select Asset"),
+    field = ParentAssetField(
+        label=_("Parent Asset"), required=False,
         help_text=_("The asset this one is nested under. It must be in the same organization."),
-        widget=ParentAssetSelect(organizations=organizations, attrs={"data-pro-parent-asset": "true"}))
+        widget=ParentAssetSelect(attrs={"data-pro-parent-asset": "true",
+                                        "data-options-url": reverse("pro_asset_hierarchy_options"),
+                                        "data-node": product.pk or ""}))
+    choices = [("", _("Select Asset"))]
+    named = dict(queries.viewable_products(user).filter(id=current).values_list("id", "name")) if current else {}
     if current is not None:
         field.initial = current
-        if current not in organizations:
-            # A parent the user cannot edit is kept as it is: the field is locked, never cleared (save() skips it).
-            # A disabled field still validates its initial value, so the queryset must hold it; a parent the user
-            # cannot even see is not named at all.
+        if not queries.editable_ids(user, [current]):
+            # A parent the user cannot edit is kept as it is: the field is locked, never cleared (save() skips it);
+            # a parent the user cannot even see is not named at all.
             field.disabled = True
             field.help_text = _("You cannot change the parent asset: you are not allowed to edit the current one.")
-            if queries.viewable_products(user).filter(id=current).exists():
-                field.queryset = Product.objects.filter(id__in=[current, *organizations]).order_by("name")
-            else:
+            if current not in named:
                 field.initial = None
+        choices += list(named.items())
     elif not product.pk:
         request = get_current_request()
         wanted = request.GET.get("parent") if request is not None else None
-        if wanted and wanted.isdigit() and int(wanted) in organizations:
+        if wanted and wanted.isdigit() and queries.editable_ids(user, [int(wanted)]):
             field.initial = int(wanted)
+            choices += list(queries.viewable_products(user).filter(id=int(wanted)).values_list("id", "name"))
+    field.widget.choices = choices
     fields = list(form.fields.items())
     at = next((i + 1 for i, (key, _f) in enumerate(fields) if key == "prod_type"), len(fields))
     fields.insert(at, (PARENT, field))
-    if product.pk and services.parent_descendants(product.pk):
+    if product.pk and queries.has_children(product.pk):
         fields.insert(at + 1, (MOVE_CHILDREN, forms.BooleanField(
             label=_("Move Children Along"), required=False, initial=True,
             help_text=_("When this asset moves to another organization, the assets nested under it move too. "
@@ -98,16 +103,24 @@ def clean(form, cleaned_data):
     user = get_current_user()
     product = form.instance
     organization = cleaned_data.get("prod_type")
-    parent = cleaned_data.get(PARENT)
+    parent_id = cleaned_data.get(PARENT)
     moving = bool(product.pk and organization is not None and product.prod_type_id
                   and organization.id != product.prod_type_id)
-    if moving and parent is not None and parent.id == _current_parent(product):
+    if moving and parent_id is not None and parent_id == _current_parent(product):
         # The old parent stays behind: the move removes that link (Pro), so it is not an error here.
-        cleaned_data[PARENT] = parent = None
-    if form.fields[PARENT].disabled:
-        parent = None
-    elif parent is not None and organization is not None and parent.prod_type_id != organization.id:
-        form.add_error(PARENT, services.cross_organization_message(Relationship.PARENT))
+        parent_id = None
+    parent = None
+    if not form.fields[PARENT].disabled and parent_id is not None:
+        try:
+            with queries.statement_timeout():
+                parent = services.validate_parent(product, parent_id, organization.id if organization else None,
+                                                  user=user)
+        except queries.ReadTimeoutError:
+            form.add_error(PARENT, _("Checking the parent asset took too long. Try again."))
+        except services.HierarchyError as error:
+            form.add_error(PARENT, error.detail)
+    if PARENT in cleaned_data:
+        cleaned_data[PARENT] = parent
     move_children = bool(cleaned_data.get(MOVE_CHILDREN)) if MOVE_CHILDREN in form.fields else False
     if moving:
         try:

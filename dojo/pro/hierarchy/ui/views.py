@@ -232,8 +232,10 @@ def options(request):
     mode = request.GET.get("mode")
     if mode not in {"parent", "child"}:
         return JsonResponse({"detail": _("Unknown picker."), "code": "invalid"}, status=400)
-    options = queries.link_options(request.user, _int(request.GET.get("node"), 0), mode,
-                                   search=(request.GET.get("q") or "").strip()[:200])
+    # node: the asset the picker is for (none on the New Asset form); organization: the form's chosen one.
+    options = queries.link_options(request.user, _int(request.GET.get("node"), None, low=1), mode,
+                                   search=(request.GET.get("q") or "").strip()[:200],
+                                   organization_id=_int(request.GET.get("organization"), None, low=1))
     return _not_found() if options is None else JsonResponse(options)
 
 

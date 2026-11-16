@@ -2,7 +2,7 @@
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.hierarchy.queries import expand_with_descendants
+from dojo.pro.hierarchy.queries import ChildAssetsUnavailableError, child_asset_ids
 from dojo.pro.insights.constants import DATE_RANGES, MAX_FILTER_IDS, MAX_TAG_LENGTH, MAX_TAGS
 from dojo.pro.insights.models import InsightsSettings
 from dojo.pro.insights.queries import InsightFilters, authorized_product_types, authorized_products
@@ -92,13 +92,16 @@ class InsightsFilterForm(forms.Form):
             raise ValueError(msg)
         data = self.cleaned_data
         include = bool(data["include_child_assets"])
-        children = ()
+        children, unavailable, code = (), "", ""
         if include and data["products"]:
-            children = tuple(i for i in expand_with_descendants(self.user, data["products"])
-                             if i not in data["products"])
+            try:
+                children = child_asset_ids(self.user, data["products"])
+            except ChildAssetsUnavailableError as error:
+                unavailable, code = str(error.detail), error.code
         return InsightFilters(date_range=data["date_range"], product_type_ids=data["product_types"],
                               product_ids=data["products"], tags=data["tags"], include_child_assets=include,
-                              child_product_ids=children)
+                              child_product_ids=children, child_assets_unavailable=unavailable,
+                              child_assets_unavailable_code=code)
 
     def error_list(self) -> list[str]:
         return [f"{name.replace('_', ' ').title()}: {message}"

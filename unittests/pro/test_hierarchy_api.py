@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from unittest.mock import patch
 
+from crum import get_current_user
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -12,6 +13,8 @@ from drf_spectacular.settings import spectacular_settings
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
+from dojo.authorization import query_filters
+from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Finding, Product, Product_Type
 from dojo.pro.hierarchy import services
 from dojo.pro.hierarchy.models import AssetLink
@@ -851,3 +854,203 @@ class HierarchyPageReadsTest(HierarchyApiMixin, DojoTestCase):
         self.client.force_login(self.outsider)
         self.assertEqual(404, self.client.get(reverse("pro_asset_hierarchy_options"),
                                               {"node": self.spare.id, "mode": "parent"}).status_code)
+
+
+class HierarchyEntryPointsTest(HierarchyApiMixin, DojoTestCase):
+
+    """The hierarchy reads outside the hierarchy page: Insights, the asset form, the asset lists; and the services."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # The OSS asset form's Organization choices hold duplicates with two members of one Organization (a
+        # pre-existing OSS defect, see HierarchyFormTest).
+        cls.org1.authorized_users.remove(cls.reader)
+
+    def slow(self, marker):
+        def wrapper(execute, sql, params, many, context):
+            if marker in sql:
+                context["cursor"].execute("SELECT pg_sleep(1)")
+            return execute(sql, params, many, context)
+        return wrapper
+
+    def big_tree(self):
+        """258 assets in three levels below Spare (parent links)."""
+        levels = [[self.spare]]
+        for depth in range(3):
+            products = Product.objects.bulk_create([Product(name=f"AH Big {depth} {i} {j}", prod_type=self.org1,
+                                                            description="b")
+                                                    for i, _p in enumerate(levels[-1]) for j in range(6)])
+            AssetLink.objects.bulk_create([AssetLink(source=levels[-1][k // 6], target=product, relationship="parent")
+                                           for k, product in enumerate(products)])
+            levels.append(products)
+        return levels
+
+    def rows(self, call):
+        """The result of ``call`` and the most rows any one hierarchy query (one reading the link table) returned."""
+        counts = []
+
+        def record(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if "pro_hierarchy_assetlink" in sql:
+                counts.append(context["cursor"].rowcount)
+            return result
+
+        with connection.execute_wrapper(record):
+            result = call()
+        return result, max(counts or [0])
+
+    def insights(self, **params):
+        self.client.force_login(self.editor)
+        return self.client.get(reverse("pro_insights_executive"), {"products": self.root.id, **params})
+
+    def test_insights_child_assets_unavailable_never_direct_only(self):
+        data_url = reverse("pro_insights_data", args=["executive", "summary"])
+        query = {"products": self.root.id, "include_child_assets": "true"}
+        # Normally the switch adds Root's child assets (Branch, Leaf, Contained).
+        self.client.force_login(self.editor)
+        summary = self.client.get(data_url, query).json()["data"]["summary"]["overall_summary"]
+        self.assertEqual(200, self.insights(include_child_assets="true").status_code)
+        # Past the statement timeout: the page says the numbers are unavailable and shows none; the data is a 503.
+        with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(self.slow("walk(")):
+            page = self.insights(include_child_assets="true")
+            data = self.client.get(data_url, query)
+        self.assertEqual(503, page.status_code)
+        self.assertContains(page, "These numbers are unavailable.", status_code=503)
+        self.assertContains(page, "The child assets took too long to read", status_code=503)
+        self.assertNotContains(page, 'data-ins-page="executive"', status_code=503)
+        self.assertEqual((503, "timeout"), (data.status_code, data.json().get("code")))
+        self.assertNotIn("data", data.json())
+        # More child assets than the cap: unavailable too (400), never computed on part of the hierarchy.
+        with patch("dojo.pro.hierarchy.queries.MAX_CHILD_ASSETS", 2):
+            page = self.insights(include_child_assets="true")
+            data = self.client.get(data_url, query)
+        self.assertContains(page, "more than 2 child assets", status_code=400)
+        self.assertEqual((400, "too_many_child_assets"), (data.status_code, data.json().get("code")))
+        # And afterwards the same numbers as before.
+        self.assertEqual(summary, self.client.get(data_url, query).json()["data"]["summary"]["overall_summary"])
+
+    def not_editable(self, user, product):
+        """``user`` keeps every right except Product_Edit on ``product`` (an RBAC-plugin style override)."""
+        key = "product.get_authorized_products"
+        original = query_filters.get_auth_filter(key)
+
+        def restricted(permission, user=None, _original=original):
+            result = _original(permission, user=user)
+            acting = user if user is not None else get_current_user()
+            if acting is not None and acting.pk == self.restricted_pk and permission == Permissions.Product_Edit:
+                return result.exclude(id=self.restricted_product)
+            return result
+
+        query_filters.register_auth_filter(key, restricted, override=True)
+        self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
+        self.restricted_pk, self.restricted_product = user.pk, product.id
+
+    def edit(self, product, **overrides):
+        data = {"name": product.name, "description": product.description, "prod_type": product.prod_type_id,
+                "sla_configuration": product.sla_configuration_id, "business_criticality": "", "platform": "",
+                "lifecycle": "", "origin": "", "user_records": "", "revenue": "",
+                "enable_product_tag_inheritance": "", "enable_simple_risk_acceptance": "",
+                "enable_full_risk_acceptance": "on", "pro_parent": self.parent_of(product) or "",
+                "product_manager": product.product_manager_id or ""}
+        data.update(overrides)
+        self.client.force_login(self.editor)
+        return self.client.post(reverse("edit_product", args=[product.id]),
+                                {k: v for k, v in data.items() if v is not None})
+
+    def test_asset_form_parent_picker_is_remote_and_checked_on_the_server(self):
+        self.client.force_login(self.editor)
+        # The form holds only the current parent (Root for Branch), never the list of assets.
+        page = self.client.get(reverse("edit_product", args=[self.branch.id])).content.decode()
+        select = re.search(r'<select name="pro_parent".*?</select>', page, re.DOTALL).group(0)
+        self.assertEqual([("", "Select Asset"), (str(self.root.id), "AH Root")],
+                         re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', select))
+        self.assertIn(f'data-node="{self.branch.id}"', select)
+        # The picker's options: Organization-aware, without the asset and its descendants, one page.
+        self.big_tree()
+        options = reverse("pro_asset_hierarchy_options")
+        (data, most) = self.rows(lambda: self.client.get(options, {"mode": "parent", "node": self.spare.id,
+                                                                   "organization": self.org1.id}).json())
+        self.assertEqual(({"AH Base", "AH Branch", "AH Contained", "AH Leaf", "AH Root"}, False),
+                         ({r["name"] for r in data["results"]}, data["has_more"]))
+        self.assertLessEqual(most, 6)
+        data = self.client.get(options, {"mode": "parent", "node": self.branch.id,
+                                         "organization": self.org2.id}).json()
+        self.assertEqual(["AH Other"], [r["name"] for r in data["results"]])
+        (data, most) = self.rows(lambda: self.client.get(options, {"mode": "parent",
+                                                                   "organization": self.org1.id}).json())
+        self.assertEqual((50, True), (len(data["results"]), data["has_more"]))  # a new asset: any editable one
+        self.assertLessEqual(most, 51)
+        self.assertEqual(404, self.client.get(options, {"mode": "child", "organization": self.org1.id}).status_code)
+        # Posted by hand, the server refuses a loop, another Organization, a hidden id and one the user may not edit.
+        before = self.all_links()
+        hidden = Product.objects.create(name="AH Hidden", prod_type=Product_Type.objects.create(name="AH Org H"),
+                                        description="h")
+        self.not_editable(self.editor, self.spare)
+        cases = {self.leaf.id: "would create a cycle", self.other.id: "cannot cross organizations",
+                 hidden.id: "Select a valid choice", self.spare.id: "No permission to edit this asset."}
+        for parent, message in cases.items():
+            with self.subTest(parent=parent):
+                response = self.edit(self.branch, pro_parent=parent)
+                self.assertEqual(200, response.status_code)  # the form again, with the error
+                self.assertContains(response, message)
+        self.assertEqual(before, self.all_links())
+        # A valid choice is saved through the services.
+        self.assertEqual(302, self.edit(self.branch, pro_parent=self.contained.id).status_code)
+        self.assertEqual(self.contained.id, self.parent_of(self.branch))
+
+    def test_asset_lists_columns_run_under_the_timeout(self):
+        self.client.force_login(self.editor)
+        for url in (reverse("product"), reverse("view_product_type", args=[self.org1.id])):
+            with self.subTest(url=url):
+                self.client.get(url)
+                with CaptureQueriesContext(connection) as ctx:
+                    response = self.client.get(url)
+                sql = [PGHISTORY_CONTEXT.sub("", q["sql"]) for q in ctx.captured_queries]
+                self.assertIn("SET LOCAL statement_timeout = 10000", sql)
+                set_local = sql.index("SET LOCAL statement_timeout = 10000")
+                release = next(i for i, q in enumerate(sql) if i > set_local and q.startswith("RELEASE SAVEPOINT"))
+                columns = [i for i, q in enumerate(sql) if "pro_hierarchy_assetlink" in q
+                           and ('"target_id" IN (' in q or '"source_id" IN (' in q) and "COUNT" in q]
+                self.assertTrue(columns and all(set_local < i < release for i in columns), url)
+                self.assertContains(response, "AH Root")
+                with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                        self.assertNoLogs("django.request", level="WARNING"), \
+                        connection.execute_wrapper(self.slow("pro_hierarchy_assetlink")):
+                    response = self.client.get(url)
+                self.assertEqual(200, response.status_code)
+                self.assertContains(response, "The hierarchy columns took too long and were not loaded.")
+                self.assertContains(response, "AH Root")
+
+    def test_no_entry_point_reads_every_link(self):
+        """With 258 links under Spare, no read about Root (or a write next to it) returns more than a few rows."""
+        self.big_tree()
+        self.client.force_login(self.editor)
+        get = self.client.get
+        reads = {
+            "tree": lambda: get(reverse("pro_asset_hierarchy_tree"), {"roots": self.root.id}),
+            "children": lambda: get(reverse("pro_asset_hierarchy_children"), {"node": self.root.id}),
+            "parents": lambda: get(reverse("pro_asset_hierarchy_parents"), {"node": self.leaf.id}),
+            "options": lambda: get(reverse("pro_asset_hierarchy_options"), {"node": self.branch.id, "mode": "parent"}),
+            "asset detail": lambda: get(reverse("view_product", args=[self.root.id])),
+            "all assets": lambda: get(reverse("product")),
+            "organization": lambda: get(reverse("view_product_type", args=[self.org1.id])),
+            "hierarchy page": lambda: get(reverse("pro_asset_hierarchy"), {"assets": self.root.id}),
+            "edit form": lambda: get(reverse("edit_product", args=[self.branch.id])),
+            "insights": lambda: get(reverse("pro_insights_executive"), {"products": self.root.id,
+                                                                        "include_child_assets": "true"}),
+            "api node_stats": lambda: self.read(self.editor, "node_stats", node_id=self.root.id),
+        }
+        for name, call in reads.items():
+            with self.subTest(name=name):
+                call()
+                response, most = self.rows(call)
+                self.assertEqual(200, response.status_code)
+                self.assertLess(most, 60, name)
+        # Writes: the loop check and the subtree walk are in the database too.
+        _link, most = self.rows(lambda: services.set_parent(self.contained, self.branch, user=self.editor))
+        self.assertLess(most, 60)
+        self.assertEqual(258, len(services.parent_descendants(self.spare.id)))
+        with self.assertRaisesMessage(services.HierarchyError, "would create a cycle"):
+            services.set_parent(self.spare, Product.objects.get(name="AH Big 2 35 5"), user=self.editor)

@@ -58,6 +58,14 @@ valid; invalid filters render the error instead of any number.
             <a href="{{ page_url }}">{% trans "Clear Filters" %}</a>
         </div>
     </div>
+{% elif unavailable %}
+    <div class="dd-alert dd-alert--danger" role="alert" data-ins-unavailable>
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <div>
+            <strong>{% trans "These numbers are unavailable." %}</strong>
+            <p class="m-0">{{ unavailable }}</p>
+        </div>
+    </div>
 {% else %}
     {% if filters.date_range %}
         <div class="dd-alert dd-alert--warn dd-ins-warning" role="status">

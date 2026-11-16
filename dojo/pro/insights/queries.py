@@ -103,6 +103,9 @@ class InsightFilters:
     # "Include Child Assets" (off by default): the selected assets' visible descendants over parent / contains links.
     include_child_assets: bool = False
     child_product_ids: tuple[int, ...] = ()
+    # Set when the child assets could not be read (too many, or the read timed out): the numbers are unavailable.
+    child_assets_unavailable: str = ""
+    child_assets_unavailable_code: str = ""
 
     @property
     def scoped_product_ids(self) -> tuple[int, ...]:

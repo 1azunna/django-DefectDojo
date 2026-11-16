@@ -85,6 +85,11 @@ def _filter_bar(request, form, valid):
     }
 
 
+def _unavailable_status(filters):
+    """503 when the child assets' read timed out, 400 when the selection has too many child assets."""
+    return 503 if filters.child_assets_unavailable_code == "timeout" else 400
+
+
 def _render_page(request, page, build_context=None):
     form, valid = _validated(request)
     url_name, title = PAGES[page]
@@ -96,6 +101,12 @@ def _render_page(request, page, build_context=None):
         "ins_i18n": _i18n(),
         **_filter_bar(request, form, valid),
     }
+    if valid and form.filters.child_assets_unavailable:
+        # Include Child Assets could not be read: the numbers are unavailable, never the selection's alone.
+        context["unavailable"] = form.filters.child_assets_unavailable
+        response = render(request, f"pro/insights/{page}.html", context, status=_unavailable_status(form.filters))
+        response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+        return response
     if valid:
         scope = queries.InsightScope(user=request.user, filters=form.filters)
         params = form.filters.as_params()
@@ -242,6 +253,12 @@ def insights_data(request, page, chart):
     form, valid = _validated(request)
     if not valid:
         return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+    if form.filters.child_assets_unavailable:
+        response = JsonResponse({"detail": form.filters.child_assets_unavailable,
+                                 "code": form.filters.child_assets_unavailable_code},
+                                status=_unavailable_status(form.filters))
+        response._has_been_logged = True
+        return response
     scope = queries.InsightScope(user=request.user, filters=form.filters)
     data = decorate(page, chart, function(scope), scope)
     if request.GET.get("format") == "csv" and (page, chart) in CSV_CHARTS:

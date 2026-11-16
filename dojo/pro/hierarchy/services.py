@@ -20,7 +20,6 @@ caller (a connector) and skips them.
 from __future__ import annotations
 
 import logging
-from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -132,37 +131,40 @@ def _lock_for(*product_ids, organizations=()):
 
 
 def _would_loop(source_id, target_id, relationship) -> bool:
-    """True when ``target`` already reaches ``source`` over ``relationship`` links (every link, visible or not)."""
-    edges: dict[int, list[int]] = {}
-    for src, tgt in AssetLink.objects.filter(relationship=relationship).values_list("source_id", "target_id"):
-        edges.setdefault(src, []).append(tgt)
-    seen = {target_id}
-    queue = deque([target_id])
-    while queue:
-        node = queue.popleft()
-        if node == source_id:
-            return True
-        for nxt in edges.get(node, ()):
-            if nxt not in seen:
-                seen.add(nxt)
-                queue.append(nxt)
-    return False
+    """
+    True when ``target`` already reaches ``source`` over ``relationship`` links (every link, visible or not; one
+    recursive walk in the database, one row back).
+    """
+    rows = queries._walk(None, [target_id], (relationship,), "SELECT EXISTS (SELECT 1 FROM walk WHERE node = %s)",
+                         select_params=[source_id], every_link=True)
+    return bool(rows[0][0])
 
 
 def parent_descendants(product_id) -> list[int]:
-    """Every asset below ``product_id`` over ``parent`` links (visible or not), breadth-first."""
-    edges: dict[int, list[int]] = {}
-    for src, tgt in AssetLink.objects.filter(relationship=Relationship.PARENT).values_list("source_id", "target_id"):
-        edges.setdefault(src, []).append(tgt)
-    found, queue = [], deque([product_id])
-    seen = {product_id}
-    while queue:
-        for child in edges.get(queue.popleft(), ()):
-            if child not in seen:
-                seen.add(child)
-                found.append(child)
-                queue.append(child)
-    return found
+    """
+    Every asset below ``product_id`` over ``parent`` links (visible or not): the subtree an Organization move carries
+    (D7), read by one recursive walk in the database, so the rows are the subtree, never the instance's links.
+    """
+    return sorted(node for (node,) in queries._walk(None, [product_id], (Relationship.PARENT,),
+                                                     "SELECT DISTINCT node FROM walk", every_link=True))
+
+
+def validate_parent(child: Product, parent_id, organization_id, *, user) -> Product:
+    """
+    The asset form's check of a Parent Asset id (posted by the picker, or by hand): visible, Product_Edit on it and
+    on the asset, in ``organization_id`` (the form's chosen Organization), and no loop (every link). Returns the
+    parent; raises HierarchyError. ``set_parent`` checks again under the Organization locks when the form saves.
+    """
+    parent = queries.viewable_products(user).filter(id=parent_id).first()
+    if parent is None:
+        raise HierarchyError(_("Select a valid choice. That choice is not one of the available choices."),
+                             "not_found")
+    require_edit(user, [parent.id, child.pk])
+    if organization_id is not None and parent.prod_type_id != organization_id:
+        raise HierarchyError(cross_organization_message(Relationship.PARENT), "cross_organization")
+    if child.pk and (parent.id == child.pk or _would_loop(parent.id, child.pk, Relationship.PARENT)):
+        raise HierarchyError(cycle_message(Relationship.PARENT), "cycle")
+    return parent
 
 
 def _check_new_link(source_id, target_id, relationship):

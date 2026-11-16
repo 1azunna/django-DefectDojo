@@ -12,14 +12,26 @@ def _user(context):
     return getattr(request, "user", None)
 
 
+UNAVAILABLE = {"unavailable": True}
+
+
 @register.simple_tag(takes_context=True)
 def pro_hierarchy_columns(context, products):
-    """PARENT ASSET / CHILD ASSETS for a page of assets: two queries for the whole page."""
-    return queries.list_columns(_user(context), [product.id for product in products])
+    """
+    PARENT ASSET / CHILD ASSETS for a page of assets: two indexed queries for the whole page, under the hierarchy
+    statement timeout. When it runs out the page still renders, with both cells saying so.
+    """
+    try:
+        with queries.statement_timeout():
+            return queries.list_columns(_user(context), [product.id for product in products])
+    except queries.ReadTimeoutError:
+        return UNAVAILABLE
 
 
 @register.filter
 def pro_hierarchy_row(columns, product_id):
+    if columns is UNAVAILABLE:
+        return UNAVAILABLE
     return columns.get(product_id, {}) if columns else {}
 
 
