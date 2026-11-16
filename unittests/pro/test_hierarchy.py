@@ -761,7 +761,9 @@ class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         for text in rendered:
             self.assertNotIn("AH Branch", text)
             self.assertNotIn(branch_url, text)
-            self.assertIsNone(re.search(rf"(?<!\d){self.branch.id}(?!\d)", text), text)
+            # The id as a number of its own, outside the count of hidden links (which may be the same digits).
+            without_count = re.sub(r"\b\d+ other links, to assets you cannot see\b", "", text)
+            self.assertIsNone(re.search(rf"(?<!\d){self.branch.id}(?!\d)", without_count), text)
 
     def test_move_with_children_keeps_inner_links_and_removes_outer_ones(self):
         services.add_link(self.branch, self.leaf, Relationship.CONTAINS)       # inside the moving subtree: kept
