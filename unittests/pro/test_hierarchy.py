@@ -37,7 +37,7 @@ from dojo.pro.insights.queries import InsightScope
 from dojo.pro.insights.ui.forms import InsightsFilterForm
 from dojo.pro.shell.navigation import registry
 from dojo.product.ui.forms import ProductForm
-from unittests.dojo_test_case import DojoTestCase
+from unittests.dojo_test_case import DojoTestCase, refresh_system_settings_cache
 from unittests.pro.query_counts import PinnedMfaClockMixin
 
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
@@ -524,6 +524,36 @@ class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         response = self.client.get(reverse("view_product_type", args=[self.org1.id]),
                                    {"has_children": "true", "o": "children"})
         self.assertEqual(["AH Root", "AH Branch"], [p.name for p in response.context["products"]])  # 1 child, 3
+
+    def test_asset_list_datatable_has_an_entry_per_column(self):
+        # DataTables needs one "columns" entry per table column, in order, or the page warns "Incorrect column
+        # count" (https://datatables.net/tn/18); the Jira and GitHub columns come and go with their settings.
+        names = ("enable_ui_table_based_searching", "enable_jira", "enable_github")
+        saved = System_Settings.objects.values(*names).get()
+
+        def restore():
+            System_Settings.objects.update(**saved)
+            refresh_system_settings_cache()
+
+        self.addCleanup(restore)
+        self.client.force_login(self.admin)
+        for jira, github in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(jira=jira, github=github):
+                System_Settings.objects.update(enable_ui_table_based_searching=True, enable_jira=jira,
+                                               enable_github=github)
+                refresh_system_settings_cache()
+                html = self.client.get(reverse("product"), {"name": "AH ", "page_size": 25}).content.decode()
+                head = re.search(r'<table id="products".*?<thead>(.*?)</thead>', html, re.DOTALL).group(1)
+                headers = [" ".join(re.sub(r"<[^>]+>", " ", th).split())
+                           for th in re.findall(r"<th[^>]*>(.*?)</th>", head, re.DOTALL)]
+                config = re.search(r'"columns": \[(.*?)\],\s*order:', html, re.DOTALL).group(1)
+                entries = dict(re.findall(r'\{ "data": "(\w+)"([^}]*)', config))
+                self.assertEqual(len(headers), len(entries), (headers, list(entries)))
+                self.assertEqual(jira, "Jira" in headers)
+                self.assertEqual(github, "GitHub" in headers)
+                for key, header in (("parent_asset", "Parent Asset"), ("child_assets", "Child Assets")):
+                    self.assertIn(header, headers[list(entries).index(key)])
+                    self.assertIn('"orderable": false', entries[key])  # sorted by the server (dojo_sort)
 
     def test_asset_detail_shows_parent_children_and_counts(self):
         self.client.force_login(self.admin)
