@@ -14,13 +14,6 @@ class HierarchySuggestionPlanRefSerializer(serializers.Serializer):
     summary = serializers.DictField(required=False)
 
 
-def plan_ref(plan):
-    if plan is None:
-        return None
-    return {"id": plan.id, "name": plan.name, "status": plan.status, "source": plan.source,
-            "applied_at": plan.applied_at, "summary": plan.summary or {}}
-
-
 class HierarchySuggestionListSerializer(serializers.Serializer):
 
     """
@@ -72,16 +65,15 @@ class HierarchySuggestionListSerializer(serializers.Serializer):
 
 
 class HierarchySuggestionDraftSerializer(serializers.Serializer):
+
+    """A draft as the viewer may see it now (``suggestions.present_draft``)."""
+
     id = serializers.IntegerField()
     revision = serializers.IntegerField(help_text="Bumped by every preview; apply names the one it reviewed.")
     edits = serializers.JSONField()
     review = serializers.JSONField()
-    plan = serializers.SerializerMethodField()
+    plan = HierarchySuggestionPlanRefSerializer(allow_null=True, read_only=True)
     expires_at = serializers.DateTimeField()
-
-    @extend_schema_field(HierarchySuggestionPlanRefSerializer(allow_null=True, read_only=True))
-    def get_plan(self, draft):
-        return plan_ref(draft.plan)
 
 
 class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
@@ -113,7 +105,7 @@ class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
     @extend_schema_field(serializers.JSONField(read_only=True, allow_null=True))
     def get_review_state(self, suggestion):
         draft = self._draft(suggestion)
-        return draft.review if draft is not None and draft.plan_id is not None else None
+        return draft["review"] if draft is not None else None
 
     @extend_schema_field(serializers.DictField(read_only=True, allow_null=True))
     def get_keep_tidy_rule(self, suggestion):
@@ -141,7 +133,7 @@ class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
 
     @extend_schema_field(HierarchySuggestionPlanRefSerializer(many=True, read_only=True))
     def get_plans(self, suggestion):
-        return [plan_ref(plan) for plan in self.context.get("plans", [])]
+        return self.context.get("plans", [])
 
     @extend_schema_field(HierarchySuggestionDraftSerializer(read_only=True, allow_null=True))
     def get_draft(self, suggestion):

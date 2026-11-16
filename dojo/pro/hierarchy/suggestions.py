@@ -471,8 +471,9 @@ def build_ops(suggestion, view, edits):
     return ops, left_out
 
 
-def _review(plan, left_out):
-    diff = plan.diff or {}
+def _review(plan, left_out, diff=None):
+    """The review of a draft: from ``diff`` (a viewer's redacted copy, ``present_draft``), else the plan's own."""
+    diff = (plan.diff or {}) if diff is None else diff
     summary = diff.get("summary", {})
     return {"created": [entry["name"] for entry in diff.get("assets_created", [])],
             "moves": summary.get("parents_changed", 0),
@@ -539,6 +540,66 @@ def draft_of(suggestion, user):
     return SuggestionDraft.objects.select_related("plan").filter(suggestion=suggestion, user=user).first()
 
 
+def plan_ref(plan, user):
+    """
+    Pro's HierarchySuggestionPlanRef for ``user``: the summary recounted over what they can see now (the phase-3
+    plan redaction, ``plans.redact``); the stored summary is never shown.
+    """
+    if plan is None:
+        return None
+    diff = plans.redact(plan, user)[0] if plan.diff else {}
+    return {"id": plan.id, "name": plan.name, "status": plan.status, "source": plan.source,
+            "applied_at": plan.applied_at, "summary": diff.get("summary", {})}
+
+
+def _plan_assets(plan):
+    """The existing assets a stored plan names by id (its asset and parent references)."""
+    ids = set()
+    for op in plan.ops or []:
+        if not isinstance(op, dict):
+            continue
+        for argument in ("asset", "parent"):
+            ref = plans.parse_ref(op.get(argument))
+            if ref is not None and ref.kind == "id":
+                ids.add(ref.value)
+    return ids
+
+
+def draft_holds(draft, suggestion, view):
+    """
+    Whether the viewer's draft can still be shown and applied: its plan is a draft not past its time, and every asset
+    and group its plan and edits name is one they can see now (else they must preview again).
+    """
+    plan = draft.plan if draft is not None else None
+    if plan is None or plan.status != PlanStatus.DRAFT or draft.expires_at <= timezone.now():
+        return False
+    edits = draft.edits or {}
+    ids = _plan_assets(plan) | {int(m) for m in edits.get("members_excluded", [])} | {
+        int(m) for m in (edits.get("member_moves") or {})}
+    if not ids <= view.seen(ids):
+        return False
+    gids = {group["gid"] for group in view.groups(suggestion)}
+    named = set(edits.get("groups_excluded", [])) | set(edits.get("group_renames") or {}) | set(
+        (edits.get("member_moves") or {}).values())
+    return named <= gids
+
+
+def present_draft(draft, suggestion, view):
+    """
+    The viewer's draft as they may see it now (Pro's HierarchySuggestionDraft), or None when it no longer holds over
+    what they can see (``draft_holds``: preview again). The review and the plan's summary are recomputed from the plan's
+    diff redacted for them (``plans.redact``) and their current groups; the stored review is never shown.
+    """
+    if not draft_holds(draft, suggestion, view):
+        return None
+    edits = draft.edits or {}
+    left_out = [{"gid": group["gid"], "reason": "excluded", "members": len(group["members"])}
+                for group in view.groups(suggestion, edits) if group["excluded"]]
+    return {"id": draft.id, "revision": draft.revision, "edits": edits,
+            "review": _review(draft.plan, left_out, plans.redact(draft.plan, view.user)[0]),
+            "plan": plan_ref(draft.plan, view.user), "expires_at": draft.expires_at}
+
+
 def apply(suggestion, user, *, draft_id, revision):
     """
     Apply the reviewer's draft at the revision they reviewed (Pro): 400 draft_expired when it is not their current
@@ -549,8 +610,8 @@ def apply(suggestion, user, *, draft_id, revision):
         suggestion = _locked(suggestion)
         draft = SuggestionDraft.objects.select_related("plan").filter(id=draft_id, suggestion=suggestion,
                                                                        user=user).first()
-        if (draft is None or draft.revision != revision or draft.plan is None
-                or draft.plan.status != PlanStatus.DRAFT or draft.expires_at <= timezone.now()):
+        if (draft is None or draft.revision != revision
+                or not draft_holds(draft, suggestion, View(user))):
             raise SuggestionError(_("This review is out of date: preview it again, then apply the new revision."),
                                   "draft_expired")
         if suggestion.status != SuggestionStatus.OPEN:

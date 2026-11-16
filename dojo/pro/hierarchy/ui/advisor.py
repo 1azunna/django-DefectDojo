@@ -156,8 +156,8 @@ def suggestion(request, suggestion_id):
     item = suggestions.get_visible(user, suggestion_id, view)
     if item is None:
         raise Http404
-    draft = suggestions.draft_of(item, user)
-    edits = draft.edits if draft is not None else {}
+    draft = suggestions.present_draft(suggestions.draft_of(item, user), item, view)
+    edits = draft["edits"] if draft is not None else {}
     groups = suggestions.groups_view(item, view, edits, limit=50) if item.groups else None
     rows = suggestions.rows_view(item, view, limit=50) if not item.groups else None
     item_plans = list(plans.visible_plans(user).filter(suggestion=item).defer("ops", "diff", "result")
@@ -167,7 +167,7 @@ def suggestion(request, suggestion_id):
     add_breadcrumb(title=checks.title_of(item), top_level=False, request=request)
     return render(request, "pro/hierarchy/advisor_suggestion.html", {
         **row(item, view),
-        "draft": draft if draft is not None and draft.plan_id is not None else None,
+        "draft": draft,
         "edits": edits,
         "groups": groups,
         "rows": rows,

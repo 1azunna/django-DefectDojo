@@ -95,7 +95,7 @@ endpoints and fills the review with textContent only.
                 <p class="m-0 text-sm text-text-muted">{% trans "Placing assets under a parent never changes who can see them." %}</p>
                 <ul class="m-0 pl-4 text-sm" data-advisor-review-notes></ul>
                 <div class="flex flex-wrap items-center gap-2">
-                    <a class="dd-btn dd-btn--secondary" data-advisor-review-plan href="{% if draft %}{% url 'pro_hierarchy_plan' draft.plan_id %}{% else %}#{% endif %}"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "View Change Plan" %}</a>
+                    <a class="dd-btn dd-btn--secondary" data-advisor-review-plan href="{% if draft %}{% url 'pro_hierarchy_plan' draft.plan.id %}{% else %}#{% endif %}"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "View Change Plan" %}</a>
                     <button type="button" class="dd-btn dd-btn--primary" data-advisor-apply data-draft="{{ draft.id|default:'' }}" data-revision="{{ draft.revision|default:'' }}"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Apply" %}</button>
                 </div>
             </div>

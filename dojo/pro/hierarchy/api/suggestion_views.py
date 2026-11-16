@@ -70,14 +70,15 @@ class SuggestionAPIView(HierarchyAPIView):
 
     def detail(self, suggestion, code=status.HTTP_200_OK):
         user = self.request.user
-        context = self.context(settings=self.view.config, draft=suggestions.draft_of(suggestion, user),
-                               plans=list(plans.visible_plans(user).filter(suggestion=suggestion)
-                                          .defer("ops", "diff", "result").order_by("-created_at", "-id")[:20]))
+        context = self.context(
+            draft=suggestions.present_draft(suggestions.draft_of(suggestion, user), suggestion, self.view),
+            plans=[suggestions.plan_ref(plan, user) for plan in plans.visible_plans(user).filter(suggestion=suggestion)
+                   .defer("result").order_by("-created_at", "-id")[:20]])
         return Response(sapi.HierarchySuggestionDetailSerializer(suggestion, context=context).data, status=code)
 
     def edits(self, suggestion):
-        draft = suggestions.draft_of(suggestion, self.request.user)
-        return draft.edits if draft is not None else {}
+        draft = suggestions.present_draft(suggestions.draft_of(suggestion, self.request.user), suggestion, self.view)
+        return draft["edits"] if draft is not None else {}
 
 
 class SuggestionsView(SuggestionAPIView):
@@ -202,7 +203,8 @@ class SuggestionPreviewView(SuggestionAPIView):
             raise exceptions.PermissionDenied(str(error)) from None
         except queries.ReadTimeoutError:
             return timeout_response()
-        return Response(sapi.HierarchySuggestionDraftSerializer(draft).data)
+        return Response(sapi.HierarchySuggestionDraftSerializer(
+            suggestions.present_draft(draft, suggestion, suggestions.View(request.user))).data)
 
 
 class SuggestionApplyView(SuggestionAPIView):

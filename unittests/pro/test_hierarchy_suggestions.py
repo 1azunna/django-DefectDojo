@@ -1,4 +1,5 @@
 """Asset Hierarchy (phase 4): Advisor > Hierarchy suggestion checks, their fixes, Check Now, the v2 API, edges, pages."""
+import json
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -396,6 +397,43 @@ class SuggestionVisibilityTest(SuggestionMixin, DojoTestCase):
         self.assertEqual(({"families": 2, "groups": 1, "placeable": 5}, 5),
                          ({k: detail["params"][k] for k in ("families", "groups", "placeable")},
                           detail["assets_affected"]))
+
+    def test_a_draft_previewed_before_losing_sight_of_members_is_not_shown(self):
+        suggestion = self.flat_suggestion()
+        excluded, placed = self.flat_assets["webshop-b"], self.flat_assets["webshop-c"]
+        draft = self.preview(self.editor, suggestion, {"members_excluded": [excluded.id]}).json()
+        plan = ChangePlan.objects.get(id=draft["plan"]["id"])
+        self.assertEqual((4, 4), (draft["review"]["moves"], draft["plan"]["summary"]["parents_changed"]))
+        self.assertEqual([excluded.id], draft["edits"]["members_excluded"])
+        self.assertIn(placed.id, [op["asset"]["id"] for op in plan.ops if op["op"] == "set_parent"])
+        # The reviewer loses sight of the member they excluded and of one the plan places (the organization stays a
+        # Large Flat Organization for them: 4 assets, at least 3).
+        HierarchyHealthSettings.objects.filter(pk=1).update(flat_org_min_assets=3)
+        self.hide(self.editor, excluded, placed)
+        detail = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").json()
+        self.assertEqual((None, None), (detail["draft"], detail["review_state"]))
+        self.assertEqual([plan.id], [p["id"] for p in detail["plans"]])
+        self.assertEqual(3, detail["plans"][0]["summary"]["parents_changed"])  # recounted: webshop-c left out
+        self.assertEqual(4, plan.summary["parents_changed"])  # what is stored, never shown
+        body = json.dumps(detail)
+        for hidden in (excluded, placed):
+            self.assertNotIn(hidden.name, body)
+            self.assertNotIn(f'"id": {hidden.id},', body)
+            self.assertNotIn(f"[{hidden.id}]", body)
+        groups = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/groups/").json()
+        self.assertNotIn("webshop", [g["name"] for g in groups["results"]])  # one member left: not a group for them
+        page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy_suggestion", args=[suggestion.id]))
+        content = page.content.decode()
+        self.assertIn("data-advisor-review hidden", content)
+        self.assertIn("data-advisor-review-moves>0<", content)
+        for hidden in (excluded, placed):
+            self.assertNotIn(hidden.name, content)
+        response, dispatched = self.apply(self.editor, suggestion, draft)
+        self.assertEqual((400, "draft_expired", []), (response.status_code, response.json().get("code"), dispatched))
+        # A new preview over what they see now is shown again, its numbers theirs.
+        fresh = self.preview(self.editor, suggestion).json()
+        self.assertEqual((2, 2), (fresh["review"]["moves"], fresh["plan"]["summary"]["parents_changed"]))
+        self.assertEqual(fresh["id"], self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").json()["draft"]["id"])
 
     def test_another_organizations_suggestion_is_not_found(self):
         suggestion = self.flat_suggestion()
