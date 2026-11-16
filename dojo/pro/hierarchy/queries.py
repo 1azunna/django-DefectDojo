@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from crum import impersonate
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
+from django.core.exceptions import EmptyResultSet
 from django.db import OperationalError, connection, transaction
 from django.db.models import Case, Count, Exists, F, Func, IntegerField, OuterRef, Q, Subquery, Value, When, Window
 from django.db.models.functions import Cast, Coalesce, Lower, RowNumber
@@ -197,9 +198,10 @@ MAX_NODES = 2000
 MAX_EDGES = 2000
 # Asset ids listed per duplicate-name group in structure_summary (Pro's DuplicateName has no count field).
 DUPLICATE_IDS_PER_GROUP = 20
-# statement_timeout of every hierarchy API read (milliseconds; settings.PRO_HIERARCHY_STATEMENT_TIMEOUT_MS
+# statement_timeout of every hierarchy read, API and pages (milliseconds; settings.PRO_HIERARCHY_STATEMENT_TIMEOUT_MS
 # overrides). It bounds the database work no cap can: the recursive walks of whole visible subtrees behind indirect
-# counts, node_stats and max_depth, and the ranking of a frontier's children.
+# counts, node_stats, max_depth and the pickers' exclusions, the counts over every visible asset, and the ranking of a
+# frontier's children.
 STATEMENT_TIMEOUT_MS = 10_000
 QUERY_CANCELED = "57014"  # SQLSTATE of a statement cancelled by statement_timeout
 
@@ -235,33 +237,52 @@ def statement_timeout():
 LINK_TABLE = AssetLink._meta.db_table
 
 
-def _walk(user, origins, relationship_types, select, *, findings=False):
+def _sql(queryset, empty):
+    """``queryset`` as SQL and parameters; ``empty`` (a SELECT of no rows with the same columns) when it is none()."""
+    try:
+        return queryset.query.sql_with_params()
+    except EmptyResultSet:
+        return empty, ()
+
+
+VISIBLE_NONE = "SELECT NULL::integer WHERE false"
+
+
+def _walk(user, origins, relationship_types, select, *, findings=False, up=False, select_params=()):
     """
-    Run ``select`` in the database over ``walk(origin, node)``: each visible asset below each of ``origins`` over
-    visible links of ``relationship_types`` (each pair once, never the origin itself; a loop across types ends).
-    With ``findings``, ``found(fid, pid, severity)`` holds the user's active findings. Returns the rows of
-    ``select``, which aggregates, so nothing grows with the size of the subtrees.
+    Run ``select`` in the database over ``walk(origin, node)``: each visible asset below each of ``origins`` (above
+    them with ``up``) over visible links of ``relationship_types`` (each pair once, never the origin itself; a loop
+    across types ends). With ``findings``, ``found(fid, pid, severity)`` holds the user's active findings. Returns the
+    rows of ``select`` (whose own parameters are ``select_params``), which aggregates or limits, so nothing grows with
+    the size of the subtrees.
     """
-    visible_sql, params = viewable_products(user).order_by().values("id").query.sql_with_params()
+    near, far = ("target_id", "source_id") if up else ("source_id", "target_id")
+    visible_sql, params = _sql(viewable_products(user).order_by().values("id"), VISIBLE_NONE)
     ctes = [f"visible(id) AS ({visible_sql})",
             f"""walk(origin, node) AS (
-                SELECT l.source_id, l.target_id FROM {LINK_TABLE} l
-                WHERE l.source_id = ANY(%s) AND l.relationship = ANY(%s) AND l.target_id <> l.source_id
+                SELECT l.{near}, l.{far} FROM {LINK_TABLE} l
+                WHERE l.{near} = ANY(%s) AND l.relationship = ANY(%s) AND l.target_id <> l.source_id
                   AND l.source_id IN (SELECT id FROM visible) AND l.target_id IN (SELECT id FROM visible)
                 UNION
-                SELECT w.origin, l.target_id FROM walk w JOIN {LINK_TABLE} l ON l.source_id = w.node
-                WHERE l.relationship = ANY(%s) AND l.target_id <> w.origin
-                  AND l.target_id IN (SELECT id FROM visible))"""]
+                SELECT w.origin, l.{far} FROM walk w JOIN {LINK_TABLE} l ON l.{near} = w.node
+                WHERE l.relationship = ANY(%s) AND l.{far} <> w.origin
+                  AND l.{far} IN (SELECT id FROM visible))"""]
     params = [*params, list(origins), [str(t) for t in relationship_types], [str(t) for t in relationship_types]]
     if findings:
-        found_sql, found_params = (get_authorized_findings(Permissions.Finding_View, user).filter(active=True)
-                                   .order_by().values_list("id", "test__engagement__product_id", "severity")
-                                   .query.sql_with_params())
+        found_sql, found_params = _sql(get_authorized_findings(Permissions.Finding_View, user).filter(active=True)
+                                       .order_by().values_list("id", "test__engagement__product_id", "severity"),
+                                       "SELECT NULL::integer, NULL::integer, NULL::text WHERE false")
         ctes.append(f"found(fid, pid, severity) AS ({found_sql})")
         params += found_params
     with connection.cursor() as cursor:
-        cursor.execute(f"WITH RECURSIVE {', '.join(ctes)} {select}", params)
+        cursor.execute(f"WITH RECURSIVE {', '.join(ctes)} {select}", [*params, *select_params])
         return cursor.fetchall()
+
+
+def asset_rollup(user, product_id) -> tuple[int, int]:
+    """(direct, indirect) active findings of one asset (the asset detail page), aggregated in the database."""
+    return (direct_counts(user, [product_id]).get(product_id, 0),
+            indirect_counts(user, [product_id]).get(product_id, 0))
 
 
 def indirect_counts(user, product_ids) -> dict[int, int]:
@@ -298,12 +319,19 @@ class TreeBuilder:
         self.budget -= n
 
     def child_rows(self, sources, low, high, limit):
-        """Children ranked ``low`` < rank <= ``high`` of each of ``sources``, in frontier order; at most ``limit``."""
+        """
+        Children ranked ``low`` < rank <= ``high`` of each of ``sources``, in frontier order; at most ``limit``. The
+        sources are placed nodes, so already visible: only the children's visibility is checked.
+        """
         if limit <= 0 or not sources:
             return []
         position = Func(Cast(Value(list(sources)), ArrayField(IntegerField())), F("source_id"),
                         function="array_position", output_field=IntegerField())
-        return list(self.links().filter(source_id__in=sources)
+        links = AssetLink.objects.filter(source_id__in=sources,
+                                         target_id__in=viewable_products(self.user).order_by().values("id"))
+        if self.relationship_types:
+            links = links.filter(relationship__in=self.relationship_types)
+        return list(links
                     .annotate(rank=Window(RowNumber(), partition_by=[F("source_id")],
                                           order_by=[Lower("target__name").asc(), F("target_id").asc(),
                                                     F("relationship").asc()]))
@@ -532,7 +560,7 @@ def node_stats(user, node_id):
 
 def _max_depth(user):
     """Levels below the deepest visible parent-tree root (one row from the database)."""
-    visible_sql, params = viewable_products(user).order_by().values("id").query.sql_with_params()
+    visible_sql, params = _sql(viewable_products(user).order_by().values("id"), VISIBLE_NONE)
     sql = f"""WITH RECURSIVE visible(id) AS ({visible_sql}),
         links AS (SELECT source_id, target_id FROM {LINK_TABLE} WHERE relationship = %s
                   AND source_id IN (SELECT id FROM visible) AND target_id IN (SELECT id FROM visible)),
@@ -584,23 +612,30 @@ def structure_summary(user, *, limit=25):
     }
 
 
-def link_options(user, node_id, mode, *, search="", limit=50):
+OPTIONS_PAGE = 50  # assets one picker request returns; the picker asks again with ?q= while the user types
+
+
+def link_options(user, node_id, mode, *, search="", limit=OPTIONS_PAGE):
     """
     Assets the Change Parent / Add Child pickers offer (Pro's ``products/editable``): visible and editable, in the
-    node's Organization, never the node itself. ``parent`` also leaves out the node's descendants (a loop);
-    ``child`` leaves out its ancestors and its current children.
+    node's Organization, never the node itself. ``parent`` also leaves out the node's visible descendants over
+    ``parent`` (a loop); ``child`` leaves out its visible ancestors over ``parent`` and its current children. The
+    exclusion is a recursive walk in the database, and at most ``limit`` + 1 rows are read, so ``{"results": [...],
+    "has_more": bool}`` costs the same for any size of hierarchy. ``None`` when the node is not visible.
     """
     node = viewable_products(user).filter(id=node_id).values("id", "prod_type_id").first()
     if node is None:
         return None
-    graph = Graph(user)
-    if mode == "parent":
-        excluded = {node_id, *graph.descendants(node_id, relationships=(Relationship.PARENT,))}
-    else:
-        excluded = {node_id, *graph.ancestors(node_id),
-                    *(c for c, r in graph.children(node_id) if r == Relationship.PARENT)}
-    candidates = (get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=node["prod_type_id"])
-                  .exclude(id__in=excluded))
+    candidates = get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=node["prod_type_id"])
     if search:
         candidates = candidates.filter(Q(name__icontains=search))
-    return list(candidates.order_by("name", "id").values("id", "name")[:limit])
+    if mode == "child":
+        candidates = candidates.exclude(id__in=AssetLink.objects.filter(
+            relationship=Relationship.PARENT, source_id=node_id).values("target_id"))
+    candidates_sql, candidates_params = _sql(candidates.exclude(id=node_id).order_by().values_list("id", "name"),
+                                             "SELECT NULL::integer, NULL::text WHERE false")
+    rows = _walk(user, [node_id], (Relationship.PARENT,),
+                 f"SELECT c.id, c.name FROM ({candidates_sql}) AS c(id, name) "
+                 "WHERE c.id NOT IN (SELECT node FROM walk) ORDER BY c.name, c.id LIMIT %s",
+                 up=mode == "child", select_params=[*candidates_params, limit + 1])
+    return {"results": [{"id": pid, "name": name} for pid, name in rows[:limit]], "has_more": len(rows) > limit}

@@ -6,6 +6,7 @@ or ``services`` (changes, which check Product_Edit on every asset involved). GET
 POST-only and CSRF-protected.
 """
 import json
+from functools import wraps
 
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -83,8 +84,44 @@ def _i18n():
     }
 
 
+TIMEOUT_DETAIL = _("The hierarchy read took too long and was stopped. Ask for fewer levels or nodes, or narrow it "
+                   "to fewer assets.")
+
+
+def bounded_json(view):
+    """A JSON read under ``queries.statement_timeout``: 503 {detail, code: timeout} when it runs out."""
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        try:
+            with queries.statement_timeout():
+                return view(request, *args, **kwargs)
+        except queries.ReadTimeoutError:
+            response = JsonResponse({"detail": str(TIMEOUT_DETAIL), "code": "timeout"}, status=503)
+            response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+            return response
+    return wrapper
+
+
+def bounded_page(view):
+    """The page under ``queries.statement_timeout``: rendered whole inside it, or a 503 page saying it ran out."""
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        try:
+            with queries.statement_timeout():
+                return view(request, *args, **kwargs)
+        except queries.ReadTimeoutError:
+            add_breadcrumb(title=_("Asset Hierarchy"), top_level=True, request=request)
+            response = render(request, "pro/hierarchy/timeout.html", {"detail": TIMEOUT_DETAIL,
+                                                                      "documentation_url": DOCUMENTATION_URL},
+                              status=503)
+            response._has_been_logged = True
+            return response
+    return wrapper
+
+
 @login_required
 @require_GET
+@bounded_page
 def asset_hierarchy(request):
     columns = table.columns(table.organization_options(request.user))
     conditions = parse_columns(columns, request.GET)
@@ -154,6 +191,7 @@ def _not_found():
 
 @login_required
 @require_GET
+@bounded_json
 def tree(request):
     roots = _ids(request, "roots")
     if not roots:
@@ -166,6 +204,7 @@ def tree(request):
 
 @login_required
 @require_GET
+@bounded_json
 def children(request):
     result = queries.expand_down(
         request.user, _int(request.GET.get("node"), 0),
@@ -177,6 +216,7 @@ def children(request):
 
 @login_required
 @require_GET
+@bounded_json
 def parents(request):
     result = queries.expand_up(
         request.user, _int(request.GET.get("node"), 0),
@@ -187,13 +227,14 @@ def parents(request):
 
 @login_required
 @require_GET
+@bounded_json
 def options(request):
     mode = request.GET.get("mode")
     if mode not in {"parent", "child"}:
         return JsonResponse({"detail": _("Unknown picker."), "code": "invalid"}, status=400)
-    results = queries.link_options(request.user, _int(request.GET.get("node"), 0), mode,
+    options = queries.link_options(request.user, _int(request.GET.get("node"), 0), mode,
                                    search=(request.GET.get("q") or "").strip()[:200])
-    return _not_found() if results is None else JsonResponse({"results": results})
+    return _not_found() if options is None else JsonResponse(options)
 
 
 def _body(request):

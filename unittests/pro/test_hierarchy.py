@@ -382,12 +382,12 @@ class HierarchyReadTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
             self.assertEqual([], writes, url)
 
     def test_options_exclude_loops_and_other_organizations(self):
-        parents = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "parent")}
+        parents = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "parent")["results"]}
         self.assertNotIn(self.branch.id, parents)
         self.assertNotIn(self.leaf.id, parents)  # a descendant: would be a loop
         self.assertNotIn(self.other.id, parents)  # another Organization
         self.assertIn(self.spare.id, parents)
-        children = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "child")}
+        children = {r["id"] for r in queries.link_options(self.admin, self.branch.id, "child")["results"]}
         self.assertNotIn(self.root.id, children)  # an ancestor
         self.assertNotIn(self.leaf.id, children)  # already a child
         self.assertIn(self.spare.id, children)

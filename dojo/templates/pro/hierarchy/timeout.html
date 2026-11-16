@@ -1,0 +1,12 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}The Asset Hierarchy page when its reads ran past the hierarchy statement timeout (served as a 503).{% endcomment %}
+{% block pro_page_key %}asset-hierarchy{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Asset Hierarchy" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{{ detail }}</p></div></div>
+{% endblock %}

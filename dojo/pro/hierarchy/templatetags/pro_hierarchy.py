@@ -25,15 +25,23 @@ def pro_hierarchy_row(columns, product_id):
 
 @register.simple_tag(takes_context=True)
 def pro_asset_hierarchy(context, product):
-    """Parent, visible child count and the direct / indirect active finding counts of one asset."""
+    """
+    Parent, visible child count and the direct / indirect active finding counts of one asset, read under the
+    hierarchy statement timeout. When it runs out the page still renders: ``unavailable`` is set and nothing is shown
+    as a count.
+    """
     user = _user(context)
-    graph = queries.Graph(user)
-    row = queries.list_columns(user, [product.id]).get(product.id, {})
-    direct, indirect = queries.rollup(user, [product.id], graph).get(product.id, (0, 0))
+    try:
+        with queries.statement_timeout():
+            row = queries.list_columns(user, [product.id]).get(product.id, {})
+            direct, indirect = queries.asset_rollup(user, product.id)
+    except queries.ReadTimeoutError:
+        return {"parent": None, "children": None, "direct": None, "indirect": None, "unavailable": True}
     parent = row.get("parent")
     return {
         "parent": Product(id=parent[0], name=parent[1]) if parent else None,
         "children": row.get("children", 0),
         "direct": direct,
         "indirect": indirect,
+        "unavailable": False,
     }

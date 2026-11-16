@@ -644,16 +644,43 @@
         placeholder.hidden = true; // shown on the closed picker, not listed as a choice
         select.appendChild(placeholder);
         body.appendChild(select);
-        DDPro.fetchJSON(config.urls.options + query({ node: node.id, mode: mode }))
-            .then(function (data) {
-                data.results.forEach(function (option) {
-                    var opt = el('option', '', option.name);
-                    opt.value = option.id;
-                    select.appendChild(opt);
+        // The server returns one page of options (has_more when there are others); while the user types in the
+        // picker's search box, it is asked again with ?q= so every asset can be found.
+        var asked = null;
+        function load(q) {
+            asked = q;
+            return DDPro.fetchJSON(config.urls.options + query({ node: node.id, mode: mode, q: q }))
+                .then(function (data) {
+                    if (asked !== q) { return; } // an older answer
+                    Array.prototype.slice.call(select.options).forEach(function (opt) {
+                        if (opt !== placeholder && !opt.selected) { opt.remove(); }
+                    });
+                    var kept = select.value;
+                    data.results.forEach(function (option) {
+                        if (String(option.id) === kept) { return; }
+                        var opt = el('option', '', option.name);
+                        opt.value = option.id;
+                        select.appendChild(opt);
+                    });
+                    if (!q && !data.results.length) { placeholder.textContent = t.noOptions; }
+                    return data;
                 });
-                if (!data.results.length) { placeholder.textContent = t.noOptions; }
-            })
-            .catch(function (error) { fail(t.loadFailed, error); });
+        }
+        load('').then(function (data) {
+            if (!data || !data.has_more) { return; }
+            var timer = null;
+            var onType = function (event) {
+                if (!select.isConnected) { document.removeEventListener('input', onType, true); return; }
+                var listbox = DDPro.select.get(select);
+                if (!listbox || event.target !== listbox.searchEl) { return; }
+                clearTimeout(timer);
+                var q = event.target.value.trim();
+                timer = setTimeout(function () {
+                    load(q).catch(function (error) { fail(t.loadFailed, error); });
+                }, 250);
+            };
+            document.addEventListener('input', onType, true);
+        }).catch(function (error) { fail(t.loadFailed, error); });
         return select;
     }
 

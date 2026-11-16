@@ -717,3 +717,137 @@ class HierarchyApiWriteTest(HierarchyApiMixin, DojoTestCase):
                     None)
         self.assertIsNotNone(lock, "the Organization rows are not locked")
         self.assertLess(lock, next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql))
+
+
+class HierarchyPageReadsTest(HierarchyApiMixin, DojoTestCase):
+
+    """The phase-1 page reads (session JSON, the page itself, the asset detail roll-up): timeout and bounds."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def get(self, name, **params):
+        self.client.force_login(self.editor)
+        return self.client.get(reverse(name), params)
+
+    def json_reads(self):
+        return {"pro_asset_hierarchy_tree": {"roots": self.root.id},
+                "pro_asset_hierarchy_children": {"node": self.root.id},
+                "pro_asset_hierarchy_parents": {"node": self.leaf.id},
+                "pro_asset_hierarchy_options": {"node": self.branch.id, "mode": "parent"},
+                "pro_asset_hierarchy": {"assets": self.root.id}}
+
+    def current_timeout(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout')")
+            return cursor.fetchone()[0]
+
+    def test_page_reads_run_under_the_statement_timeout(self):
+        for name, params in self.json_reads().items():
+            with self.subTest(name=name):
+                before = self.current_timeout()
+                self.get(name, **params)  # sign-in bookkeeping out of the way
+                with CaptureQueriesContext(connection) as ctx:
+                    self.assertEqual(200, self.get(name, **params).status_code)
+                sql = [PGHISTORY_CONTEXT.sub("", q["sql"]) for q in ctx.captured_queries]
+                self.assertIn("SET LOCAL statement_timeout = 10000", sql)
+                set_local = sql.index("SET LOCAL statement_timeout = 10000")
+                savepoint = max(i for i, q in enumerate(sql[:set_local]) if q.startswith("SAVEPOINT"))
+                release = next(i for i, q in enumerate(sql) if i > set_local and q.startswith("RELEASE SAVEPOINT"))
+                hierarchy = [i for i, q in enumerate(sql) if "pro_hierarchy_assetlink" in q]
+                self.assertTrue(hierarchy)
+                self.assertLess(savepoint, set_local)
+                self.assertTrue(all(set_local < i < release for i in hierarchy), name)
+                self.assertIn("set_config('statement_timeout'", sql[release - 1])
+                self.assertEqual(before, self.current_timeout())
+
+    def slow(self, marker):
+        def wrapper(execute, sql, params, many, context):
+            if marker in sql:
+                context["cursor"].execute("SELECT pg_sleep(1)")
+            return execute(sql, params, many, context)
+        return wrapper
+
+    def test_a_page_read_that_runs_too_long_is_a_503(self):
+        detail = ("The hierarchy read took too long and was stopped. Ask for fewer levels or nodes, or narrow it to "
+                  "fewer assets.")
+        before = self.current_timeout()
+        cases = {"pro_asset_hierarchy_tree": {"roots": self.root.id},
+                 "pro_asset_hierarchy_options": {"node": self.branch.id, "mode": "parent"}}
+        for name, params in cases.items():
+            self.get(name, **params)
+            with self.subTest(name=name), self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                    self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(self.slow("walk(")):
+                response = self.get(name, **params)
+            self.assertEqual(503, response.status_code, response.content)
+            self.assertEqual({"detail": detail, "code": "timeout"}, response.json())
+            self.assertEqual(before, self.current_timeout())
+            self.assertEqual(200, self.get(name, **params).status_code)
+        # The page: a 503 page with the message, not a server error.
+        self.get("pro_asset_hierarchy")
+        with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                self.assertNoLogs("django.request", level="WARNING"), \
+                connection.execute_wrapper(self.slow("pro_hierarchy_assetlink")):
+            response = self.get("pro_asset_hierarchy")
+        self.assertEqual(503, response.status_code)
+        self.assertContains(response, detail, status_code=503)
+        # The asset detail page still renders; its counts say they are unavailable.
+        self.client.force_login(self.editor)
+        url = reverse("view_product", args=[self.root.id])
+        self.client.get(url)
+        with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), connection.execute_wrapper(self.slow("walk(")):
+            response = self.client.get(url)
+        self.assertContains(response, "Counts unavailable")
+        self.assertNotContains(response, "indirect findings")
+        self.assertContains(self.client.get(url), 'aria-label="9 indirect findings"')
+
+    def test_link_options_exclude_loops_and_read_a_page(self):
+        def options(user, node, mode, **params):
+            self.client.force_login(user)
+            rows = []
+
+            def record(execute, sql, params_, many, context):
+                result = execute(sql, params_, many, context)
+                rows.append(context["cursor"].rowcount)
+                return result
+
+            with connection.execute_wrapper(record):
+                response = self.client.get(reverse("pro_asset_hierarchy_options"),
+                                           {"node": node.id, "mode": mode, **params})
+            self.assertEqual(200, response.status_code, response.content)
+            return response.json(), rows
+
+        # 258 assets below Spare (parent links); as Spare's parent, none of them, Spare itself or Other (another
+        # Organization) is offered: Root, Branch, Leaf, Contained, Base remain, read in at most 6 rows per query.
+        levels = [[self.spare]]
+        for depth in range(3):
+            products = Product.objects.bulk_create([Product(name=f"AH Opt {depth} {i} {j}", prod_type=self.org1,
+                                                            description="o")
+                                                    for i, _p in enumerate(levels[-1]) for j in range(6)])
+            AssetLink.objects.bulk_create([AssetLink(source=levels[-1][k // 6], target=product, relationship="parent")
+                                           for k, product in enumerate(products)])
+            levels.append(products)
+        data, rows = options(self.editor, self.spare, "parent")
+        self.assertEqual(({"AH Base", "AH Branch", "AH Contained", "AH Leaf", "AH Root"}, False),
+                         ({r["name"] for r in data["results"]}, data["has_more"]))
+        self.assertLessEqual(max(rows), 6)
+        # As a child of a deep node: not its ancestors (Spare, its level-0 parent) or its children; a page of 50 of
+        # the rest, has_more, and ?q= narrows on the server.
+        deep = levels[2][0]
+        data, rows = options(self.editor, deep, "child")
+        names = [r["name"] for r in data["results"]]
+        self.assertEqual((50, True), (len(names), data["has_more"]))
+        self.assertNotIn("AH Spare", names)
+        self.assertNotIn(levels[1][0].name, names)
+        self.assertFalse({p.name for p in levels[3][:6]} & set(names))
+        self.assertEqual(names, sorted(names))
+        self.assertLessEqual(max(rows), 51)
+        data, _rows = options(self.editor, deep, "child", q="AH Opt 2 35")
+        self.assertEqual([f"AH Opt 2 35 {j}" for j in range(6)], [r["name"] for r in data["results"]])
+        # Not editable: a view-only role gets nothing; an outsider gets a 404.
+        self.read_only(self.reader)
+        self.assertEqual([], options(self.reader, self.spare, "parent")[0]["results"])
+        self.client.force_login(self.outsider)
+        self.assertEqual(404, self.client.get(reverse("pro_asset_hierarchy_options"),
+                                              {"node": self.spare.id, "mode": "parent"}).status_code)
