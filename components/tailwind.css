@@ -2967,3 +2967,24 @@ html.dojo-dark .dd-hier-tip { background: var(--dd-elev-2); color: var(--dd-text
 .dd-hier-tabpanel[hidden] { display: none; }
 .dd-hier-help { margin: 0; color: var(--dd-muted); }
 .dd-hier-submit { margin-top: .5rem; justify-content: center; }
+
+/* Change Plans (pro/hierarchy/plans.html, plan.html): Pro's list filter, meta card, section cards and count badges. */
+.dd-plans-status { width: 12rem; }
+@media (max-width: 768px) { .dd-plans-status { width: 100%; } }
+.dd-plan-meta { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
+.dd-plan-meta dt { margin: 0 0 .25rem; font-size: .8rem; font-weight: 400; color: var(--dd-muted); }
+.dd-plan-meta dd { margin: 0; font-weight: 500; color: var(--dd-text); }
+.dd-plan-filter { width: 100%; max-width: 20rem; }
+.dd-plan-section { border: 1px solid var(--dd-line); border-radius: .5rem; overflow: hidden; }
+.dd-plan-section[hidden] { display: none; }
+.dd-plan-section__head { display: flex; align-items: center; gap: .6rem; padding: .7rem 1rem; list-style: none; background: var(--dd-panel-2); border-bottom: 1px solid var(--dd-line); color: var(--dd-text); font-weight: 600; cursor: pointer; }
+.dd-plan-section__head::-webkit-details-marker { display: none; }
+.dd-plan-section__head > i { color: var(--dd-accent); }
+details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0; }
+.dd-plan-section__body { padding: .75rem 1rem 1rem; }
+.dd-plan-count { margin-left: auto; min-width: 1.5rem; padding: .1rem .45rem; border-radius: .375rem; background: var(--dd-tint-neutral-bg); color: var(--dd-tint-neutral-text); font-size: .8rem; font-weight: 700; text-align: center; }
+.dd-plan-count--danger { background: var(--dd-tint-red-bg); color: var(--dd-tint-red-text); }
+.dd-plan-gear { color: var(--dd-accent); }
+.dd-required { color: var(--dd-danger); font-style: normal; }
+.dd-field-error { color: var(--dd-danger); font-size: .8rem; }
+.dd-plan-status--blue { --dd-tag-bg: var(--dd-tint-blue-bg); --dd-tag-fg: var(--dd-tint-blue-text); }

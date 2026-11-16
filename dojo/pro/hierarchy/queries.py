@@ -276,6 +276,24 @@ def _walk(user, origins, relationship_types, select, *, findings=False, up=False
         return cursor.fetchall()
 
 
+def parent_edges(product_ids, *, up) -> list[tuple[int, int]]:
+    """
+    ``(parent, child)`` for every ``parent`` link above (``up``) or below ``product_ids``, visible or not (the rules
+    a change plan's dry run checks, as ``services`` does): one recursive walk in the database, whose rows are the
+    ancestor chains or the subtrees of ``product_ids``, never the instance's links.
+    """
+    if not product_ids:
+        return []
+    near, far = ("target_id", "parent") if up else ("source_id", "child")
+    sql = (f"WITH RECURSIVE e(parent, child) AS ("
+           f"SELECT l.source_id, l.target_id FROM {LINK_TABLE} l WHERE l.relationship = %s AND l.{near} = ANY(%s) "
+           f"UNION SELECT l.source_id, l.target_id FROM e JOIN {LINK_TABLE} l ON l.{near} = e.{far} "
+           f"WHERE l.relationship = %s) SELECT parent, child FROM e")
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [str(Relationship.PARENT), list(product_ids), str(Relationship.PARENT)])
+        return cursor.fetchall()
+
+
 def asset_rollup(user, product_id) -> tuple[int, int]:
     """(direct, indirect) active findings of one asset (the asset detail page), aggregated in the database."""
     return (direct_counts(user, [product_id]).get(product_id, 0),

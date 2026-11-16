@@ -13,7 +13,7 @@ from functools import wraps
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.utils.translation import gettext as _
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema
 from rest_framework import exceptions, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -29,9 +29,9 @@ TAG = "Asset Hierarchy"
 
 # Pro's other bulk-update fields. This server applies only the hierarchy fields; a request that would apply one of
 # these is refused (400, Pro's BulkUpdateRejected shape) rather than half done. A value that applies nothing in Pro
-# (``null`` for the two "applied when non-null" fields, an empty tag list, ``dry_run: false``) is accepted.
+# (``null`` for the two "applied when non-null" fields, an empty tag list) is accepted.
 UNSUPPORTED_BULK_FIELDS = ("asset_type", "business_criticality", "technical_contact", "team_manager",
-                           "product_manager", "sla_configuration", "prioritization_engine", "tags", "dry_run")
+                           "product_manager", "sla_configuration", "prioritization_engine", "tags")
 
 
 def pro_exception_handler(exc, context):
@@ -67,24 +67,29 @@ class HierarchyAPIView(APIView):
         return serializer.validated_data
 
 
+def timed(handler):
+    """A read under the hierarchy statement timeout (``queries.statement_timeout``): 503 when it runs out."""
+    @wraps(handler)
+    def bounded(self, request, *args, **kwargs):
+        try:
+            with queries.statement_timeout():
+                return handler(self, request, *args, **kwargs)
+        except queries.ReadTimeoutError:
+            response = Response({"detail": _("The hierarchy read took too long and was stopped. Ask for fewer "
+                                             "levels or nodes, or narrow it to fewer assets."),
+                                 "code": "timeout"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+            return response
+    return bounded
+
+
 def read(request_serializer, response_serializer, description):
-    """Schema of a read, and its statement timeout (``queries.statement_timeout``): 503 when it runs out."""
+    """Schema of a read, and its statement timeout (``timed``)."""
     schema = extend_schema(tags=[TAG], description=description, request=request_serializer,
                            responses={200: response_serializer, **READ_ERRORS})
 
     def decorate(post):
-        @wraps(post)
-        def bounded(self, request, *args, **kwargs):
-            try:
-                with queries.statement_timeout():
-                    return post(self, request, *args, **kwargs)
-            except queries.ReadTimeoutError:
-                response = Response({"detail": _("The hierarchy read took too long and was stopped. Ask for fewer "
-                                                 "levels or nodes, or narrow it to fewer assets."),
-                                     "code": "timeout"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-                response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
-                return response
-        return schema(bounded)
+        return schema(timed(post))
     return decorate
 
 
@@ -190,8 +195,9 @@ def unsupported_bulk_fields(data):
         if name not in data:
             continue
         value = data.getlist(name) if name == "tags" and hasattr(data, "getlist") else data.get(name)
-        if ((name in {"sla_configuration", "prioritization_engine"} and value in {None, ""})
-                or (name == "tags" and not value) or (name == "dry_run" and str(value).lower() in {"false", "0"})):
+        applies_nothing = value in {None, ""} if name in {"sla_configuration", "prioritization_engine"} else (
+            name == "tags" and not value)
+        if applies_nothing:
             continue
         yield name
 
@@ -199,8 +205,10 @@ def unsupported_bulk_fields(data):
 class BulkUpdateView(HierarchyAPIView):
     @extend_schema(
         request=serializers.BulkUpdateAssetSerializer,
-        responses={200: serializers.BulkUpdateResultSerializer, 400: serializers.BulkUpdateRejectedSerializer,
-                   **PRO_ERRORS},
+        responses={200: PolymorphicProxySerializer(
+            component_name="BulkUpdateResponse", resource_type_field_name=None,
+            serializers=[serializers.BulkUpdateResultSerializer, serializers.BulkDryRunSerializer]),
+            400: serializers.BulkUpdateRejectedSerializer, **PRO_ERRORS},
         description="Apply the same hierarchy change to many assets in one request: organization (`prod_type`, "
                     "applied when not null) and parent (`null` detaches, keeping the subtree). At most 500 assets per "
                     "request. All-or-nothing: if any asset is refused, nothing is written and the 400 lists every "
@@ -209,13 +217,23 @@ class BulkUpdateView(HierarchyAPIView):
                     "organization moves its descendants with it unless `move_children` is false (the children then "
                     "stay behind and become roots), and removes a link left crossing organizations. Pro's other bulk "
                     "fields (asset type, business criticality, contacts, SLA configuration, prioritization engine, "
-                    "tags) and `dry_run` are not supported here and are refused.")
+                    "tags) are not supported here and are refused. `dry_run: true` writes nothing and returns the "
+                    "change plan diff of the request instead: every change with its value before and after, the "
+                    "descendants that move along, the parent links a move removes, the organizations whose priority "
+                    "is recalculated, and every refused asset (the same shape as `diff` on "
+                    "`/api/v2/hierarchy/plans/`).")
     def post(self, request):
         refused = [{"product": None, "field": name, "message": _("This field is not supported by this bulk update.")}
                    for name in unsupported_bulk_fields(request.data)]
         if refused:
             return self.rejected(services.BulkUpdateRejectedError(refused))
         data = self.body(serializers.BulkUpdateAssetSerializer)
+        if data["dry_run"]:
+            from dojo.pro.hierarchy import plans  # noqa: PLC0415 -- plans imports this app's services and queries
+
+            return Response(serializers.BulkDryRunSerializer(plans.bulk_dry_run(
+                data["products"], user=request.user, parent=data.get("parent", services.UNSET),
+                organization_id=data.get("prod_type"), move_children=data["move_children"])).data)
         try:
             result = services.bulk_update(
                 data["products"], user=request.user, parent=data.get("parent", services.UNSET),

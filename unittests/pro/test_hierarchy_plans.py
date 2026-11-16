@@ -1,0 +1,726 @@
+"""Asset Hierarchy (phase 3): Change Plans: dry run, state machine, apply, permissions, redaction, API, CSV, pages."""
+import csv
+import io
+import json
+import re
+from unittest.mock import patch
+
+from django.core.exceptions import PermissionDenied
+from django.db import connection
+from django.db.models.signals import post_save
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from drf_spectacular.drainage import GENERATOR_STATS
+from drf_spectacular.settings import spectacular_settings
+from rest_framework.authtoken.models import Token
+
+from dojo.models import Product, Product_Type, SLA_Configuration
+from dojo.pro.hierarchy import plans, services
+from dojo.pro.hierarchy.models import AssetLink, ChangePlan
+from dojo.product_attributes.models import Product_Lifecycle
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.test_hierarchy import WRITES
+from unittests.pro.test_hierarchy_api import CROSS_ORGANIZATION, HierarchyApiMixin
+
+PLANS = "/api/v2/hierarchy/plans/"
+CYCLE = ("Relationship 'parent' would create a cycle: an asset cannot be linked below one of its own descendants")
+FORBIDDEN = "No permission to edit this asset."
+SUPPORTED = "create_organization, create_asset, set_organization, set_parent, set_fields"
+DIFF_KEYS = {"version", "ops", "changes", "errors", "warnings", "organizations_created", "organization_changes",
+             "assets_created", "assets_removed", "assets_kept", "parent_links_removed", "memberships",
+             "recalculation", "summary"}
+# Pro's PlanList keys (the v2 schema); PlanDetail adds ops, diff and result.
+LIST_KEYS = {"id", "name", "status", "source", "summary", "inverse_of", "suggestion", "created_by", "created_at",
+             "applied_by", "apply_started_at", "applied_at", "updated_at"}
+SUMMARY_KEYS = {"ops", "errors", "carried", "warnings", "assets_kept", "assets_moved", "assets_created",
+                "assets_removed", "assets_renamed", "fields_changed", "ops_not_allowed", "parents_changed",
+                "ops_with_changes", "memberships_added", "memberships_removed", "ops_without_changes",
+                "memberships_promoted", "parent_links_removed", "organizations_created", "organizations_renamed",
+                "organizations_updated", "organizations_recalculated"}
+
+
+class PlanMixin(HierarchyApiMixin):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # Partial: an asset-level member of Branch and Spare only (not of Root, Branch's parent, nor of Leaf).
+        cls.branch.authorized_users.add(cls.partial)
+        cls.spare.authorized_users.add(cls.partial)
+
+    def create(self, user, ops, name="plan"):
+        return self.api(user).post(PLANS, {"name": name, "ops": ops}, format="json")
+
+    def make(self, user, ops, name="plan"):
+        response = self.create(user, ops, name)
+        self.assertEqual(201, response.status_code, response.content)
+        return ChangePlan.objects.get(id=response.json()["id"])
+
+    def post(self, user, plan, action, body=None):
+        return self.api(user).post(f"{PLANS}{plan.id}/{action}/", body or {}, format="json")
+
+    def apply(self, user, plan):
+        """POST apply, capturing what it dispatches (the background half) without running it."""
+        with patch("dojo.pro.hierarchy.plans.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True):
+            response = self.post(user, plan, "apply")
+        return response, [call.args for call in dispatch.call_args_list]
+
+    def run_dispatched(self, dispatched):
+        for task, *args in dispatched:
+            with self.captureOnCommitCallbacks(execute=True):
+                task(*args)
+
+    def apply_now(self, user, plan):
+        response, dispatched = self.apply(user, plan)
+        self.assertEqual(202, response.status_code, response.content)
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        return plan
+
+    def state(self):
+        products = Product.objects.order_by("id")
+        return (self.links(), list(products.values_list("id", "name", "prod_type_id", "business_criticality",
+                                                         "user_records", "technical_contact_id")),
+                sorted(Product_Type.objects.values_list("name", flat=True)),
+                {p.id: sorted(t.name for t in p.tags.all()) for p in products.prefetch_related("tags")})
+
+    def errors(self, plan_or_body):
+        diff = plan_or_body.diff if isinstance(plan_or_body, ChangePlan) else plan_or_body["diff"]
+        return [(e["op_index"], e["code"], e["field"], e["message"]) for e in diff["errors"]]
+
+
+class PlanDryRunTest(PlanMixin, DojoTestCase):
+
+    def test_dry_run_writes_nothing(self):
+        before = self.state()
+        ops = [{"op": "create_organization", "name": "AH Plan Org"},
+               {"op": "create_asset", "name": "AH New", "organization": {"match": {"name": "AH Plan Org"}},
+                "description": "d"},
+               {"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id},
+               {"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+               {"op": "set_fields", "asset": self.spare.id, "fields": {"business_criticality": "high",
+                                                                      "tags_add": ["pci"]}}]
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.create(self.admin, ops)
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual("draft", response.json()["status"])
+        self.assertEqual(before, self.state())
+        tables = {re.search(r'(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?(\w+)', q["sql"], re.IGNORECASE).group(1)
+                  for q in ctx.captured_queries if WRITES.search(q["sql"])}
+        self.assertEqual({"pro_hierarchy_changeplan"}, tables)  # the draft itself (its event is a trigger's)
+
+    def test_each_supported_op_valid(self):
+        ops = [{"op": "set_fields", "asset": self.spare.id, "fields": {
+                   "business_criticality": "high", "user_records": 10, "revenue": "12.5", "external_audience": True,
+                   "technical_contact": {"match": {"username": "ah-editor"}}, "tags_add": ["pci"]}},
+               {"op": "set_parent", "asset": {"match": {"name": "ah spare"}}, "parent": {"id": self.root.id}},
+               {"op": "create_asset", "name": "AH New", "organization": {"match": {"name": "AH Plan Org"}},
+                "description": "made by a plan"},
+               {"op": "create_organization", "name": "AH Plan Org"},
+               {"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id}]
+        body = self.create(self.admin, ops).json()
+        diff = body["diff"]
+        self.assertEqual(DIFF_KEYS, set(diff))
+        self.assertEqual([], diff["errors"])
+        self.assertEqual([("set_fields", "change", True), ("set_parent", "change", True),
+                          ("create_asset", "change", True), ("create_organization", "change", True),
+                          ("set_organization", "change", True)],
+                         [(o["op"], o["status"], o["allowed"]) for o in diff["ops"]])
+        self.assertEqual([{"op_index": 3, "name": "AH Plan Org"}], diff["organizations_created"])
+        self.assertEqual([{"op_index": 2, "name": "AH New", "organization_id": None,
+                           "organization_name": "AH Plan Org"}], diff["assets_created"])
+        changes = {(c["asset_name"], c["field"]): (c["from"], c["to"], c["from_label"], c["to_label"],
+                                                   c.get("via_asset_name")) for c in diff["changes"]}
+        self.assertEqual({
+            ("AH Branch", "organization"): (self.org1.id, self.org2.id, "AH Org One", "AH Org Two", None),
+            ("AH Leaf", "organization"): (self.org1.id, self.org2.id, "AH Org One", "AH Org Two", "AH Branch"),
+            ("AH Spare", "parent"): (None, self.root.id, "", "AH Root", None),
+            ("AH Spare", "business_criticality"): (None, "high", "", "High", None),
+            ("AH Spare", "user_records"): (None, 10, "", "10", None),
+            ("AH Spare", "revenue"): (None, "12.50", "", "12.50", None),
+            ("AH Spare", "external_audience"): (False, True, "No", "Yes", None),
+            ("AH Spare", "technical_contact"): (None, self.editor.id, "", "ah-editor", None),
+            ("AH Spare", "tags"): ([], ["pci"], "", "pci", None),
+        }, changes)
+        # Moving Branch removes the parent link that would cross Organizations; Leaf moves along with it.
+        self.assertEqual([{"op_index": 4, "relationship": "parent", "source_id": self.root.id, "source_name": "AH Root",
+                           "target_id": self.branch.id, "target_name": "AH Branch"}], diff["parent_links_removed"])
+        summary = diff["summary"]
+        self.assertEqual(SUMMARY_KEYS, set(summary))
+        self.assertEqual({"ops": 5, "fields_changed": 6, "parents_changed": 1, "assets_moved": 2,
+                          "carried": 1, "assets_created": 1, "organizations_created": 1, "parent_links_removed": 1,
+                          "ops_with_changes": 5, "organizations_recalculated": 2},
+                         {k: v for k, v in summary.items() if v})
+        self.assertEqual({"organizations": [{"id": self.org1.id, "name": "AH Org One"},
+                                            {"id": self.org2.id, "name": "AH Org Two"}],
+                          "sla_recalculated": 0, "assets_reprioritized": 1}, diff["recalculation"])
+        # The stored operations carry every resolved reference as an id; the created objects keep their names.
+        self.assertEqual({"op": "set_parent", "asset": {"id": self.spare.id}, "parent": {"id": self.root.id}},
+                         body["ops"][1])
+        self.assertEqual({"match": {"name": "AH Plan Org"}}, body["ops"][2]["organization"])
+        self.assertEqual({"id": self.editor.id}, body["ops"][0]["fields"]["technical_contact"])
+
+    def test_each_supported_op_invalid(self):
+        Product.objects.create(name="AH Dup", prod_type=self.org1, description="d")
+        Product.objects.create(name="ah dup", prod_type=self.org1, description="d")
+        cases = [
+            ({}, ("invalid", "op", f"Unknown operation. Use one of: {SUPPORTED}.")),
+            ({"op": "set_parent", "child": self.spare.id, "parent": self.root.id},
+             ("invalid", "asset", "This field may not be null.")),
+            ({"op": "set_parent", "asset": self.spare.id, "new_parent": self.root.id},
+             ("invalid", "parent", "Name the parent, or null to detach.")),
+            ({"op": "set_parent", "asset": 999999, "parent": None},
+             ("not_found", "asset", "'999999' was not found, or you cannot see it.")),
+            ({"op": "set_parent", "asset": {"match": {"name": "Ah Dup"}}, "parent": None},
+             ("ambiguous", "asset", "'Ah Dup' matches more than one asset when case is ignored. Use its id.")),
+            ({"op": "set_fields", "asset": self.spare.id, "fields": {"technical_contact": "wolf"}},
+             ("invalid", "technical_contact", 'Use an id, or {"match": {"username": "..."}} when the id is not known.')),
+            ({"op": "set_fields", "asset": self.spare.id, "fields": {"business_criticality": "urgent"}},
+             ("invalid", "business_criticality", '"urgent" is not a valid choice.')),
+            ({"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": -1}},
+             ("invalid", "user_records", "Ensure this value is a whole number of 0 or more.")),
+            ({"op": "set_fields", "asset": self.spare.id, "fields": {"sla_configuration": {"match": {"name": "x"}}}},
+             ("not_found", "sla_configuration", "'x' was not found, or you cannot see it.")),
+            ({"op": "set_fields", "asset": self.spare.id, "fields": {"nope": 1}},
+             ("invalid", "nope", "Unknown field. Use any of: " + ", ".join(plans.FIELDS) + ".")),
+            ({"op": "set_organization", "asset": self.spare.id, "organization": {"match": {"name": "No Such Org"}}},
+             ("not_found", "organization", "'No Such Org' was not found, or you cannot see it.")),
+            ({"op": "create_organization", "name": "AH Org One"},
+             ("invalid", "name", "An organization with this name already exists.")),
+            ({"op": "create_asset", "name": "AH Root", "organization": self.org1.id, "description": "d"},
+             ("invalid", "name", "An asset with this name already exists.")),
+            ({"op": "create_asset", "name": "AH Blank", "organization": self.org1.id, "description": " "},
+             ("invalid", "description", "This field may not be blank.")),
+        ]
+        body = self.create(self.admin, [op for op, _ in cases]).json()
+        self.assertEqual([(i, *expected) for i, (_, expected) in enumerate(cases)], self.errors(body))
+        for error in body["diff"]["errors"]:
+            self.assertEqual((None, ""), (error["asset_id"], error["asset_name"]))  # Pro: no asset on a bad reference
+        self.assertEqual(["error"] * len(cases), [o["status"] for o in body["diff"]["ops"]])
+        # Rule errors name the asset the operation is about.
+        body = self.create(self.admin, [{"op": "set_parent", "asset": self.root.id, "parent": self.leaf.id},
+                                        {"op": "set_parent", "asset": self.spare.id, "parent": self.other.id}]).json()
+        self.assertEqual([(0, "cycle", "parent", CYCLE), (1, "cross_organization", "parent", CROSS_ORGANIZATION)],
+                         self.errors(body))
+        self.assertEqual([(self.root.id, "AH Root"), (self.spare.id, "AH Spare")],
+                         [(e["asset_id"], e["asset_name"]) for e in body["diff"]["errors"]])
+
+    def test_unsupported_ops_rejected_in_pro_shape(self):
+        ops = [{"op": op, "asset": self.spare.id} for op in plans.PRO_ONLY_OPS]
+        ops += [{"op": "set_fields", "asset": self.spare.id, "fields": {"asset_type": "repository"}},
+                {"op": "create_organization", "name": "AH Typed", "org_type": "team"}]
+        plan = self.make(self.admin, ops)
+        expected = [{"op": op, "code": "unsupported", "field": "op",
+                     "message": f"'{op}' is not supported here. Use one of: {SUPPORTED}.", "asset_id": None,
+                     "op_index": i, "asset_name": ""} for i, op in enumerate(plans.PRO_ONLY_OPS)]
+        n = len(plans.PRO_ONLY_OPS)
+        expected += [{"op": "set_fields", "code": "unsupported", "field": "asset_type",
+                      "message": "Asset types are not supported here.", "asset_id": None, "op_index": n,
+                      "asset_name": ""},
+                     {"op": "create_organization", "code": "unsupported", "field": "org_type",
+                      "message": "Organization types are not supported here.", "asset_id": None, "op_index": n + 1,
+                      "asset_name": ""}]
+        self.assertEqual(expected, plan.diff["errors"])
+        response, dispatched = self.apply(self.admin, plan)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("This plan has errors, so it cannot be applied. Fix the operations and create a new plan.",
+                         response.json()["detail"])
+        self.assertEqual([], dispatched)
+
+    def test_ops_validated_in_pro_order_with_earlier_ops(self):
+        # Listed backwards: the parent named first is created later, in an Organization the plan creates last.
+        ops = [{"op": "set_parent", "asset": {"match": {"name": "AH Child New"}},
+                "parent": {"match": {"name": "AH Parent New"}}},
+               {"op": "set_parent", "asset": self.spare.id, "parent": {"match": {"name": "AH Parent New"}}},
+               {"op": "create_asset", "name": "AH Child New", "organization": {"match": {"name": "AH Fresh Org"}},
+                "description": "d"},
+               {"op": "create_asset", "name": "AH Parent New", "organization": {"match": {"name": "AH Fresh Org"}},
+                "description": "d"},
+               {"op": "set_organization", "asset": self.spare.id, "organization": {"match": {"name": "AH Fresh Org"}}},
+               {"op": "create_organization", "name": "AH Fresh Org"}]
+        plan = self.make(self.admin, ops)
+        self.assertEqual([], plan.diff["errors"])  # Spare is moved before its parent is checked (same Organization)
+        plan = self.apply_now(self.admin, plan)
+        self.assertEqual("applied", plan.status, plan.result)
+        fresh = Product_Type.objects.get(name="AH Fresh Org")
+        parent = Product.objects.get(name="AH Parent New")
+        self.assertEqual((fresh.id, fresh.id), (parent.prod_type_id, Product.objects.get(id=self.spare.id).prod_type_id))
+        self.assertEqual(parent.id, self.parent_of(Product.objects.get(name="AH Child New")))
+        self.assertEqual(parent.id, self.parent_of(self.spare))
+        # An earlier operation's parent is part of the loop check of a later one.
+        # Contained under Leaf, then Root under Contained: a loop only because of the first operation.
+        body = self.create(self.admin, [{"op": "set_parent", "asset": self.contained.id, "parent": self.leaf.id},
+                                        {"op": "set_parent", "asset": self.root.id, "parent": self.contained.id}]).json()
+        self.assertEqual([(1, "cycle", "parent", CYCLE)], self.errors(body))
+        body = self.create(self.admin, [{"op": "set_parent", "asset": self.root.id, "parent": self.contained.id}]).json()
+        self.assertEqual([], self.errors(body))
+
+    def test_stored_ops_dry_run_again_unchanged(self):
+        lifecycle = Product_Lifecycle.objects.get_or_create(value="ah-retire", defaults={"name": "AH Retire"})[0]
+        ops = [{"op": "set_fields", "asset": {"match": {"name": "AH Spare"}}, "fields": {
+                    "lifecycle": "ah-retire", "team_manager": {"match": {"username": "ah-owner"}},
+                    "sla_configuration": {"match": {"name": SLA_Configuration.objects.get(id=1).name}}}},
+               {"op": "set_parent", "asset": {"match": {"name": "AH Spare"}}, "parent": {"match": {"name": "AH Root"}}}]
+        plan = self.make(self.editor, ops)
+        self.assertEqual({"lifecycle": lifecycle.id, "team_manager": {"id": self.owner.id}, "sla_configuration": {"id": 1}},
+                         plan.ops[0]["fields"])
+        self.assertEqual(plan.diff, plans.DryRun(self.editor).run(plan.ops))
+        self.assertEqual("applied", self.apply_now(self.editor, plan).status, plan.result)
+        spare = Product.objects.get(id=self.spare.id)
+        self.assertEqual((lifecycle.id, self.owner.id, self.root.id),
+                         (spare.lifecycle_id, spare.team_manager_id, self.parent_of(spare)))
+
+    def test_move_carries_the_subtree_and_parent_checks_the_new_organization(self):
+        # Moving Branch to Org Two takes Leaf along, so Leaf may then be nested under Other (Org Two).
+        plan = self.make(self.editor, [
+            {"op": "set_parent", "asset": self.leaf.id, "parent": self.other.id},
+            {"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id}])
+        self.assertEqual([], plan.diff["errors"])
+        # Without the children Leaf stays behind in Org One, and the same parent crosses Organizations.
+        plan = self.make(self.editor, [
+            {"op": "set_parent", "asset": self.leaf.id, "parent": self.other.id},
+            {"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id,
+             "move_children": False}])
+        self.assertEqual([(0, "cross_organization", "parent", CROSS_ORGANIZATION)], self.errors(plan))
+
+
+class PlanStateMachineTest(PlanMixin, DojoTestCase):
+
+    def test_draft_applied_and_illegal_transitions(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(202, response.status_code, response.content)
+        self.assertEqual(("applying", self.editor.username), (response.json()["status"],
+                                                              response.json()["applied_by"]["username"]))
+        self.assertEqual(1, len(dispatched))
+        # While applying: nothing can be applied, discarded or rebuilt.
+        for action in ("apply", "discard", "rebuild"):
+            self.assertEqual(400, self.post(self.editor, plan, action).status_code, action)
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual("applied", plan.status)
+        self.assertEqual(self.root.id, self.parent_of(self.spare))
+        self.assertEqual({"applied_ops": [0], "failed_ops": [], "not_applied_ops": [], "organizations_created": [],
+                          "assets_created": []}, plan.result)
+        for action, detail in (("apply", "Only a draft plan can be applied."),
+                               ("discard", "Only a draft or stale plan can be discarded."),
+                               ("rebuild", "Only a draft, stale or failed plan can be rebuilt.")):
+            response = self.post(self.editor, plan, action)
+            self.assertEqual((400, {"detail": detail}), (response.status_code, response.json()), action)
+        # The task run twice changes nothing: the plan is no longer applying.
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual("applied", plan.status)
+
+    def test_discard_and_rebuild(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        response = self.post(self.editor, plan, "discard")
+        self.assertEqual((200, "discarded"), (response.status_code, response.json()["status"]))
+        self.assertEqual(400, self.apply(self.editor, plan)[0].status_code)
+        self.assertEqual(400, self.post(self.editor, plan, "undo").status_code)
+        self.assertEqual(400, self.post(self.editor, plan, "discard").status_code)
+        # A draft is rebuilt from every operation but the excluded ones, and is then discarded.
+        draft = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                                        {"op": "set_fields", "asset": self.spare.id,
+                                         "fields": {"business_criticality": "low"}}])
+        response = self.post(self.editor, draft, "rebuild", {"exclude_ops": [1]})
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual(("draft", 1), (response.json()["status"], len(response.json()["ops"])))
+        draft.refresh_from_db()
+        self.assertEqual("discarded", draft.status)
+        self.assertEqual(None, self.parent_of(self.spare))  # nothing applied
+
+    def test_stale_on_drift_then_rebuild(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                                       {"op": "set_fields", "asset": self.spare.id,
+                                        "fields": {"business_criticality": "low"}}])
+        Product.objects.filter(id=self.spare.id).update(business_criticality="high")
+        before = self.state()
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(409, response.status_code)
+        body = response.json()
+        self.assertEqual({"detail", "drift"}, set(body))
+        self.assertEqual([{"kind": "change", "op_index": 1, "asset_id": self.spare.id, "asset_name": "AH Spare",
+                           "field": "business_criticality", "recorded_from": None, "current_from": "high",
+                           "recorded_to": "low", "current_to": "low"}], body["drift"])
+        self.assertEqual([], dispatched)
+        self.assertEqual(before, self.state())
+        plan.refresh_from_db()
+        self.assertEqual("stale", plan.status)
+        self.assertEqual(400, self.apply(self.editor, plan)[0].status_code)
+        response = self.post(self.editor, plan, "rebuild")
+        self.assertEqual(201, response.status_code)
+        rebuilt = ChangePlan.objects.get(id=response.json()["id"])
+        plan.refresh_from_db()
+        self.assertEqual(("discarded", "draft"), (plan.status, rebuilt.status))
+        self.assertEqual("applied", self.apply_now(self.editor, rebuilt).status)
+        self.assertEqual(("low", self.root.id), (Product.objects.get(id=self.spare.id).business_criticality,
+                                                 self.parent_of(self.spare)))
+
+    def test_locked_asset_holds_the_plan_as_draft(self):
+        sla = SLA_Configuration.objects.create(name="AH Faster", description="d")
+        plan = self.make(self.editor, [{"op": "set_fields", "asset": self.spare.id,
+                                        "fields": {"sla_configuration": {"match": {"name": "AH Faster"}}}}])
+        self.assertEqual([("sla_configuration", sla.id)], [(c["field"], c["to"]) for c in plan.diff["changes"]])
+        Product.objects.filter(id=self.spare.id).update(async_updating=True)
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(409, response.status_code)
+        self.assertEqual({"detail", "locked"}, set(response.json()))
+        plan.refresh_from_db()
+        self.assertEqual(("draft", []), (plan.status, dispatched))
+
+    def test_undo_creates_reverse_draft(self):
+        services.set_parent(self.spare, self.root, user=None)
+        plan = self.apply_now(self.editor, self.make(self.editor, [
+            {"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id},
+            {"op": "set_parent", "asset": self.spare.id, "parent": None},
+            {"op": "set_fields", "asset": self.spare.id, "fields": {"business_criticality": "high",
+                                                                   "tags_add": ["pci"]}}]))
+        self.assertEqual("applied", plan.status, plan.result)
+        response = self.post(self.editor, plan, "undo")
+        self.assertEqual(201, response.status_code, response.content)
+        body = response.json()
+        self.assertEqual(("draft", "undo", plan.id), (body["status"], body["source"], body["inverse_of"]))
+        self.assertEqual([], body["diff"]["errors"])
+        undo = ChangePlan.objects.get(id=body["id"])
+        self.assertEqual("applied", self.apply_now(self.editor, undo).status, undo.result)
+        self.assertEqual((self.org1.id, self.org1.id), (Product.objects.get(id=self.branch.id).prod_type_id,
+                                                        Product.objects.get(id=self.leaf.id).prod_type_id))
+        self.assertEqual((self.root.id, self.branch.id, self.root.id),
+                         (self.parent_of(self.branch), self.parent_of(self.leaf), self.parent_of(self.spare)))
+        spare = Product.objects.get(id=self.spare.id)
+        self.assertEqual((None, []), (spare.business_criticality, [t.name for t in spare.tags.all()]))
+
+
+class PlanApplyTest(PlanMixin, DojoTestCase):
+
+    def test_apply_is_all_or_nothing(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                                       {"op": "set_fields", "asset": self.spare.id,
+                                        "fields": {"business_criticality": "high"}}])
+        before = self.state()
+
+        def refuse(sender, instance, **kwargs):
+            if instance.pk == self.spare.id and instance.business_criticality == "high":
+                msg = "refused by the test"
+                raise PermissionDenied(msg)
+
+        post_save.connect(refuse, sender=Product, dispatch_uid="ah3-refuse")
+        self.addCleanup(post_save.disconnect, sender=Product, dispatch_uid="ah3-refuse")
+        plan = self.apply_now(self.editor, plan)
+        # The parent link written first is rolled back with the field that failed after it.
+        self.assertEqual(before, self.state())
+        self.assertEqual("failed", plan.status)
+        self.assertEqual({"error": "refused by the test", "applied_ops": [], "failed_ops": [1],
+                          "not_applied_ops": [0]}, plan.result)
+        self.assertEqual(400, self.post(self.editor, plan, "discard").status_code)
+        # Review the Remaining: a new draft of what it did not apply; the failed plan keeps its record.
+        response = self.post(self.editor, plan, "rebuild")
+        self.assertEqual((201, 2), (response.status_code, len(response.json()["ops"])))
+        plan.refresh_from_db()
+        self.assertEqual("failed", plan.status)
+
+    def test_revalidates_under_the_lock_when_data_changed_after_apply(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id}])
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(202, response.status_code)
+        # Between the request's check and the background write, Branch moves to Org Two.
+        branch = Product.objects.get(id=self.branch.id)
+        services.move_to_organization(branch, self.org2, move_children=True, user=None)
+        before = self.state()
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual(before, self.state())
+        self.assertEqual("failed", plan.status)
+        self.assertEqual([(0, "cross_organization", "parent", CROSS_ORGANIZATION)],
+                         [(e["op_index"], e["code"], e["field"], e["message"]) for e in plan.result["errors"]])
+        self.assertEqual(([], [0], []), (plan.result["applied_ops"], plan.result["failed_ops"],
+                                         plan.result["not_applied_ops"]))
+        # A value that drifted (the op still valid) makes the plan stale instead, and nothing is written.
+        plan = self.make(self.editor, [{"op": "set_fields", "asset": self.spare.id,
+                                        "fields": {"business_criticality": "low"}}])
+        response, dispatched = self.apply(self.editor, plan)
+        Product.objects.filter(id=self.spare.id).update(business_criticality="medium")
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual(("stale", "medium"), (plan.status, Product.objects.get(id=self.spare.id).business_criticality))
+        self.assertEqual("medium", plan.result["drift"][0]["current_from"])
+
+    def test_execute_locks_every_organization_before_reading_links(self):
+        plan = self.make(self.admin, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                                      {"op": "set_fields", "asset": self.other.id,
+                                       "fields": {"business_criticality": "low"}}])
+        response, dispatched = self.apply(self.admin, plan)
+        self.assertEqual(202, response.status_code)
+        with CaptureQueriesContext(connection) as ctx:
+            self.run_dispatched(dispatched)
+        statements = [q["sql"] for q in ctx.captured_queries]
+        first_link = next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql)
+        locked = set()
+        for sql in statements[:first_link]:
+            if "FOR UPDATE" in sql and "dojo_product_type" in sql:
+                self.assertRegex(sql, r'ORDER BY (1|"dojo_product_type"\."id") ASC FOR UPDATE')
+                locked |= {int(i) for i in re.findall(r"\d+", sql.split(" IN (", 1)[1].split(")")[0])}
+        self.assertEqual({self.org1.id, self.org2.id}, locked)
+        plan.refresh_from_db()
+        self.assertEqual("applied", plan.status)
+
+    def test_apply_writes_under_one_audit_context(self):
+        plan = self.apply_now(self.editor, self.make(self.editor, [
+            {"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}]))
+        event = AssetLink.pgh_event_model.objects.filter(pgh_obj_id=AssetLink.objects.get(target=self.spare).id,
+                                                         pgh_label="insert").get()
+        metadata = event.pgh_context.metadata if event.pgh_context else {}
+        self.assertEqual(plan.id, metadata.get("change_plan"))
+
+
+class PlanPermissionTest(PlanMixin, DojoTestCase):
+
+    def test_create_needs_edit_on_an_asset(self):
+        self.read_only(self.reader)
+        for user in (self.reader, self.outsider):
+            response = self.create(user, [])
+            self.assertEqual((403, "permission_denied"), (response.status_code, response.json().get("code")))
+        self.assertEqual(401, self.api().post(PLANS, {"name": "x", "ops": []}, format="json").status_code)
+        self.assertEqual({"detail", "code"}, set(self.api().get(PLANS).json()))
+        self.assertEqual(0, ChangePlan.objects.count())
+
+    def test_permission_matrix(self):
+        op = {"op": "set_parent", "asset": self.branch.id, "parent": self.spare.id}
+        # Partial cannot edit Root, Branch's current parent: the operation is forbidden, its effect still shown.
+        partial = self.make(self.partial, [op])
+        self.assertEqual([(0, "forbidden", "parent", FORBIDDEN)], self.errors(partial))
+        self.assertEqual([("AH Branch", "parent", None, self.spare.id, "", "AH Spare")],
+                         [(c["asset_name"], c["field"], c["from"], c["to"], c["from_label"], c["to_label"])
+                          for c in self.create(self.partial, [op]).json()["diff"]["changes"]])
+        self.assertFalse(partial.diff["ops"][0]["allowed"])
+        self.assertEqual(400, self.apply(self.partial, partial)[0].status_code)
+        # The editor of everything applies the change Partial may not make.
+        self.assertEqual("applied", self.apply_now(self.editor, self.make(self.editor, [op])).status)
+        self.assertEqual(self.spare.id, self.parent_of(self.branch))
+        # An allowed plan of Partial's own assets applies.
+        own = self.make(self.partial, [{"op": "set_fields", "asset": self.spare.id,
+                                        "fields": {"business_criticality": "medium"}}])
+        self.assertEqual("applied", self.apply_now(self.partial, own).status)
+        # Only the author, the applier and superusers see a plan; for anyone else it does not exist.
+        for user, visible in ((self.partial, True), (self.admin, True), (self.editor, False), (self.outsider, False)):
+            response = self.api(user).get(f"{PLANS}{own.id}/")
+            self.assertEqual(200 if visible else 404, response.status_code, user.username)
+            for action in ("discard", "apply", "rebuild", "undo"):
+                if not visible:
+                    self.assertEqual(404, self.post(user, own, action).status_code)
+        self.assertIn(own.id, [p["id"] for p in self.api(self.partial).get(PLANS).json()["results"]])
+        self.assertEqual(0, self.api(self.outsider).get(PLANS).json()["count"])
+        # A superuser applies another user's plan and becomes its applier, who then sees it too.
+        draft = self.make(self.partial, [{"op": "set_fields", "asset": self.spare.id,
+                                          "fields": {"business_criticality": "low"}}])
+        self.assertEqual("applied", self.apply_now(self.admin, draft).status)
+        draft.refresh_from_db()
+        self.assertEqual(self.admin.id, draft.applied_by_id)
+
+    def test_token_authentication(self):
+        token = Token.objects.create(user=self.editor)
+        client = self.api()
+        client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        response = client.post(PLANS, {"name": "tok", "ops": [{"op": "set_parent", "asset": self.spare.id,
+                                                              "parent": self.root.id}]}, format="json")
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual(self.editor.username, response.json()["created_by"]["username"])
+        self.assertEqual(1, client.get(PLANS).json()["count"])
+        client.credentials(HTTP_AUTHORIZATION="Token wrong")
+        self.assertEqual(401, client.get(PLANS).status_code)
+
+    def test_hidden_assets_are_not_found_and_never_named(self):
+        # By id or by name, a hidden asset answers exactly like one that does not exist.
+        body = self.create(self.partial, [{"op": "set_parent", "asset": self.spare.id, "parent": self.other.id},
+                                          {"op": "set_parent", "asset": self.spare.id, "parent": 999999},
+                                          {"op": "set_parent", "asset": self.spare.id,
+                                           "parent": {"match": {"name": "AH Other"}}}]).json()
+        self.assertEqual([(0, "not_found", "parent", f"'{self.other.id}' was not found, or you cannot see it."),
+                          (1, "not_found", "parent", "'999999' was not found, or you cannot see it."),
+                          (2, "not_found", "parent", "'AH Other' was not found, or you cannot see it.")],
+                         self.errors(body))
+        # Moving Branch carries Leaf and cuts Root -> Branch: Partial may see neither, so the plan names neither.
+        self.org2.authorized_users.add(self.partial)
+        response = self.create(self.partial, [{"op": "set_organization", "asset": self.branch.id,
+                                               "organization": self.org2.id}])
+        text = response.content.decode()
+        for hidden in ("AH Leaf", "AH Root", "AH Org One", f'"from": {self.org1.id}', f'"asset_id": {self.leaf.id}',
+                       f'"source_id": {self.root.id}'):
+            self.assertNotIn(hidden, text)
+        body = response.json()
+        # Nor does the stored plan: what its author could not view is never recorded.
+        stored = json.dumps(ChangePlan.objects.get(id=body["id"]).diff)
+        for hidden in ("AH Leaf", "AH Root", "AH Org One", f'"asset_id": {self.leaf.id}', f'"source_id": {self.root.id}'):
+            self.assertNotIn(hidden, stored)
+        self.assertEqual([(0, "forbidden", "asset", FORBIDDEN)], self.errors(body))
+        self.assertEqual([("AH Branch", "organization", None, self.org2.id)],
+                         [(c["asset_name"], c["field"], c["from"], c["to"]) for c in body["diff"]["changes"]])
+        self.assertEqual([], body["diff"]["parent_links_removed"])
+
+    def test_detail_redacts_what_the_viewer_can_no_longer_see(self):
+        plan = self.make(self.editor, [{"op": "set_organization", "asset": self.branch.id,
+                                        "organization": self.org2.id}])
+        self.assertIn("AH Leaf", json.dumps(plan.diff))
+        self.assertEqual(2, plan.summary["assets_moved"])
+        # The editor loses Org One and keeps Branch only: Leaf, Root and Org One leave every response.
+        self.org1.authorized_users.remove(self.editor)
+        self.branch.authorized_users.add(self.editor)
+        client = self.api(self.editor)
+        for url in (f"{PLANS}{plan.id}/", f"{PLANS}{plan.id}/export.csv/", f"{PLANS}{plan.id}/export.csv/?format=json"):
+            text = client.get(url).content.decode()
+            for hidden in ("AH Leaf", "AH Root", "AH Org One"):
+                self.assertNotIn(hidden, text, url)
+        detail = client.get(f"{PLANS}{plan.id}/").json()
+        self.assertEqual(1, detail["summary"]["assets_moved"])
+        self.assertEqual([], detail["diff"]["parent_links_removed"])
+        page = self.client
+        page.force_login(self.editor)
+        content = page.get(reverse("pro_hierarchy_plan", args=[plan.id])).content.decode()
+        for hidden in ("AH Leaf", "AH Root", "AH Org One"):
+            self.assertNotIn(hidden, content)
+
+
+class PlanReadTest(PlanMixin, DojoTestCase):
+
+    def test_list_shape_pagination_and_status_filter(self):
+        for i in range(3):
+            self.make(self.editor, [], name=f"p{i}")
+        discarded = self.make(self.editor, [], name="gone")
+        self.post(self.editor, discarded, "discard")
+        response = self.api(self.editor).get(PLANS, {"limit": 2, "offset": 1})
+        body = response.json()
+        self.assertEqual((4, ["p2", "p1"]), (body["count"], [p["name"] for p in body["results"]]))
+        self.assertEqual({"count", "next", "previous", "results"}, set(body))
+        self.assertEqual(LIST_KEYS, set(body["results"][0]))
+        self.assertIsNone(body["results"][0]["suggestion"])
+        self.assertEqual(["gone"], [p["name"] for p in self.api(self.editor).get(PLANS, {"status": "discarded"})
+                                    .json()["results"]])
+        self.assertEqual(400, self.api(self.editor).get(PLANS, {"status": "nope"}).status_code)
+        ChangePlan.objects.bulk_create([ChangePlan(name=f"bulk{i}", created_by=self.editor) for i in range(250)])
+        self.assertEqual(250, len(self.api(self.editor).get(PLANS, {"limit": 1000}).json()["results"]))
+        detail = self.api(self.editor).get(f"{PLANS}{discarded.id}/").json()
+        self.assertEqual(LIST_KEYS | {"ops", "diff", "result"}, set(detail))
+
+    def test_list_query_count_is_constant(self):
+        self.make(self.editor, [], name="first")
+        client = self.api(self.editor)
+        with CaptureQueriesContext(connection) as one:
+            self.assertEqual(200, client.get(PLANS).status_code)
+        for i in range(12):
+            self.make(self.editor if i % 2 else self.admin, [], name=f"more{i}")
+        ChangePlan.objects.filter(created_by=self.admin).update(applied_by=self.editor)
+        with CaptureQueriesContext(connection) as many:
+            self.assertEqual(13, client.get(PLANS).json()["count"])
+        self.assertEqual(len(one.captured_queries), len(many.captured_queries))
+        self.assertFalse(any("pro_hierarchy_changeplan" in q["sql"] and '"diff"' in q["sql"]
+                             for q in many.captured_queries))
+
+    def test_reads_write_nothing(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        client = self.api(self.editor)
+        for url in (PLANS, f"{PLANS}{plan.id}/", f"{PLANS}{plan.id}/export.csv/", "/api/v2/hierarchy/assets.csv/"):
+            with CaptureQueriesContext(connection) as ctx:
+                self.assertEqual(200, client.get(url).status_code, url)
+            self.assertEqual([], [q["sql"] for q in ctx.captured_queries if WRITES.search(q["sql"])], url)
+
+    def test_reads_run_under_the_statement_timeout(self):
+        plan = self.make(self.editor, [])
+
+        def slow_plan_read(execute, sql, params, many, context):
+            if sql.startswith("SELECT") and "pro_hierarchy_changeplan" in sql:
+                context["cursor"].execute("SELECT pg_sleep(1)")
+            return execute(sql, params, many, context)
+
+        for url in (PLANS, f"{PLANS}{plan.id}/", f"{PLANS}{plan.id}/export.csv/"):
+            with self.subTest(url=url), self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                    self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(slow_plan_read):
+                response = self.api(self.editor).get(url)
+            self.assertEqual((503, "timeout"), (response.status_code, response.json().get("code")))
+            self.assertEqual(200, self.api(self.editor).get(url).status_code)
+
+    def test_schema_includes_the_routes(self):
+        GENERATOR_STATS.reset()
+        schema = spectacular_settings.DEFAULT_GENERATOR_CLASS().get_schema(request=None, public=True)
+        self.assertEqual([], list(GENERATOR_STATS._error_cache))
+        self.assertEqual([], [str(w) for w in GENERATOR_STATS._warn_cache])
+        operations = {path: {method: op["operationId"] for method, op in item.items()}
+                      for path, item in schema["paths"].items() if path.startswith("/api/v2/hierarchy/")}
+        self.assertEqual({
+            "/api/v2/hierarchy/plans/": {"get": "hierarchy_plans_list", "post": "hierarchy_plans_create"},
+            "/api/v2/hierarchy/plans/{id}/": {"get": "hierarchy_plans_retrieve"},
+            "/api/v2/hierarchy/plans/{id}/apply/": {"post": "hierarchy_plans_apply_create"},
+            "/api/v2/hierarchy/plans/{id}/discard/": {"post": "hierarchy_plans_discard_create"},
+            "/api/v2/hierarchy/plans/{id}/rebuild/": {"post": "hierarchy_plans_rebuild_create"},
+            "/api/v2/hierarchy/plans/{id}/undo/": {"post": "hierarchy_plans_undo_create"},
+            "/api/v2/hierarchy/plans/{id}/export.csv/": {"get": "hierarchy_plans_export.csv_retrieve"},
+            "/api/v2/hierarchy/assets.csv/": {"get": "hierarchy_assets.csv_retrieve"},
+        }, operations)
+        components = schema["components"]["schemas"]
+        self.assertEqual(LIST_KEYS, set(components["PlanList"]["properties"]))
+        self.assertEqual(LIST_KEYS | {"ops", "diff", "result"}, set(components["PlanDetail"]["properties"]))
+        self.assertEqual(["draft", "applying", "applied", "failed", "stale", "discarded"],
+                         components["PlanList"]["properties"]["status"]["enum"])
+        self.assertEqual({"count", "next", "previous", "results"},
+                         set(components["PaginatedPlanListList"]["properties"]))
+        self.assertEqual({"name", "ops"}, set(components["PlanCreateRequest"]["required"]))
+        self.assertEqual({"name", "file"}, set(components["PlanUploadRequest"]["required"]))
+        self.assertEqual({"acknowledge_merge", "acknowledge_access"}, set(components["PlanApplyRequest"]["properties"]))
+        self.assertEqual({"exclude_ops"}, set(components["PlanRebuildRequest"]["properties"]))
+        for name in ("PlanRefused", "PlanStale", "PlanLocked", "ChangePlanApplyConflict", "BulkDryRun",
+                     "BulkUpdateResponse"):
+            self.assertIn(name, components)
+        self.assertEqual(["detail", "drift"], components["PlanStale"]["required"])
+
+
+class PlanCsvAndBulkTest(PlanMixin, DojoTestCase):
+
+    def test_csv_roundtrip_escapes_formulas(self):
+        Product.objects.filter(id=self.spare.id).update(name="=HYPERLINK(1)")
+        client = self.api(self.editor)
+        exported = client.get("/api/v2/hierarchy/assets.csv/").content.decode()
+        rows = {row["asset_id"]: row for row in csv.DictReader(io.StringIO(exported))}
+        self.assertEqual("'=HYPERLINK(1)", rows[str(self.spare.id)]["asset_name"])
+        self.assertEqual((str(self.root.id), "AH Root"), (rows[str(self.branch.id)]["parent_id"],
+                                                         rows[str(self.branch.id)]["parent_name"]))
+        upload = io.BytesIO(exported.encode())
+        upload.name = "assets.csv"
+        response = client.post(PLANS, {"name": "unchanged", "file": upload}, format="multipart")
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual(("csv", [], []), (response.json()["source"], response.json()["ops"],
+                                           response.json()["diff"]["errors"]))
+        # One edited cell: only that change is kept.
+        edited = exported.replace(f"{self.spare.id},'=HYPERLINK(1),AH Org One,,", f"{self.spare.id},'=HYPERLINK(1),AH Org One,{self.root.id},")
+        upload = io.BytesIO(edited.encode())
+        upload.name = "assets.csv"
+        body = client.post(PLANS, {"name": "edited", "file": upload}, format="multipart").json()
+        self.assertEqual([{"op": "set_parent", "asset": {"id": self.spare.id}, "parent": {"id": self.root.id}}],
+                         body["ops"])
+
+    def test_bulk_update_dry_run_returns_the_plan_diff_and_writes_nothing(self):
+        before = self.state()
+        response = self.bulk(self.editor, products=[self.branch.id, self.spare.id], prod_type=self.org2.id,
+                             dry_run=True)
+        self.assertEqual(200, response.status_code, response.content)
+        body = response.json()
+        self.assertEqual(set(plans.BULK_DRY_RUN_KEYS), set(body))
+        self.assertEqual({("AH Branch", None), ("AH Leaf", "AH Branch"), ("AH Spare", None)},
+                         {(c["asset_name"], c.get("via_asset_name")) for c in body["changes"]})
+        self.assertEqual(before, self.state())
+        self.assertEqual(0, ChangePlan.objects.count())
+        # A refused asset is listed, not raised.
+        body = self.bulk(self.partial, products=[self.branch.id], parent=self.spare.id, dry_run=True).json()
+        self.assertEqual([("forbidden", "parent", FORBIDDEN)], [(e["code"], e["field"], e["message"])
+                                                               for e in body["errors"]])
+
+    def test_pages(self):
+        plan = self.make(self.partial, [{"op": "set_parent", "asset": self.branch.id, "parent": 999999}])
+        self.client.force_login(self.partial)
+        response = self.client.get(reverse("pro_hierarchy_plans"))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([plan.id], [row["plan"].id for row in response.context["rows"]])
+        self.assertEqual(200, self.client.get(reverse("pro_hierarchy_plan", args=[plan.id])).status_code)
+        self.client.force_login(self.outsider)
+        self.assertEqual(404, self.client.get(reverse("pro_hierarchy_plan", args=[plan.id])).status_code)
+        self.assertEqual([], list(self.client.get(reverse("pro_hierarchy_plans")).context["rows"]))
+        self.assertEqual(405, self.client.post(reverse("pro_hierarchy_plans")).status_code)

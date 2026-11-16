@@ -1,0 +1,140 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+Pro's change plan page (/ui/asset/hierarchy/plans/<id>): the status chip and the gear menu, the meta card, the
+banners (applying, stale with its drift, failed), then the diff: the counts, a filter box narrowing every section, and
+one collapsible card per kind with its count. The diff is the viewer's redacted copy (plans.redact). hierarchy-plans.js
+sends the menu's actions to Pro's v2 endpoints and builds its banners with textContent only.
+{% endcomment %}
+{% block pro_page_key %}hierarchy-plan{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}<span class="break-words">{{ plan.name }}</span>{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--sm {{ tag }}" data-plan-status="{{ plan.status }}">{{ plan.get_status_display }}</span>{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+    {% if has_menu %}
+        <details class="relative" data-pro-menu>
+            <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer dd-plan-gear" aria-label="{% trans 'Actions' %}" title="{% trans 'Actions' %}" data-plan-menu><i class="fa-solid fa-gear" aria-hidden="true"></i></summary>
+            <div class="dd-menu absolute right-0 mt-1 w-max" role="menu">
+                {% if menu.export %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_api_hierarchy_plan_export' plan.id %}" download="change-plan-{{ plan.id }}.csv"><i class="fa-solid fa-file-csv fa-fw" aria-hidden="true"></i> {% trans "Export as CSV" %}</a>{% endif %}
+                {% if menu.undo %}<button type="button" class="dd-menu__item" role="menuitem" data-plan-action="undo"><i class="fa-solid fa-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Undo" %}</button>{% endif %}
+                {% if menu.rerun %}<button type="button" class="dd-menu__item" role="menuitem" data-plan-action="rerun"><i class="fa-solid fa-rotate fa-fw" aria-hidden="true"></i> {% trans "Re-run Dry Run" %}</button>{% endif %}
+                {% if menu.remaining %}<button type="button" class="dd-menu__item" role="menuitem" data-plan-action="remaining"><i class="fa-solid fa-list-check fa-fw" aria-hidden="true"></i> {% trans "Review the Remaining" %}</button>{% endif %}
+                {% if menu.discard %}<button type="button" class="dd-menu__item" role="menuitem" data-plan-confirm="discard"><i class="fa-solid fa-ban fa-fw" aria-hidden="true"></i> {% trans "Discard" %}</button>{% endif %}
+                {% if menu.run %}<button type="button" class="dd-menu__item" role="menuitem" data-plan-confirm="run"><i class="fa-solid fa-check fa-fw" aria-hidden="true"></i> {% trans "Run Plan" %}</button>{% endif %}
+            </div>
+        </details>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+    <section class="dd-card" aria-label="{% trans 'Plan' %}">
+        <div class="dd-card__body">
+            <dl class="dd-plan-meta m-0" data-plan-meta>
+                <div><dt>{% trans "Source" %}</dt><dd>{{ plan.get_source_display }}</dd></div>
+                <div><dt>{% trans "Created By" %}</dt><dd>{{ plan.created_by.username|default:"" }}</dd></div>
+                <div><dt>{% trans "Created" %}</dt><dd>{{ plan.created_at|date:"N d, Y h:i A" }}</dd></div>
+                {% if plan.applied_by %}<div><dt>{% trans "Applied By" %}</dt><dd>{{ plan.applied_by.username }}</dd></div>{% endif %}
+                {% if plan.applied_at %}<div><dt>{% trans "Applied" %}</dt><dd>{{ plan.applied_at|date:"N d, Y h:i A" }}</dd></div>{% endif %}
+                {% if plan.inverse_of_id %}<div><dt>{% trans "Undoes" %}</dt><dd><a href="{% url 'pro_hierarchy_plan' plan.inverse_of_id %}" style="color: var(--dd-link);">#{{ plan.inverse_of_id }}</a></dd></div>{% endif %}
+            </dl>
+        </div>
+    </section>
+
+    {% if plan.status == "applying" %}
+        <div class="dd-alert dd-alert--info" role="status" data-plan-applying><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>{% trans "Applying" %}</span></div>
+    {% endif %}
+    <div class="dd-alert" role="alert" data-plan-banner hidden><i aria-hidden="true"></i><div><p class="m-0 font-semibold" data-plan-banner-title></p><ul class="m-0 pl-4" data-plan-banner-list></ul></div></div>
+    {% if failure %}
+        <section class="dd-card" data-plan-failure>
+            <div class="dd-card__body flex flex-col gap-3">
+                <div class="dd-alert dd-alert--danger m-0"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ failure.error }}</span></div>
+                <dl class="dd-plan-meta m-0">
+                    <div><dt>{% trans "Applied" %}</dt><dd class="text-lg font-bold">{{ failure.applied|intcomma }}</dd></div>
+                    <div><dt>{% trans "Failed" %}</dt><dd class="text-lg font-bold">{{ failure.failed|intcomma }}</dd></div>
+                    <div><dt>{% trans "Not Applied" %}</dt><dd class="text-lg font-bold">{{ failure.not_applied|intcomma }}</dd></div>
+                </dl>
+            </div>
+        </section>
+    {% endif %}
+    {% if plan.status == "stale" %}
+        <section class="dd-card" data-plan-drift>
+            <div class="dd-card__body flex flex-col gap-3">
+                <div class="dd-alert dd-alert--warn m-0"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>{% trans "The hierarchy changed after this dry run, so the plan no longer matches it. Run a new dry run to review the changes again." %}</span></div>
+                {% if drift %}
+                    <div class="dd-plan-section">
+                        <div class="dd-plan-section__head"><i class="fa-solid fa-code-compare fa-fw" aria-hidden="true"></i><span>{% trans "Changes" %}</span><span class="dd-plan-count">{{ drift|length|intcomma }}</span></div>
+                        <div class="dd-table-wrap"><table class="dd-table"><thead><tr><th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Recorded" %}</th><th scope="col">{% trans "Current" %}</th></tr></thead>
+                            <tbody>{% for entry in drift %}<tr><td>{% if entry.asset_name %}{{ entry.asset_name }}{% else %}{{ entry.key|join:" / " }}{% endif %}</td><td>{% if entry.kind == "change" %}{{ entry.field_label }}{% elif entry.kind == "link" %}{% trans "Parent" %}{% else %}{{ entry.kind }}{% endif %}</td><td>{% if entry.kind == "change" %}{{ entry.recorded_from|default_if_none:"" }}{% endif %}</td><td>{% if entry.kind == "change" %}{{ entry.current_from|default_if_none:"" }}{% endif %}</td></tr>{% endfor %}</tbody>
+                        </table></div>
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+    {% endif %}
+
+    <section class="dd-card" aria-label="{% trans 'Changes' %}" data-plan-diff>
+        <div class="dd-card__body flex flex-col gap-4">
+            {% if counts %}
+                <dl class="dd-plan-meta m-0" data-plan-counts>
+                    {% for item in counts %}<div><dt>{{ item.label }}</dt><dd class="text-lg font-bold">{{ item.count|intcomma }}</dd></div>{% endfor %}
+                </dl>
+            {% endif %}
+            {% if sections %}
+                <div><label class="sr-only" for="plan-filter">{% trans "Filter" %}</label><input id="plan-filter" type="search" class="dd-input dd-plan-filter" placeholder="{% trans 'Filter' %}" data-plan-filter></div>
+                {% for section in sections %}
+                    <details class="dd-plan-section" open data-plan-section="{{ section.key }}">
+                        <summary class="dd-plan-section__head"><i class="fa-solid {{ section.icon }} fa-fw" aria-hidden="true"></i><span>{{ section.title }}</span>{% if section.key != "recalculation" %}<span class="dd-plan-count{% if section.key == 'errors' %} dd-plan-count--danger{% endif %}" data-plan-section-count>{{ section.count|intcomma }}</span>{% endif %}</summary>
+                        <div class="dd-plan-section__body">
+                            {% if section.key == "recalculation" %}
+                                <dl class="dd-plan-meta m-0">
+                                    <div><dt>{% trans "Reprioritized" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.assets_reprioritized|intcomma }}</dd></div>
+                                    <div><dt>{% trans "SLA Recalculated" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.sla_recalculated|intcomma }}</dd></div>
+                                    {% if section.recalculation.organizations %}<div><dt>{% trans "Organizations" %}</dt><dd>{% for org in section.recalculation.organizations %}{{ org.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+                                </dl>
+                            {% else %}
+                                <div class="dd-table-wrap"><table class="dd-table">
+                                    <thead><tr>
+                                        {% if section.key == "organizations_created" %}<th scope="col">{% trans "Name" %}</th>
+                                        {% elif section.key == "assets_created" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Organization" %}</th>
+                                        {% elif section.key == "assets_moved" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "After" %}</th><th scope="col">{% trans "Parent" %}</th>
+                                        {% elif section.key == "parent_links_removed" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Relationship" %}</th><th scope="col">{% trans "Parent" %}</th>
+                                        {% elif section.key == "parents_changed" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "After" %}</th>
+                                        {% elif section.key == "fields_changed" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "After" %}</th>
+                                        {% elif section.key == "assets_kept" %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Reasons" %}</th>
+                                        {% else %}<th scope="col">{% trans "Asset" %}</th><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Message" %}</th>{% endif %}
+                                    </tr></thead>
+                                    <tbody>
+                                        {% for row in section.rows %}<tr data-plan-row>
+                                            {% if section.key == "organizations_created" %}<td>{{ row.name }}</td>
+                                            {% elif section.key == "assets_created" %}<td>{{ row.name }}</td><td>{{ row.organization_name }}</td>
+                                            {% elif section.key == "assets_moved" %}<td>{{ row.asset_name }}</td><td>{{ row.from_label }}</td><td>{{ row.to_label }}</td><td>{{ row.via_asset_name|default:"" }}</td>
+                                            {% elif section.key == "parent_links_removed" %}<td>{{ row.target_name }}</td><td>{{ row.relationship }}</td><td>{{ row.source_name }}</td>
+                                            {% elif section.key == "parents_changed" %}<td>{{ row.asset_name }}</td><td>{{ row.from_label }}</td><td>{{ row.to_label }}</td>
+                                            {% elif section.key == "fields_changed" %}<td>{{ row.asset_name }}</td><td>{{ row.field_label }}</td><td>{{ row.from_label }}</td><td>{{ row.to_label }}</td>
+                                            {% elif section.key == "assets_kept" %}<td>{{ row.asset_name }}</td><td>{{ row.reasons|join:" " }}</td>
+                                            {% else %}<td>{% if row.asset_name %}{{ row.asset_name }}{% else %}{{ row.op|default:"" }}{% endif %}</td><td>{{ row.field_label }}</td><td>{{ row.message }}</td>{% endif %}
+                                        </tr>{% endfor %}
+                                    </tbody>
+                                </table></div>
+                                {% if section.more %}<p class="text-xs text-text-muted m-0 mt-2">{% blocktrans with n=section.more|intcomma %}{{ n }} more rows are not shown here. Export as CSV to review them all.{% endblocktrans %}</p>{% endif %}
+                            {% endif %}
+                        </div>
+                    </details>
+                {% endfor %}
+            {% else %}
+                <div class="dd-empty"><i class="fa-solid fa-list-check dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "This plan changes nothing." %}</p></div>
+            {% endif %}
+        </div>
+    </section>
+</div>
+<dialog class="dd-dialog m-auto" id="plan-confirm" aria-labelledby="plan-confirm-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="plan-confirm-title" data-plan-confirm-title></h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-plan-confirm-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body flex items-start gap-3"><i class="fa-solid fa-triangle-exclamation text-xl" style="color: var(--dd-warn);" aria-hidden="true"></i><p class="m-0" data-plan-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-plan-confirm-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--primary" data-plan-confirm-accept></button></div>
+</dialog>
+{{ plan_config|json_script:"plan-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/hierarchy-plans.js' %}?v={% static_v 'dojo/js/pro/hierarchy-plans.js' %}"></script>
+{% endblock %}

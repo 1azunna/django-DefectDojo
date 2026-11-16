@@ -71,3 +71,65 @@ class AssetLink(models.Model):
 
     def __str__(self):
         return f"{self.source_id} {self.relationship} {self.target_id}"
+
+
+class PlanStatus(models.TextChoices):
+
+    """Pro's Change Plan states (``/api/v2/hierarchy/plans/``), in Pro's order."""
+
+    DRAFT = "draft", _("Draft")
+    APPLYING = "applying", _("Applying")
+    APPLIED = "applied", _("Applied")
+    FAILED = "failed", _("Failed")
+    STALE = "stale", _("Stale")
+    DISCARDED = "discarded", _("Discarded")
+
+
+class PlanSource(models.TextChoices):
+    API = "api", _("API")
+    CSV = "csv", _("CSV import")
+    UNDO = "undo", _("Undo")
+    ADVISOR = "advisor", _("Advisor")
+
+
+# Every change of state is recorded; the operations, the diff and the apply record are left out of the events (up to
+# 10,000 operations each), and stay on the plan, which is never edited after its dry run.
+@pghistory.track(pghistory.InsertEvent(), pghistory.UpdateEvent(), pghistory.DeleteEvent(),
+                 exclude=["ops", "diff", "result", "summary"])
+class ChangePlan(models.Model):
+
+    """
+    A named list of hierarchy operations, dry-run into ``diff`` when it is created (nothing is written), reviewed,
+    then applied as a whole (``plans``). ``ops`` holds the operations with every reference the dry run resolved
+    turned into ``{"id": n}``; ``diff`` the per-operation results, errors and effects; ``result`` the record of an
+    apply (or the drift that made it stale); ``summary`` the diff's counts, kept apart so lists never load the diff.
+    """
+
+    name = models.CharField(max_length=255)
+    status = models.CharField(max_length=12, choices=PlanStatus.choices, default=PlanStatus.DRAFT)
+    source = models.CharField(max_length=12, choices=PlanSource.choices, default=PlanSource.API)
+    ops = models.JSONField(default=list, verbose_name=_("Operations"))
+    diff = models.JSONField(default=dict)
+    result = models.JSONField(default=dict)
+    summary = models.JSONField(default=dict)
+    inverse_of = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                   verbose_name=_("Undoes"))
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    applied_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_("Created"))
+    apply_started_at = models.DateTimeField(null=True, blank=True, verbose_name=_("Apply started"))
+    applied_at = models.DateTimeField(null=True, blank=True, verbose_name=_("Apply finished"))
+    updated_at = models.DateTimeField(auto_now=True, verbose_name=_("Updated"))
+
+    class Meta:
+        verbose_name = _("hierarchy change plan")
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["created_by", "-created_at"], name="pro_hier_plan_creator_idx"),
+            models.Index(fields=["applied_by", "-created_at"], name="pro_hier_plan_applier_idx"),
+        ]
+
+    def __str__(self):
+        return self.name

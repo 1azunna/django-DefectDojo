@@ -3,7 +3,10 @@ Request and response bodies of Pro's v2 hierarchy endpoints, with Pro's names: t
 component names (``LoadTreeRequestSerializer`` used as a request body is Pro's ``LoadTreeRequestRequest``), and the
 response serializers render every body, so a response carries exactly Pro's fields.
 """
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
+
+from dojo.pro.hierarchy.models import PlanSource, PlanStatus
 
 MAX_ROOT_NODE_IDS = 100
 MAX_BULK_ASSETS = 500
@@ -70,13 +73,17 @@ class BulkUpdateAssetSerializer(serializers.Serializer):
 
     """
     The hierarchy fields of Pro's bulk update. ``prod_type`` is applied when not null; ``parent`` when present, and
-    ``null`` detaches. Pro's other bulk fields, and ``dry_run: true``, are refused.
+    ``null`` detaches; ``dry_run`` returns the change plan diff instead. Pro's other bulk fields are refused.
     """
 
     products = serializers.ListField(child=serializers.IntegerField(), max_length=MAX_BULK_ASSETS)
     prod_type = serializers.IntegerField(allow_null=True, required=False)
     parent = serializers.IntegerField(allow_null=True, required=False)
     move_children = serializers.BooleanField(default=True)
+    dry_run = serializers.BooleanField(default=False, help_text=(
+        "Write nothing and return the change plan diff this request would apply: every field change, the "
+        "descendants that move along, the parent links a move removes, the organizations whose priority is "
+        "recalculated, and every refused asset."))
 
     def validate(self, attrs):
         if attrs.get("prod_type") is None and "parent" not in attrs:
@@ -235,3 +242,148 @@ class BulkUpdateErrorSerializer(serializers.Serializer):
 class BulkUpdateRejectedSerializer(serializers.Serializer):
     detail = serializers.CharField()
     errors = BulkUpdateErrorSerializer(many=True)
+
+
+class BulkDryRunSerializer(serializers.Serializer):
+
+    """The 200 body of a bulk update dry run: the change plan diff (see /api/v2/hierarchy/plans/)."""
+
+    summary = serializers.DictField(child=serializers.IntegerField())
+    organizations_created = serializers.ListField(child=serializers.DictField())
+    changes = serializers.ListField(child=serializers.DictField())
+    parent_links_removed = serializers.ListField(child=serializers.DictField())
+    memberships = serializers.ListField(child=serializers.DictField())
+    recalculation = serializers.DictField()
+    errors = serializers.ListField(child=serializers.DictField())
+    ops = serializers.ListField(child=serializers.DictField())
+
+
+# --------------------------------------------------------------------------------------------------
+# Change Plans (/api/v2/hierarchy/plans/): Pro's PlanList, PlanDetail, PlanCreateRequest, PlanUploadRequest,
+# PlanApplyRequest, PlanRebuildRequest, PlanRefused, PlanStale, PlanLocked
+# --------------------------------------------------------------------------------------------------
+
+MAX_PLAN_OPS = 10_000
+OPS_HELP = (
+    "The operations, applied in a fixed order whatever their order here: organizations are created, assets are "
+    "created, assets move to their organization (taking their subtree along unless move_children is false), parents "
+    'are set (checked against the new organization), then fields are set. Each is an object with an "op" key: '
+    "create_organization {name}; create_asset {name, organization, description, parent}; set_organization {asset, "
+    "organization, move_children}; set_parent {asset, parent (null detaches)}; set_fields {asset, fields} where "
+    "fields holds any of business_criticality, user_records, revenue, external_audience, internet_accessible, "
+    "prioritization_engine, sla_configuration, lifecycle (the option's value, such as retirement, or its id), "
+    "technical_contact, team_manager, product_manager, tags_add, tags_remove. Pro's other operations (memberships, "
+    "renames, organization updates, finding moves, hosts, deduplication pools, merges) and set_fields asset_type are "
+    'reported with code unsupported. A reference is an id (12 or {"id": 12}) or, when the id is not known, '
+    '{"match": {"name": "..."}} (users match on "username"). An organization or asset the plan creates '
+    "is referenced by its name. At most 10000 operations.")
+
+
+class _UserSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+
+
+class PlanListSerializer(serializers.Serializer):
+
+    """A plan without its operations and diff, for the list."""
+
+    id = serializers.IntegerField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    status = serializers.ChoiceField(choices=PlanStatus.choices, read_only=True)
+    source = serializers.ChoiceField(choices=PlanSource.choices, read_only=True)
+    summary = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    inverse_of = serializers.IntegerField(source="inverse_of_id", read_only=True, allow_null=True, label="Undoes")
+    suggestion = serializers.SerializerMethodField()
+    created_by = _UserSerializer(read_only=True, allow_null=True)
+    created_at = serializers.DateTimeField(read_only=True, label="Created")
+    applied_by = _UserSerializer(read_only=True, allow_null=True)
+    apply_started_at = serializers.DateTimeField(read_only=True, allow_null=True, label="Apply started")
+    applied_at = serializers.DateTimeField(read_only=True, allow_null=True, label="Apply finished")
+    updated_at = serializers.DateTimeField(read_only=True, label="Updated")
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True, read_only=True))
+    def get_suggestion(self, plan):
+        return None  # hierarchy suggestions arrive in phase 4
+
+
+class PlanDetailSerializer(PlanListSerializer):
+
+    """A plan with its operations, its diff and the record of an apply."""
+
+    ops = serializers.JSONField(read_only=True, label="Operations")
+    diff = serializers.SerializerMethodField()
+    result = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.JSONField(read_only=True))
+    def get_diff(self, plan):
+        return self.redacted(plan)[0]
+
+    @extend_schema_field(serializers.JSONField(read_only=True))
+    def get_result(self, plan):
+        return self.redacted(plan)[1]
+
+    def redacted(self, plan):
+        if not hasattr(self, "_redacted"):
+            from dojo.pro.hierarchy import plans  # noqa: PLC0415 -- plans imports the services this module serves
+
+            self._redacted = plans.redact(plan, self.context["request"].user)
+        return self._redacted
+
+    def to_representation(self, plan):
+        data = super().to_representation(plan)
+        data["summary"] = data["diff"].get("summary", data["summary"]) if data["diff"] else data["summary"]
+        return data
+
+
+class PlanCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=1, max_length=255, help_text="A name to recognize the plan by in the list.")
+    ops = serializers.ListField(child=serializers.JSONField(), max_length=MAX_PLAN_OPS, help_text=OPS_HELP)
+
+
+class PlanUploadSerializer(serializers.Serializer):
+    name = serializers.CharField(min_length=1, max_length=255)
+    file = serializers.FileField(help_text=(
+        "Instead of JSON, upload an asset CSV as multipart form data (a file field named file, plus name). One row "
+        "per asset, columns: asset_id, asset_name, organization, parent_id, parent_name, asset_type, "
+        "business_criticality, user_records, revenue, external_audience, internet_accessible, prioritization_engine, "
+        "sla_configuration, technical_contact, team_manager, product_manager, tags_add, tags_remove. asset_id wins "
+        "over asset_name and parent_id over parent_name; an empty cell or a missing row changes nothing; null clears "
+        "a value (parent_id null detaches); tags_add and tags_remove take comma-separated tags. At most 10000 rows; "
+        "operations that change nothing are left out of the stored plan."))
+
+
+class PlanApplySerializer(serializers.Serializer):
+    acknowledge_merge = serializers.BooleanField(default=False, help_text=(
+        "Accepted for Pro's contract; this server has no merge_assets, so no plan needs it."))
+    acknowledge_access = serializers.BooleanField(default=False, help_text=(
+        "Accepted for Pro's contract; this server has no merge_assets, so no plan needs it."))
+
+
+class PlanRebuildSerializer(serializers.Serializer):
+    exclude_ops = serializers.ListField(child=serializers.IntegerField(min_value=0), max_length=MAX_PLAN_OPS,
+                                        required=False, default=list,
+                                        help_text="Operation indexes (the plan's ops order) to leave out of the new "
+                                                  "draft.")
+
+
+class PlanRefusedSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    errors = serializers.ListField(child=serializers.DictField(), required=False)
+    code = serializers.CharField(required=False, help_text=(
+        "advisor_plan: the plan belongs to a hierarchy suggestion; act on it from there."))
+    acknowledgments = serializers.ListField(child=serializers.CharField(), required=False)
+    suggestion = serializers.IntegerField(allow_null=True, required=False)
+
+
+class PlanStaleSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    drift = serializers.ListField(child=serializers.DictField(), help_text=(
+        "The recorded entries the current state no longer matches, and effects the plan would now have that were not "
+        "reviewed."))
+
+
+class PlanLockedSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    locked = serializers.ListField(child=serializers.DictField(), help_text=(
+        "The operations refused because their asset is held by a running SLA recalculation."))

@@ -1,0 +1,104 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+Pro's Change Plans list (/ui/asset/hierarchy/plans): Import CSV, Download Current State as CSV, the status filter, and
+NAME, STATUS, SOURCE, CREATED BY, CREATED, APPLIED, CHANGES, ERRORS. hierarchy-plans.js posts the import to
+/api/v2/hierarchy/plans/ and opens the new plan.
+{% endcomment %}
+{% block pro_page_key %}hierarchy-plans{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Change Plans" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Review every change to the asset hierarchy before it is applied." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="plans-title">
+    <div class="dd-card__header items-center"><h2 class="dd-card__title" id="plans-title">{% trans "Change Plans" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            {% if can_import %}<button type="button" class="dd-btn dd-btn--primary" data-plans-import-open><i class="fa-solid fa-file-import" aria-hidden="true"></i> {% trans "Import CSV" %}</button>{% endif %}
+            <a class="dd-btn dd-hier-tonal" href="{% url 'pro_api_hierarchy_assets_csv' %}" download="assets.csv"><i class="fa-solid fa-file-csv" aria-hidden="true"></i> {% trans "Download Current State as CSV" %}</a>
+            <form method="get" class="dd-plans-status m-0">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="plans-status">{% trans "Status" %}</label>
+                <select id="plans-status" name="status" class="dd-select" data-pro-autosubmit data-dd-search="false">
+                    <option value="">{% trans "All Statuses" %}</option>
+                    {% for value, label in statuses %}<option value="{{ value }}"{% if value == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </form>
+            <span class="flex-1" aria-hidden="true"></span>
+            {% include "pro/explorer/_table_tools.html" with table="hierarchy-plans" %}
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="plans-top" %}
+        <div class="dd-table-wrap" data-pro-table="hierarchy-plans">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" data-col="name">{% trans "Name" %}</th>
+                        <th scope="col" data-col="status">{% trans "Status" %}</th>
+                        <th scope="col" data-col="source">{% trans "Source" %}</th>
+                        <th scope="col" data-col="created_by">{% trans "Created By" %}</th>
+                        <th scope="col" data-col="created_at">{% trans "Created" %}</th>
+                        <th scope="col" data-col="applied_at">{% trans "Applied" %}</th>
+                        <th scope="col" data-col="changes">{% trans "Changes" %}</th>
+                        <th scope="col" data-col="errors">{% trans "Errors" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with plan=row.plan %}
+                        <tr data-plan-id="{{ plan.id }}">
+                            <td data-col="name"><a href="{% url 'pro_hierarchy_plan' plan.id %}" class="font-medium" style="color: var(--dd-link);">{{ plan.name }}</a></td>
+                            <td data-col="status"><span class="dd-tag dd-tag--sm {{ row.tag }}">{{ plan.get_status_display }}</span></td>
+                            <td data-col="source">{{ plan.get_source_display }}</td>
+                            <td data-col="created_by">{{ plan.created_by.username|default:"" }}</td>
+                            <td data-col="created_at" class="whitespace-nowrap">{{ plan.created_at|date:"N d, Y h:i A" }}</td>
+                            <td data-col="applied_at" class="whitespace-nowrap">{{ plan.applied_at|date:"N d, Y h:i A"|default:"" }}</td>
+                            <td data-col="changes" class="tabular-nums">{{ row.changes|intcomma }}</td>
+                            <td data-col="errors" class="tabular-nums">{% if row.errors %}<span class="dd-tag dd-tag--sm dd-tag--danger">{{ row.errors|intcomma }}</span>{% else %}0{% endif %}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="8">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-list-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No change plans yet." %}</p>
+                                {% if can_import and not status %}<button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-plans-import-open><i class="fa-solid fa-file-import" aria-hidden="true"></i> {% trans "Import CSV" %}</button>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="plans-bottom" %}
+    </div>
+</section>
+{% if can_import %}
+<dialog class="dd-dialog m-auto" id="plans-import" aria-labelledby="plans-import-title">
+    <form class="m-0" data-plans-import novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="plans-import-title">{% trans "Import CSV" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-plans-import-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Name" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <input type="text" name="name" class="dd-input" maxlength="255" required data-plans-import-name>
+                <span class="dd-field-error" data-plans-error="name" hidden></span>
+            </label>
+            <div class="flex flex-col gap-1">
+                <span class="text-sm font-semibold" id="plans-import-file-label">{% trans "File" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="dd-btn dd-btn--secondary dd-btn--sm m-0 cursor-pointer"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Select" %}<input type="file" name="file" accept=".csv,text/csv" class="sr-only" aria-labelledby="plans-import-file-label" data-plans-import-file></label>
+                    <span class="dd-tag dd-tag--neutral" data-plans-import-chosen hidden></span>
+                </div>
+                <span class="dd-field-error" data-plans-error="file" hidden></span>
+            </div>
+            <div class="dd-alert dd-alert--danger" role="alert" data-plans-import-problems hidden><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><ul class="m-0 pl-4"></ul></div>
+        </div>
+        <div class="dd-dialog__footer"><button type="submit" class="dd-btn dd-btn--primary w-full" data-plans-import-submit>{% trans "Submit" %}</button></div>
+    </form>
+</dialog>
+{% endif %}
+{{ plans_config|json_script:"plans-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/hierarchy-plans.js' %}?v={% static_v 'dojo/js/pro/hierarchy-plans.js' %}"></script>
+{% endblock %}

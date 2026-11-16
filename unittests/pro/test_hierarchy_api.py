@@ -690,8 +690,8 @@ class HierarchyApiWriteTest(HierarchyApiMixin, DojoTestCase):
 
     def test_bulk_update_refuses_unsupported_fields_and_empty_requests(self):
         before = self.all_links()
-        for body in ({"business_criticality": "high"}, {"tags": ["a"]}, {"dry_run": True},
-                     {"technical_contact": None}, {"sla_configuration": 1}, {"asset_type": "repository"}):
+        for body in ({"business_criticality": "high"}, {"tags": ["a"]}, {"technical_contact": None},
+                     {"sla_configuration": 1}, {"asset_type": "repository"}):
             with self.subTest(body=body):
                 response = self.bulk(self.editor, products=[self.spare.id], parent=self.root.id, **body)
                 self.assertEqual(400, response.status_code)

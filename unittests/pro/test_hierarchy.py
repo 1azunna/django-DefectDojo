@@ -567,9 +567,11 @@ class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
 
     def test_nav_has_hierarchy_under_assets(self):
         assets = next(item for section in registry() for item in section.items if item.key == "assets")
-        self.assertEqual(["assets.hierarchy", "assets.all", "assets.needs_attention"],
+        self.assertEqual(["assets.hierarchy", "assets.change_plans", "assets.all", "assets.needs_attention"],
                          [child.key for child in assets.children])
         self.assertEqual(("pro_asset_hierarchy",), assets.children[0].url_names)
+        self.assertEqual((("pro_hierarchy_plans",), "fa-list-check"), (assets.children[1].url_names,
+                                                                       assets.children[1].icon))
 
 
 class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
