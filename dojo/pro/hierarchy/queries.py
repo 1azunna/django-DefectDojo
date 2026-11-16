@@ -13,10 +13,12 @@ Nothing here writes.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 
 from crum import impersonate
+from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 from django.db.models import Case, Count, Exists, F, Func, IntegerField, OuterRef, Q, Subquery, Value, When, Window
 from django.db.models.functions import Cast, Coalesce, Lower, RowNumber
 from django.urls import reverse
@@ -185,11 +187,50 @@ def relationships():
     return [{key: str(value) for key, value in row.items()} for row in RELATIONSHIPS]
 
 
-# Every node of one tree response, all trees together. Pro's schema bounds depth, children per node and roots but
-# documents no total, so this cap is ours: a tree is grown breadth-first and stops when it is reached; the nodes
-# cut off keep has_more_children (loaded fewer than total_children), so a client expands them with
-# expand_tree_down. The database never returns more link rows per query than the nodes still allowed.
+# Bounds of one tree response, all trees together. Pro's schema bounds depth, children per node and roots but
+# documents no total, so these caps are ours. Trees grow breadth-first and stop when either runs out; a node cut off
+# keeps has_more_children (fewer children drawn than total_children), so a client expands it with expand_tree_down.
+# Every edge drawn costs one from MAX_EDGES (a pure tree needs fewer edges than nodes; links converging on a node
+# already drawn cost edges only), and each level's query is LIMITed to the edges still allowed, so the link rows the
+# database returns for one response, all levels together, never exceed MAX_EDGES.
 MAX_NODES = 2000
+MAX_EDGES = 2000
+# Asset ids listed per duplicate-name group in structure_summary (Pro's DuplicateName has no count field).
+DUPLICATE_IDS_PER_GROUP = 20
+# statement_timeout of every hierarchy API read (milliseconds; settings.PRO_HIERARCHY_STATEMENT_TIMEOUT_MS
+# overrides). It bounds the database work no cap can: the recursive walks of whole visible subtrees behind indirect
+# counts, node_stats and max_depth, and the ranking of a frontier's children.
+STATEMENT_TIMEOUT_MS = 10_000
+QUERY_CANCELED = "57014"  # SQLSTATE of a statement cancelled by statement_timeout
+
+
+class ReadTimeoutError(Exception):
+
+    """A hierarchy read ran past its statement timeout; its transaction was rolled back."""
+
+
+@contextmanager
+def statement_timeout():
+    """
+    Run a read in a transaction whose statements are cancelled after the timeout (SET LOCAL, restored before the
+    block ends, so an enclosing transaction keeps its own). A cancelled statement raises ReadTimeoutError.
+    """
+    timeout = int(getattr(settings, "PRO_HIERARCHY_STATEMENT_TIMEOUT_MS", STATEMENT_TIMEOUT_MS))
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_setting('statement_timeout')")
+                previous = cursor.fetchone()[0]
+                cursor.execute(f"SET LOCAL statement_timeout = {timeout:d}")
+            yield
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)", [previous])
+    except OperationalError as error:
+        cause = error.__cause__
+        if QUERY_CANCELED in {getattr(cause, "sqlstate", None), getattr(cause, "pgcode", None)}:
+            raise ReadTimeoutError from None
+        raise
+
 
 LINK_TABLE = AssetLink._meta.db_table
 
@@ -236,16 +277,18 @@ class TreeBuilder:
     """
     Builds Pro's Node / Edge dicts. Trees grow breadth-first, all trees of a response together: one query per level
     reads the next window of children of every node on the frontier (sorted by name, at most ``per_level`` each),
-    limited to the nodes still allowed (``MAX_NODES`` in all). ``facts`` then reads what every placed node shows in a
-    fixed number of queries. ``relationship_types``: the link types followed down (empty: every type);
+    limited to the edges still allowed (``MAX_EDGES``); nodes stop at ``MAX_NODES``. The WHERE (frontier sources, link
+    types, visibility) is applied before the ranking, so only the frontier's children are ranked. ``facts`` then reads
+    what every placed node shows in a fixed number of queries. ``relationship_types``: the link types followed down (empty: every type);
     ``total_children`` counts the same types.
     """
 
-    def __init__(self, user, relationship_types=None, budget=None):
+    def __init__(self, user, relationship_types=None):
         self.user = user
         self.relationship_types = tuple(relationship_types) if relationship_types else None
         self.labels = dict(Relationship.choices)
-        self.budget = MAX_NODES if budget is None else budget
+        self.budget = MAX_NODES
+        self.edge_budget = MAX_EDGES
 
     def links(self):
         links = visible_links(self.user)
@@ -272,33 +315,42 @@ class TreeBuilder:
         return {"source_id": source, "target_id": target, "relationship_code": relationship,
                 "relationship_label": str(self.labels.get(relationship, relationship))}
 
+    def draw(self, edges, source, target, relationship) -> bool:
+        """Append an edge if one is still allowed."""
+        if self.edge_budget <= 0:
+            return False
+        edges.append(self.edge(source, target, relationship))
+        self.edge_budget -= 1
+        return True
+
     def grow(self, starts, depth, per_level, *, offset=0):
         """
         ``starts``: ``[(placed, edges, node)]``, each node already placed in its tree. Breadth-first, every tree at
-        once; ``offset`` skips that many children of the start nodes only. Stops when no node is allowed any more.
+        once; ``offset`` skips that many children of the start nodes only. Stops when no node or no edge is allowed
+        any more; ``loaded_children`` counts only the edges drawn, so a node cut short keeps has_more_children.
         """
         frontier = list(starts)
         for level in range(depth):
-            if not frontier or self.budget <= 0:
+            if not frontier or self.budget <= 0 or self.edge_budget <= 0:
                 break
             low = offset if level == 0 else 0
             sources = list(dict.fromkeys(node for _placed, _edges, node in frontier))
             rows: dict[int, list] = {}
-            for source, target, relationship in self.child_rows(sources, low, low + per_level, self.budget):
+            for source, target, relationship in self.child_rows(sources, low, low + per_level, self.edge_budget):
                 rows.setdefault(source, []).append((target, relationship))
             following = []
             for placed, edges, node in frontier:
                 loaded = low
                 for target, relationship in rows.get(node, ()):
-                    if target not in placed:
-                        if self.budget <= 0:
-                            break
+                    new = target not in placed
+                    if (new and self.budget <= 0) or not self.draw(edges, node, target, relationship):
+                        break
+                    if new:
                         level_above = placed[node]["level"]
                         placed[target] = {"parent_id": node, "relationship": relationship,
                                           "level": level_above + 1 if level_above is not None else 1}
                         self.take()
                         following.append((placed, edges, target))
-                    edges.append(self.edge(node, target, relationship))
                     loaded += 1
                 placed[node]["loaded_children"] = loaded
             frontier = following
@@ -415,12 +467,15 @@ def expand_up(user, node_id, *, depth_up=2, per_level=10, depth_down=0, relation
         placed[asset] = {"parent_id": above, "relationship": relationship, "level": level}
     builder.take(len(placed))
     edges: list[dict] = []
+    reserved = len(path) - 1  # the path's own edges are always drawn: kept out of the siblings' share
+    builder.edge_budget -= reserved
     for above in path[:-1]:
         builder.grow([(placed, edges, above)], 1, per_level)
+    builder.edge_budget += reserved
     for asset in path[1:]:
         place = placed[asset]
         if not any(e["source_id"] == place["parent_id"] and e["target_id"] == asset for e in edges):
-            edges.append(builder.edge(place["parent_id"], asset, place["relationship"]))
+            builder.draw(edges, place["parent_id"], asset, place["relationship"])
     if depth_down:
         builder.grow([(placed, edges, node_id)], depth_down, per_level)
     facts = builder.facts(placed)
@@ -497,7 +552,8 @@ def structure_summary(user, *, limit=25):
     """
     Pro's ``structure_summary`` over what the user can view: totals, assets outside any parent tree, names that
     collide case-insensitively, and Organizations with no visible asset. Counts are SQL aggregates (complete);
-    examples are capped at ``limit``; no tree is built.
+    examples are capped at ``limit``, and each duplicate group lists its first ``DUPLICATE_IDS_PER_GROUP`` asset ids
+    (ranked in the database); no tree is built.
     """
     assets = viewable_products(user).order_by()
     with impersonate(user):
@@ -508,8 +564,9 @@ def structure_summary(user, *, limit=25):
                   .order_by("lowered"))
     examples = list(duplicates.values_list("lowered", flat=True)[:limit])
     groups: dict[str, list] = {}
-    for pid, name in (assets.annotate(lowered=Lower("name")).filter(lowered__in=examples).order_by("id")
-                      .values_list("id", "name")):
+    for pid, name in (assets.annotate(lowered=Lower("name")).filter(lowered__in=examples)
+                      .annotate(rank=Window(RowNumber(), partition_by=[Lower("name")], order_by=F("id").asc()))
+                      .filter(rank__lte=DUPLICATE_IDS_PER_GROUP).order_by("lowered", "id").values_list("id", "name")):
         groups.setdefault(name.lower(), []).append((pid, name))
     empty = organizations.filter(~Exists(assets.filter(prod_type_id=OuterRef("pk")).values("id")))
     return {

@@ -1,5 +1,6 @@
 """Asset Hierarchy (phase 2): Pro's v2 hierarchy API (tree reads, remove_parent, bulk_update) and its schema."""
 import json
+import re
 from collections import Counter
 from unittest.mock import patch
 
@@ -19,6 +20,8 @@ from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_hierarchy import WRITES, HierarchyWorld
 
 API = "/api/v2/asset_hierarchy/"
+# pghistory sends its context in the same execute as the statement that follows it.
+PGHISTORY_CONTEXT = re.compile(r"^SELECT set_config\('pghistory\.context_id'.*?, true\); ", re.DOTALL)
 # Pro's Node, Edge and Relationship keys (the v2 schema and the demo's own load_tree response).
 NODE_KEYS = {"id", "name", "url", "parent_id", "relationship", "level", "has_more_children", "total_children",
              "findings_count", "direct_findings_count", "indirect_findings_count", "asset_type", "asset_type_label",
@@ -312,19 +315,20 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
             created += len(products)
         return created
 
-    def rows_read(self, endpoint, **body):
-        """The response, and the rows each database query returned while serving it."""
-        rows = []
+    def rows_read(self, endpoint, *, with_sql=False, **body):
+        """The response, and the rows each database query returned while serving it (and the queries)."""
+        rows, statements = [], []
 
         def record(execute, sql, params, many, context):
             result = execute(sql, params, many, context)
             rows.append(context["cursor"].rowcount)
+            statements.append(sql)
             return result
 
         with connection.execute_wrapper(record):
             response = self.read(self.editor, endpoint, **body)
         self.assertEqual(200, response.status_code, response.content)
-        return response.json(), rows
+        return (response.json(), rows, statements) if with_sql else (response.json(), rows)
 
     def test_tree_size_is_capped_and_reads_are_bounded(self):
         self.assertEqual(258, self.big_tree())
@@ -334,8 +338,9 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
         tree = data["trees"][0]
         self.assertEqual(258, len(tree["nodes"]))
         self.assertFalse(any(n["has_more_children"] for n in [tree["root"], *tree["nodes"]]))
-        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 100):
-            # Over the cap: exactly 100 nodes, breadth-first, the cut-off ones flagged; no query returns more rows.
+        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 100), patch("dojo.pro.hierarchy.queries.MAX_EDGES", 100):
+            # Over the cap: exactly 100 nodes, breadth-first, the cut-off ones flagged; no query returns more rows
+            # (link rows are bounded by the edge budget, node rows by the node budget: both 100 here).
             data, rows = self.rows_read("load_tree", root_node_ids=[self.spare.id], **wide)
             tree = data["trees"][0]
             self.assertEqual(99, len(tree["nodes"]))
@@ -353,7 +358,7 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
             # The node expanded is read too, so it counts: 99 below it.
             self.assertEqual((99, 6, False), (len(down["nodes"]), down["total"], down["has_more"]))
             self.assertLessEqual(max(rows), 100)
-        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 20):
+        with patch("dojo.pro.hierarchy.queries.MAX_NODES", 20), patch("dojo.pro.hierarchy.queries.MAX_EDGES", 20):
             # The path (Spare, the child) first, then Spare's other 5 children, then 13 of the child's 42 below it.
             kid = tree["nodes"][0]["id"]
             up, rows = self.rows_read("expand_tree_up", target_node_id=kid, depth_up=1, depth_down=2,
@@ -368,6 +373,107 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
         summary, rows = self.rows_read("structure_summary", limit=5)
         self.assertEqual({"organizations": 2, "assets": 265, "roots": 2, "max_depth": 3}, summary["totals"])
         self.assertLessEqual(max(rows), 5)
+
+    def test_converging_links_spend_the_edge_budget(self):
+        """Under Spare: 30 children, each containing the same 30 assets (930 edges, 60 nodes)."""
+        children = Product.objects.bulk_create([Product(name=f"AH Conv C {i:02d}", prod_type=self.org1, description="c")
+                                                for i in range(30)])
+        targets = Product.objects.bulk_create([Product(name=f"AH Conv T {j:02d}", prod_type=self.org1, description="t")
+                                               for j in range(30)])
+        AssetLink.objects.bulk_create([AssetLink(source=self.spare, target=c, relationship="parent") for c in children]
+                                      + [AssetLink(source=c, target=t, relationship="contains")
+                                         for c in children for t in targets])
+        body = {"root_node_ids": [self.spare.id], "initial_depth": 2, "nodes_per_level": 100}
+        tree = self.rows_read("load_tree", **body)[0]["trees"][0]
+        self.assertEqual((60, 930), (len(tree["nodes"]), len(tree["edges"])))
+        self.assertFalse(any(n["has_more_children"] for n in tree["nodes"]))
+        with patch("dojo.pro.hierarchy.queries.MAX_EDGES", 200):
+            data, rows, statements = self.rows_read("load_tree", with_sql=True, **body)
+            tree = data["trees"][0]
+            # 30 edges to the children, then 170 of the 900 converging ones: five children drawn whole, the sixth
+            # 20 of 30, the other 24 none; those 25 say so.
+            self.assertEqual((60, 200), (len(tree["nodes"]), len(tree["edges"])))
+            short = [n for n in tree["nodes"] if n["has_more_children"]]
+            self.assertEqual((25, {1}, {30}), (len(short), {n["level"] for n in short},
+                                               {n["total_children"] for n in short}))
+            # The link rows returned, all levels together, stay within the edge budget; ranking runs on the frontier
+            # only (the source filter is inside the ranked subquery).
+            ranked = [(sql, n) for sql, n in zip(statements, rows, strict=True) if "ROW_NUMBER()" in sql]
+            self.assertEqual(2, len(ranked))
+            self.assertLessEqual(sum(n for _sql, n in ranked), 200)
+            for sql, _n in ranked:
+                self.assertRegex(sql, r'ROW_NUMBER\(\) OVER .* WHERE \("pro_hierarchy_assetlink"\."source_id" IN \(')
+            # Two roots sharing those 30 children: one row of the next level is an edge in both trees, and still
+            # costs one edge each. Level 1: 60 edges; level 2: 140 rows (C 00-03 whole, C 04 20 of 30) make 140
+            # edges in the first tree and none in the second, so every child in the second tree says it has more.
+            hub = Product.objects.create(name="AH Conv Hub", prod_type=self.org1, description="h")
+            AssetLink.objects.bulk_create([AssetLink(source=hub, target=c, relationship="contains") for c in children])
+            data, rows, statements = self.rows_read("load_tree", with_sql=True, **{**body, "root_node_ids": [
+                self.spare.id, hub.id]})
+            first, second = data["trees"]
+            self.assertEqual(200, len(first["edges"]) + len(second["edges"]))
+            self.assertEqual((140 + 30, 30), (len(first["edges"]), len(second["edges"])))
+            self.assertEqual(26, sum(1 for n in first["nodes"] if n["has_more_children"]))
+            self.assertEqual([True] * 30, [n["has_more_children"] for n in second["nodes"]])
+            self.assertLessEqual(sum(n for sql, n in zip(statements, rows, strict=True) if "ROW_NUMBER()" in sql), 200)
+
+    def test_duplicate_name_groups_list_a_capped_number_of_ids(self):
+        variants = [("".join(c.upper() if (k >> b) & 1 else c for b, c in enumerate("ahdupxy"))) for k in range(25)]
+        products = Product.objects.bulk_create([Product(name=name, prod_type=self.org1, description="d")
+                                                for name in variants])
+        summary, rows = self.rows_read("structure_summary", limit=5)
+        groups = summary["duplicate_names"]
+        self.assertEqual(1, groups["count"])
+        self.assertEqual(sorted(p.id for p in products)[:20], groups["examples"][0]["asset_ids"])
+        self.assertLessEqual(max(rows), 20)
+
+    def test_reads_run_under_a_statement_timeout(self):
+        bodies = {"load_tree": {"root_node_ids": [self.root.id]}, "load_forest": {},
+                  "expand_tree_down": {"node_id": self.root.id}, "expand_tree_up": {"target_node_id": self.leaf.id},
+                  "node_stats": {"node_id": self.root.id}, "structure_summary": {}}
+        for timeout, settings in ((10000, {}), (1234, {"PRO_HIERARCHY_STATEMENT_TIMEOUT_MS": 1234})):
+            for endpoint, body in bodies.items():
+                with self.subTest(endpoint=endpoint, timeout=timeout), self.settings(**settings):
+                    before = self.current_timeout()
+                    with CaptureQueriesContext(connection) as ctx:
+                        self.assertEqual(200, self.read(self.editor, endpoint, **body).status_code)
+                    sql = [PGHISTORY_CONTEXT.sub("", q["sql"]) for q in ctx.captured_queries]
+                    self.assertIn(f"SET LOCAL statement_timeout = {timeout}", sql)
+                    set_local = sql.index(f"SET LOCAL statement_timeout = {timeout}")
+                    # Inside the read's own transaction (a savepoint here, under the test's transaction), before
+                    # any query of the read, and the setting is put back before that transaction ends.
+                    savepoint = max(i for i, q in enumerate(sql[:set_local]) if q.startswith("SAVEPOINT"))
+                    release = next(i for i, q in enumerate(sql) if i > set_local and q.startswith("RELEASE SAVEPOINT"))
+                    reads = [i for i, q in enumerate(sql) if "dojo_product" in q or "pro_hierarchy_assetlink" in q]
+                    self.assertLess(savepoint, set_local)
+                    self.assertLess(set_local, min(i for i in reads if i > savepoint))
+                    self.assertIn("set_config('statement_timeout'", sql[release - 1])
+                    self.assertEqual(before, self.current_timeout())
+
+    def current_timeout(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout')")
+            return cursor.fetchone()[0]
+
+    def test_a_read_that_runs_too_long_is_a_503(self):
+        def slow_walk(execute, sql, params, many, context):
+            if "walk(" in sql:  # the recursive walk behind indirect counts, node_stats and max_depth
+                context["cursor"].execute("SELECT pg_sleep(1)")
+            return execute(sql, params, many, context)
+
+        before = self.current_timeout()
+        cases = {"node_stats": {"node_id": self.root.id}, "structure_summary": {},
+                 "load_tree": {"root_node_ids": [self.root.id]}}
+        for endpoint, body in cases.items():
+            with self.subTest(endpoint=endpoint), self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                    self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(slow_walk):
+                response = self.read(self.editor, endpoint, **body)
+            self.assertEqual(503, response.status_code, response.content)
+            self.assertEqual({"detail": "The hierarchy read took too long and was stopped. Ask for fewer levels or "
+                                        "nodes, or narrow it to fewer assets.", "code": "timeout"}, response.json())
+            # Rolled back cleanly: the connection still works and the timeout is the one from before.
+            self.assertEqual(before, self.current_timeout())
+            self.assertEqual(200, self.read(self.editor, endpoint, **body).status_code)
 
     def test_authentication_token_and_pro_error_bodies(self):
         url = f"{API}load_tree/"

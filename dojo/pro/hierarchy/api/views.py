@@ -9,6 +9,8 @@ Mounted in ``ui/urls.py``, ahead of the v2 router (whose ``assets/{pk}/`` route 
 involved, D2). An asset the caller cannot view is a 404 (or "not found" in a bulk refusal), and adds nothing to any
 count or name. 401 and 403 bodies are Pro's ``{detail, code}``.
 """
+from functools import wraps
+
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.utils.translation import gettext as _
 from drf_spectacular.utils import extend_schema
@@ -22,6 +24,7 @@ from dojo.pro.hierarchy import queries, services
 from dojo.pro.hierarchy.api import serializers
 
 PRO_ERRORS = {401: serializers.ProErrorResponseSerializer, 403: serializers.ProErrorResponseSerializer}
+READ_ERRORS = {**PRO_ERRORS, 503: serializers.ProErrorResponseSerializer}
 TAG = "Asset Hierarchy"
 
 # Pro's other bulk-update fields. This server applies only the hierarchy fields; a request that would apply one of
@@ -65,8 +68,24 @@ class HierarchyAPIView(APIView):
 
 
 def read(request_serializer, response_serializer, description):
-    return extend_schema(tags=[TAG], description=description, request=request_serializer,
-                         responses={200: response_serializer, **PRO_ERRORS})
+    """Schema of a read, and its statement timeout (``queries.statement_timeout``): 503 when it runs out."""
+    schema = extend_schema(tags=[TAG], description=description, request=request_serializer,
+                           responses={200: response_serializer, **READ_ERRORS})
+
+    def decorate(post):
+        @wraps(post)
+        def bounded(self, request, *args, **kwargs):
+            try:
+                with queries.statement_timeout():
+                    return post(self, request, *args, **kwargs)
+            except queries.ReadTimeoutError:
+                response = Response({"detail": _("The hierarchy read took too long and was stopped. Ask for fewer "
+                                                 "levels or nodes, or narrow it to fewer assets."),
+                                     "code": "timeout"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+                response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+                return response
+        return schema(bounded)
+    return decorate
 
 
 def found(result):
