@@ -106,13 +106,15 @@ class PlansView(PlanAPIView):
     def get(self, request):
         query = PlanListQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        rows = (plans.visible_plans(request.user).select_related("created_by", "applied_by")
-                .defer("ops", "diff", "result").order_by("-created_at", "-id"))
+        rows = plans.visible_plans(request.user).select_related("created_by", "applied_by").order_by("-created_at", "-id")
+        if request.user.is_superuser:  # the stored summary; everyone else's is counted from the redacted diff
+            rows = rows.defer("ops", "diff", "result")
         if query.validated_data.get("status"):
             rows = rows.filter(status=query.validated_data["status"])
         paginator = PlanPagination()
         page = paginator.paginate_queryset(rows, request, view=self)
-        return paginator.get_paginated_response(api.PlanListSerializer(page, many=True).data)
+        context = {"request": request, "summaries": plans.summaries_for(page, request.user)}
+        return paginator.get_paginated_response(api.PlanListSerializer(page, many=True, context=context).data)
 
     @extend_schema(
         tags=[TAG], operation_id="hierarchy_plans_create",

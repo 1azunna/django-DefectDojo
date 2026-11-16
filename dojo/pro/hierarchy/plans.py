@@ -1327,131 +1327,276 @@ def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, note
 # Redaction (D3): what a viewer may see of a stored plan
 # --------------------------------------------------------------------------------------------------
 
+UNRESOLVED_CODES = frozenset({"invalid", "not_found", "ambiguous", "unsupported"})
+ASSET_ARGUMENTS = ("asset", "parent")
+REF_ARGUMENTS = (*ASSET_ARGUMENTS, "organization")
+
+
+def _ids(*values):
+    return {v for v in values if isinstance(v, int) and not isinstance(v, bool)}
+
+
+class _Redaction:
+
+    """
+    What one viewer may see of a stored plan (D3), computed against what they can view now:
+
+    * an operation is left out when a reference its dry run resolved names an asset or Organization they cannot view
+      (a reference that never resolved, "not found", stays, shown blank: a hidden object reads like a missing one);
+    * every diff and result entry of a left-out operation, and every entry about an asset or Organization they cannot
+      view (a change, a carried descendant, a removed link, an error, a warning, a kept or created asset, a
+      recalculated Organization, a drift entry), is left out, never blanked;
+    * the operations they see are numbered again from 0 in the plan's order (``index`` and every ``op_index``, the
+      result's operation lists), so no number counts what is left out;
+    * the summary is counted from what is left, and ``touches_hidden_assets`` (no count) says whether anything was.
+    """
+
+    def __init__(self, plan, user, visibility=None):
+        self.plan, self.user = plan, user
+        self.diff, self.result = plan.diff or empty_diff(), plan.result or {}
+        self.ops = plan.ops or []
+        unresolved: dict[int, set] = {}
+        for entry in self.diff.get("errors", []):
+            if entry.get("code") in UNRESOLVED_CODES and isinstance(entry.get("op_index"), int):
+                unresolved.setdefault(entry["op_index"], set()).add(entry.get("field"))
+        self.unresolved = unresolved
+        self.created = _created(self.ops)
+        self.seen, self.seen_orgs, self.seen_names = visibility or _visibility(user, [plan])
+        self.hidden_ops = {index for index, op in enumerate(self.ops) if self._op_hidden(index, op)}
+        for entry in self.diff.get("ops", []):  # an operation whose asset resolved by name to one now hidden
+            if self.hidden_asset(entry.get("asset_id")) and isinstance(entry.get("index"), int):
+                self.hidden_ops.add(entry["index"])
+        self.mapping = {stored: shown for shown, stored in
+                        enumerate(i for i in range(len(self.ops)) if i not in self.hidden_ops)}
+        self.dropped = bool(self.hidden_ops)
+
+    def hidden_asset(self, value):
+        return isinstance(value, int) and not isinstance(value, bool) and value not in self.seen
+
+    def hidden_org(self, value):
+        return isinstance(value, int) and not isinstance(value, bool) and value not in self.seen_orgs
+
+    def _op_hidden(self, index, op):
+        """Whether a reference the dry run resolved (not one it reported unresolved) names what the viewer cannot see."""
+        if not isinstance(op, dict):
+            return False
+        for argument in REF_ARGUMENTS:
+            if argument in self.unresolved.get(index, ()):
+                continue
+            ref = parse_ref(op.get(argument))
+            if ref is None or ref.kind != "id":
+                continue
+            if (self.hidden_org if argument == "organization" else self.hidden_asset)(ref.value):
+                return True
+        return False
+
+    def op_left_out(self, index):
+        return isinstance(index, int) and index in self.hidden_ops
+
+    def renumber(self, entry, key="op_index"):
+        index = entry.get(key)
+        return {**entry, key: self.mapping[index]} if isinstance(index, int) and index in self.mapping else entry
+
+    def keep(self, entries, hidden, key="op_index"):
+        kept = []
+        for entry in entries:
+            if self.op_left_out(entry.get(key)) or hidden(entry):
+                self.dropped = True
+                continue
+            kept.append(self.renumber(entry, key))
+        return kept
+
+    def _change_hidden(self, change):
+        if self.hidden_asset(change.get("asset_id")) or self.hidden_asset(change.get("via_asset_id")):
+            return True
+        if change.get("field") == "parent":
+            return self.hidden_asset(change.get("from")) or self.hidden_asset(change.get("to"))
+        if change.get("field") == "organization":
+            return self.hidden_org(change.get("from")) or self.hidden_org(change.get("to"))
+        return False
+
+    def view(self):
+        diff, result = self.diff, self.result
+        clean = {**diff}
+        clean["changes"] = self.keep(diff.get("changes", []), self._change_hidden)
+        clean["parent_links_removed"] = self.keep(
+            diff.get("parent_links_removed", []),
+            lambda link: self.hidden_asset(link.get("source_id")) or self.hidden_asset(link.get("target_id")))
+        for key in ("errors", "warnings"):
+            clean[key] = self.keep(diff.get(key, []), lambda entry: self.hidden_asset(entry.get("asset_id")))
+        clean["ops"] = self.keep(diff.get("ops", []), lambda entry: self.hidden_asset(entry.get("asset_id")),
+                                 key="index")
+        clean["assets_kept"] = self.keep(diff.get("assets_kept", []),
+                                         lambda entry: self.hidden_asset(entry.get("asset_id")))
+        clean["assets_created"] = self.keep(diff.get("assets_created", []),
+                                            lambda entry: self.hidden_org(entry.get("organization_id")))
+        clean["organizations_created"] = self.keep(diff.get("organizations_created", []), lambda _entry: False)
+        recalculation = dict(diff.get("recalculation", {}))
+        organizations = recalculation.get("organizations", [])
+        recalculation["organizations"] = [entry for entry in organizations if not self.hidden_org(entry.get("id"))]
+        self.dropped |= len(recalculation["organizations"]) != len(organizations)
+        clean["recalculation"] = recalculation
+        clean_result = dict(result)
+        if "drift" in result:
+            clean_result["drift"] = self.keep(result["drift"], lambda entry: self.hidden_asset(entry.get("asset_id")))
+        if "errors" in result:
+            clean_result["errors"] = self.keep(result["errors"],
+                                               lambda entry: self.hidden_asset(entry.get("asset_id")))
+        for key in ("applied_ops", "failed_ops", "not_applied_ops"):
+            if key in result:
+                clean_result[key] = [self.mapping[i] for i in result[key] if i in self.mapping]
+        for key, hidden in (("assets_created", self.hidden_asset), ("organizations_created", self.hidden_org)):
+            if key in result:
+                kept = [entry for entry in result[key] if not hidden(entry.get("id"))]
+                self.dropped |= len(kept) != len(result[key])
+                clean_result[key] = kept
+        if diff:
+            clean["summary"] = summarize({**empty_diff(), **clean})
+        clean["touches_hidden_assets"] = self.dropped
+        return clean, clean_result
+
+    def ops_view(self):
+        """The stored operations the viewer sees, in order; a reference that never resolved is shown blank."""
+        def clean(value, kind):
+            ref = parse_ref(value)
+            if ref is None:
+                return value
+            if ref.kind == "id" and ref.value not in (self.seen_orgs if kind == "organization" else self.seen):
+                return {"id": None}
+            if ref.kind == "name" and ref.value not in self.created[f"create_{kind}"] \
+                    and ref.value not in self.seen_names[kind]:
+                return {"match": {"name": ""}}
+            return value
+
+        shown = []
+        for index, op in enumerate(self.ops):
+            if index in self.hidden_ops:
+                continue
+            if isinstance(op, dict):
+                shown.append({**op, **{a: clean(op[a], "asset") for a in ASSET_ARGUMENTS if a in op},
+                              **({"organization": clean(op["organization"], "organization")}
+                                 if "organization" in op else {})})
+            else:
+                shown.append(op)
+        return shown
+
+
+def _created(ops):
+    return {kind: {op.get("name") for op in ops if isinstance(op, dict) and op.get("op") == kind}
+            for kind in ("create_asset", "create_organization")}
+
+
 def _mentioned(diff, result):
+    """The asset and Organization ids a stored diff and apply record name."""
     assets, organizations = set(), set()
     for change in diff.get("changes", []):
-        assets |= {change.get("asset_id"), change.get("via_asset_id")}
+        assets |= _ids(change.get("asset_id"), change.get("via_asset_id"))
         if change.get("field") == "parent":
-            assets |= {change.get("from"), change.get("to")}
+            assets |= _ids(change.get("from"), change.get("to"))
         if change.get("field") == "organization":
-            organizations |= {change.get("from"), change.get("to")}
+            organizations |= _ids(change.get("from"), change.get("to"))
     for link in diff.get("parent_links_removed", []):
-        assets |= {link.get("source_id"), link.get("target_id")}
+        assets |= _ids(link.get("source_id"), link.get("target_id"))
     for key in ("errors", "warnings", "ops", "assets_kept"):
-        assets |= {entry.get("asset_id") for entry in diff.get(key, [])}
-    for entry in result.get("drift", []):
-        assets.add(entry.get("asset_id"))
-    organizations |= {entry.get("organization_id") for entry in diff.get("assets_created", [])}
-    organizations |= {entry.get("id") for entry in diff.get("recalculation", {}).get("organizations", [])}
-    return ({i for i in assets if isinstance(i, int)}, {i for i in organizations if isinstance(i, int)})
+        assets |= _ids(*(entry.get("asset_id") for entry in diff.get(key, [])))
+    for entry in [*result.get("drift", []), *result.get("errors", [])]:
+        assets |= _ids(entry.get("asset_id"))
+    assets |= _ids(*(entry.get("id") for entry in result.get("assets_created", [])))
+    organizations |= _ids(*(entry.get("id") for entry in result.get("organizations_created", [])))
+    organizations |= _ids(*(entry.get("organization_id") for entry in diff.get("assets_created", [])))
+    organizations |= _ids(*(entry.get("id") for entry in diff.get("recalculation", {}).get("organizations", [])))
+    return assets, organizations
+
+
+def _wanted(plan):
+    """The asset ids, Organization ids and names (assets, Organizations) whose visibility a plan's redaction needs."""
+    ops = plan.ops or []
+    assets, organizations = _mentioned(plan.diff or {}, plan.result or {})
+    created = _created(ops)
+    names = {"asset": set(), "organization": set()}
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        for argument in REF_ARGUMENTS:
+            ref = parse_ref(op.get(argument))
+            if ref is None:
+                continue
+            kind = "organization" if argument == "organization" else "asset"
+            if ref.kind == "id":
+                (organizations if kind == "organization" else assets).update(_ids(ref.value))
+            elif ref.value not in created[f"create_{kind}"]:
+                names[kind].add(ref.value)
+    return assets, organizations, names
+
+
+def _visibility(user, plan_list):
+    """
+    What ``user`` can view among everything ``plan_list`` needs, in four queries however many plans: visible asset
+    ids, Organization ids, and asset and Organization names.
+    """
+    assets, organizations, names = set(), set(), {"asset": set(), "organization": set()}
+    for plan in plan_list:
+        a, o, n = _wanted(plan)
+        assets |= a
+        organizations |= o
+        names["asset"] |= n["asset"]
+        names["organization"] |= n["organization"]
+    visible_assets = queries.viewable_products(user)
+    with impersonate(user):
+        visible_orgs = get_authorized_product_types(Permissions.Product_Type_View)
+    return (set(visible_assets.filter(id__in=sorted(assets)).values_list("id", flat=True)),
+            set(visible_orgs.filter(id__in=sorted(organizations)).values_list("id", flat=True)),
+            {"asset": set(visible_assets.filter(name__in=sorted(names["asset"])).values_list("name", flat=True)),
+             "organization": set(visible_orgs.filter(name__in=sorted(names["organization"]))
+                                 .values_list("name", flat=True))})
 
 
 def redact(plan, user):
     """
-    ``(diff, result)`` of ``plan`` as ``user`` may see them: every asset or Organization they cannot view now is left
-    out (a row about it) or blanked (a value naming it), and the summary is counted again.
+    ``(diff, result)`` of ``plan`` as ``user`` may see them (``_Redaction``): what concerns an asset or Organization
+    they cannot view now is left out, never blanked, the operations they see are numbered again, and the summary is
+    counted from what is left. Superusers see the stored plan.
     """
-    diff, result = plan.diff or empty_diff(), plan.result or {}
     if user.is_superuser:
-        return diff, result
-    assets, organizations = _mentioned(diff, result)
-    seen = set(queries.viewable_products(user).filter(id__in=assets).values_list("id", flat=True))
-    with impersonate(user):
-        seen_orgs = set(get_authorized_product_types(Permissions.Product_Type_View).filter(id__in=organizations)
-                        .values_list("id", flat=True))
-
-    def hidden(value, pool):
-        return isinstance(value, int) and not isinstance(value, bool) and value not in pool
-
-    def blank_asset(entry):
-        if hidden(entry.get("asset_id"), seen):
-            entry = {**entry, "asset_id": None, "asset_name": ""}
-        return entry
-
-    clean = {**diff}
-    changes = []
-    for change in diff.get("changes", []):
-        if hidden(change.get("asset_id"), seen) or hidden(change.get("via_asset_id"), seen):
-            continue
-        entry = dict(change)
-        pool = seen if entry["field"] == "parent" else seen_orgs if entry["field"] == "organization" else None
-        if pool is not None:
-            for end in ("from", "to"):
-                if hidden(entry.get(end), pool):
-                    entry[end], entry[f"{end}_label"] = None, ""
-        changes.append(entry)
-    clean["changes"] = changes
-    clean["parent_links_removed"] = [link for link in diff.get("parent_links_removed", [])
-                                     if not hidden(link.get("source_id"), seen)
-                                     and not hidden(link.get("target_id"), seen)]
-    for key in ("errors", "warnings", "ops"):
-        clean[key] = [blank_asset(entry) for entry in diff.get(key, [])]
-    clean["assets_kept"] = [entry for entry in diff.get("assets_kept", []) if not hidden(entry.get("asset_id"), seen)]
-    clean["assets_created"] = [entry if not hidden(entry.get("organization_id"), seen_orgs)
-                               else {**entry, "organization_id": None, "organization_name": ""}
-                               for entry in diff.get("assets_created", [])]
-    recalculation = dict(diff.get("recalculation", {}))
-    recalculation["organizations"] = [entry for entry in recalculation.get("organizations", [])
-                                      if not hidden(entry.get("id"), seen_orgs)]
-    clean["recalculation"] = recalculation
-    if diff:
-        clean["summary"] = summarize({**empty_diff(), **clean})
-    if result.get("drift"):
-        result = {**result, "drift": [entry for entry in result["drift"] if not hidden(entry.get("asset_id"), seen)]}
-    return clean, result
-
-
-ASSET_ARGUMENTS = ("asset", "parent")
+        return {**(plan.diff or empty_diff()), "touches_hidden_assets": False}, plan.result or {}
+    return _Redaction(plan, user).view()
 
 
 def redact_ops(plan, user):
     """
-    ``plan.ops`` as ``user`` may see them (D3, as ``redact``): a reference, by id or by name, to anything other than an
-    asset or Organization they can view now is shown without its id or name ({"id": null} or {"match": {"name":
-    ""}}), whether it exists or not, so the answer never tells a hidden object from a missing one. Names of what the
-    plan itself creates are kept.
+    ``plan.ops`` as ``user`` may see them (``_Redaction``): an operation whose resolved reference names an asset or
+    Organization they cannot view now is left out; a reference that never resolved is shown without its id or name
+    ({"id": null} or {"match": {"name": ""}}), whether it exists or not, so the answer never tells a hidden object
+    from a missing one. Names of what the plan itself creates are kept.
     """
-    ops = plan.ops or []
     if user.is_superuser:
-        return ops
-    created = {kind: {op.get("name") for op in ops if isinstance(op, dict) and op.get("op") == kind}
-               for kind in ("create_asset", "create_organization")}
-    refs = {"asset": ([], []), "organization": ([], [])}
-    for op in ops:
-        if not isinstance(op, dict):
-            continue
-        for argument, kind in (*((a, "asset") for a in ASSET_ARGUMENTS), ("organization", "organization")):
-            ref = parse_ref(op.get(argument))
-            if ref is not None:
-                refs[kind][0 if ref.kind == "id" else 1].append(ref.value)
-    hidden = {}
-    with impersonate(user):
-        visible_orgs = get_authorized_product_types(Permissions.Product_Type_View)
-    for kind, visible, created_names in (("asset", queries.viewable_products(user), created["create_asset"]),
-                                         ("organization", visible_orgs, created["create_organization"])):
-        ids, names = refs[kind]
-        names = [n for n in names if n not in created_names]
-        seen = list(visible.filter(Q(id__in=ids) | Q(name__in=names)).values_list("id", "name"))
-        hidden[kind] = (set(ids) - {pk for pk, _n in seen}, set(names) - {name for _pk, name in seen})
+        return plan.ops or []
+    return _Redaction(plan, user).ops_view()
 
-    def clean(value, kind):
-        ref = parse_ref(value)
-        if ref is None:
-            return value
-        ids, names = hidden[kind]
-        if ref.kind == "id" and ref.value in ids:
-            return {"id": None}
-        if ref.kind == "name" and ref.value in names:
-            return {"match": {"name": ""}}
-        return value
 
-    def clean_op(op):
-        if not isinstance(op, dict):
-            return op
-        return {**op, **{a: clean(op[a], "asset") for a in ASSET_ARGUMENTS if a in op},
-                **({"organization": clean(op["organization"], "organization")} if "organization" in op else {})}
+def summary_for(plan, user):
+    """The plan's summary as ``user`` may see it: the stored one for superusers, else counted from ``redact``."""
+    return summaries_for([plan], user)[plan.id]
 
-    return [clean_op(op) for op in ops]
+
+def summaries_for(plan_list, user):
+    """
+    ``{plan id: summary}`` as ``user`` may see them (a page of a list): the stored summaries for superusers, else
+    each counted from its redacted diff, with one visibility lookup for the whole page (``_visibility``).
+    """
+    plan_list = list(plan_list)
+    if user.is_superuser:
+        return {plan.id: plan.summary or {} for plan in plan_list}
+    visibility = _visibility(user, plan_list)
+    return {plan.id: _Redaction(plan, user, visibility).view()[0].get("summary", {}) for plan in plan_list}
+
+
+def viewer_op_indexes(plan, user):
+    """The stored indexes of the operations ``user`` sees, in their numbering (``rebuild``'s exclude_ops)."""
+    if user.is_superuser:
+        return list(range(len(plan.ops or [])))
+    redaction = _Redaction(plan, user)
+    return [i for i in range(len(redaction.ops)) if i not in redaction.hidden_ops]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1807,7 +1952,8 @@ def rebuild(plan, user, exclude_ops=()):
     """
     A new draft from the plan's operations (minus ``exclude_ops``), dry-run as ``user`` against the hierarchy as it
     is now. A draft or stale plan is then discarded; a failed plan is rebuilt from what it did not apply and keeps
-    its record.
+    its record. ``exclude_ops`` are in ``user``'s numbering (``redact``), and the operations they can no longer see
+    (``viewer_op_indexes``) are left out of the new draft: they could not review them.
     """
     with transaction.atomic():
         plan = ChangePlan.objects.select_for_update().get(pk=plan.pk)
@@ -1818,8 +1964,9 @@ def rebuild(plan, user, exclude_ops=()):
             keep = sorted(set(plan.result.get("failed_ops", [])) | set(plan.result.get("not_applied_ops", [])))
         else:
             raise PlanError(_("Only a draft, stale or failed plan can be rebuilt."))
-        excluded = set(exclude_ops)
-        ops = [plan.ops[i] for i in keep if i not in excluded and i < len(plan.ops)]
+        visible = viewer_op_indexes(plan, user)
+        excluded = {visible[i] for i in exclude_ops if 0 <= i < len(visible)}
+        ops = [plan.ops[i] for i in keep if i not in excluded and i in set(visible)]
         rebuilt = create_plan(user, plan.name, ops, source=plan.source, inverse_of=plan.inverse_of)
         if plan.status != PlanStatus.FAILED:
             plan.status = PlanStatus.DISCARDED

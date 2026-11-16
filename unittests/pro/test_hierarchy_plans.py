@@ -37,7 +37,7 @@ FORBIDDEN = "No permission to edit this asset."
 SUPPORTED = "create_organization, create_asset, set_organization, set_parent, set_fields"
 DIFF_KEYS = {"version", "ops", "changes", "errors", "warnings", "organizations_created", "organization_changes",
              "assets_created", "assets_removed", "assets_kept", "parent_links_removed", "memberships",
-             "recalculation", "summary"}
+             "recalculation", "summary", "touches_hidden_assets"}
 # Pro's PlanList keys (the v2 schema); PlanDetail adds ops, diff and result.
 LIST_KEYS = {"id", "name", "status", "source", "summary", "inverse_of", "suggestion", "created_by", "created_at",
              "applied_by", "apply_started_at", "applied_at", "updated_at"}
@@ -509,12 +509,12 @@ class PlanPermissionTest(PlanMixin, DojoTestCase):
 
     def test_permission_matrix(self):
         op = {"op": "set_parent", "asset": self.branch.id, "parent": self.spare.id}
-        # Partial cannot edit Root, Branch's current parent: the operation is forbidden, its effect still shown.
+        # Partial cannot edit Root, Branch's current parent: the operation is forbidden; its change replaces a parent
+        # Partial cannot see, so it is left out of what they see (no count), and the plan says it touches such assets.
         partial = self.make(self.partial, [op])
         self.assertEqual([(0, "forbidden", "parent", FORBIDDEN)], self.errors(partial))
-        self.assertEqual([("AH Branch", "parent", None, self.spare.id, "", "AH Spare")],
-                         [(c["asset_name"], c["field"], c["from"], c["to"], c["from_label"], c["to_label"])
-                          for c in self.create(self.partial, [op]).json()["diff"]["changes"]])
+        diff = self.create(self.partial, [op]).json()["diff"]
+        self.assertEqual(([], True, 0), (diff["changes"], diff["touches_hidden_assets"], diff["summary"]["parents_changed"]))
         self.assertFalse(partial.diff["ops"][0]["allowed"])
         self.assertEqual(400, self.apply(self.partial, partial)[0].status_code)
         # The editor of everything applies the change Partial may not make.
@@ -576,9 +576,9 @@ class PlanPermissionTest(PlanMixin, DojoTestCase):
         for hidden in ("AH Leaf", "AH Root", "AH Org One", f'"asset_id": {self.leaf.id}', f'"source_id": {self.root.id}'):
             self.assertNotIn(hidden, stored)
         self.assertEqual([(0, "forbidden", "asset", FORBIDDEN)], self.errors(body))
-        self.assertEqual([("AH Branch", "organization", None, self.org2.id)],
-                         [(c["asset_name"], c["field"], c["from"], c["to"]) for c in body["diff"]["changes"]])
-        self.assertEqual([], body["diff"]["parent_links_removed"])
+        # Branch leaves Org One, which Partial cannot see: the change is left out, not shown with a blank origin.
+        self.assertEqual(([], [], True), (body["diff"]["changes"], body["diff"]["parent_links_removed"],
+                                          body["diff"]["touches_hidden_assets"]))
 
     def test_detail_redacts_what_the_viewer_can_no_longer_see(self):
         plan = self.make(self.editor, [{"op": "set_organization", "asset": self.branch.id,
@@ -594,13 +594,76 @@ class PlanPermissionTest(PlanMixin, DojoTestCase):
             for hidden in ("AH Leaf", "AH Root", "AH Org One"):
                 self.assertNotIn(hidden, text, url)
         detail = client.get(f"{PLANS}{plan.id}/").json()
-        self.assertEqual(1, detail["summary"]["assets_moved"])
+        # Branch's move names Org One (now hidden), so it is left out with Leaf's: nothing moved that they can see.
+        self.assertEqual((0, True), (detail["summary"]["assets_moved"], detail["diff"]["touches_hidden_assets"]))
         self.assertEqual([], detail["diff"]["parent_links_removed"])
         page = self.client
         page.force_login(self.editor)
         content = page.get(reverse("pro_hierarchy_plan", args=[plan.id])).content.decode()
         for hidden in ("AH Leaf", "AH Root", "AH Org One"):
             self.assertNotIn(hidden, content)
+
+
+class PlanRedactionTest(PlanMixin, DojoTestCase):
+
+    """What concerns an asset the viewer cannot see is left out of a plan, never blanked, and nothing counts it."""
+
+    def hide_from_editor(self, product):
+        key = "product.get_authorized_products"
+        original = query_filters.get_auth_filter(key)
+
+        def restricted(permission, user=None, _original=original):
+            rows = _original(permission, user=user)
+            acting = user if user is not None else get_current_user()
+            return rows.exclude(id=product.id) if acting is not None and acting.pk == self.editor.pk else rows
+
+        query_filters.register_auth_filter(key, restricted, override=True)
+        self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
+
+    def test_entries_on_hidden_assets_are_left_out_and_not_counted(self):
+        from dojo.pro.hierarchy import suggestions  # noqa: PLC0415 -- the phase-4 caller of the redaction
+
+        ops = [{"op": "set_fields", "asset": self.leaf.id, "fields": {"user_records": 2}},
+               {"op": "set_parent", "asset": self.leaf.id, "parent": self.other.id},  # refused: cross organization
+               {"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 1}}]
+        note = {"op": "set_fields", "code": "note", "field": "asset", "op_index": None, "asset_id": self.leaf.id,
+                "asset_name": "AH Leaf", "message": "AH Leaf is noted."}
+        plan = plans.create_plan(self.editor, "redaction", ops, notes=[note])
+        self.assertEqual((3, 1, 1, 2), tuple(plan.summary[k] for k in ("ops", "errors", "warnings", "fields_changed")))
+        self.hide_from_editor(self.leaf)
+        client = self.api(self.editor)
+        detail = client.get(f"{PLANS}{plan.id}/").json()
+        self.assertEqual([plan.ops[2]], detail["ops"])  # the third operation is the first they see
+        diff = detail["diff"]
+        self.assertEqual(([(0, self.spare.id)], [(0, self.spare.id, "user_records")], [], [], True),
+                         ([(o["index"], o["asset_id"]) for o in diff["ops"]],
+                          [(c["op_index"], c["asset_id"], c["field"]) for c in diff["changes"]],
+                          diff["errors"], diff["warnings"], diff["touches_hidden_assets"]))
+        shown = {"ops": 1, "errors": 0, "warnings": 0, "fields_changed": 1, "ops_with_changes": 1}
+        self.assertEqual(shown, {k: detail["summary"][k] for k in shown})
+        text = json.dumps(detail)
+        for hidden in ("AH Leaf", f'"asset_id": {self.leaf.id}', f'"id": {self.leaf.id}', '"op_index": 1',
+                       '"op_index": 2', '"index": 1', '"index": 2'):  # no entry, and no number that counts one
+            self.assertNotIn(hidden, text)
+        listed = next(p for p in client.get(PLANS).json()["results"] if p["id"] == plan.id)
+        self.assertEqual(shown, {k: listed["summary"][k] for k in shown})
+        csv_text = client.get(f"{PLANS}{plan.id}/export.csv/?format=json").content.decode()
+        self.assertEqual([("field", 0, self.spare.id)],
+                         [(r["kind"], r["op_index"], r["asset_id"]) for r in json.loads(csv_text)])
+        self.assertNotIn("AH Leaf", client.get(f"{PLANS}{plan.id}/export.csv/").content.decode())
+        self.assertEqual(shown, {k: suggestions.plan_ref(plan, self.editor)["summary"][k] for k in shown})
+        page = self.client
+        page.force_login(self.editor)
+        content = page.get(reverse("pro_hierarchy_plan", args=[plan.id])).content.decode()
+        self.assertNotIn("AH Leaf", content)
+        self.assertIn("data-plan-hidden-assets", content)  # said once, with no count
+        # The superuser sees the whole plan.
+        self.assertEqual(3, self.api(self.admin).get(f"{PLANS}{plan.id}/").json()["summary"]["ops"])
+        # Rebuilding takes the operations the editor sees, numbered as they see them: leaving out their 0 (stored 2)
+        # leaves nothing, the two operations on Leaf included.
+        response = self.post(self.editor, plan, "rebuild", {"exclude_ops": [0]})
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual([], ChangePlan.objects.get(id=response.json()["id"]).ops)
 
 
 class PlanReadTest(PlanMixin, DojoTestCase):
@@ -635,8 +698,11 @@ class PlanReadTest(PlanMixin, DojoTestCase):
         with CaptureQueriesContext(connection) as many:
             self.assertEqual(13, client.get(PLANS).json()["count"])
         self.assertEqual(len(one.captured_queries), len(many.captured_queries))
+        # A superuser's list shows the stored summaries and never reads a diff (everyone else's are counted from it).
+        with CaptureQueriesContext(connection) as admin:
+            self.assertEqual(200, self.api(self.admin).get(PLANS).status_code)
         self.assertFalse(any("pro_hierarchy_changeplan" in q["sql"] and '"diff"' in q["sql"]
-                             for q in many.captured_queries))
+                             for q in admin.captured_queries))
 
     def test_reads_write_nothing(self):
         plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
@@ -779,10 +845,9 @@ class PlanBoundsTest(PlanMixin, DojoTestCase):
         self.org1.authorized_users.remove(self.editor)
         self.branch.authorized_users.add(self.editor)
         ops = self.api(self.editor).get(f"{PLANS}{plan.id}/").json()["ops"]
-        self.assertEqual([
-            {"op": "set_parent", "asset": {"id": None}, "parent": {"id": None}},
-            {"op": "set_organization", "asset": {"id": self.branch.id}, "organization": {"id": None}},
-            {"op": "set_fields", "asset": {"match": {"name": ""}}, "fields": {"user_records": 1}}], ops)
+        # The first two resolved to Leaf/Root and to Org One, now hidden: left out. The third never resolved
+        # ("AH Missing"): shown blank, as a hidden name would be.
+        self.assertEqual([{"op": "set_fields", "asset": {"match": {"name": ""}}, "fields": {"user_records": 1}}], ops)
         self.assertEqual(plan.ops, self.api(self.admin).get(f"{PLANS}{plan.id}/").json()["ops"])
         # The CSV upload response too: a hidden id typed in the file is not echoed.
         response = self.api(self.partial).post(PLANS, {"name": "csv", "file": upload(

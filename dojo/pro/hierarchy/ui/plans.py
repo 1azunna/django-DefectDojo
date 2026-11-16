@@ -62,16 +62,19 @@ def plan_list(request):
     status = status if status in PlanStatus.values else ""
     page_size = _int(request.GET.get("page_size"), PAGE_SIZES[0])
     page_size = page_size if page_size in PAGE_SIZES else PAGE_SIZES[0]
-    rows = (plans.visible_plans(request.user).select_related("created_by", "applied_by")
-            .defer("ops", "diff", "result").order_by("-created_at", "-id"))
+    rows = plans.visible_plans(request.user).select_related("created_by", "applied_by").order_by("-created_at", "-id")
+    if request.user.is_superuser:  # the stored summary; everyone else's is counted from the redacted diff
+        rows = rows.defer("ops", "diff", "result")
     if status:
         rows = rows.filter(status=status)
     page = Paginator(rows, page_size).get_page(request.GET.get("page"))
+    summaries = plans.summaries_for(page.object_list, request.user)  # counted from what the viewer may see
     add_breadcrumb(title=_("Asset Hierarchy"), url=reverse("pro_asset_hierarchy"), top_level=True, request=request)
     add_breadcrumb(title=_("Change Plans"), top_level=False, request=request)
     return render(request, "pro/hierarchy/plans.html", {
-        "rows": [{"plan": plan, "tag": STATUS_TAGS[plan.status], "changes": change_count(plan.summary or {}),
-                  "errors": (plan.summary or {}).get("errors", 0)} for plan in page.object_list],
+        "rows": [{"plan": plan, "tag": STATUS_TAGS[plan.status], "changes": change_count(summary),
+                  "errors": summary.get("errors", 0)}
+                 for plan, summary in ((p, summaries[p.id]) for p in page.object_list)],
         "page": page,
         "total": page.paginator.count,
         "page_size": page_size,
@@ -158,6 +161,7 @@ def plan_detail(request, plan_id):
         "plan": plan,
         "tag": STATUS_TAGS[plan.status],
         "counts": counts,
+        "touches_hidden_assets": diff.get("touches_hidden_assets", False),
         "sections": sections(diff),
         "drift": [{**entry, "field_label": fields.get(entry.get("field"), entry.get("field") or entry["kind"])}
                   for entry in drift],

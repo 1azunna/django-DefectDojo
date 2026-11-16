@@ -306,6 +306,17 @@ class PlanListSerializer(serializers.Serializer):
     def get_suggestion(self, plan):
         return plan.suggestion_id
 
+    def to_representation(self, plan):
+        data = super().to_representation(plan)
+        request = self.context.get("request")
+        if request is not None and type(self) is PlanListSerializer:
+            from dojo.pro.hierarchy import plans  # noqa: PLC0415 -- plans imports the services this module serves
+
+            # Counted from what the viewer may see (a page's summaries come with the context, in one lookup).
+            summaries = self.context.get("summaries") or {}
+            data["summary"] = summaries[plan.id] if plan.id in summaries else plans.summary_for(plan, request.user)
+        return data
+
 
 class PlanDetailSerializer(PlanListSerializer):
 

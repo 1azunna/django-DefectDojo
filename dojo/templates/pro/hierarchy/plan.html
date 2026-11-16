@@ -44,6 +44,9 @@ sends the menu's actions to Pro's v2 endpoints and builds its banners with textC
     {% if plan.status == "applying" %}
         <div class="dd-alert dd-alert--info" role="status" data-plan-applying><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>{% trans "Applying" %}</span></div>
     {% endif %}
+    {% if touches_hidden_assets %}
+        <div class="dd-alert dd-alert--info" role="status" data-plan-hidden-assets><i class="fa-solid fa-eye-slash" aria-hidden="true"></i><span>{% trans "This plan also concerns assets or organizations you cannot see. What concerns them is left out here." %}</span></div>
+    {% endif %}
     <div class="dd-alert" role="alert" data-plan-banner hidden><i aria-hidden="true"></i><div><p class="m-0 font-semibold" data-plan-banner-title></p><ul class="m-0 pl-4" data-plan-banner-list></ul></div></div>
     {% if failure %}
         <section class="dd-card" data-plan-failure>
