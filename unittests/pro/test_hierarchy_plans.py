@@ -1243,3 +1243,74 @@ class PlanPreloadTest(PlanMixin, DojoTestCase):
                                                        if c["field"] == "prioritization_engine"))
         self.assertEqual(engine.id, next(c["to"] for c in diff["changes"] if c["field"] == "prioritization_engine"))
         self.assertEqual([], [q["sql"][:100] for q in ctx.captured_queries[run.preloaded:]])
+
+    def preloaded_run(self, ops):
+        """A dry run of ``ops`` as the editor, with the statements it runs after the preload."""
+        with CaptureQueriesContext(connection) as ctx:
+
+            class Marked(plans.DryRun):
+                def resolve(self, ops):
+                    super().resolve(ops)
+                    self.preloaded = len(ctx.captured_queries)
+
+            run = Marked(self.editor)
+            diff = run.run(ops)
+        return run, diff, [q["sql"] for q in ctx.captured_queries[run.preloaded:]]
+
+    def test_a_move_the_preload_skips_follows_an_earlier_move_of_the_asset(self):
+        # Big is in Org One, so the second move "stays" for the preload (no subtree read); the first move takes Big
+        # alone to Org Two (its children stay, their links are removed), so the second one moves it back, reading its
+        # subtree lazily, within the row budget.
+        big, kids = self.big_tree()
+        ops = [{"op": "set_organization", "asset": big.id, "organization": self.org2.id, "move_children": False},
+               {"op": "set_organization", "asset": big.id, "organization": self.org1.id}]
+        run, diff, after_preload = self.preloaded_run(ops)
+        self.assertTrue(run._stays(run.ops[1]))
+        self.assertEqual([], diff["errors"])
+        self.assertEqual([("set_organization", "change"), ("set_organization", "change")],
+                         [(o["op"], o["status"]) for o in diff["ops"]])
+        self.assertEqual([(0, big.id, self.org1.id, self.org2.id, None), (1, big.id, self.org2.id, self.org1.id, None)],
+                         [(c["op_index"], c["asset_id"], c["from"], c["to"], c.get("via_asset_id"))
+                          for c in diff["changes"]])
+        self.assertEqual(sorted((0, big.id, kid.id) for kid in kids),
+                         sorted((link["op_index"], link["source_id"], link["target_id"])
+                                for link in diff["parent_links_removed"]))
+        # The lazy read is the subtree's one walk (and the rows it names), charged like the preload.
+        self.assertEqual(1, sum(1 for sql in after_preload if WALK in sql))
+        self.assertLessEqual(run.rows_read, plans.MAX_PLAN_ROWS)
+        self.assertLessEqual(run.queries, plans.MAX_DRY_RUN_QUERIES)
+        # Past the budget the lazy read stops the move with too_large: it never reads more than the budget plus one.
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 40):  # fewer rows than Big's subtree has assets
+            run, diff, _after = self.preloaded_run(ops)
+        self.assertEqual([(1, "too_large")], [(e["op_index"], e["code"]) for e in diff["errors"]])
+        self.assertLessEqual(run.rows_read, 41)
+
+    def test_a_move_the_preload_skips_follows_an_ancestor_that_carried_the_asset(self):
+        # Branch is in Org One, so moving it there "stays" for the preload; moving Root to Org Two first carries
+        # Branch and Leaf along, so the second move brings Branch (and Leaf) back and cuts Root -> Branch. Root's
+        # subtree preload covers it: no statement runs after the preload.
+        ops = [{"op": "set_organization", "asset": self.root.id, "organization": self.org2.id},
+               {"op": "set_organization", "asset": self.branch.id, "organization": self.org1.id}]
+        run, diff, after_preload = self.preloaded_run(ops)
+        self.assertTrue(run._stays(run.ops[1]))
+        self.assertEqual([], diff["errors"])
+        self.assertEqual([(0, self.root.id, self.org1.id, self.org2.id, None),
+                          (0, self.branch.id, self.org1.id, self.org2.id, self.root.id),
+                          (0, self.leaf.id, self.org1.id, self.org2.id, self.root.id),
+                          (1, self.branch.id, self.org2.id, self.org1.id, None),
+                          (1, self.leaf.id, self.org2.id, self.org1.id, self.branch.id)],
+                         sorted((c["op_index"], c["asset_id"], c["from"], c["to"], c.get("via_asset_id"))
+                                for c in diff["changes"]))
+        self.assertEqual(sorted([(0, self.root.id, self.base.id, "derived_from"),
+                                 (0, self.root.id, self.contained.id, "contains"),
+                                 (1, self.root.id, self.branch.id, "parent")]),
+                         sorted((link["op_index"], link["source_id"], link["target_id"], link["relationship"])
+                                for link in diff["parent_links_removed"]))
+        self.assertEqual([], [sql[:100] for sql in after_preload])
+        self.assertLessEqual(run.rows_read, plans.MAX_PLAN_ROWS)
+        # Applied, the plan leaves exactly that: Root in Org Two alone, Branch and Leaf back in Org One.
+        plan = self.apply_now(self.editor, self.make(self.editor, ops))
+        self.assertEqual("applied", plan.status, plan.result)
+        self.assertEqual((self.org2.id, self.org1.id, self.org1.id),
+                         tuple(Product.objects.get(id=p.id).prod_type_id for p in (self.root, self.branch, self.leaf)))
+        self.assertEqual((None, self.branch.id), (self.parent_of(self.branch), self.parent_of(self.leaf)))
