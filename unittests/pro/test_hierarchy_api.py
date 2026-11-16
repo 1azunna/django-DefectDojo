@@ -931,6 +931,42 @@ class HierarchyEntryPointsTest(HierarchyApiMixin, DojoTestCase):
         # And afterwards the same numbers as before.
         self.assertEqual(summary, self.client.get(data_url, query).json()["data"]["summary"]["overall_summary"])
 
+    def test_insights_child_assets_are_read_once_per_request(self):
+        """The page and the chart data each run the child-asset walk once, also when it times out."""
+        def walks(call):
+            statements = []
+
+            def record(execute, sql, params, many, context):
+                if "WITH RECURSIVE" in sql:
+                    statements.append(sql)
+                return execute(sql, params, many, context)
+
+            with connection.execute_wrapper(record):
+                response = call()
+            return response, sum(1 for sql in statements if "SELECT DISTINCT node FROM walk" in sql)
+
+        self.client.force_login(self.editor)
+        query = {"products": self.root.id, "include_child_assets": "true"}
+        page = lambda: self.client.get(reverse("pro_insights_executive"), query)  # noqa: E731
+        data = lambda: self.client.get(reverse("pro_insights_data", args=["executive", "summary"]), query)  # noqa: E731
+        page()
+        for name, call in (("page", page), ("data", data)):
+            with self.subTest(name=name):
+                response, count = walks(call)
+                self.assertEqual((200, 1), (response.status_code, count))
+                attempts = []
+
+                def slow_walk(execute, sql, params, many, context, attempts=attempts):
+                    if "SELECT DISTINCT node FROM walk" in sql:  # counted here: the sleep cancels it
+                        attempts.append(sql)
+                        context["cursor"].execute("SELECT pg_sleep(1)")
+                    return execute(sql, params, many, context)
+
+                with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                        self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(slow_walk):
+                    response = call()
+                self.assertEqual((503, 1), (response.status_code, len(attempts)))
+
     def not_editable(self, user, product):
         """``user`` keeps every right except Product_Edit on ``product`` (an RBAC-plugin style override)."""
         key = "product.get_authorized_products"

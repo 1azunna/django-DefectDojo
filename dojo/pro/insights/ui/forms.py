@@ -1,4 +1,6 @@
 """Insights filter bar validation and the estimates form."""
+from functools import cached_property
+
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
@@ -85,8 +87,12 @@ class InsightsFilterForm(forms.Form):
             return True
         raise forms.ValidationError(_("Enter true or false."))
 
-    @property
+    @cached_property
     def filters(self) -> InsightFilters:
+        """
+        The validated filters, resolved once per form (so once per request): the child-asset walk, and whether its
+        numbers are unavailable, are read here and reused by every later access.
+        """
         if not self.is_valid():
             msg = "InsightsFilterForm.filters read before a successful validation"
             raise ValueError(msg)
