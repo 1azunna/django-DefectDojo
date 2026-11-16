@@ -26,6 +26,7 @@ is redacted again for the viewer (``redact``).
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -62,12 +63,19 @@ OPS = ("create_organization", "create_asset", "set_organization", "set_parent", 
 PRO_ONLY_OPS = ("add_membership", "remove_membership", "rename_asset", "rename_organization", "update_organization",
                 "move_findings", "unlink_host", "link_host", "add_to_dedupe_pool", "merge_assets")
 PHASE = {op: index for index, op in enumerate(OPS)}  # Pro's fixed apply order
-MAX_OPS = 10_000
-MAX_CSV_ROWS = 10_000
-# Hierarchy rows one dry run may read, all operations together: the parent links of the ancestor chains it checks and
-# of the subtrees its moves take along, and the links of the assets that move. Every such read is LIMITed to what is
-# left plus one; past it the operation (and every later one that needs a read) fails with code too_large.
-MAX_PLAN_ROWS = 10_000
+MAX_OPS = 10_000  # Pro's PlanCreateRequest.ops maxItems
+MAX_CSV_ROWS = 10_000  # Pro: "At most 10000 rows"
+# Operations one dry run takes: a JSON plan has at most MAX_OPS (Pro's maxItems, checked by the serializer); a CSV row
+# makes at most one set_organization, one set_parent and one set_fields, so an upload makes at most 3 x MAX_CSV_ROWS.
+MAX_DRY_RUN_OPS = 3 * MAX_CSV_ROWS
+# Rows one dry run may read, every read charged, all operations together: the references it resolves (assets,
+# Organizations, people, engines, SLA configurations, lifecycles), the assets and Organizations it loads with their
+# visibility and edit checks, tags and engines of the assets it sets fields on, the parent chains and subtrees it walks
+# and the links of the assets that move. Every read is LIMITed to what is left plus one, so one dry run reads at most
+# MAX_PLAN_ROWS + 1 rows (plus the caller's own permission rows, which Django reads once and caches). 100,000 is Pro's
+# 10,000 operations at ten rows each (a reference or two, the asset, its visibility and edit rows, its Organization,
+# a parent chain); a plan past it fails with code too_large and is split, as Pro advises for larger reorganizations.
+MAX_PLAN_ROWS = 100_000
 # An asset CSV upload: bytes (checked before the file is read, and again on a read of at most this plus one) and the
 # characters of one cell.
 MAX_CSV_BYTES = 10 * 1024 * 1024
@@ -148,8 +156,8 @@ def forbidden_organization_message():
 
 
 def too_large_message():
-    return _("This plan reaches more than %(max)s hierarchy rows (the parent chains it checks, the subtrees its moves "
-             "take along and their links). Split it into smaller plans.") % {"max": MAX_PLAN_ROWS}
+    return _("This plan reads more than %(max)s rows (what it names, the parent chains it checks, the subtrees its "
+             "moves take along and their links). Split it into smaller plans.") % {"max": MAX_PLAN_ROWS}
 
 
 def ops_help():
@@ -454,7 +462,8 @@ class DryRun:
         self.sla_recalculated: set = set()
         self.ops: list[Op] = []
         self.steps: list[tuple[Op, str]] = []  # (operation, step) in the order they ran
-        self.rows_read = 0  # hierarchy rows read so far (MAX_PLAN_ROWS)
+        self.rows_read = 0  # rows read so far, every read charged (MAX_PLAN_ROWS)
+        self.exhausted = False  # the budget ran out: nothing more is read
 
     # ---- loading -----------------------------------------------------------------------------
 
@@ -462,10 +471,11 @@ class DryRun:
         missing = [i for i in ids if isinstance(i, int) and i not in self.rows]
         if not missing:
             return
-        for row in Product.objects.filter(id__in=missing).values(*ASSET_ROW):
+        for row in self._fetch(Product.objects.filter(id__in=missing).order_by("id").values(*ASSET_ROW)):
             self.rows[row["id"]] = row
         unseen = [i for i in missing if i in self.rows]
-        visible = set(queries.viewable_products(self.user).filter(id__in=unseen).values_list("id", flat=True))
+        visible = set(self._fetch(queries.viewable_products(self.user).filter(id__in=unseen).order_by("id")
+                                  .values_list("id", flat=True)))
         for i in unseen:
             self.visible[i] = i in visible
         self._load_orgs({self.rows[i]["prod_type_id"] for i in unseen})
@@ -474,30 +484,45 @@ class DryRun:
         missing = [i for i in ids if i not in self.org_names]
         if not missing:
             return
-        self.org_names.update(Product_Type.objects.filter(id__in=missing).values_list("id", "name"))
+        self.org_names.update(self._fetch(Product_Type.objects.filter(id__in=missing).order_by("id")
+                                          .values_list("id", "name")))
         with impersonate(self.user):
-            self.visible_orgs |= set(get_authorized_product_types(Permissions.Product_Type_View)
-                                     .filter(id__in=missing).values_list("id", flat=True))
+            self.visible_orgs |= set(self._fetch(get_authorized_product_types(Permissions.Product_Type_View)
+                                                 .filter(id__in=missing).order_by("id").values_list("id", flat=True)))
 
     def _can_edit(self, keys):
         """Product_Edit on every existing asset in ``keys`` (an asset the plan creates is the applier's own)."""
         ids = [k for k in keys if isinstance(k, int)]
         missing = [i for i in ids if i not in self.editable]
         if missing:
-            granted = queries.editable_ids(self.user, missing)
+            granted = set(self._fetch(get_authorized_products(Permissions.Product_Edit, self.user)
+                                      .filter(id__in=missing).order_by("id").values_list("id", flat=True)))
             for i in missing:
                 self.editable[i] = i in granted
         return all(self.editable[i] for i in ids)
+
+    # ---- the row budget: every row the dry run reads is charged to MAX_PLAN_ROWS ------------------
 
     def _left(self):
         """Rows a read may return: what is left of MAX_PLAN_ROWS plus one (the row that shows the cap is passed)."""
         return MAX_PLAN_ROWS - self.rows_read + 1
 
     def _count(self, rows):
+        if self.exhausted:
+            raise _OpError(code="too_large", field="asset", message=too_large_message())
         self.rows_read += len(rows)
         if self.rows_read > MAX_PLAN_ROWS:
+            self.exhausted = True
             raise _OpError(code="too_large", field="asset", message=too_large_message())
         return rows
+
+    def _fetch(self, queryset):
+        """The rows of ``queryset``, at most what is left of the budget plus one, charged to it."""
+        return self._count(list(queryset[:max(self._left(), 0)]))
+
+    def _charge(self, rows=1):
+        """Charge a read of at most ``rows`` rows (an EXISTS, a first(), one label)."""
+        self._count(range(rows))
 
     def _load_parents_up(self, ids):
         ids = [i for i in ids if isinstance(i, int) and i not in self.loaded_up]
@@ -548,7 +573,8 @@ class DryRun:
             return ""
         if isinstance(key, tuple):
             return key[1]
-        self._load([key])
+        with contextlib.suppress(_OpError):  # past the budget an unread asset has no label
+            self._load([key])
         return self.rows[key]["name"] if self.visible.get(key) else ""
 
     def descendants(self, key):
@@ -585,12 +611,14 @@ class DryRun:
                 else:
                     buckets[argument][0 if ref.kind == "id" else 1].add(ref.value)
         visible = queries.viewable_products(self.user)
-        self.lookups["asset_id"] = set(visible.filter(id__in=asset_ids).values_list("id", flat=True))
+        self.lookups["asset_id"] = set(self._fetch(visible.filter(id__in=asset_ids).order_by("id")
+                                                   .values_list("id", flat=True)))
         self.lookups["asset_name"] = self._names(visible, asset_names)
         self._load([*self.lookups["asset_id"], *(i for i in self.lookups["asset_name"].values() if isinstance(i, int))])
         with impersonate(self.user):
             orgs = get_authorized_product_types(Permissions.Product_Type_View)
-            self.lookups["org_id"] = set(orgs.filter(id__in=org_ids).values_list("id", flat=True))
+            self.lookups["org_id"] = set(self._fetch(orgs.filter(id__in=org_ids).order_by("id")
+                                                     .values_list("id", flat=True)))
             self.lookups["org_name"] = self._names(orgs, org_names)
         self._load_orgs({*self.lookups["org_id"], *(i for i in self.lookups["org_name"].values()
                                                     if isinstance(i, int))})
@@ -599,6 +627,7 @@ class DryRun:
         from dojo.pro.prioritization.models import PrioritizationEngine  # noqa: PLC0415 -- app registry
         from dojo.pro.prioritization.services import get_default_engine  # noqa: PLC0415 -- app registry
 
+        self._charge()
         self.default_engine = get_default_engine()
         self.lookups["user"] = self._lookup(Dojo_User.objects.exclude(is_active=False), users, "username", "username")
         self.lookups["engine"] = self._lookup(PrioritizationEngine.objects.all(), engines, "name", "name")
@@ -606,15 +635,15 @@ class DryRun:
         self.lookups["lifecycle"] = self._lookup(Product_Lifecycle.objects.all(), lifecycles, "value", "name")
         self._preload_fields(ops)
 
-    @staticmethod
-    def _names(queryset, names):
+    def _names(self, queryset, names):
         """Names to ids (or "ambiguous"; absent when not found): exact first, then ignoring case (one match only)."""
         if not names:
             return {}
-        found = dict(queryset.filter(name__in=names).values_list("name", "id"))
+        found = dict(self._fetch(queryset.filter(name__in=names).order_by("id").values_list("name", "id")))
         rest = {n.lower(): n for n in names if n not in found}
         if rest:
-            rows = queryset.annotate(lname=Lower("name")).filter(lname__in=list(rest)).values_list("lname", "id")
+            rows = self._fetch(queryset.annotate(lname=Lower("name")).filter(lname__in=list(rest)).order_by("id")
+                               .values_list("lname", "id"))
             by_lower: dict[str, list[int]] = {}
             for lname, pk in rows:
                 by_lower.setdefault(lname, []).append(pk)
@@ -622,13 +651,13 @@ class DryRun:
                 found[rest[lname]] = ids[0] if len(ids) == 1 else "ambiguous"
         return found
 
-    @staticmethod
-    def _lookup(queryset, refs, key, label):
+    def _lookup(self, queryset, refs, key, label):
         """``{"id": {pk: pk}, "key": {value: pk}, "label": {pk: text}}`` for the ids and keys named (one query)."""
         ids, keys = refs
         table = {"id": {}, "key": {}, "label": {}}
         if ids or keys:
-            rows = queryset.filter(Q(id__in=ids) | Q(**{f"{key}__in": keys})).values_list("id", key, label)
+            rows = self._fetch(queryset.filter(Q(id__in=ids) | Q(**{f"{key}__in": keys})).order_by("id")
+                               .values_list("id", key, label))
             for pk, value, text in rows:
                 table["id"][pk] = pk
                 table["key"][value] = pk
@@ -649,10 +678,11 @@ class DryRun:
                 ids.add(found)
         if not ids:
             return
-        self.engines.update(ProductPrioritization.objects.filter(product_id__in=ids).values_list("product_id",
-                                                                                                "engine_id"))
-        for product in Product.objects.filter(id__in=ids).prefetch_related("tags"):
-            self.tags[product.id] = {tag.name for tag in product.tags.all()}
+        self.engines.update(self._fetch(ProductPrioritization.objects.filter(product_id__in=ids).order_by("product_id")
+                                        .values_list("product_id", "engine_id")))
+        for product_id, tag in self._fetch(Product.tags.through.objects.filter(product_id__in=ids).order_by("id")
+                                           .values_list("product_id", "tagulous_product_tags__name")):
+            self.tags.setdefault(product_id, set()).add(tag)
 
     def find_asset(self, op, argument):
         """The asset key a reference names (raises _OpError), recorded on the operation for ``execute``."""
@@ -716,8 +746,19 @@ class DryRun:
     # ---- running ---------------------------------------------------------------------------------
 
     def run(self, raw_ops):
+        if len(raw_ops) > MAX_DRY_RUN_OPS:
+            raise PlanError(_("A plan holds at most %(max)s operations. Split it into smaller plans.")
+                            % {"max": MAX_DRY_RUN_OPS})
         self.ops = parse(raw_ops)
-        self.resolve(self.ops)
+        try:
+            self.resolve(self.ops)
+        except _OpError as error:
+            # The references alone pass the budget: no operation can be checked, so each is too_large.
+            for op in self.ops:
+                if not op.errors:
+                    op.errors.append((error.code, error.field, error.message))
+            self._finish()
+            return self.diff
         # Names the plan creates, so that any operation may reference them whatever its position.
         for op in self.ops:
             if op.name == "create_organization" and "name" in op.values:
@@ -770,6 +811,7 @@ class DryRun:
         name = op.values["name"]
         if self.created_orgs.get(name) is not op:
             raise _OpError(code="invalid", field="name", message=_("This plan already creates an organization with this name."))
+        self._charge()
         if Product_Type.objects.filter(name=name).exists():
             raise _OpError(code="invalid", field="name", message=_("An organization with this name already exists."))
         if not user_has_global_permission(self.user, Permissions.Product_Type_Add):
@@ -783,6 +825,7 @@ class DryRun:
         op.asset = key
         if self.created_assets.get(name) is not op:
             raise _OpError(code="invalid", field="name", message=_("This plan already creates an asset with this name."))
+        self._charge()
         if Product.objects.filter(name=name).exists():
             raise _OpError(code="invalid", field="name", message=_("An asset with this name already exists."))
         organization = self.find_organization(op)
@@ -800,6 +843,7 @@ class DryRun:
         if isinstance(organization, tuple):
             # An Organization the plan creates has no members yet: only a global permission adds to it.
             return user_has_global_permission(self.user, Permissions.Product_Type_Add_Product)
+        self._charge()
         return queries.can_add_to_organization(self.user, organization)
 
     def _set_organization(self, op):
@@ -970,7 +1014,9 @@ class DryRun:
                                                                                                                 "user")
         labels = self.lookups[bucket]["label"]
         if value not in labels:
-            labels.update(_LABEL_QUERIES[bucket](value))
+            with contextlib.suppress(_OpError):  # past the budget the value has no label
+                self._charge()
+                labels.update(_LABEL_QUERIES[bucket](value))
         return str(labels.get(value, ""))
 
     # ---- the diff --------------------------------------------------------------------------------

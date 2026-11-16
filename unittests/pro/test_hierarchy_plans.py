@@ -786,17 +786,13 @@ class PlanBoundsTest(PlanMixin, DojoTestCase):
                          response.json()["ops"])
 
     def test_dry_run_reads_are_capped(self):
-        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 2), CaptureQueriesContext(connection) as ctx:
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 2):
             body = self.create(self.editor, [{"op": "set_organization", "asset": self.root.id,
                                               "organization": self.org2.id},
                                              {"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}]).json()
-        message = ("This plan reaches more than 2 hierarchy rows (the parent chains it checks, the subtrees its moves "
+        message = ("This plan reads more than 2 rows (what it names, the parent chains it checks, the subtrees its moves "
                    "take along and their links). Split it into smaller plans.")
         self.assertEqual([(0, "too_large", "asset", message), (1, "too_large", "asset", message)], self.errors(body))
-        walks = [q["sql"] for q in ctx.captured_queries if WALK in q["sql"]]
-        self.assertTrue(walks)
-        self.assertTrue(all(re.search(r"LIMIT \d+$", sql) for sql in walks), walks)
-        self.assertTrue(all(int(sql.rsplit(" ", 1)[1]) <= 3 for sql in walks), walks)
         # The background check under the locks has the same cap: a plan that fits at its dry run but not any more fails.
         plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id}])
         response, dispatched = self.apply(self.editor, plan)
@@ -807,6 +803,58 @@ class PlanBoundsTest(PlanMixin, DojoTestCase):
         plan.refresh_from_db()
         self.assertEqual(("failed", ["too_large"]), (plan.status, [e["code"] for e in plan.result["errors"]]))
         self.assertEqual(before, self.state())
+
+    def test_every_read_is_charged_to_the_budget(self):
+        many = [Product.objects.create(name=f"AH Many {i:02d}", prod_type=self.org1, description="m") for i in range(20)]
+        ops = [{"op": "set_fields", "asset": p.id, "fields": {"user_records": 1, "tags_add": ["x"]}} for p in many]
+        ops += [{"op": "set_organization", "asset": self.branch.id, "organization": self.org2.id},
+                {"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                {"op": "set_fields", "asset": self.leaf.id, "fields": {
+                    "technical_contact": {"match": {"username": "ah-owner"}}, "sla_configuration": {"id": 1}}}]
+        full = plans.DryRun(self.editor)
+        self.assertEqual([], full.run(ops)["errors"])
+        needed = full.rows_read
+        walked = set()
+        for budget in range(needed + 2):
+            run = plans.DryRun(self.editor)
+            reads = []
+
+            def record(execute, sql, params, many, context, run=run, reads=reads, budget=budget):
+                left = budget - run.rows_read + 1
+                result = execute(sql, params, many, context)
+                if sql.lstrip().upper().startswith(("SELECT", "WITH")):
+                    reads.append((max(context["cursor"].rowcount, 0), left, sql))
+                return result
+
+            with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", budget), connection.execute_wrapper(record):
+                diff = run.run(ops)
+            with self.subTest(budget=budget):
+                # No read returns more than what is left of the budget plus one, and the whole run stays within it.
+                self.assertEqual([], [(n, left, sql[:120]) for n, left, sql in reads if n > max(left, 0)])
+                self.assertLessEqual(sum(n for n, _left, _sql in reads), budget + 1)
+                codes = {e["code"] for e in diff["errors"]}
+                self.assertEqual({"too_large"} if budget < needed else set(), codes)
+                walked |= {budget for _n, _left, sql in reads if WALK in sql}
+        self.assertTrue(walked)  # some budgets reach the hierarchy walks, which are capped the same way
+        # A plan whose references alone pass the budget: every operation is too_large, and nothing is written.
+        before = self.state()
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 10):
+            body = self.create(self.editor, ops).json()
+        self.assertEqual(["too_large"] * len(ops), [e["code"] for e in body["diff"]["errors"]])
+        self.assertEqual(before, self.state())
+
+    def test_set_fields_accepts_exactly_pros_set_fields_without_asset_type(self):
+        # Pro's PlanCreateRequest.ops: "set_fields {asset, fields} where fields holds any of business_criticality,
+        # user_records, revenue, external_audience, internet_accessible, prioritization_engine, sla_configuration,
+        # asset_type (code), lifecycle (...), technical_contact, team_manager, product_manager, tags_add, tags_remove."
+        pro = {"business_criticality", "user_records", "revenue", "external_audience", "internet_accessible",
+               "prioritization_engine", "sla_configuration", "asset_type", "lifecycle", "technical_contact",
+               "team_manager", "product_manager", "tags_add", "tags_remove"}
+        self.assertEqual(pro - {"asset_type"}, set(plans.FIELDS))
+        body = self.create(self.admin, [{"op": "set_fields", "asset": self.spare.id, "fields": {name: None}}
+                                        for name in ("asset_type", "name", "description", "prod_type")]).json()
+        self.assertEqual([(0, "unsupported"), (1, "invalid"), (2, "invalid"), (3, "invalid")],
+                         [(e["op_index"], e["code"]) for e in body["diff"]["errors"]])
 
     def test_dry_runs_run_under_the_statement_timeout(self):
         timeout = {"detail": ("The hierarchy read took too long and was stopped. Ask for fewer levels or nodes, or "
