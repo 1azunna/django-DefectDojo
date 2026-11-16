@@ -1303,6 +1303,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.rules.tasks.sweep_stalled_deliveries",
         "schedule": timedelta(minutes=30),
     },
+    "pro-hierarchy-fail-stalled-plans": {
+        "task": "dojo.pro.hierarchy.tasks.fail_stalled_change_plans",
+        "schedule": timedelta(minutes=10),
+    },
     "pro-connectors-dispatch-due": {
         "task": "dojo.pro.connectors.tasks.dispatch_due_connectors",
         "schedule": timedelta(minutes=5),

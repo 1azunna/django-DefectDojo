@@ -19,6 +19,8 @@
     }
 
     function errorLines(data, i18n) {
+        // A file the server cannot read is a v2 field error: {"file": ["Row 3: ...", ...], "message": ...}.
+        if (data && Array.isArray(data.file)) { return data.file.map(String); }
         var errors = (data && Array.isArray(data.errors)) ? data.errors : [];
         return errors.map(function (e) {
             if (e.row) { return i18n.row.replace('%(row)s', e.row).replace('%(message)s', e.message); }

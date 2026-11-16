@@ -5,6 +5,7 @@ caller (D3); reads run under the hierarchy statement timeout (503 when it runs o
 ``{detail, code}``; a refused state change is Pro's PlanRefused (400), PlanStale or PlanLocked (409).
 """
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.http import StreamingHttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, PolymorphicProxySerializer, extend_schema
 from rest_framework import exceptions, serializers, status
@@ -13,9 +14,9 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 
-from dojo.pro.hierarchy import plans
+from dojo.pro.hierarchy import plans, queries
 from dojo.pro.hierarchy.api import serializers as api
-from dojo.pro.hierarchy.api.views import PRO_ERRORS, HierarchyAPIView, timed
+from dojo.pro.hierarchy.api.views import PRO_ERRORS, HierarchyAPIView, timed, timeout_response
 from dojo.pro.hierarchy.models import PlanStatus
 
 TAG = "hierarchy"
@@ -50,6 +51,18 @@ APPLY_CONFLICT = PolymorphicProxySerializer(component_name="ChangePlanApplyConfl
                                             serializers=[api.PlanStaleSerializer, api.PlanLockedSerializer],
                                             resource_type_field_name=None)
 FORMAT = OpenApiParameter("format", str, enum=["csv", "json"])
+
+
+def handled(action):
+    """Run a plan action: PermissionDenied -> 403, PlanError -> 400/409 body, a dry run past the timeout -> 503."""
+    try:
+        return action(), None
+    except DjangoPermissionDenied as error:
+        raise exceptions.PermissionDenied(str(error)) from None
+    except plans.PlanError as error:
+        return None, refused(error)
+    except queries.ReadTimeoutError:
+        return None, timeout_response()
 
 
 def refused(error):
@@ -112,18 +125,17 @@ class PlansView(PlanAPIView):
                     "not perform is listed with code forbidden; a plan with any error cannot be applied. Instead of "
                     "JSON, upload an asset CSV as multipart form data (a file field named file, plus name).")
     def post(self, request):
-        try:
-            if request.content_type.startswith("multipart/"):
-                data = self.body(api.PlanUploadSerializer)
-                plan = plans.import_csv(request.user, data["name"], data["file"].read())
-            else:
-                data = self.body(api.PlanCreateSerializer)
-                plan = plans.create_plan(request.user, data["name"], data["ops"])
-        except DjangoPermissionDenied as error:
-            raise exceptions.PermissionDenied(str(error)) from None
-        except plans.PlanError as error:
-            return refused(error)
-        return self.detail(plan, status.HTTP_201_CREATED)
+        if request.content_type.startswith("multipart/"):
+            data = self.body(api.PlanUploadSerializer)
+            try:
+                upload = plans.read_upload(data["file"])
+                plan, response = handled(lambda: plans.import_csv(request.user, data["name"], upload))
+            except plans.CsvRejectedError as error:
+                raise serializers.ValidationError({"file": error.messages}) from None
+        else:
+            data = self.body(api.PlanCreateSerializer)
+            plan, response = handled(lambda: plans.create_plan(request.user, data["name"], data["ops"]))
+        return response or self.detail(plan, status.HTTP_201_CREATED)
 
 
 class PlanDetailView(PlanAPIView):
@@ -151,11 +163,8 @@ class PlanApplyView(PlanAPIView):
     def post(self, request, id):  # noqa: A002 -- Pro's path parameter name
         self.body(api.PlanApplySerializer)
         plan = self.plan(id)
-        try:
-            plan = plans.apply(plan, request.user)
-        except plans.PlanError as error:
-            return refused(error)
-        return self.detail(plan, status.HTTP_202_ACCEPTED)
+        plan, response = handled(lambda: plans.apply(plan, request.user))
+        return response or self.detail(plan, status.HTTP_202_ACCEPTED)
 
 
 class PlanDiscardView(PlanAPIView):
@@ -180,13 +189,8 @@ class PlanRebuildView(PlanAPIView):
     def post(self, request, id):  # noqa: A002 -- Pro's path parameter name
         data = self.body(api.PlanRebuildSerializer)
         plan = self.plan(id)
-        try:
-            rebuilt = plans.rebuild(plan, request.user, data["exclude_ops"])
-        except DjangoPermissionDenied as error:
-            raise exceptions.PermissionDenied(str(error)) from None
-        except plans.PlanError as error:
-            return refused(error)
-        return self.detail(rebuilt, status.HTTP_201_CREATED)
+        rebuilt, response = handled(lambda: plans.rebuild(plan, request.user, data["exclude_ops"]))
+        return response or self.detail(rebuilt, status.HTTP_201_CREATED)
 
 
 class PlanUndoView(PlanAPIView):
@@ -199,13 +203,8 @@ class PlanUndoView(PlanAPIView):
                     "the new plan's warnings and assets_kept).")
     def post(self, request, id):  # noqa: A002 -- Pro's path parameter name
         plan = self.plan(id)
-        try:
-            undone = plans.undo(plan, request.user)
-        except DjangoPermissionDenied as error:
-            raise exceptions.PermissionDenied(str(error)) from None
-        except plans.PlanError as error:
-            return refused(error)
-        return self.detail(undone, status.HTTP_201_CREATED)
+        undone, response = handled(lambda: plans.undo(plan, request.user))
+        return response or self.detail(undone, status.HTTP_201_CREATED)
 
 
 class CSVView(PlanAPIView):
@@ -262,9 +261,15 @@ class AssetsCsvView(CSVView):
                     "to change and upload the file to POST /api/v2/hierarchy/plans/ to review the diff; an unedited "
                     "file produces an empty plan. The tag columns are empty on export. Cells that a spreadsheet would "
                     "run as a formula are prefixed with an apostrophe, and the import strips it.")
-    @timed
     def get(self, request):
+        # Streamed: each chunk of assets is read under its own statement timeout (plans.iter_asset_rows), so this view
+        # holds no transaction or timeout of its own; a chunk past the timeout ends the file with a truncation line.
         query = AssetsCsvQuerySerializer(data={"organization": request.query_params.getlist("organization")})
         query.is_valid(raise_exception=True)
-        rows = plans.asset_rows(request.user, query.validated_data["organization"])
-        return self.table(request, plans.ASSET_COLUMNS, rows, "assets.csv")
+        rows = plans.iter_asset_rows(request.user, query.validated_data["organization"])
+        if request.accepted_renderer.format == "json":
+            return StreamingHttpResponse(plans.stream_json(rows), content_type="application/json")
+        response = StreamingHttpResponse(plans.stream_csv(plans.ASSET_COLUMNS, rows),
+                                         content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="assets.csv"'
+        return response

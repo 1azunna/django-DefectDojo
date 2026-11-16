@@ -28,14 +28,17 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import logging
 import operator
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 import pghistory
 from crum import impersonate
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
@@ -61,6 +64,14 @@ PRO_ONLY_OPS = ("add_membership", "remove_membership", "rename_asset", "rename_o
 PHASE = {op: index for index, op in enumerate(OPS)}  # Pro's fixed apply order
 MAX_OPS = 10_000
 MAX_CSV_ROWS = 10_000
+# Hierarchy rows one dry run may read, all operations together: the parent links of the ancestor chains it checks and
+# of the subtrees its moves take along, and the links of the assets that move. Every such read is LIMITed to what is
+# left plus one; past it the operation (and every later one that needs a read) fails with code too_large.
+MAX_PLAN_ROWS = 10_000
+# An asset CSV upload: bytes (checked before the file is read, and again on a read of at most this plus one) and the
+# characters of one cell.
+MAX_CSV_BYTES = 10 * 1024 * 1024
+MAX_CSV_CELL = 4000
 
 PRIORITY_FIELDS = ("business_criticality", "user_records", "revenue", "external_audience", "internet_accessible",
                    "prioritization_engine")
@@ -134,6 +145,11 @@ def required_message():
 
 def forbidden_organization_message():
     return _("No permission to add assets to this organization.")
+
+
+def too_large_message():
+    return _("This plan reaches more than %(max)s hierarchy rows (the parent chains it checks, the subtrees its moves "
+             "take along and their links). Split it into smaller plans.") % {"max": MAX_PLAN_ROWS}
 
 
 def ops_help():
@@ -438,6 +454,7 @@ class DryRun:
         self.sla_recalculated: set = set()
         self.ops: list[Op] = []
         self.steps: list[tuple[Op, str]] = []  # (operation, step) in the order they ran
+        self.rows_read = 0  # hierarchy rows read so far (MAX_PLAN_ROWS)
 
     # ---- loading -----------------------------------------------------------------------------
 
@@ -472,11 +489,21 @@ class DryRun:
                 self.editable[i] = i in granted
         return all(self.editable[i] for i in ids)
 
+    def _left(self):
+        """Rows a read may return: what is left of MAX_PLAN_ROWS plus one (the row that shows the cap is passed)."""
+        return MAX_PLAN_ROWS - self.rows_read + 1
+
+    def _count(self, rows):
+        self.rows_read += len(rows)
+        if self.rows_read > MAX_PLAN_ROWS:
+            raise _OpError(code="too_large", field="asset", message=too_large_message())
+        return rows
+
     def _load_parents_up(self, ids):
         ids = [i for i in ids if isinstance(i, int) and i not in self.loaded_up]
         if not ids:
             return
-        edges = queries.parent_edges(ids, up=True)
+        edges = self._count(queries.parent_edges(ids, up=True, limit=self._left()))
         for parent, child in edges:
             self.db_parent[child] = parent
         # Every node of a chain now has its parent loaded (the top of each chain has none).
@@ -486,7 +513,7 @@ class DryRun:
         if asset_id in self.loaded_down:
             return
         self._load_parents_up([asset_id])
-        edges = queries.parent_edges([asset_id], up=False)
+        edges = self._count(queries.parent_edges([asset_id], up=False, limit=self._left()))
         for parent, child in edges:
             self.children.setdefault(parent, set()).add(child)
             self.db_parent[child] = parent  # one parent per asset: the subtree's edges are its children's parents
@@ -822,9 +849,9 @@ class DryRun:
     def _crossing(self, moving, organization):
         """As ``services.crossing_links``, over the plan's current state (links its earlier moves removed are gone)."""
         ids = [i for i in moving if isinstance(i, int)]
-        rows = (AssetLink.objects.filter(Q(source_id__in=ids) | Q(target_id__in=ids))
-                .exclude(id__in=self.links_removed).values("id", "source_id", "target_id", "relationship"))
-        rows = list(rows)
+        rows = self._count(list(AssetLink.objects.filter(Q(source_id__in=ids) | Q(target_id__in=ids))
+                                .exclude(id__in=self.links_removed).order_by("id")
+                                .values("id", "source_id", "target_id", "relationship")[:self._left()]))
         self._load([r["source_id"] for r in rows] + [r["target_id"] for r in rows])
         crossing = []
         for row in rows:
@@ -1026,6 +1053,17 @@ def stored_ops(run: DryRun):
     return stored
 
 
+def bounded_dry_run(user, ops):
+    """
+    A dry run under the hierarchy statement timeout (``queries.ReadTimeoutError`` when a statement runs past it; the
+    callers answer 503) and within MAX_PLAN_ROWS. Returns ``(run, diff)``.
+    """
+    run = DryRun(user)
+    with queries.statement_timeout():
+        diff = run.run(ops)
+    return run, diff
+
+
 def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, notes=()):
     """
     Dry-run ``ops`` as ``user`` and save the draft (the only write). Raises PermissionDenied for a caller who cannot
@@ -1033,8 +1071,7 @@ def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, note
     """
     if not can_create(user):
         raise PermissionDenied(_("You need permission to edit at least one asset to create a change plan."))
-    run = DryRun(user)
-    diff = run.run(ops)
+    run, diff = bounded_dry_run(user, ops)
     if notes:
         diff["warnings"].extend(notes)
         diff["summary"] = summarize(diff)
@@ -1120,6 +1157,59 @@ def redact(plan, user):
     return clean, result
 
 
+ASSET_ARGUMENTS = ("asset", "parent")
+
+
+def redact_ops(plan, user):
+    """
+    ``plan.ops`` as ``user`` may see them (D3, as ``redact``): a reference, by id or by name, to anything other than an
+    asset or Organization they can view now is shown without its id or name ({"id": null} or {"match": {"name":
+    ""}}), whether it exists or not, so the answer never tells a hidden object from a missing one. Names of what the
+    plan itself creates are kept.
+    """
+    ops = plan.ops or []
+    if user.is_superuser:
+        return ops
+    created = {kind: {op.get("name") for op in ops if isinstance(op, dict) and op.get("op") == kind}
+               for kind in ("create_asset", "create_organization")}
+    refs = {"asset": ([], []), "organization": ([], [])}
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        for argument, kind in (*((a, "asset") for a in ASSET_ARGUMENTS), ("organization", "organization")):
+            ref = parse_ref(op.get(argument))
+            if ref is not None:
+                refs[kind][0 if ref.kind == "id" else 1].append(ref.value)
+    hidden = {}
+    with impersonate(user):
+        visible_orgs = get_authorized_product_types(Permissions.Product_Type_View)
+    for kind, visible, created_names in (("asset", queries.viewable_products(user), created["create_asset"]),
+                                         ("organization", visible_orgs, created["create_organization"])):
+        ids, names = refs[kind]
+        names = [n for n in names if n not in created_names]
+        seen = list(visible.filter(Q(id__in=ids) | Q(name__in=names)).values_list("id", "name"))
+        hidden[kind] = (set(ids) - {pk for pk, _n in seen}, set(names) - {name for _pk, name in seen})
+
+    def clean(value, kind):
+        ref = parse_ref(value)
+        if ref is None:
+            return value
+        ids, names = hidden[kind]
+        if ref.kind == "id" and ref.value in ids:
+            return {"id": None}
+        if ref.kind == "name" and ref.value in names:
+            return {"match": {"name": ""}}
+        return value
+
+    def clean_op(op):
+        if not isinstance(op, dict):
+            return op
+        return {**op, **{a: clean(op[a], "asset") for a in ASSET_ARGUMENTS if a in op},
+                **({"organization": clean(op["organization"], "organization")} if "organization" in op else {})}
+
+    return [clean_op(op) for op in ops]
+
+
 # --------------------------------------------------------------------------------------------------
 # Applying
 # --------------------------------------------------------------------------------------------------
@@ -1187,7 +1277,7 @@ def apply(plan, user):
         if plan.diff.get("errors"):
             raise PlanError(_("This plan has errors, so it cannot be applied. Fix the operations and create a new "
                               "plan."), errors=redact(plan, user)[0]["errors"])
-        current = DryRun(user).run(plan.ops)
+        current = bounded_dry_run(user, plan.ops)[1]
         if current["errors"]:
             raise PlanError(_("Some operations are refused now, so nothing was applied."), errors=current["errors"])
         locked = _locked(current)
@@ -1213,9 +1303,63 @@ def apply(plan, user):
 
 
 def _dispatch(plan_id, user_id):
+    """Queue the background half; a plan whose task cannot be queued is failed, never left applying."""
     from dojo.pro.hierarchy.tasks import apply_change_plan  # noqa: PLC0415 -- celery app import order
 
-    dojo_dispatch_task(apply_change_plan, plan_id, user_id)
+    try:
+        dojo_dispatch_task(apply_change_plan, plan_id, user_id)
+    except Exception:
+        logger.exception("Change plan %s: the apply could not be queued", plan_id)
+        fail_applying(plan_id, _("The plan could not be queued for applying, so nothing was changed. Rebuild it to "
+                                 "try again."))
+
+
+# An applying plan whose background write has not finished after this long is failed by the beat sweep
+# (fail_stalled): the write is one transaction, so a worker that died left nothing behind.
+APPLY_STALL_MINUTES = 30
+
+
+def unexpected_message():
+    return _("The plan could not be applied because of an unexpected error, so nothing was changed. Rebuild it to "
+             "try again.")
+
+
+def fail_applying(plan_id, message):
+    """Mark a plan that is still applying failed with ``message`` (nothing of it was written). Returns the plan."""
+    with transaction.atomic():
+        plan = ChangePlan.objects.select_for_update().filter(pk=plan_id).first()
+        if plan is None or plan.status != PlanStatus.APPLYING:
+            return plan
+        _failed(plan, message)
+        plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
+    _record(plan, plan.applied_by)
+    return plan
+
+
+def _failed(plan, message, *, errors=None, failed_ops=()):
+    every = list(range(len(plan.ops)))
+    plan.status = PlanStatus.FAILED
+    plan.result = {"error": str(message), **({"errors": errors} if errors is not None else {}), "applied_ops": [],
+                   "failed_ops": sorted(failed_ops), "not_applied_ops": [i for i in every if i not in set(failed_ops)]}
+    plan.applied_at = timezone.now()
+
+
+def fail_stalled(now=None):
+    """
+    The beat sweep: fail every plan applying for more than APPLY_STALL_MINUTES. A plan whose write is running holds
+    its row lock and is skipped (SKIP LOCKED); a queued task that starts later finds the plan no longer applying.
+    """
+    cutoff = (now or timezone.now()) - timedelta(minutes=APPLY_STALL_MINUTES)
+    with transaction.atomic():
+        stalled = list(ChangePlan.objects.select_for_update(skip_locked=True)
+                       .filter(status=PlanStatus.APPLYING, apply_started_at__lt=cutoff))
+        for plan in stalled:
+            _failed(plan, _("The plan stopped applying (its background write did not finish), so nothing was "
+                            "changed. Rebuild it to try again."))
+            plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
+    for plan in stalled:
+        _record(plan, plan.applied_by)
+    return len(stalled)
 
 
 def involved(ops):
@@ -1245,9 +1389,19 @@ def execute(plan_id, user_id):
     The background half of apply, in one transaction: lock the plan, then every Organization the plan touches
     (``services._lock_for``: ascending ids, read again until no asset moved in between) before any link is read;
     dry-run again under the locks; write every operation through ``services`` in one savepoint under
-    ``pghistory.context(change_plan=id)``. Any refusal rolls every write back: the plan is ``stale`` (drift) or
-    ``failed`` (refused), and nothing it lists has changed.
+    ``pghistory.context(change_plan=id)``. The dry run and the writes run under the hierarchy statement timeout and
+    within MAX_PLAN_ROWS. Any refusal, timeout or unexpected error rolls every write back: the plan is ``stale``
+    (drift) or ``failed``, and nothing it lists has changed. A plan no longer applying (already applied, failed or
+    swept) is left as it is, so a retried task never applies twice.
     """
+    try:
+        return _execute(plan_id, user_id)
+    except Exception:
+        logger.exception("Change plan %s: the apply failed", plan_id)
+        return fail_applying(plan_id, unexpected_message())
+
+
+def _execute(plan_id, user_id):
     user = Dojo_User.objects.filter(id=user_id).first()
     with transaction.atomic():
         plan = ChangePlan.objects.select_for_update().filter(pk=plan_id).first()
@@ -1255,34 +1409,43 @@ def execute(plan_id, user_id):
             return plan
         assets, organizations = involved(plan.ops)
         services._lock_for(*assets, organizations=organizations)  # the services' own lock
-        run = DryRun(user)
-        current = run.run(plan.ops) if user is not None else None
-        every = [op.index for op in run.ops]
-        if current is None or current["errors"]:
-            errors = current["errors"] if current else []
-            plan.status = PlanStatus.FAILED
-            plan.result = {"error": _("Some operations were refused when the plan was applied, so nothing was "
-                                      "changed."), "errors": errors, "applied_ops": [],
-                           "failed_ops": sorted({e["op_index"] for e in errors}),
-                           "not_applied_ops": sorted(set(every) - {e["op_index"] for e in errors})}
-        elif found := drift(plan.diff, current):
-            plan.status = PlanStatus.STALE
-            plan.result = {"drift": found}
+        if user is None:
+            _failed(plan, _("The person who applied the plan no longer exists, so nothing was changed."))
         else:
             try:
-                with transaction.atomic(), pghistory.context(change_plan=plan.id):
-                    created = _write(run, user)
-            except _ApplyFailedError as error:
-                plan.status = PlanStatus.FAILED
-                plan.result = {"error": str(error.message), "applied_ops": [], "failed_ops": [error.op.index],
-                               "not_applied_ops": [i for i in every if i != error.op.index]}
-            else:
-                plan.status = PlanStatus.APPLIED
-                plan.result = {"applied_ops": every, "failed_ops": [], "not_applied_ops": [], **created}
-        plan.applied_at = timezone.now()
+                with queries.statement_timeout():
+                    _check_and_write(plan, user)
+            except queries.ReadTimeoutError:
+                _failed(plan, _("Checking or writing the plan took too long and was stopped, so nothing was changed. "
+                                "Split it into smaller plans."))
         plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
     _record(plan, user)
     return plan
+
+
+def _check_and_write(plan, user):
+    """Under the locks and the timeout: dry-run again, then write all or nothing; sets the plan's outcome."""
+    run = DryRun(user)
+    current = run.run(plan.ops)
+    every = [op.index for op in run.ops]
+    if current["errors"]:
+        _failed(plan, _("Some operations were refused when the plan was applied, so nothing was changed."),
+                errors=current["errors"], failed_ops={e["op_index"] for e in current["errors"]})
+        return
+    if found := drift(plan.diff, current):
+        plan.status = PlanStatus.STALE
+        plan.result = {"drift": found}
+        plan.applied_at = timezone.now()
+        return
+    try:
+        with transaction.atomic(), pghistory.context(change_plan=plan.id):
+            created = _write(run, user)
+    except _ApplyFailedError as error:
+        _failed(plan, error.message, failed_ops={error.op.index})
+        return
+    plan.status = PlanStatus.APPLIED
+    plan.result = {"applied_ops": every, "failed_ops": [], "not_applied_ops": [], **created}
+    plan.applied_at = timezone.now()
 
 
 def _record(plan, user):
@@ -1492,7 +1655,7 @@ def bulk_dry_run(product_ids, *, user, parent=services.UNSET, organization_id=No
                         "move_children": move_children})
         if parent is not services.UNSET:
             ops.append({"op": "set_parent", "asset": pid, "parent": parent})
-    diff = DryRun(user).run(ops)
+    diff = bounded_dry_run(user, ops)[1]
     return {key: diff[key] for key in BULK_DRY_RUN_KEYS}
 
 
@@ -1545,42 +1708,73 @@ def write_csv(columns, rows):
     return out.getvalue()
 
 
-def asset_rows(user, organization_ids=()):
-    """Pro's current-state rows, one per asset ``user`` may view (the parent only when they may view it too)."""
+def iter_asset_rows(user, organization_ids=()):
+    """
+    Pro's current-state rows, one per asset ``user`` may view (the parent only when they may view it too), in id
+    order, CSV_CHUNK assets at a time: each chunk is one keyset read (id > the last id, LIMIT CSV_CHUNK) and its
+    columns, under its own statement timeout, so nothing holds every asset and no statement runs unbounded. A chunk
+    that runs past the timeout ends the rows with ``{"truncated": message}`` (the response has started, so its
+    status cannot change any more).
+    """
     from dojo.pro.prioritization.models import ProductPrioritization  # noqa: PLC0415 -- app registry
     from dojo.pro.prioritization.services import get_default_engine  # noqa: PLC0415 -- app registry
 
-    products = queries.viewable_products(user).order_by("name", "id")
-    if organization_ids:
-        products = products.filter(prod_type_id__in=list(organization_ids))
-    ids = list(products.values_list("id", flat=True))
-    default = get_default_engine()
-    rows = []
-    for start in range(0, len(ids), CSV_CHUNK):
-        chunk = ids[start:start + CSV_CHUNK]
-        columns = queries.list_columns(user, chunk)
-        engines = dict(ProductPrioritization.objects.filter(product_id__in=chunk)
-                       .values_list("product_id", "engine__name"))
-        values = Product.objects.filter(id__in=chunk).values(
-            "id", "name", "prod_type__name", "business_criticality", "user_records", "revenue", "external_audience",
-            "internet_accessible", "sla_configuration__name", "technical_contact__username", "team_manager__username",
-            "product_manager__username")
-        by_id = {row["id"]: row for row in values}
+    default_name = getattr(get_default_engine(), "name", "")
+    last = 0
+    while True:
+        try:
+            with queries.statement_timeout():
+                products = queries.viewable_products(user).filter(id__gt=last).order_by("id")
+                if organization_ids:
+                    products = products.filter(prod_type_id__in=list(organization_ids))
+                chunk = list(products.values_list("id", flat=True)[:CSV_CHUNK])
+                if not chunk:
+                    return
+                columns = queries.list_columns(user, chunk)
+                engines = dict(ProductPrioritization.objects.filter(product_id__in=chunk)
+                               .values_list("product_id", "engine__name"))
+                by_id = {row["id"]: row for row in Product.objects.filter(id__in=chunk).values(
+                    "id", "name", "prod_type__name", "business_criticality", "user_records", "revenue",
+                    "external_audience", "internet_accessible", "sla_configuration__name",
+                    "technical_contact__username", "team_manager__username", "product_manager__username")}
+        except queries.ReadTimeoutError:
+            yield {"truncated": _("The read took too long and was stopped, so the file is incomplete. Download it "
+                                  "again, or for fewer organizations with ?organization=.")}
+            return
         for pid in chunk:
             row = by_id[pid]
             parent = columns[pid]["parent"] or (None, "")
-            rows.append({"asset_id": pid, "asset_name": row["name"], "organization": row["prod_type__name"],
-                         "parent_id": parent[0], "parent_name": parent[1], "asset_type": "",
-                         "business_criticality": row["business_criticality"] or "",
-                         "user_records": row["user_records"], "revenue": row["revenue"],
-                         "external_audience": row["external_audience"],
-                         "internet_accessible": row["internet_accessible"],
-                         "prioritization_engine": engines.get(pid) or getattr(default, "name", ""),
-                         "sla_configuration": row["sla_configuration__name"],
-                         "technical_contact": row["technical_contact__username"],
-                         "team_manager": row["team_manager__username"],
-                         "product_manager": row["product_manager__username"], "tags_add": "", "tags_remove": ""})
-    return rows
+            yield {"asset_id": pid, "asset_name": row["name"], "organization": row["prod_type__name"],
+                   "parent_id": parent[0], "parent_name": parent[1], "asset_type": "",
+                   "business_criticality": row["business_criticality"] or "",
+                   "user_records": row["user_records"], "revenue": row["revenue"],
+                   "external_audience": row["external_audience"], "internet_accessible": row["internet_accessible"],
+                   "prioritization_engine": engines.get(pid) or default_name,
+                   "sla_configuration": row["sla_configuration__name"],
+                   "technical_contact": row["technical_contact__username"],
+                   "team_manager": row["team_manager__username"],
+                   "product_manager": row["product_manager__username"], "tags_add": "", "tags_remove": ""}
+        last = chunk[-1]
+
+
+def stream_csv(columns, rows):
+    """CSV text, one chunk per row (header first); a ``{"truncated": message}`` row becomes a last ``# `` line."""
+    yield write_csv(columns, [])
+    for row in rows:
+        if "truncated" in row:
+            yield write_csv([f"# {row['truncated']}"], [])
+            return
+        out = io.StringIO()
+        csv.writer(out).writerow([escape(row.get(column)) for column in columns])
+        yield out.getvalue()
+
+
+def stream_json(rows):
+    """A JSON array, one element per row (a truncation marker is the last element)."""
+    yield "["
+    for index, row in enumerate(rows):
+        yield ("," if index else "") + json.dumps(row, cls=DjangoJSONEncoder)
+    yield "]"
 
 
 def export_rows(plan, user):
@@ -1615,7 +1809,8 @@ CSV_TRUE, CSV_FALSE = {"true", "yes", "1"}, {"false", "no", "0"}
 
 
 def _csv_cell(row, column):
-    return unescape((row.get(column) or "").strip())
+    cell = row.get(column)
+    return unescape(cell.strip()) if isinstance(cell, str) else ""
 
 
 def _csv_field(name, text):
@@ -1639,32 +1834,70 @@ def _csv_field(name, text):
     return text
 
 
+class CsvRejectedError(Exception):
+
+    """An upload that cannot be read: ``messages`` (the v2 400 field map puts them under ``file``)."""
+
+    def __init__(self, messages):
+        super().__init__(messages[0])
+        self.messages = messages
+
+
+def read_upload(upload):
+    """
+    The bytes of an uploaded CSV, refused before it is read when its size is over MAX_CSV_BYTES, and read at most
+    MAX_CSV_BYTES + 1 bytes so an upload whose size was not declared truthfully is refused too.
+    """
+    too_big = _("The file is larger than %(max)s bytes. Split it into several files.") % {"max": MAX_CSV_BYTES}
+    if getattr(upload, "size", None) is not None and upload.size > MAX_CSV_BYTES:
+        raise CsvRejectedError([too_big])
+    data = upload.read(MAX_CSV_BYTES + 1)
+    if len(data) > MAX_CSV_BYTES:
+        raise CsvRejectedError([too_big])
+    return data
+
+
+def _csv_rows(data):
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise CsvRejectedError([_("The file is not UTF-8 text.")]) from None
+    reader = csv.DictReader(io.StringIO(text))
+    try:
+        header = set(reader.fieldnames or ())
+        if not header & {"asset_id", "asset_name"}:
+            raise CsvRejectedError([_("The file needs an asset_id or asset_name column.")])
+        rows, errors = [], []
+        for number, row in enumerate(reader, start=2):
+            if number - 1 > MAX_CSV_ROWS:
+                raise CsvRejectedError([_("The file has more than %(max)s rows.") % {"max": MAX_CSV_ROWS}])
+            long_cells = sorted(str(column) for column, cell in row.items()
+                                if len(cell if isinstance(cell, str) else "".join(cell or ())) > MAX_CSV_CELL)
+            if long_cells:
+                errors.append({"row": number, "message": _("%(columns)s: longer than %(max)s characters.")
+                               % {"columns": ", ".join(long_cells), "max": MAX_CSV_CELL}})
+            rows.append((number, row))
+    except csv.Error as error:
+        raise CsvRejectedError([_("The file is not a valid CSV file: %(error)s") % {"error": error}]) from None
+    return rows, errors
+
+
 def csv_ops(user, data):
     """
     Operations from an asset CSV: an empty cell changes nothing, ``null`` clears, ``asset_id`` wins over
     ``asset_name`` and ``parent_id`` over ``parent_name``. An organization equal to the asset's current one is no move.
-    Raises PlanError listing ``{row, message}`` for a file that cannot be read.
+    Raises CsvRejectedError for a file that cannot be read, listing "Row N: message" for each row that cannot.
     """
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise PlanError(_("The file is not UTF-8 text.")) from None
-    reader = csv.DictReader(io.StringIO(text))
-    header = set(reader.fieldnames or ())
-    if not header & {"asset_id", "asset_name"}:
-        raise PlanError(_("The file needs an asset_id or asset_name column."))
-    rows = []
-    for number, row in enumerate(reader, start=2):
-        if number - 1 > MAX_CSV_ROWS:
-            raise PlanError(_("The file has more than %(max)s rows.") % {"max": MAX_CSV_ROWS})
-        rows.append((number, row))
+    rows, errors = _csv_rows(data)
+    if errors:
+        raise CsvRejectedError([_row_message(e) for e in errors])
     visible = queries.viewable_products(user)
     named_ids = [int(c) for c in (_csv_cell(r, "asset_id") for _n, r in rows) if c.isdigit()]
     names = [_csv_cell(r, "asset_name") for _n, r in rows if not _csv_cell(r, "asset_id")]
     current = {("id", pid): org for pid, org in visible.filter(id__in=named_ids).values_list("id", "prod_type__name")}
     current.update({("name", name): org for name, org in visible.filter(name__in=names)
                     .values_list("name", "prod_type__name")})
-    ops, errors = [], []
+    ops = []
     for number, row in rows:
         asset_id, asset_name = _csv_cell(row, "asset_id"), _csv_cell(row, "asset_name")
         if asset_id:
@@ -1698,8 +1931,12 @@ def csv_ops(user, data):
         if fields:
             ops.append({"op": "set_fields", "asset": asset, "fields": fields})
     if errors:
-        raise PlanError(_("Some rows could not be read, so no plan was created."), errors=errors)
+        raise CsvRejectedError([_row_message(e) for e in errors])
     return ops
+
+
+def _row_message(error):
+    return _("Row %(row)s: %(message)s") % error
 
 
 def import_csv(user, name, data):
@@ -1707,7 +1944,7 @@ def import_csv(user, name, data):
     if not can_create(user):
         raise PermissionDenied(_("You need permission to edit at least one asset to create a change plan."))
     ops = csv_ops(user, data)
-    first = DryRun(user).run(ops)
+    first = bounded_dry_run(user, ops)[1]
     changed, refused = {}, {}
     for change in first["changes"]:
         changed.setdefault(change["op_index"], set()).add(change["field"])

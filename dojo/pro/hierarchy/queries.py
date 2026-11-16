@@ -276,21 +276,22 @@ def _walk(user, origins, relationship_types, select, *, findings=False, up=False
         return cursor.fetchall()
 
 
-def parent_edges(product_ids, *, up) -> list[tuple[int, int]]:
+def parent_edges(product_ids, *, up, limit) -> list[tuple[int, int]]:
     """
-    ``(parent, child)`` for every ``parent`` link above (``up``) or below ``product_ids``, visible or not (the rules
+    ``(parent, child)`` for the ``parent`` links above (``up``) or below ``product_ids``, visible or not (the rules
     a change plan's dry run checks, as ``services`` does): one recursive walk in the database, whose rows are the
-    ancestor chains or the subtrees of ``product_ids``, never the instance's links.
+    ancestor chains or the subtrees of ``product_ids``, never the instance's links, and at most ``limit`` rows (the
+    caller asks for one more than it accepts, to tell a cut walk from a complete one).
     """
-    if not product_ids:
+    if not product_ids or limit < 1:
         return []
     near, far = ("target_id", "parent") if up else ("source_id", "child")
     sql = (f"WITH RECURSIVE e(parent, child) AS ("
            f"SELECT l.source_id, l.target_id FROM {LINK_TABLE} l WHERE l.relationship = %s AND l.{near} = ANY(%s) "
            f"UNION SELECT l.source_id, l.target_id FROM e JOIN {LINK_TABLE} l ON l.{near} = e.{far} "
-           f"WHERE l.relationship = %s) SELECT parent, child FROM e")
+           f"WHERE l.relationship = %s) SELECT parent, child FROM e LIMIT %s")
     with connection.cursor() as cursor:
-        cursor.execute(sql, [str(Relationship.PARENT), list(product_ids), str(Relationship.PARENT)])
+        cursor.execute(sql, [str(Relationship.PARENT), list(product_ids), str(Relationship.PARENT), limit])
         return cursor.fetchall()
 
 

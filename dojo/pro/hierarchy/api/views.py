@@ -67,6 +67,15 @@ class HierarchyAPIView(APIView):
         return serializer.validated_data
 
 
+def timeout_response():
+    """503 for a hierarchy read (or a change plan's dry run) stopped by the statement timeout."""
+    response = Response({"detail": _("The hierarchy read took too long and was stopped. Ask for fewer levels or "
+                                     "nodes, or narrow it to fewer assets."),
+                         "code": "timeout"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+    return response
+
+
 def timed(handler):
     """A read under the hierarchy statement timeout (``queries.statement_timeout``): 503 when it runs out."""
     @wraps(handler)
@@ -75,11 +84,7 @@ def timed(handler):
             with queries.statement_timeout():
                 return handler(self, request, *args, **kwargs)
         except queries.ReadTimeoutError:
-            response = Response({"detail": _("The hierarchy read took too long and was stopped. Ask for fewer "
-                                             "levels or nodes, or narrow it to fewer assets."),
-                                 "code": "timeout"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-            response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
-            return response
+            return timeout_response()
     return bounded
 
 
@@ -231,9 +236,12 @@ class BulkUpdateView(HierarchyAPIView):
         if data["dry_run"]:
             from dojo.pro.hierarchy import plans  # noqa: PLC0415 -- plans imports this app's services and queries
 
-            return Response(serializers.BulkDryRunSerializer(plans.bulk_dry_run(
-                data["products"], user=request.user, parent=data.get("parent", services.UNSET),
-                organization_id=data.get("prod_type"), move_children=data["move_children"])).data)
+            try:
+                diff = plans.bulk_dry_run(data["products"], user=request.user, parent=data.get("parent", services.UNSET),
+                                          organization_id=data.get("prod_type"), move_children=data["move_children"])
+            except queries.ReadTimeoutError:
+                return timeout_response()
+            return Response(serializers.BulkDryRunSerializer(diff).data)
         try:
             result = services.bulk_update(
                 data["products"], user=request.user, parent=data.get("parent", services.UNSET),

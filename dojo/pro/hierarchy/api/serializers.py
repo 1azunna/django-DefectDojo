@@ -311,9 +311,15 @@ class PlanDetailSerializer(PlanListSerializer):
 
     """A plan with its operations, its diff and the record of an apply."""
 
-    ops = serializers.JSONField(read_only=True, label="Operations")
+    ops = serializers.SerializerMethodField(label="Operations")
     diff = serializers.SerializerMethodField()
     result = serializers.SerializerMethodField()
+
+    @extend_schema_field(serializers.JSONField(read_only=True, label="Operations"))
+    def get_ops(self, plan):
+        from dojo.pro.hierarchy import plans  # noqa: PLC0415 -- plans imports the services this module serves
+
+        return plans.redact_ops(plan, self.context["request"].user)
 
     @extend_schema_field(serializers.JSONField(read_only=True))
     def get_diff(self, plan):
@@ -350,7 +356,8 @@ class PlanUploadSerializer(serializers.Serializer):
         "sla_configuration, technical_contact, team_manager, product_manager, tags_add, tags_remove. asset_id wins "
         "over asset_name and parent_id over parent_name; an empty cell or a missing row changes nothing; null clears "
         "a value (parent_id null detaches); tags_add and tags_remove take comma-separated tags. At most 10000 rows; "
-        "operations that change nothing are left out of the stored plan."))
+        "operations that change nothing are left out of the stored plan. At most 10 MiB (10485760 bytes) and 4000 "
+        "characters per cell; a file over either is refused with 400 under file."))
 
 
 class PlanApplySerializer(serializers.Serializer):

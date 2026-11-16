@@ -1,21 +1,25 @@
 """Asset Hierarchy (phase 3): Change Plans: dry run, state machine, apply, permissions, redaction, API, CSV, pages."""
+import contextlib
 import csv
 import io
 import json
 import re
+from datetime import timedelta
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import connection
 from django.db.models.signals import post_save
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from drf_spectacular.drainage import GENERATOR_STATS
 from drf_spectacular.settings import spectacular_settings
 from rest_framework.authtoken.models import Token
 
 from dojo.models import Product, Product_Type, SLA_Configuration
-from dojo.pro.hierarchy import plans, services
+from dojo.pro.hierarchy import plans, services, tasks
 from dojo.pro.hierarchy.models import AssetLink, ChangePlan
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
@@ -37,6 +41,19 @@ SUMMARY_KEYS = {"ops", "errors", "carried", "warnings", "assets_kept", "assets_m
                 "ops_with_changes", "memberships_added", "memberships_removed", "ops_without_changes",
                 "memberships_promoted", "parent_links_removed", "organizations_created", "organizations_renamed",
                 "organizations_updated", "organizations_recalculated"}
+
+
+def text_of(response):
+    """A response's text, streamed or not."""
+    if response.streaming:
+        return b"".join(response.streaming_content).decode()
+    return response.content.decode()
+
+
+def upload(text, name="assets.csv"):
+    data = io.BytesIO(text.encode())
+    data.name = name
+    return data
 
 
 class PlanMixin(HierarchyApiMixin):
@@ -621,7 +638,9 @@ class PlanReadTest(PlanMixin, DojoTestCase):
         client = self.api(self.editor)
         for url in (PLANS, f"{PLANS}{plan.id}/", f"{PLANS}{plan.id}/export.csv/", "/api/v2/hierarchy/assets.csv/"):
             with CaptureQueriesContext(connection) as ctx:
-                self.assertEqual(200, client.get(url).status_code, url)
+                response = client.get(url)
+                self.assertEqual(200, response.status_code, url)
+                text_of(response)  # a streamed body reads as it is sent
             self.assertEqual([], [q["sql"] for q in ctx.captured_queries if WRITES.search(q["sql"])], url)
 
     def test_reads_run_under_the_statement_timeout(self):
@@ -678,7 +697,7 @@ class PlanCsvAndBulkTest(PlanMixin, DojoTestCase):
     def test_csv_roundtrip_escapes_formulas(self):
         Product.objects.filter(id=self.spare.id).update(name="=HYPERLINK(1)")
         client = self.api(self.editor)
-        exported = client.get("/api/v2/hierarchy/assets.csv/").content.decode()
+        exported = text_of(client.get("/api/v2/hierarchy/assets.csv/"))
         rows = {row["asset_id"]: row for row in csv.DictReader(io.StringIO(exported))}
         self.assertEqual("'=HYPERLINK(1)", rows[str(self.spare.id)]["asset_name"])
         self.assertEqual((str(self.root.id), "AH Root"), (rows[str(self.branch.id)]["parent_id"],
@@ -724,3 +743,219 @@ class PlanCsvAndBulkTest(PlanMixin, DojoTestCase):
         self.assertEqual(404, self.client.get(reverse("pro_hierarchy_plan", args=[plan.id])).status_code)
         self.assertEqual([], list(self.client.get(reverse("pro_hierarchy_plans")).context["rows"]))
         self.assertEqual(405, self.client.post(reverse("pro_hierarchy_plans")).status_code)
+
+
+WALK = "WITH RECURSIVE e(parent, child)"  # queries.parent_edges, the dry run's hierarchy reads
+
+
+def slow(marker, *, after=0):
+    """An execute_wrapper that sleeps past a 100 ms statement timeout on the statements containing ``marker``."""
+    seen = []
+
+    def wrapper(execute, sql, params, many, context):
+        if marker in sql:
+            seen.append(sql)
+            if len(seen) > after:
+                context["cursor"].execute("SELECT pg_sleep(1)")
+        return execute(sql, params, many, context)
+    return wrapper
+
+
+class PlanBoundsTest(PlanMixin, DojoTestCase):
+
+    def test_detail_redacts_stored_ops(self):
+        plan = self.make(self.editor, [
+            {"op": "set_parent", "asset": self.leaf.id, "parent": {"match": {"name": "AH Root"}}},
+            {"op": "set_organization", "asset": self.branch.id, "organization": self.org1.id},
+            {"op": "set_fields", "asset": {"match": {"name": "AH Missing"}}, "fields": {"user_records": 1}}])
+        self.assertEqual({"id": self.root.id}, plan.ops[0]["parent"])  # stored resolved
+        # The editor loses Org One and keeps Branch: Leaf, Root and Org One leave the operations too.
+        self.org1.authorized_users.remove(self.editor)
+        self.branch.authorized_users.add(self.editor)
+        ops = self.api(self.editor).get(f"{PLANS}{plan.id}/").json()["ops"]
+        self.assertEqual([
+            {"op": "set_parent", "asset": {"id": None}, "parent": {"id": None}},
+            {"op": "set_organization", "asset": {"id": self.branch.id}, "organization": {"id": None}},
+            {"op": "set_fields", "asset": {"match": {"name": ""}}, "fields": {"user_records": 1}}], ops)
+        self.assertEqual(plan.ops, self.api(self.admin).get(f"{PLANS}{plan.id}/").json()["ops"])
+        # The CSV upload response too: a hidden id typed in the file is not echoed.
+        response = self.api(self.partial).post(PLANS, {"name": "csv", "file": upload(
+            f"asset_id,parent_id\n{self.other.id},{self.spare.id}\n")}, format="multipart")
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual([{"op": "set_parent", "asset": {"id": None}, "parent": self.spare.id}],
+                         response.json()["ops"])
+
+    def test_dry_run_reads_are_capped(self):
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 2), CaptureQueriesContext(connection) as ctx:
+            body = self.create(self.editor, [{"op": "set_organization", "asset": self.root.id,
+                                              "organization": self.org2.id},
+                                             {"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}]).json()
+        message = ("This plan reaches more than 2 hierarchy rows (the parent chains it checks, the subtrees its moves "
+                   "take along and their links). Split it into smaller plans.")
+        self.assertEqual([(0, "too_large", "asset", message), (1, "too_large", "asset", message)], self.errors(body))
+        walks = [q["sql"] for q in ctx.captured_queries if WALK in q["sql"]]
+        self.assertTrue(walks)
+        self.assertTrue(all(re.search(r"LIMIT \d+$", sql) for sql in walks), walks)
+        self.assertTrue(all(int(sql.rsplit(" ", 1)[1]) <= 3 for sql in walks), walks)
+        # The background check under the locks has the same cap: a plan that fits at its dry run but not any more fails.
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id}])
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(202, response.status_code)
+        before = self.state()
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 0):
+            self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual(("failed", ["too_large"]), (plan.status, [e["code"] for e in plan.result["errors"]]))
+        self.assertEqual(before, self.state())
+
+    def test_dry_runs_run_under_the_statement_timeout(self):
+        timeout = {"detail": ("The hierarchy read took too long and was stopped. Ask for fewer levels or nodes, or "
+                              "narrow it to fewer assets."), "code": "timeout"}
+        ops = [{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id}]
+        draft = self.make(self.editor, ops)
+        with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), connection.execute_wrapper(slow(WALK)), \
+                self.assertNoLogs("django.request", level="WARNING"):
+            for name, response in (
+                    ("create", self.create(self.editor, ops)),
+                    ("bulk dry run", self.bulk(self.editor, products=[self.spare.id], parent=self.branch.id,
+                                               dry_run=True)),
+                    ("apply", self.apply(self.editor, draft)[0]),
+                    ("rebuild", self.post(self.editor, draft, "rebuild"))):
+                with self.subTest(name):
+                    self.assertEqual((503, timeout), (response.status_code, response.json()))
+        draft.refresh_from_db()
+        self.assertEqual(("draft", 1), (draft.status, ChangePlan.objects.count()))
+        # Under the locks, the background check runs out of time: the plan fails and nothing is written.
+        response, dispatched = self.apply(self.editor, draft)
+        self.assertEqual(202, response.status_code)
+        before = self.state()
+        with self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), connection.execute_wrapper(slow(WALK)):
+            self.run_dispatched(dispatched)
+        draft.refresh_from_db()
+        stopped = ("Checking or writing the plan took too long and was stopped, so nothing was changed. Split it into "
+                   "smaller plans.")
+        self.assertEqual(("failed", stopped), (draft.status, draft.result.get("error")))
+        self.assertEqual(before, self.state())
+
+    def test_csv_upload_bounds(self):
+        with patch("dojo.pro.hierarchy.plans.MAX_CSV_BYTES", 40):
+            response = self.api(self.editor).post(PLANS, {"name": "big", "file": upload(
+                "asset_id,business_criticality\n" + f"{self.spare.id},high\n" * 3)}, format="multipart")
+        self.assertEqual(400, response.status_code)
+        self.assertEqual({"file": ["The file is larger than 40 bytes. Split it into several files."]},
+                         {k: v for k, v in response.json().items() if k != "message"})
+        self.assertIn("message", response.json())
+
+        class Unread:
+            size = plans.MAX_CSV_BYTES + 1
+
+            def read(self, *args):
+                msg = "the upload was read"
+                raise AssertionError(msg)
+
+        class Understated:
+            size = 1
+
+            def read(self, n=-1):
+                return b"x" * n
+
+        for fake in (Unread(), Understated()):
+            with self.subTest(type(fake).__name__), self.assertRaises(plans.CsvRejectedError):
+                plans.read_upload(fake)
+        with patch("dojo.pro.hierarchy.plans.MAX_CSV_CELL", 10):
+            response = self.api(self.editor).post(PLANS, {"name": "long", "file": upload(
+                f"asset_id,asset_name\n{self.spare.id},abcdefghijk\n")}, format="multipart")
+        self.assertEqual((400, ["Row 2: asset_name: longer than 10 characters."]),
+                         (response.status_code, response.json().get("file")))
+        self.assertEqual(0, ChangePlan.objects.count())
+
+    def test_unexpected_error_fails_the_plan_without_leaking(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        response, dispatched = self.apply(self.editor, plan)
+        self.assertEqual(202, response.status_code)
+        before = self.state()
+
+        def explode(sender, instance, **kwargs):
+            msg = "internal detail 42"
+            raise RuntimeError(msg)
+
+        post_save.connect(explode, sender=AssetLink, dispatch_uid="ah3-explode")
+        self.addCleanup(post_save.disconnect, sender=AssetLink, dispatch_uid="ah3-explode")
+        # contextlib.suppress: the fix never lets the error out; without it the outcome is still asserted below.
+        with patch.object(plans.logger, "exception") as logged, contextlib.suppress(RuntimeError):
+            self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        self.assertEqual(("failed", plans.unexpected_message()), (plan.status, plan.result.get("error")))
+        self.assertNotIn("internal detail 42", json.dumps(plan.result))
+        logged.assert_called_once_with("Change plan %s: the apply failed", plan.id)  # the detail goes to the log
+        self.assertEqual(before, self.state())
+
+    def test_dispatch_failure_fails_the_plan(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        with patch("dojo.pro.hierarchy.plans.dojo_dispatch_task", side_effect=RuntimeError("broker down")), \
+                patch.object(plans.logger, "exception") as logged, self.captureOnCommitCallbacks(execute=True):
+            response = self.post(self.editor, plan, "apply")
+        self.assertEqual(202, response.status_code)
+        plan.refresh_from_db()
+        self.assertEqual("failed", plan.status)
+        logged.assert_called_once_with("Change plan %s: the apply could not be queued", plan.id)
+        self.assertEqual("The plan could not be queued for applying, so nothing was changed. Rebuild it to try again.",
+                         plan.result["error"])
+        self.assertNotIn("broker", json.dumps(plan.result))
+
+    def test_a_retried_task_never_applies_twice(self):
+        plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        _response, dispatched = self.apply(self.editor, plan)
+        self.run_dispatched(dispatched)
+        plan.refresh_from_db()
+        applied = (plan.status, plan.result, plan.applied_at)
+        events = AssetLink.pgh_event_model.objects.count()
+        self.run_dispatched(dispatched)  # the broker delivers the task again
+        plan.refresh_from_db()
+        self.assertEqual(("applied", events), (applied[0], AssetLink.pgh_event_model.objects.count()))
+        self.assertEqual(applied, (plan.status, plan.result, plan.applied_at))
+
+    def test_stalled_applying_plans_are_failed_by_the_sweep(self):
+        self.assertIn("dojo.pro.hierarchy.tasks.fail_stalled_change_plans",
+                      {entry["task"] for entry in settings.CELERY_BEAT_SCHEDULE.values()})
+        old = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id}])
+        new = self.make(self.editor, [{"op": "set_parent", "asset": self.contained.id, "parent": self.root.id}])
+        now = timezone.now()
+        ChangePlan.objects.filter(id=old.id).update(status="applying", apply_started_at=now - timedelta(minutes=31))
+        ChangePlan.objects.filter(id=new.id).update(status="applying", apply_started_at=now - timedelta(minutes=5))
+        self.assertEqual(1, tasks.fail_stalled_change_plans())
+        old.refresh_from_db()
+        new.refresh_from_db()
+        self.assertEqual(("failed", "applying"), (old.status, new.status))
+        self.assertEqual("The plan stopped applying (its background write did not finish), so nothing was changed. "
+                         "Rebuild it to try again.", old.result["error"])
+        # The queued task that starts after the sweep leaves the failed plan as it is.
+        plans.execute(old.id, self.editor.id)
+        old.refresh_from_db()
+        self.assertEqual(("failed", None), (old.status, self.parent_of(self.spare)))
+
+    def test_assets_csv_streams_in_keyset_chunks(self):
+        visible = Product.objects.filter(prod_type__in=[self.org1, self.org2]).count()
+        with patch("dojo.pro.hierarchy.plans.CSV_CHUNK", 2), CaptureQueriesContext(connection) as ctx:
+            response = self.api(self.editor).get("/api/v2/hierarchy/assets.csv/")
+            self.assertTrue(response.streaming)
+            text = text_of(response)
+        rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(visible, len(rows))
+        chunks = [q["sql"] for q in ctx.captured_queries
+                  if 'FROM "dojo_product"' in q["sql"] and '"dojo_product"."id" >' in q["sql"]]
+        self.assertEqual(-(-visible // 2) + 1, len(chunks))
+        self.assertTrue(all(sql.endswith("LIMIT 2") for sql in chunks), chunks)
+        with patch("dojo.pro.hierarchy.plans.CSV_CHUNK", 2):
+            as_json = json.loads(text_of(self.api(self.editor).get("/api/v2/hierarchy/assets.csv/?format=json")))
+        self.assertEqual([int(r["asset_id"]) for r in rows], [r["asset_id"] for r in as_json])
+
+    def test_assets_csv_truncates_when_a_chunk_runs_out_of_time(self):
+        with patch("dojo.pro.hierarchy.plans.CSV_CHUNK", 2), self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
+                connection.execute_wrapper(slow('"dojo_product"."id" >', after=1)):
+            response = self.api(self.editor).get("/api/v2/hierarchy/assets.csv/")
+            text = text_of(response)
+        self.assertEqual(200, response.status_code)
+        lines = text.strip().splitlines()
+        self.assertEqual(4, len(lines), lines)  # header, the first chunk's two assets, then the marker
+        self.assertTrue(lines[-1].startswith('"# The read took too long and was stopped'), lines[-1])
