@@ -32,15 +32,17 @@ import io
 import json
 import logging
 import operator
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 import pghistory
 from crum import impersonate
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
@@ -76,6 +78,16 @@ MAX_DRY_RUN_OPS = 3 * MAX_CSV_ROWS
 # 10,000 operations at ten rows each (a reference or two, the asset, its visibility and edit rows, its Organization,
 # a parent chain); a plan past it fails with code too_large and is split, as Pro advises for larger reorganizations.
 MAX_PLAN_ROWS = 100_000
+# Hard bounds of one dry run besides MAX_PLAN_ROWS: the database statements it may run (every statement counts, also one
+# that returns nothing; past it the operation, and every later one that needs a statement, fails too_large), and its
+# wall time (settings.PRO_HIERARCHY_DRY_RUN_DEADLINE_S overrides; checked before every statement, and each statement
+# runs with a statement_timeout of at most the time left, so none outlives the deadline; past it the dry run stops with
+# queries.ReadTimeoutError: 503 timeout for a request, a failed plan in the background, nothing written either way).
+# References are read in chunks of LOAD_CHUNK ids (assets, their visibility and Product_Edit, Organizations, parent
+# chains, subtrees, links), so a plan of 30,000 operations needs a few hundred statements at most.
+MAX_DRY_RUN_QUERIES = 1_000
+DRY_RUN_DEADLINE_S = 60
+LOAD_CHUNK = 1_000
 # An asset CSV upload: bytes (checked before the file is read, and again on a read of at most this plus one) and the
 # characters of one cell.
 MAX_CSV_BYTES = 10 * 1024 * 1024
@@ -153,6 +165,17 @@ def required_message():
 
 def forbidden_organization_message():
     return _("No permission to add assets to this organization.")
+
+
+def too_many_queries_message():
+    return _("This plan needs more than %(max)s database queries to check. Split it into smaller plans.") % {
+        "max": MAX_DRY_RUN_QUERIES}
+
+
+def chunks(ids):
+    ids = list(ids)
+    for start in range(0, len(ids), LOAD_CHUNK):
+        yield ids[start:start + LOAD_CHUNK]
 
 
 def too_large_message():
@@ -463,22 +486,36 @@ class DryRun:
         self.ops: list[Op] = []
         self.steps: list[tuple[Op, str]] = []  # (operation, step) in the order they ran
         self.rows_read = 0  # rows read so far, every read charged (MAX_PLAN_ROWS)
+        self.queries = 0  # statements run so far (MAX_DRY_RUN_QUERIES)
+        self.deadline = None  # time.monotonic() past which no statement starts (DRY_RUN_DEADLINE_S)
+        self.timeout_ms = None  # the statement_timeout set for the time left, when it was lowered
+        self.links: dict[int, dict] = {}  # AssetLink rows read, by id
+        self.node_links: dict[int, set[int]] = {}  # asset id -> ids of its links (both ends), once read
+        self.addable: dict[int, bool] = {}  # Organization id -> Product_Type_Add_Product
+        self.existing_names: dict[str, set[str]] = {"asset": set(), "organization": set()}
         self.exhausted = False  # the budget ran out: nothing more is read
 
     # ---- loading -----------------------------------------------------------------------------
 
     def _load(self, ids):
-        missing = [i for i in ids if isinstance(i, int) and i not in self.rows]
-        if not missing:
-            return
-        for row in self._fetch(Product.objects.filter(id__in=missing).order_by("id").values(*ASSET_ROW)):
-            self.rows[row["id"]] = row
-        unseen = [i for i in missing if i in self.rows]
-        visible = set(self._fetch(queries.viewable_products(self.user).filter(id__in=unseen).order_by("id")
-                                  .values_list("id", flat=True)))
-        for i in unseen:
-            self.visible[i] = i in visible
-        self._load_orgs({self.rows[i]["prod_type_id"] for i in unseen})
+        """
+        The rows of ``ids`` not read yet, with the user's view and Product_Edit rights on them: four statements per
+        LOAD_CHUNK ids (assets, visible, editable, Organizations), however many operations name them.
+        """
+        missing = sorted({i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i not in self.rows
+                          and i not in self.editable})
+        for chunk in chunks(missing):
+            for row in self._fetch(Product.objects.filter(id__in=chunk).order_by("id").values(*ASSET_ROW)):
+                self.rows[row["id"]] = row
+            found = [i for i in chunk if i in self.rows]
+            visible = set(self._fetch(queries.viewable_products(self.user).filter(id__in=found).order_by("id")
+                                      .values_list("id", flat=True))) if found else set()
+            editable = set(self._fetch(get_authorized_products(Permissions.Product_Edit, self.user)
+                                       .filter(id__in=found).order_by("id").values_list("id", flat=True))) if found else set()
+            for i in chunk:
+                self.visible[i] = i in visible
+                self.editable[i] = i in editable
+            self._load_orgs({self.rows[i]["prod_type_id"] for i in found})
 
     def _load_orgs(self, ids):
         missing = [i for i in ids if i not in self.org_names]
@@ -491,15 +528,13 @@ class DryRun:
                                                  .filter(id__in=missing).order_by("id").values_list("id", flat=True)))
 
     def _can_edit(self, keys):
-        """Product_Edit on every existing asset in ``keys`` (an asset the plan creates is the applier's own)."""
+        """
+        Product_Edit on every existing asset in ``keys`` (an asset the plan creates is the applier's own), read with
+        the asset by ``_load`` (in chunks, preloaded for every asset the plan reaches before the operations run).
+        """
         ids = [k for k in keys if isinstance(k, int)]
-        missing = [i for i in ids if i not in self.editable]
-        if missing:
-            granted = set(self._fetch(get_authorized_products(Permissions.Product_Edit, self.user)
-                                      .filter(id__in=missing).order_by("id").values_list("id", flat=True)))
-            for i in missing:
-                self.editable[i] = i in granted
-        return all(self.editable[i] for i in ids)
+        self._load(ids)
+        return all(self.editable.get(i, False) for i in ids)
 
     # ---- the row budget: every row the dry run reads is charged to MAX_PLAN_ROWS ------------------
 
@@ -525,25 +560,51 @@ class DryRun:
         self._count(range(rows))
 
     def _load_parents_up(self, ids):
-        ids = [i for i in ids if isinstance(i, int) and i not in self.loaded_up]
-        if not ids:
+        missing = sorted({i for i in ids if isinstance(i, int) and i not in self.loaded_up})
+        for chunk in chunks(missing):
+            edges = self._count(queries.parent_edges(chunk, up=True, limit=self._left()))
+            for parent, child in edges:
+                self.db_parent[child] = parent
+            # Every node of a chain now has its parent loaded (the top of each chain has none).
+            self.loaded_up |= set(chunk) | {p for p, _c in edges} | {c for _p, c in edges}
+
+    def _load_subtrees(self, ids):
+        """The subtrees below ``ids`` (one walk per LOAD_CHUNK roots), their rows and their links."""
+        roots = sorted({i for i in ids if isinstance(i, int) and i not in self.loaded_down})
+        if not roots:
             return
-        edges = self._count(queries.parent_edges(ids, up=True, limit=self._left()))
-        for parent, child in edges:
-            self.db_parent[child] = parent
-        # Every node of a chain now has its parent loaded (the top of each chain has none).
-        self.loaded_up |= set(ids) | {p for p, _c in edges} | {c for _p, c in edges}
+        self._load_parents_up(roots)
+        nodes = set(roots)
+        for chunk in chunks(roots):
+            edges = self._count(queries.parent_edges(chunk, up=False, limit=self._left()))
+            for parent, child in edges:
+                self.children.setdefault(parent, set()).add(child)
+                self.db_parent[child] = parent  # one parent per asset: the subtree's edges are its children's parents
+                self.loaded_up.add(child)
+                nodes.add(child)
+        self.loaded_down |= nodes
+        self._load(nodes)
+        self._load_links(nodes)
 
     def _load_subtree(self, asset_id):
-        if asset_id in self.loaded_down:
-            return
-        self._load_parents_up([asset_id])
-        edges = self._count(queries.parent_edges([asset_id], up=False, limit=self._left()))
-        for parent, child in edges:
-            self.children.setdefault(parent, set()).add(child)
-            self.db_parent[child] = parent  # one parent per asset: the subtree's edges are its children's parents
-            self.loaded_up.add(child)
-        self.loaded_down |= {asset_id} | {c for _p, c in edges}
+        self._load_subtrees([asset_id])
+
+    def _load_links(self, ids):
+        """Every link of ``ids`` not read yet (one statement per LOAD_CHUNK assets), and the rows at their other end."""
+        missing = sorted({i for i in ids if isinstance(i, int) and i not in self.node_links})
+        others = set()
+        for chunk in chunks(missing):
+            for i in chunk:
+                self.node_links.setdefault(i, set())
+            rows = self._fetch(AssetLink.objects.filter(Q(source_id__in=chunk) | Q(target_id__in=chunk)).order_by("id")
+                               .values("id", "source_id", "target_id", "relationship"))
+            for row in rows:
+                self.links[row["id"]] = row
+                for end in (row["source_id"], row["target_id"]):
+                    if end in self.node_links:
+                        self.node_links[end].add(row["id"])
+                others |= {row["source_id"], row["target_id"]}
+        self._load(others)
 
     # ---- current state (DB overlaid with the plan's earlier operations) --------------------------
 
@@ -633,7 +694,49 @@ class DryRun:
         self.lookups["engine"] = self._lookup(PrioritizationEngine.objects.all(), engines, "name", "name")
         self.lookups["sla"] = self._lookup(SLA_Configuration.objects.all(), slas, "name", "name")
         self.lookups["lifecycle"] = self._lookup(Product_Lifecycle.objects.all(), lifecycles, "value", "name")
+        self._preload_hierarchy(ops)
         self._preload_fields(ops)
+
+    def _referenced(self, ops, argument, names=None):
+        """The existing asset ids the operations' ``argument`` references resolve to (no statement)."""
+        found = set()
+        for op in ops:
+            if op.errors or (names is not None and op.name not in names):
+                continue
+            ref = op.refs.get(argument)
+            if ref is None:
+                continue
+            key = ref.value if ref.kind == "id" else self.lookups["asset_name"].get(ref.value)
+            if isinstance(key, int) and not isinstance(key, bool) and (
+                    key in self.lookups["asset_id"] or ref.kind == "name"):
+                found.add(key)
+        return found
+
+    def _preload_hierarchy(self, ops):
+        """
+        Before any operation runs, everything the operations reach, in set-based statements by LOAD_CHUNK ids: the
+        assets named, their parent chains, the subtrees and links of the assets that move, every one of those
+        assets' view and Product_Edit rights, Product_Type_Add_Product on the Organizations named, and the names the
+        plan creates that exist already. The operations then read nothing, or almost nothing, more.
+        """
+        named = self._referenced(ops, "asset") | self._referenced(ops, "parent")
+        self._load(named)
+        self._load_parents_up(named)
+        self._load(set(self.loaded_up))
+        self._load_subtrees(self._referenced(ops, "asset", {"set_organization"}))
+        organizations = sorted({i for i in (*self.lookups["org_id"], *self.lookups["org_name"].values())
+                                if isinstance(i, int)})
+        with impersonate(self.user):
+            for chunk in chunks(organizations):
+                granted = set(self._fetch(get_authorized_product_types(Permissions.Product_Type_Add_Product)
+                                          .filter(id__in=chunk).order_by("id").values_list("id", flat=True)))
+                self.addable.update({i: i in granted for i in chunk})
+        for kind, model, op_name in (("asset", Product, "create_asset"),
+                                     ("organization", Product_Type, "create_organization")):
+            names = sorted({op.values["name"] for op in ops if op.name == op_name and "name" in op.values})
+            for chunk in chunks(names):
+                self.existing_names[kind] |= set(self._fetch(model.objects.filter(name__in=chunk).order_by("id")
+                                                             .values_list("name", flat=True)))
 
     def _names(self, queryset, names):
         """Names to ids (or "ambiguous"; absent when not found): exact first, then ignoring case (one match only)."""
@@ -683,6 +786,19 @@ class DryRun:
         for product_id, tag in self._fetch(Product.tags.through.objects.filter(product_id__in=ids).order_by("id")
                                            .values_list("product_id", "tagulous_product_tags__name")):
             self.tags.setdefault(product_id, set()).add(tag)
+        # The labels of their current values (the diff's "before"), one statement per kind.
+        from dojo.pro.prioritization.models import PrioritizationEngine  # noqa: PLC0415 -- app registry
+
+        current = {"user": {self.rows[i][f"{c}_id"] for i in ids for c in CONTACT_FIELDS},
+                   "sla": {self.rows[i]["sla_configuration_id"] for i in ids},
+                   "lifecycle": {self.rows[i]["lifecycle_id"] for i in ids},
+                   "engine": {self.engines[i] for i in ids if i in self.engines}}
+        for bucket, model, key in (("user", Dojo_User, "username"), ("sla", SLA_Configuration, "name"),
+                                   ("lifecycle", Product_Lifecycle, "name"), ("engine", PrioritizationEngine, "name")):
+            labels = self.lookups[bucket]["label"]
+            wanted = sorted(v for v in current[bucket] if v is not None and v not in labels)
+            for chunk in chunks(wanted):
+                labels.update(self._fetch(model.objects.filter(id__in=chunk).order_by("id").values_list("id", key)))
 
     def find_asset(self, op, argument):
         """The asset key a reference names (raises _OpError), recorded on the operation for ``execute``."""
@@ -745,10 +861,46 @@ class DryRun:
 
     # ---- running ---------------------------------------------------------------------------------
 
+    def _guard(self, execute, sql, params, many, context):
+        """
+        Every statement of the dry run: counted against MAX_DRY_RUN_QUERIES (too_large past it), refused once the
+        deadline has passed (queries.ReadTimeoutError), and inside a transaction run with a statement_timeout of at
+        most the time left (lowered in 250 ms steps, never above what is left), so no statement outlives the deadline.
+        """
+        self.queries += 1
+        if self.queries > MAX_DRY_RUN_QUERIES:
+            self.exhausted = True
+            raise _OpError(code="too_large", field="asset", message=too_many_queries_message())
+        left_ms = int((self.deadline - time.monotonic()) * 1000)
+        if left_ms <= 0:
+            raise queries.ReadTimeoutError
+        if connection.in_atomic_block:
+            step = max(left_ms // 250 * 250, 1)
+            if self.timeout_ms is None or step < self.timeout_ms:
+                context["cursor"].cursor.execute(f"SET LOCAL statement_timeout = {step:d}")
+                self.timeout_ms = step
+        return execute(sql, params, many, context)
+
     def run(self, raw_ops):
+        """
+        The diff of ``raw_ops``, within MAX_DRY_RUN_OPS, MAX_PLAN_ROWS, MAX_DRY_RUN_QUERIES and the deadline. Raises
+        PlanError (too many operations) or queries.ReadTimeoutError (out of time).
+        """
         if len(raw_ops) > MAX_DRY_RUN_OPS:
             raise PlanError(_("A plan holds at most %(max)s operations. Split it into smaller plans.")
                             % {"max": MAX_DRY_RUN_OPS})
+        self.deadline = time.monotonic() + float(getattr(settings, "PRO_HIERARCHY_DRY_RUN_DEADLINE_S",
+                                                         DRY_RUN_DEADLINE_S))
+        timeout = int(getattr(settings, "PRO_HIERARCHY_STATEMENT_TIMEOUT_MS", queries.STATEMENT_TIMEOUT_MS))
+        self.timeout_ms = timeout if connection.in_atomic_block else None
+        with connection.execute_wrapper(self._guard):
+            diff = self._run(raw_ops)
+        if connection.in_atomic_block and self.timeout_ms is not None and self.timeout_ms < timeout:
+            with connection.cursor() as cursor:  # the writes that may follow get the hierarchy timeout back
+                cursor.execute(f"SET LOCAL statement_timeout = {timeout:d}")
+        return diff
+
+    def _run(self, raw_ops):
         self.ops = parse(raw_ops)
         try:
             self.resolve(self.ops)
@@ -811,8 +963,7 @@ class DryRun:
         name = op.values["name"]
         if self.created_orgs.get(name) is not op:
             raise _OpError(code="invalid", field="name", message=_("This plan already creates an organization with this name."))
-        self._charge()
-        if Product_Type.objects.filter(name=name).exists():
+        if name in self.existing_names["organization"]:
             raise _OpError(code="invalid", field="name", message=_("An organization with this name already exists."))
         if not user_has_global_permission(self.user, Permissions.Product_Type_Add):
             self._forbid(op, "name", _("No permission to create organizations."))
@@ -825,8 +976,7 @@ class DryRun:
         op.asset = key
         if self.created_assets.get(name) is not op:
             raise _OpError(code="invalid", field="name", message=_("This plan already creates an asset with this name."))
-        self._charge()
-        if Product.objects.filter(name=name).exists():
+        if name in self.existing_names["asset"]:
             raise _OpError(code="invalid", field="name", message=_("An asset with this name already exists."))
         organization = self.find_organization(op)
         op.resolved["organization"] = organization
@@ -843,8 +993,10 @@ class DryRun:
         if isinstance(organization, tuple):
             # An Organization the plan creates has no members yet: only a global permission adds to it.
             return user_has_global_permission(self.user, Permissions.Product_Type_Add_Product)
-        self._charge()
-        return queries.can_add_to_organization(self.user, organization)
+        if organization not in self.addable:
+            self._charge()
+            self.addable[organization] = queries.can_add_to_organization(self.user, organization)
+        return self.addable[organization]
 
     def _set_organization(self, op):
         asset = op.asset = self.find_asset(op, "asset")
@@ -893,10 +1045,9 @@ class DryRun:
     def _crossing(self, moving, organization):
         """As ``services.crossing_links``, over the plan's current state (links its earlier moves removed are gone)."""
         ids = [i for i in moving if isinstance(i, int)]
-        rows = self._count(list(AssetLink.objects.filter(Q(source_id__in=ids) | Q(target_id__in=ids))
-                                .exclude(id__in=self.links_removed).order_by("id")
-                                .values("id", "source_id", "target_id", "relationship")[:self._left()]))
-        self._load([r["source_id"] for r in rows] + [r["target_id"] for r in rows])
+        self._load_links(ids)
+        link_ids = sorted({link for i in ids for link in self.node_links.get(i, ())} - self.links_removed)
+        rows = [self.links[link] for link in link_ids]
         crossing = []
         for row in rows:
             if (row["source_id"] in moving) == (row["target_id"] in moving):

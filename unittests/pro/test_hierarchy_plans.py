@@ -4,9 +4,11 @@ import csv
 import io
 import json
 import re
+import time
 from datetime import timedelta
 from unittest.mock import patch
 
+from crum import get_current_user
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import connection
@@ -18,8 +20,10 @@ from drf_spectacular.drainage import GENERATOR_STATS
 from drf_spectacular.settings import spectacular_settings
 from rest_framework.authtoken.models import Token
 
+from dojo.authorization import query_filters
+from dojo.authorization.roles_permissions import Action, permission_to_action
 from dojo.models import Product, Product_Type, SLA_Configuration
-from dojo.pro.hierarchy import plans, services, tasks
+from dojo.pro.hierarchy import plans, queries, services, tasks
 from dojo.pro.hierarchy.models import AssetLink, ChangePlan
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
@@ -1007,3 +1011,121 @@ class PlanBoundsTest(PlanMixin, DojoTestCase):
         lines = text.strip().splitlines()
         self.assertEqual(4, len(lines), lines)  # header, the first chunk's two assets, then the marker
         self.assertTrue(lines[-1].startswith('"# The read took too long and was stopped'), lines[-1])
+
+
+class PlanDryRunBoundsTest(PlanMixin, DojoTestCase):
+
+    """The dry run's statement count and wall time: set-based permission reads, a query cap and a deadline."""
+
+    def view_only(self, user):
+        """``user`` keeps every view result and gets an edit / add query that runs and returns nothing."""
+        for key in ("product.get_authorized_products", "product_type.get_authorized_product_types"):
+            original = query_filters.get_auth_filter(key)
+
+            def restricted(permission, user=None, _original=original, _key=key, _pk=user.pk):
+                acting = user if user is not None else get_current_user()
+                model = Product if _key.startswith("product.") else Product_Type
+                if acting is not None and acting.pk == _pk and permission_to_action(permission) != Action.View:
+                    return model.objects.filter(pk__lt=0)  # a real statement that finds nothing
+                return _original(permission, user=user) if _key.startswith("product.") else _original(permission)
+
+            query_filters.register_auth_filter(key, restricted, override=True)
+            self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
+
+    def plan_ops(self, assets):
+        ops = []
+        for i, asset in enumerate(assets):
+            kind = i % 3
+            if kind == 0:
+                ops.append({"op": "set_fields", "asset": asset.id, "fields": {"user_records": i}})
+            elif kind == 1:
+                ops.append({"op": "set_parent", "asset": asset.id, "parent": self.root.id})
+            else:
+                ops.append({"op": "set_organization", "asset": asset.id, "organization": self.org2.id})
+        return ops
+
+    def statements(self, user, ops):
+        with CaptureQueriesContext(connection) as ctx:
+            diff = plans.DryRun(user).run(ops)
+        return len(ctx.captured_queries), diff
+
+    def test_permission_reads_are_set_based(self):
+        self.view_only(self.reader)
+        assets = [Product.objects.create(name=f"AH Bulk {i:03d}", prod_type=self.org1, description="b")
+                  for i in range(90)]
+        counts = {}
+        for n in (15, 90):
+            for user in (self.reader, self.editor):
+                count, diff = self.statements(user, self.plan_ops(assets[:n]))
+                counts[n, user.username] = count
+                codes = {e["code"] for e in diff["errors"]}
+                # The reader may not edit the assets (forbidden) and cannot see Organization Two (not_found).
+                self.assertEqual({"forbidden", "not_found"} if user == self.reader else set(), codes,
+                                 (n, user.username))
+        # The statements do not grow with the operations (all within one LOAD_CHUNK).
+        self.assertEqual(counts[15, "ah-reader"], counts[90, "ah-reader"], counts)
+        self.assertEqual(counts[15, "ah-editor"], counts[90, "ah-editor"], counts)
+        # Past LOAD_CHUNK they grow with the chunks only: 90 assets in chunks of 30 against chunks of 90.
+        with patch("dojo.pro.hierarchy.plans.LOAD_CHUNK", 30):
+            chunked, _diff = self.statements(self.editor, self.plan_ops(assets))
+        self.assertLess(chunked, counts[90, "ah-editor"] + 3 * 8, counts)
+
+    def test_query_cap(self):
+        before = self.state()
+        with patch("dojo.pro.hierarchy.plans.MAX_DRY_RUN_QUERIES", 3):
+            body = self.create(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
+                                             {"op": "set_fields", "asset": self.leaf.id,
+                                              "fields": {"user_records": 2}}]).json()
+        message = "This plan needs more than 3 database queries to check. Split it into smaller plans."
+        self.assertEqual([(0, "too_large", "asset", message), (1, "too_large", "asset", message)], self.errors(body))
+        self.assertEqual(before, self.state())
+
+    def test_deadline_stops_the_dry_run_and_writes_nothing(self):
+        def slow(execute, sql, params, many, context):
+            if "dojo_product" in sql:
+                time.sleep(0.2)
+            return execute(sql, params, many, context)
+
+        ops = [{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id}]
+        draft = self.make(self.editor, ops)
+        timeout = {"detail": ("The hierarchy read took too long and was stopped. Ask for fewer levels or nodes, or "
+                              "narrow it to fewer assets."), "code": "timeout"}
+        with self.settings(PRO_HIERARCHY_DRY_RUN_DEADLINE_S=0.5), connection.execute_wrapper(slow), \
+                self.assertNoLogs("django.request", level="WARNING"):
+            response = self.create(self.editor, ops)
+        self.assertEqual((503, timeout), (response.status_code, response.json()))
+        self.assertEqual(1, ChangePlan.objects.count())
+        # The background check under the locks has the same deadline: the plan fails and nothing is written.
+        response, dispatched = self.apply(self.editor, draft)
+        self.assertEqual(202, response.status_code)
+        before = self.state()
+        with self.settings(PRO_HIERARCHY_DRY_RUN_DEADLINE_S=0.5), connection.execute_wrapper(slow):
+            self.run_dispatched(dispatched)
+        draft.refresh_from_db()
+        self.assertEqual("failed", draft.status)
+        self.assertEqual("Checking or writing the plan took too long and was stopped, so nothing was changed. Split it "
+                         "into smaller plans.", draft.result.get("error"))
+        self.assertEqual(before, self.state())
+
+    def test_no_statement_outlives_the_deadline(self):
+        assets = [Product.objects.create(name=f"AH Clock {i}", prod_type=self.org1, description="c") for i in range(3)]
+        run = plans.DryRun(self.editor)
+        seen = []
+
+        def probe(execute, sql, params, many, context):
+            if sql.startswith("SET LOCAL statement_timeout"):  # the run hands the hierarchy timeout back at its end
+                return execute(sql, params, many, context)
+            time.sleep(0.05)  # the clock runs down while the dry run works
+            started = time.monotonic()
+            result = execute(sql, params, many, context)
+            raw = context["cursor"].cursor
+            raw.execute("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+            seen.append((raw.fetchone()[0], int((run.deadline - started) * 1000)))
+            return result
+
+        with self.settings(PRO_HIERARCHY_DRY_RUN_DEADLINE_S=0.6), contextlib.suppress(queries.ReadTimeoutError), \
+                queries.statement_timeout(), connection.execute_wrapper(probe):
+            run.run(self.plan_ops(assets) * 4)
+        self.assertGreater(len(seen), 3, seen)
+        self.assertEqual([], [(timeout, left) for timeout, left in seen if timeout > left], seen)
+        self.assertGreater(len({timeout for timeout, _left in seen}), 1, seen)  # lowered as the time ran out
