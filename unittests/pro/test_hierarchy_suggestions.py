@@ -969,6 +969,22 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
                           "resolved"], components["HierarchySuggestionList"]["properties"]["status"]["enum"])
         self.assertEqual({"draft_id", "revision"}, set(components["HierarchySuggestionApplyRequest"]["required"]))
         self.assertEqual(["reason"], components["HierarchySuggestionDismissRequest"]["required"])
+        # The group, member and row reads: their real shapes, with nothing that counts what the reader cannot see.
+        for name in ("HierarchySuggestionGroups", "HierarchySuggestionGroup", "HierarchySuggestionMembers",
+                     "HierarchySuggestionRows"):
+            self.assertIn(name, components)
+        self.assertEqual({"count", "members_total", "results"},
+                         set(components["HierarchySuggestionGroups"]["properties"]))
+        self.assertNotIn("members_visible", components["HierarchySuggestionGroup"]["properties"])
+        self.assertEqual({"count", "results"}, set(components["HierarchySuggestionMembers"]["properties"]))
+        self.assertEqual({"count", "filters", "results"}, set(components["HierarchySuggestionRows"]["properties"]))
+        for path, ref in ((f"{API}suggestions/{{id}}/groups/", "HierarchySuggestionGroups"),
+                          (f"{API}suggestions/{{id}}/groups/{{gid}}/members/", "HierarchySuggestionMembers"),
+                          (f"{API}suggestions/{{id}}/rows/", "HierarchySuggestionRows")):
+            operation = schema["paths"][path]["get"]
+            self.assertEqual(f"#/components/schemas/{ref}",
+                             operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"])
+            self.assertNotIn("hidden", operation["description"])
         for name in ("HierarchySuggestionSnoozeRequest", "HierarchySuggestionEditsRequest",
                      "HierarchySuggestionUndoRequest", "HierarchyCheckRequest", "HierarchyHealthSettings",
                      "PatchedHierarchyHealthSettingsRequest", "HierarchyFlatStructureRequest", "HierarchyTouching",

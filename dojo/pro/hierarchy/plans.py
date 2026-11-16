@@ -1233,10 +1233,20 @@ class DryRun:
         diff["errors"].sort(key=operator.itemgetter("op_index"))
         orgs = sorted((o for o in self.recalculated_orgs if isinstance(o, tuple) or o in self.visible_orgs),
                       key=lambda o: (isinstance(o, tuple), str(o)))
+        # The assets behind the two figures are kept (ids, and the names of assets the plan creates), so the figures
+        # are counted again for each viewer over what they can see (_Redaction.view).
         diff["recalculation"] = {
             "organizations": [{"id": o if isinstance(o, int) else None, "name": self.org_label(o)} for o in orgs],
-            "sla_recalculated": len(self.sla_recalculated), "assets_reprioritized": len(self.reprioritized)}
+            "sla_recalculated": len(self.sla_recalculated), "assets_reprioritized": len(self.reprioritized),
+            "sla_recalculated_assets": _asset_keys(self.sla_recalculated),
+            "assets_reprioritized_assets": _asset_keys(self.reprioritized)}
         diff["summary"] = summarize(diff)
+
+
+def _asset_keys(keys):
+    """Asset keys as JSON: ``{"ids": [existing ids], "created": [names of assets the plan creates]}``."""
+    return {"ids": sorted(k for k in keys if isinstance(k, int)),
+            "created": sorted(k[1] for k in keys if isinstance(k, tuple))}
 
 
 def _label_query(model, key):
@@ -1390,6 +1400,13 @@ class _Redaction:
                 return True
         return False
 
+    def entry_hidden(self, entry):
+        """Whether an entry names an asset or Organization the viewer cannot see (in any of its id fields)."""
+        if entry.get("code") == "link_not_restored" and "source_id" not in entry:
+            return True  # an undo note stored before notes carried the source's id: its message names the source
+        return any(self.hidden_asset(entry.get(name)) for name in ENTRY_ASSETS) or self.hidden_org(
+            entry.get("organization_id"))
+
     def op_left_out(self, index):
         return isinstance(index, int) and index in self.hidden_ops
 
@@ -1406,7 +1423,7 @@ class _Redaction:
             kept.append(self.renumber(entry, key))
         return kept
 
-    def _change_hidden(self, change):
+    def change_hidden(self, change):
         if self.hidden_asset(change.get("asset_id")) or self.hidden_asset(change.get("via_asset_id")):
             return True
         if change.get("field") == "parent":
@@ -1418,16 +1435,12 @@ class _Redaction:
     def view(self):
         diff, result = self.diff, self.result
         clean = {**diff}
-        clean["changes"] = self.keep(diff.get("changes", []), self._change_hidden)
-        clean["parent_links_removed"] = self.keep(
-            diff.get("parent_links_removed", []),
-            lambda link: self.hidden_asset(link.get("source_id")) or self.hidden_asset(link.get("target_id")))
+        clean["changes"] = self.keep(diff.get("changes", []), self.change_hidden)
+        clean["parent_links_removed"] = self.keep(diff.get("parent_links_removed", []), self.entry_hidden)
         for key in ("errors", "warnings"):
-            clean[key] = self.keep(diff.get(key, []), lambda entry: self.hidden_asset(entry.get("asset_id")))
-        clean["ops"] = self.keep(diff.get("ops", []), lambda entry: self.hidden_asset(entry.get("asset_id")),
-                                 key="index")
-        clean["assets_kept"] = self.keep(diff.get("assets_kept", []),
-                                         lambda entry: self.hidden_asset(entry.get("asset_id")))
+            clean[key] = self.keep(diff.get(key, []), self.entry_hidden)
+        clean["ops"] = self.keep(diff.get("ops", []), self.entry_hidden, key="index")
+        clean["assets_kept"] = self.keep(diff.get("assets_kept", []), self.entry_hidden)
         clean["assets_created"] = self.keep(diff.get("assets_created", []),
                                             lambda entry: self.hidden_org(entry.get("organization_id")))
         clean["organizations_created"] = self.keep(diff.get("organizations_created", []), lambda _entry: False)
@@ -1435,13 +1448,23 @@ class _Redaction:
         organizations = recalculation.get("organizations", [])
         recalculation["organizations"] = [entry for entry in organizations if not self.hidden_org(entry.get("id"))]
         self.dropped |= len(recalculation["organizations"]) != len(organizations)
+        created = {entry.get("name") for entry in clean["assets_created"]}
+        for figure, key in (("sla_recalculated", "sla_recalculated_assets"),
+                            ("assets_reprioritized", "assets_reprioritized_assets")):
+            stored = recalculation.pop(key, None)
+            if stored is None:
+                recalculation[figure] = None  # a plan stored before the assets were kept: no count for this viewer
+                continue
+            counted = (sum(1 for i in stored.get("ids", []) if i in self.seen)
+                       + sum(1 for name in stored.get("created", []) if name in created))
+            self.dropped |= counted != len(stored.get("ids", [])) + len(stored.get("created", []))
+            recalculation[figure] = counted
         clean["recalculation"] = recalculation
         clean_result = dict(result)
         if "drift" in result:
-            clean_result["drift"] = self.keep(result["drift"], lambda entry: self.hidden_asset(entry.get("asset_id")))
+            clean_result["drift"] = self.keep(result["drift"], self.entry_hidden)
         if "errors" in result:
-            clean_result["errors"] = self.keep(result["errors"],
-                                               lambda entry: self.hidden_asset(entry.get("asset_id")))
+            clean_result["errors"] = self.keep(result["errors"], self.entry_hidden)
         for key in ("applied_ops", "failed_ops", "not_applied_ops"):
             if key in result:
                 clean_result[key] = [self.mapping[i] for i in result[key] if i in self.mapping]
@@ -1481,6 +1504,12 @@ class _Redaction:
         return shown
 
 
+# The id fields an entry (error, warning, note, drift, kept asset) may name an asset in; ``organization_id`` names an
+# Organization. An entry naming anything the viewer cannot see is left out.
+ENTRY_ASSETS = ("asset_id", "source_id", "target_id", "via_asset_id")
+RECALCULATED = ("sla_recalculated_assets", "assets_reprioritized_assets")
+
+
 def _created(ops):
     return {kind: {op.get("name") for op in ops if isinstance(op, dict) and op.get("op") == kind}
             for kind in ("create_asset", "create_organization")}
@@ -1498,9 +1527,13 @@ def _mentioned(diff, result):
     for link in diff.get("parent_links_removed", []):
         assets |= _ids(link.get("source_id"), link.get("target_id"))
     for key in ("errors", "warnings", "ops", "assets_kept"):
-        assets |= _ids(*(entry.get("asset_id") for entry in diff.get(key, [])))
+        for entry in diff.get(key, []):
+            assets |= _ids(*(entry.get(name) for name in ENTRY_ASSETS))
+            organizations |= _ids(entry.get("organization_id"))
     for entry in [*result.get("drift", []), *result.get("errors", [])]:
-        assets |= _ids(entry.get("asset_id"))
+        assets |= _ids(*(entry.get(name) for name in ENTRY_ASSETS))
+    for figure in RECALCULATED:
+        assets |= _ids(*((diff.get("recalculation", {}).get(figure) or {}).get("ids", [])))
     assets |= _ids(*(entry.get("id") for entry in result.get("assets_created", [])))
     organizations |= _ids(*(entry.get("id") for entry in result.get("organizations_created", [])))
     organizations |= _ids(*(entry.get("organization_id") for entry in diff.get("assets_created", [])))
@@ -1558,7 +1591,9 @@ def redact(plan, user):
     counted from what is left. Superusers see the stored plan.
     """
     if user.is_superuser:
-        return {**(plan.diff or empty_diff()), "touches_hidden_assets": False}, plan.result or {}
+        diff = plan.diff or empty_diff()
+        recalculation = {k: v for k, v in diff.get("recalculation", {}).items() if k not in RECALCULATED}
+        return {**diff, "recalculation": recalculation, "touches_hidden_assets": False}, plan.result or {}
     return _Redaction(plan, user).view()
 
 
@@ -1630,7 +1665,8 @@ def drift(recorded, current):
     for key in sorted(old_links.keys() ^ new_links.keys()):
         link = old_links.get(key) or new_links.get(key)
         found.append({"kind": "link", "op_index": link["op_index"], "asset_id": link["target_id"],
-                      "asset_name": link["target_name"], "key": [link["source_name"], link["target_name"]],
+                      "source_id": link["source_id"], "asset_name": link["target_name"],
+                      "key": [link["source_name"], link["target_name"]],
                       "recorded": key in old_links, "current": key in new_links})
     for kind, section in (("organization", "organizations_created"), ("asset", "assets_created")):
         old_names = {entry["name"] for entry in recorded.get(section, [])}
@@ -1639,6 +1675,29 @@ def drift(recorded, current):
                       "recorded": name in old_names, "current": name in new_names}
                      for name in sorted(old_names ^ new_names))
     return found
+
+
+def hidden_refusal_message():
+    return _("This plan concerns assets or organizations you cannot see, so you cannot apply it.")
+
+
+def _refusal(plan, user, detail, entries=(), *, error=PlanError):
+    """
+    A refusal of ``plan`` for ``user`` (``error``: PlanError or PlanLockedError) whose entries come from the stored
+    diff or a fresh dry run over the stored operations (stored op_index). A superuser gets them as they are. Anyone
+    else gets them redacted and numbered as in ``redact``, unless the plan concerns anything they cannot see: then the
+    refusal says only that (code hidden_assets), with no entry and no count.
+    """
+    entries = list(entries)
+    if not user.is_superuser:
+        redaction = _Redaction(plan, user)
+        entries = redaction.keep(entries, redaction.entry_hidden)
+        redaction.view()  # every entry of the plan itself counts too
+        if redaction.dropped:
+            return PlanError(hidden_refusal_message(), code="hidden_assets")
+    if error is PlanLockedError:
+        return PlanLockedError(entries)
+    return PlanError(detail, errors=entries)
 
 
 def _locked(diff):
@@ -1666,14 +1725,15 @@ def apply(plan, user, *, from_suggestion=False):
         if plan.status != PlanStatus.DRAFT:
             raise PlanError(_("Only a draft plan can be applied."))
         if plan.diff.get("errors"):
-            raise PlanError(_("This plan has errors, so it cannot be applied. Fix the operations and create a new "
-                              "plan."), errors=redact(plan, user)[0]["errors"])
+            raise _refusal(plan, user, _("This plan has errors, so it cannot be applied. Fix the operations and "
+                                         "create a new plan."), plan.diff["errors"])
         current = bounded_dry_run(user, plan.ops)[1]
         if current["errors"]:
-            raise PlanError(_("Some operations are refused now, so nothing was applied."), errors=current["errors"])
+            raise _refusal(plan, user, _("Some operations are refused now, so nothing was applied."),
+                           current["errors"])
         locked = _locked(current)
         if locked:
-            raise PlanLockedError(locked)
+            raise _refusal(plan, user, "", locked, error=PlanLockedError)
         found = drift(plan.diff, current)
         if found:
             plan.status = PlanStatus.STALE
@@ -1989,9 +2049,13 @@ def undo(plan, user, *, from_suggestion=False):
     if not applied:
         raise PlanError(_("Nothing of this plan was applied, so there is nothing to undo."))
     diff = plan.diff
+    # Only what ``user`` may see is reversed: an undo built from what concerns a hidden asset would name it.
+    redaction = None if user.is_superuser else _Redaction(plan, user)
     ops, notes = [], []
     for change in diff.get("changes", []):
         if change["op_index"] not in applied or change.get("asset_id") is None:
+            continue
+        if redaction is not None and (redaction.op_left_out(change["op_index"]) or redaction.change_hidden(change)):
             continue
         asset = {"id": change["asset_id"]}
         if change["field"] == "organization":
@@ -2017,24 +2081,30 @@ def undo(plan, user, *, from_suggestion=False):
     for link in diff.get("parent_links_removed", []):
         if link["op_index"] not in applied:
             continue
+        if redaction is not None and (redaction.op_left_out(link["op_index"]) or redaction.entry_hidden(link)):
+            continue
         if link["relationship"] == Relationship.PARENT:
             ops.append({"op": "set_parent", "asset": {"id": link["target_id"]}, "parent": {"id": link["source_id"]}})
         else:
+            # Every asset a note mentions is an id field (the redaction drops the note when any is hidden); the
+            # message names none of them.
             notes.append({"op": "set_organization", "code": "link_not_restored", "field": "relationship",
-                          "op_index": None, "asset_id": link["target_id"],
-                          "asset_name": link["target_name"],
-                          "message": _("The %(relationship)s link from %(source)s is not restored: only connectors "
-                                       "and suggestions create it.") % {"relationship": link["relationship"],
-                                                                        "source": link["source_name"]}})
+                          "op_index": None, "asset_id": link["target_id"], "asset_name": link["target_name"],
+                          "source_id": link["source_id"], "source_name": link["source_name"],
+                          "relationship": link["relationship"],
+                          "message": _("This %(relationship)s link is not restored: only connectors and suggestions "
+                                       "create it.") % {"relationship": link["relationship"]}})
     notes.extend({"op": "create_organization", "code": "organization_kept", "field": "name", "op_index": None,
-                  "asset_id": None, "asset_name": "",
-                  "message": _("Organization %(name)s, which the plan created, is left in place.") % {"name": e["name"]}}
-                 for e in plan.result.get("organizations_created", []))
+                  "asset_id": None, "asset_name": "", "organization_id": e["id"], "organization_name": e["name"],
+                  "message": _("This organization, which the plan created, is left in place.")}
+                 for e in plan.result.get("organizations_created", [])
+                 if redaction is None or not redaction.hidden_org(e["id"]))
     rebuilt = create_plan(user, (_("Undo %(name)s") % {"name": plan.name})[:255], ops, source=PlanSource.UNDO,
                           inverse_of=plan, notes=notes, suggestion=plan.suggestion if from_suggestion else None)
     kept = [{"asset_id": entry["id"], "asset_name": entry["name"],
              "reasons": [_("Change plans here never delete an asset. Delete it from its page if it is not needed.")]}
-            for entry in plan.result.get("assets_created", [])]
+            for entry in plan.result.get("assets_created", [])
+            if redaction is None or not redaction.hidden_asset(entry["id"])]
     if kept:
         rebuilt.diff["assets_kept"] = kept
         rebuilt.diff["summary"] = rebuilt.summary = summarize(rebuilt.diff)

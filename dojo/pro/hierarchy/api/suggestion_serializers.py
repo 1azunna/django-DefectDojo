@@ -145,6 +145,50 @@ class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
         return self.context["view"].config.phone_apply_max_assets
 
 
+class HierarchySuggestionAssetRefSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class HierarchySuggestionGroupSerializer(serializers.Serializer):
+
+    """A group of the fix as the viewer sees it: only assets they can see are counted or named."""
+
+    gid = serializers.CharField()
+    name = serializers.CharField()
+    lands_in = serializers.ChoiceField(choices=["new", "existing"])
+    existing_id = serializers.IntegerField(allow_null=True)
+    excluded = serializers.BooleanField()
+    members = serializers.IntegerField(help_text="Members you can see, included or not.")
+    members_included = serializers.IntegerField()
+    examples = HierarchySuggestionAssetRefSerializer(many=True)
+    dimensions = serializers.ListField(child=serializers.CharField())
+
+
+class HierarchySuggestionGroupsSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    members_total = serializers.IntegerField(help_text="Every group's members you can see, added up.")
+    results = HierarchySuggestionGroupSerializer(many=True)
+
+
+class HierarchySuggestionMemberSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    state = serializers.ChoiceField(choices=["included", "excluded", "moved"])
+    reason = serializers.CharField()
+
+
+class HierarchySuggestionMembersSerializer(serializers.Serializer):
+    count = serializers.IntegerField(help_text="Members of the group you can see.")
+    results = HierarchySuggestionMemberSerializer(many=True)
+
+
+class HierarchySuggestionRowsSerializer(serializers.Serializer):
+    count = serializers.IntegerField(help_text="Rows you can see.")
+    filters = serializers.DictField(child=serializers.IntegerField(), help_text="Your rows behind each filter.")
+    results = serializers.ListField(child=serializers.DictField())
+
+
 class PaginatedHierarchySuggestionListListSerializer(serializers.Serializer):
     count = serializers.IntegerField()
     next = serializers.URLField(allow_null=True, required=False)

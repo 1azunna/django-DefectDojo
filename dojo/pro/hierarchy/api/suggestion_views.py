@@ -123,11 +123,11 @@ class SuggestionGroupsView(SuggestionAPIView):
                     OpenApiParameter("ordering", str, description="'-members' for the largest groups first; by name "
                                                                   "otherwise."),
                     OpenApiParameter("search", str, description="Only rows whose name contains this text.")],
-        responses={200: OpenApiResponse(description="{count, members_total, results}"), **NOT_FOUND, **READ_ERRORS},
-        description="The groups of the fix under your current draft's edits, server-paged: one per destination, with "
-                    "its name, whether it exists already (existing_id) or the plan creates it, how many members it "
-                    "has and how many you can see, and a few examples. members_total adds up every group's members. "
-                    "A group none of whose assets you can see has no name.")
+        responses={200: sapi.HierarchySuggestionGroupsSerializer, **NOT_FOUND, **READ_ERRORS},
+        description="The groups of the fix under your current draft's edits, server-paged: one per destination you "
+                    "can see, with its name, whether it exists already (existing_id) or the plan creates it, its "
+                    "members you can see (included or not) and a few examples. members_total adds up those members. "
+                    "A group that holds only through assets you cannot see is not listed; nothing counts them.")
     @timed
     def get(self, request, id):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)
@@ -141,10 +141,10 @@ class SuggestionGroupMembersView(SuggestionAPIView):
         parameters=[OpenApiParameter("limit", int, description="Rows per page (at most 200, default 50)."),
                     OpenApiParameter("offset", int),
                     OpenApiParameter("search", str, description="Only rows whose name contains this text.")],
-        responses={200: OpenApiResponse(description="{count, hidden, results}"), **NOT_FOUND, **READ_ERRORS},
+        responses={200: sapi.HierarchySuggestionMembersSerializer, **NOT_FOUND, **READ_ERRORS},
         description="The members of one group under your current draft's edits, server-paged: the assets you can "
-                    "see, whether each is included, excluded or moved, and why it is in the group. The others are "
-                    "counted in hidden.")
+                    "see, whether each is included, excluded or moved, and why it is in the group. Nothing counts "
+                    "the others.")
     @timed
     def get(self, request, id, gid):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)
@@ -162,12 +162,11 @@ class SuggestionRowsView(SuggestionAPIView):
                     OpenApiParameter("limit", int, description="Rows per page (at most 200, default 50)."),
                     OpenApiParameter("offset", int),
                     OpenApiParameter("search", str, description="Only rows whose name contains this text.")],
-        responses={200: OpenApiResponse(description="{count, hidden, filters, results}"), **NOT_FOUND,
-                   **READ_ERRORS},
+        responses={200: sapi.HierarchySuggestionRowsSerializer, **NOT_FOUND, **READ_ERRORS},
         description="The suggestion's own list, server-paged and read as it is now: the organization that holds "
                     "nothing, the stale assets, the priority data table, the assets with CI engagement sprawl, or a "
-                    "connector's unmapped records. Rows you cannot see are counted in hidden, not listed; filters "
-                    "counts the rows behind each filter. 400 for a suggestion whose fix has groups instead.")
+                    "connector's unmapped records. Only rows you can see are listed or counted; filters counts your "
+                    "rows behind each filter. 400 for a suggestion whose fix has groups instead.")
     @timed
     def get(self, request, id):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)

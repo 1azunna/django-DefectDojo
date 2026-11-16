@@ -665,6 +665,115 @@ class PlanRedactionTest(PlanMixin, DojoTestCase):
         self.assertEqual(201, response.status_code, response.content)
         self.assertEqual([], ChangePlan.objects.get(id=response.json()["id"]).ops)
 
+    def test_recalculation_figures_count_only_visible_assets(self):
+        SLA_Configuration.objects.create(name="AH Redaction SLA", description="d")
+        plan = self.make(self.editor, [
+            {"op": "set_fields", "asset": self.leaf.id, "fields": {
+                "business_criticality": "high", "sla_configuration": {"match": {"name": "AH Redaction SLA"}}}},
+            {"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 3}}])
+        stored = plan.diff["recalculation"]
+        self.assertEqual((2, 1), (stored["assets_reprioritized"], stored["sla_recalculated"]))
+        self.hide_from_editor(self.leaf)
+        recalculation = self.api(self.editor).get(f"{PLANS}{plan.id}/").json()["diff"]["recalculation"]
+        self.assertEqual((1, 0), (recalculation["assets_reprioritized"], recalculation["sla_recalculated"]))
+        self.assertEqual(set(), {"assets_reprioritized_assets", "sla_recalculated_assets"} & set(recalculation))
+        page = self.client
+        page.force_login(self.editor)
+        content = page.get(reverse("pro_hierarchy_plan", args=[plan.id])).content.decode()
+        figures = re.findall(r"<dt>(Reprioritized|SLA Recalculated)</dt><dd[^>]*>([^<]*)</dd>", content)
+        self.assertEqual([("Reprioritized", "1"), ("SLA Recalculated", "0")], figures)
+        # A plan stored before the assets behind the figures were kept: no figure for anyone but superusers.
+        for key in ("assets_reprioritized_assets", "sla_recalculated_assets"):
+            plan.diff["recalculation"].pop(key)
+        plan.save(update_fields=["diff"])
+        recalculation = self.api(self.editor).get(f"{PLANS}{plan.id}/").json()["diff"]["recalculation"]
+        self.assertEqual((None, None), (recalculation["assets_reprioritized"], recalculation["sla_recalculated"]))
+        admin = self.api(self.admin).get(f"{PLANS}{plan.id}/").json()["diff"]["recalculation"]
+        self.assertEqual((2, 1), (admin["assets_reprioritized"], admin["sla_recalculated"]))
+
+    def test_apply_refusals_never_name_what_the_applier_cannot_see(self):
+        hidden_id = str(self.leaf.id)
+        # A fresh dry run refuses the operation on Leaf ('<id>' not found): the refusal says only that.
+        fresh = self.make(self.editor, [{"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 1}},
+                                        {"op": "set_fields", "asset": self.leaf.id, "fields": {"user_records": 2}}])
+        # The stored diff has an error on Leaf (cross organization).
+        stored = self.make(self.editor, [{"op": "set_parent", "asset": self.leaf.id, "parent": self.other.id}])
+        # Spare is recalculating: a locked warning; the plan also changes Leaf.
+        SLA_Configuration.objects.create(name="AH Locked SLA", description="d")
+        locked = self.make(self.editor, [
+            {"op": "set_fields", "asset": self.leaf.id, "fields": {"user_records": 4}},
+            {"op": "set_fields", "asset": self.spare.id, "fields": {"sla_configuration": {"match": {
+                "name": "AH Locked SLA"}}}}])
+        # Spare is recalculating, and the plan's only mention of Leaf is a note: its fresh dry run is clean, so the
+        # refusal is the locked one.
+        noted = plans.create_plan(self.editor, "noted", [{"op": "set_fields", "asset": self.spare.id, "fields": {
+            "sla_configuration": {"match": {"name": "AH Locked SLA"}}}}], notes=[{
+                "op": "set_fields", "code": "note", "field": "asset", "op_index": None, "asset_id": self.leaf.id,
+                "asset_name": "AH Leaf", "message": "Noted."}])
+        Product.objects.filter(id=self.spare.id).update(async_updating=True)
+        self.hide_from_editor(self.leaf)
+        for plan in (fresh, stored, locked, noted):
+            response, dispatched = self.apply(self.editor, plan)
+            with self.subTest(plan=plan.ops):
+                self.assertEqual((400, {"detail": plans.hidden_refusal_message(), "code": "hidden_assets"}, []),
+                                 (response.status_code, response.json(), dispatched))
+                self.assertNotIn(hidden_id, response.content.decode())
+        # Without anything hidden, the locked refusal lists its operation as the viewer numbers it.
+        visible = self.make(self.editor, [{"op": "set_fields", "asset": self.spare.id, "fields": {
+            "sla_configuration": {"match": {"name": "AH Locked SLA"}}}}])
+        response, _dispatched = self.apply(self.editor, visible)
+        self.assertEqual((409, [(0, self.spare.id)]),
+                         (response.status_code, [(e["op_index"], e["asset_id"]) for e in response.json()["locked"]]))
+
+    def test_undo_notes_name_nothing_the_viewer_cannot_see(self):
+        # Moving Contained to Org Two cuts Root contains Contained: undo cannot restore that link and notes it.
+        plan = self.apply_now(self.editor, self.make(self.editor, [
+            {"op": "set_organization", "asset": self.contained.id, "organization": self.org2.id}]))
+        undo = self.post(self.editor, plan, "undo").json()
+        note = next(w for w in undo["diff"]["warnings"] if w["code"] == "link_not_restored")
+        self.assertEqual((self.contained.id, self.root.id, "AH Root", "contains",
+                          "This contains link is not restored: only connectors and suggestions create it."),
+                         (note["asset_id"], note["source_id"], note["source_name"], note["relationship"],
+                          note["message"]))
+        # Once Root is hidden from the editor, neither the undo they build nor the one they read names it.
+        self.hide_from_editor(self.root)
+        for body in (self.api(self.editor).get(f"{PLANS}{undo['id']}/").json(),
+                     self.post(self.editor, plan, "undo").json()):
+            with self.subTest(undo=body["id"]):
+                self.assertEqual([], [w for w in body["diff"]["warnings"] if w["code"] == "link_not_restored"])
+                self.assertNotIn("AH Root", json.dumps(body))
+                self.assertNotIn(f'"source_id": {self.root.id}', json.dumps(body))
+        # A note stored before notes carried the source's id is left out for everyone but superusers.
+        legacy = ChangePlan.objects.get(id=undo["id"])
+        legacy.diff["warnings"] = [{k: v for k, v in w.items() if k not in {"source_id", "source_name"}}
+                                   for w in legacy.diff["warnings"]]
+        legacy.save(update_fields=["diff"])
+        # Partial sees Org One and Org Two (Contained, the note's asset, now in Org Two) and Root: only the missing
+        # source id leaves the note out.
+        self.org1.authorized_users.add(self.partial)
+        self.org2.authorized_users.add(self.partial)
+        legacy.created_by = self.partial
+        legacy.save(update_fields=["created_by"])
+        warnings = self.api(self.partial).get(f"{PLANS}{legacy.id}/").json()["diff"]["warnings"]
+        self.assertEqual([], [w for w in warnings if w["code"] == "link_not_restored"])
+
+    def test_organization_kept_notes_follow_organization_visibility(self):
+        plan = self.apply_now(self.admin, self.make(self.admin, [
+            {"op": "create_organization", "name": "AH Kept Org"},
+            {"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 9}}]))
+        undo = plans.undo(plan, self.admin)
+        kept = Product_Type.objects.get(name="AH Kept Org")
+        note = next(w for w in undo.diff["warnings"] if w["code"] == "organization_kept")
+        self.assertEqual((kept.id, "AH Kept Org", "This organization, which the plan created, is left in place."),
+                         (note["organization_id"], note["organization_name"], note["message"]))
+        ChangePlan.objects.filter(id=undo.id).update(created_by=self.editor)  # the editor reads it as its author
+        body = self.api(self.editor).get(f"{PLANS}{undo.id}/").json()
+        self.assertEqual([], [w for w in body["diff"]["warnings"] if w["code"] == "organization_kept"])
+        self.assertNotIn("AH Kept Org", json.dumps(body))
+        kept.authorized_users.add(self.editor)
+        body = self.api(self.editor).get(f"{PLANS}{undo.id}/").json()
+        self.assertEqual(["organization_kept"], [w["code"] for w in body["diff"]["warnings"]])
+
 
 class PlanReadTest(PlanMixin, DojoTestCase):
 
