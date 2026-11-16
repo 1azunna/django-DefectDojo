@@ -117,6 +117,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.rules.tasks.sweep_pending_rule_events": ((), {}),
             "dojo.pro.remediation.tasks.regroup_product_task": ((self.asset_a.id,), {}),
             "dojo.pro.remediation.tasks.regroup_products": (([self.asset_a.id],), {}),
+            "dojo.pro.hierarchy.tasks.apply_change_plan": ((1, self.admin.id), {}),
         }
 
     def test_every_pro_task_uses_the_read_only_guard(self):
