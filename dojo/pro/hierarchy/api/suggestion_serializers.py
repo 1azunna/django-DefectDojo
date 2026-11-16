@@ -1,0 +1,307 @@
+"""Pro's v2 hierarchy suggestion and health components (HierarchySuggestionList, ...Detail, ...Draft, requests)."""
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers
+
+from dojo.pro.hierarchy.models import Confidence, DismissReason, ScopeType, SuggestionStatus
+
+
+class HierarchySuggestionPlanRefSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    status = serializers.CharField()
+    source = serializers.CharField()
+    applied_at = serializers.DateTimeField(allow_null=True)
+    summary = serializers.DictField(required=False)
+
+
+def plan_ref(plan):
+    if plan is None:
+        return None
+    return {"id": plan.id, "name": plan.name, "status": plan.status, "source": plan.source,
+            "applied_at": plan.applied_at, "summary": plan.summary or {}}
+
+
+class HierarchySuggestionListSerializer(serializers.Serializer):
+
+    """
+    A suggestion as the list shows it: what renders the title and the row, no members. Organization references in
+    ``params`` and ``facts`` name only Organizations the reader can edit (an Organization's suggestions are theirs).
+    """
+
+    id = serializers.IntegerField(read_only=True)
+    check = serializers.CharField(source="check_key", read_only=True)
+    check_version = serializers.IntegerField(read_only=True)
+    kind = serializers.CharField(read_only=True)
+    status = serializers.ChoiceField(choices=SuggestionStatus.choices, read_only=True)
+    step = serializers.IntegerField(read_only=True)
+    informational = serializers.BooleanField(read_only=True)
+    previewable = serializers.BooleanField(read_only=True)
+    scope_type = serializers.ChoiceField(choices=ScopeType.choices, read_only=True)
+    scope_id = serializers.IntegerField(read_only=True, allow_null=True)
+    target_key = serializers.CharField(read_only=True)
+    params = serializers.JSONField(read_only=True)
+    facts = serializers.JSONField(read_only=True)
+    assets_affected = serializers.IntegerField(read_only=True)
+    confidence = serializers.ChoiceField(choices=Confidence.choices, read_only=True)
+    fallback_title = serializers.CharField(read_only=True)
+    fallback_rationale = serializers.CharField(read_only=True)
+    dismiss_reason = serializers.ChoiceField(choices=DismissReason.choices, read_only=True, allow_blank=True)
+    remind_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    reappeared_from = serializers.IntegerField(source="reappeared_from_id", read_only=True, allow_null=True)
+    status_changed_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    created_at = serializers.DateTimeField(read_only=True)
+    updated_at = serializers.DateTimeField(read_only=True)
+    last_seen_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    applied = serializers.JSONField(read_only=True, allow_null=True)
+
+
+class HierarchySuggestionDraftSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    revision = serializers.IntegerField(help_text="Bumped by every preview; apply names the one it reviewed.")
+    edits = serializers.JSONField()
+    review = serializers.JSONField()
+    plan = serializers.SerializerMethodField()
+    expires_at = serializers.DateTimeField()
+
+    @extend_schema_field(HierarchySuggestionPlanRefSerializer(allow_null=True, read_only=True))
+    def get_plan(self, draft):
+        return plan_ref(draft.plan)
+
+
+class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
+
+    """
+    A suggestion with what its review page needs besides the groups: its plans and the viewer's current draft.
+    This build has no connector placement options, Keep It Tidy rules or source changes, so those are empty.
+    """
+
+    source_changes = serializers.SerializerMethodField()
+    review_state = serializers.SerializerMethodField()
+    keep_tidy_rule = serializers.SerializerMethodField()
+    created_rule = serializers.SerializerMethodField()
+    dismiss_note = serializers.CharField(read_only=True)
+    options = serializers.SerializerMethodField()
+    dimensions = serializers.SerializerMethodField()
+    prevention = serializers.SerializerMethodField()
+    plans = serializers.SerializerMethodField()
+    draft = serializers.SerializerMethodField()
+    phone_apply_max_assets = serializers.SerializerMethodField()
+
+    def _draft(self, suggestion):
+        return self.context.get("draft")
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField(), read_only=True))
+    def get_source_changes(self, suggestion):
+        return []
+
+    @extend_schema_field(serializers.JSONField(read_only=True, allow_null=True))
+    def get_review_state(self, suggestion):
+        draft = self._draft(suggestion)
+        return draft.review if draft is not None and draft.plan_id is not None else None
+
+    @extend_schema_field(serializers.DictField(read_only=True, allow_null=True))
+    def get_keep_tidy_rule(self, suggestion):
+        return None
+
+    @extend_schema_field(serializers.DictField(read_only=True, allow_null=True))
+    def get_created_rule(self, suggestion):
+        return None
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField(), read_only=True))
+    def get_options(self, suggestion):
+        return []
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField(), read_only=True))
+    def get_dimensions(self, suggestion):
+        found = {}
+        for group in suggestion.groups:
+            for dimension in group.get("dimensions", []):
+                found[dimension] = found.get(dimension, 0) + 1
+        return [{"key": key, "groups": count} for key, count in sorted(found.items())]
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField(), read_only=True))
+    def get_prevention(self, suggestion):
+        return []
+
+    @extend_schema_field(HierarchySuggestionPlanRefSerializer(many=True, read_only=True))
+    def get_plans(self, suggestion):
+        return [plan_ref(plan) for plan in self.context.get("plans", [])]
+
+    @extend_schema_field(HierarchySuggestionDraftSerializer(read_only=True, allow_null=True))
+    def get_draft(self, suggestion):
+        draft = self._draft(suggestion)
+        return HierarchySuggestionDraftSerializer(draft).data if draft is not None else None
+
+    @extend_schema_field(serializers.IntegerField(read_only=True))
+    def get_phone_apply_max_assets(self, suggestion):
+        return self.context["settings"].phone_apply_max_assets
+
+
+class PaginatedHierarchySuggestionListListSerializer(serializers.Serializer):
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True, required=False)
+    previous = serializers.URLField(allow_null=True, required=False)
+    results = HierarchySuggestionListSerializer(many=True)
+
+
+class HierarchyTouchingSerializer(serializers.Serializer):
+    count = serializers.IntegerField(help_text="Every one that touches it, the hidden ones left out.")
+    results = HierarchySuggestionListSerializer(many=True, help_text="The first few, most assets affected first.")
+
+
+class SuggestionListQuerySerializer(serializers.Serializer):
+    tab = serializers.ChoiceField(choices=["applied", "dismissed", "open"], required=False, default="open")
+    check = serializers.CharField(required=False, allow_blank=True)
+    connector_config = serializers.IntegerField(required=False)
+    actionable = serializers.BooleanField(required=False, default=False)
+
+
+class PagedQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(min_value=1, max_value=200, required=False, default=50)
+    offset = serializers.IntegerField(min_value=0, required=False, default=0)
+    search = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
+
+
+class GroupsQuerySerializer(PagedQuerySerializer):
+    ordering = serializers.ChoiceField(choices=["", "-members"], required=False, default="")
+
+
+class RowsQuerySerializer(PagedQuerySerializer):
+    filter = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+
+
+class TouchingQuerySerializer(serializers.Serializer):
+    actionable = serializers.BooleanField(required=False, default=False)
+    assets = serializers.CharField(required=False, allow_blank=True, default="")
+    checks = serializers.CharField(required=False, allow_blank=True, default="")
+    connector_config = serializers.IntegerField(required=False)
+    limit = serializers.IntegerField(min_value=1, max_value=5, required=False, default=3)
+    organizations = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def _ids(self, value, name):
+        try:
+            return sorted({int(part) for part in value.split(",") if part.strip()})[:200]
+        except ValueError:
+            message = f"{name} takes ids, comma separated."
+            raise serializers.ValidationError(message) from None
+
+    def validate_assets(self, value):
+        return self._ids(value, "assets")
+
+    def validate_organizations(self, value):
+        return self._ids(value, "organizations")
+
+    def validate_checks(self, value):
+        return [part.strip() for part in value.split(",") if part.strip()][:20]
+
+
+class HierarchySuggestionDismissSerializer(serializers.Serializer):
+    reason = serializers.ChoiceField(choices=DismissReason.choices)
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=2000)
+    remind = serializers.BooleanField(required=False, default=False, help_text="For intentional: ask again in 90 days.")
+
+
+class HierarchySuggestionSnoozeSerializer(serializers.Serializer):
+    days = serializers.IntegerField(min_value=1, max_value=365, required=False, default=30)
+
+
+class HierarchySuggestionEditsSerializer(serializers.Serializer):
+    edits = serializers.JSONField(required=False, default=dict, help_text=(
+        'The reviewer\'s edits: {"group_renames": {"<gid>": "name"}, "groups_excluded": ["<gid>"], '
+        '"members_excluded": [<asset id>], "member_moves": {"<asset id>": "<gid>"}}. A gid is a group\'s id from the '
+        "groups list."))
+
+
+class HierarchySuggestionApplySerializer(serializers.Serializer):
+    draft_id = serializers.IntegerField(help_text="The id of the draft the preview returned.")
+    revision = serializers.IntegerField(min_value=0, help_text="The draft's revision the preview returned: the review "
+                                                               "this apply runs.")
+    acknowledge_access_loss = serializers.BooleanField(required=False, default=False, help_text=(
+        "Accepted for Pro's contract; the fixes here only set parents, which never change who sees an asset."))
+    acknowledge_merge = serializers.BooleanField(required=False, default=False, help_text=(
+        "Accepted for Pro's contract; this server has no merge_assets."))
+
+
+class HierarchySuggestionUndoSerializer(serializers.Serializer):
+    restore_connector_setting = serializers.BooleanField(required=False, default=False, help_text=(
+        "Accepted for Pro's contract; no suggestion here changes a connector setting."))
+    turn_off_rule = serializers.BooleanField(required=False, default=True, help_text=(
+        "Accepted for Pro's contract; no suggestion here creates a Keep It Tidy rule."))
+
+
+class HierarchyCheckSerializer(serializers.Serializer):
+    scope_type = serializers.ChoiceField(choices=["", "instance", "connector_config", "organization"], required=False,
+                                         default="")
+    scope_id = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+
+class HierarchyCheckInfoSerializer(serializers.Serializer):
+    key = serializers.CharField()
+    version = serializers.IntegerField()
+    scope_type = serializers.CharField()
+    precedence = serializers.IntegerField()
+    structural = serializers.BooleanField(help_text="Turned off by the flat-structure switch.")
+    enabled = serializers.BooleanField(help_text="Not in disabled_checks: the check's own switch.")
+    active = serializers.BooleanField(help_text="Runs on the instance: enabled, available in this build, and not a "
+                                                "structural check while flat_structure_instance is on.")
+    available = serializers.BooleanField(help_text="Built in this server; reason says why not.")
+    reason = serializers.CharField(allow_blank=True)
+
+
+class HierarchyOrganizationRefSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class HierarchyHealthSettingsSerializer(serializers.Serializer):
+
+    """The thresholds the checks use, which checks are off, and where the structure is kept flat on purpose."""
+
+    flat_org_min_assets = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    flat_org_max_parented_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    dimension_min_coverage_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    dimension_min_values = serializers.IntegerField(min_value=0, max_value=32767, required=False)
+    dimension_max_values = serializers.IntegerField(min_value=0, max_value=32767, required=False)
+    placement_high_coverage_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    stale_days = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    stale_min_age_days = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    sprawl_min_engagements = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    duplicate_min_jaccard_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    duplicate_min_shared_hashes = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    phone_apply_max_assets = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    left_out_blocking_percent = serializers.IntegerField(min_value=0, max_value=100, required=False)
+    debounce_minutes = serializers.IntegerField(min_value=1, max_value=32767, required=False)
+    disabled_checks = serializers.ListField(child=serializers.CharField(max_length=16), max_length=50, required=False,
+                                            help_text="Keys of the checks to turn off, such as h1.")
+    flat_structure_instance = serializers.BooleanField(required=False)
+    notify = serializers.BooleanField(required=False)
+    sensei_names = serializers.BooleanField(required=False, allow_null=True)
+    sensei_names_shared = serializers.BooleanField(read_only=True)
+    flat_structure_organizations = HierarchyOrganizationRefSerializer(many=True, read_only=True)
+    checks = HierarchyCheckInfoSerializer(many=True, read_only=True)
+    last_check_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_sweep_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    last_incremental_sweep_at = serializers.DateTimeField(read_only=True, allow_null=True)
+
+
+class HierarchyFlatStructureSerializer(serializers.Serializer):
+    organization = serializers.IntegerField(required=False, allow_null=True, default=None,
+                                            help_text="The organization to keep flat, or null for the whole instance.")
+    flat = serializers.BooleanField(help_text="True: kept flat on purpose, so the structural checks stay off there.")
+
+
+class OrganizationsQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(min_value=1, max_value=200, required=False, default=50)
+    offset = serializers.IntegerField(min_value=0, required=False, default=0)
+    search = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
+
+
+class EdgeSuggestionQuerySerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=["suggested", "dismissed"], required=False, default="suggested")
+    product = serializers.IntegerField(required=False)
+    limit = serializers.IntegerField(min_value=1, max_value=200, required=False, default=50)
+    offset = serializers.IntegerField(min_value=0, required=False, default=0)
+
+
+class EdgeSuggestionDismissSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)

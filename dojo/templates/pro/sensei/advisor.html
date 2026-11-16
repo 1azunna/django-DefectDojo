@@ -6,7 +6,7 @@
 {% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Part of Sensei" %}</span>{% endblock %}
 {% block pro_subtitle %}{% trans "Analyze this instance's configuration and data, and recommend settings a maintainer can review and apply." %}{% endblock %}
 {% block pro_actions %}
-<button type="button" class="dd-btn dd-btn--outlined" disabled title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-sitemap" aria-hidden="true"></i> {% trans "Hierarchy" %}</button>
+{% if can_use_hierarchy %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_advisor_hierarchy' %}" data-advisor-hierarchy><i class="fa-solid fa-sitemap" aria-hidden="true"></i> {% trans "Hierarchy" %}</a>{% else %}<button type="button" class="dd-btn dd-btn--outlined" disabled title="{% trans 'You need permission to edit an organization.' %}" data-advisor-hierarchy><i class="fa-solid fa-sitemap" aria-hidden="true"></i> {% trans "Hierarchy" %}</button>{% endif %}
 <button type="button" class="dd-btn dd-btn--outlined" disabled title="{% trans 'Not available in this build' %}"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {% trans "Tier Advisor" %}</button>
 <button type="submit" form="pro-advisor-analyze" class="dd-btn dd-btn--primary" id="pro-advisor-analyze-btn"{% if not ai_settings.is_configured %} disabled title="{% trans 'No AI provider is configured.' %}"{% elif not left %} disabled title="{% trans 'The daily limit of analyses is reached.' %}"{% endif %}><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> {% trans "Analyze Now" %}</button>
 {% endblock %}

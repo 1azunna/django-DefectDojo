@@ -669,7 +669,8 @@ class PlanReadTest(PlanMixin, DojoTestCase):
         self.assertEqual([], list(GENERATOR_STATS._error_cache))
         self.assertEqual([], [str(w) for w in GENERATOR_STATS._warn_cache])
         operations = {path: {method: op["operationId"] for method, op in item.items()}
-                      for path, item in schema["paths"].items() if path.startswith("/api/v2/hierarchy/")}
+                      for path, item in schema["paths"].items() if path.startswith("/api/v2/hierarchy/")
+                      and not path.startswith(("/api/v2/hierarchy/suggestions/", "/api/v2/hierarchy/health/"))}
         self.assertEqual({
             "/api/v2/hierarchy/plans/": {"get": "hierarchy_plans_list", "post": "hierarchy_plans_create"},
             "/api/v2/hierarchy/plans/{id}/": {"get": "hierarchy_plans_retrieve"},

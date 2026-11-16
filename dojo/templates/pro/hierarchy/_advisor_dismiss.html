@@ -1,0 +1,20 @@
+{% load i18n %}
+{# The Dismiss dialog (Pro's reasons and their meanings); hierarchy-advisor.js posts it to dismiss/. #}
+<dialog class="dd-dialog m-auto" id="advisor-dismiss" aria-labelledby="advisor-dismiss-title">
+    <form class="m-0" data-advisor-dismiss novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="advisor-dismiss-title">{% trans "Dismiss Suggestion" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-advisor-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <fieldset class="flex flex-col gap-2 m-0 p-0 border-0">
+                <legend class="font-semibold mb-1">{% trans "Reason" %}</legend>
+                {% for reason in dismiss_reasons %}
+                    <label class="flex items-start gap-2"><input type="radio" name="reason" value="{{ reason.value }}" class="mt-1"{% if forloop.first %} checked{% endif %}><span><span class="font-medium">{{ reason.label }}</span><br><span class="text-sm text-text-muted">{{ reason.meaning }}</span></span></label>
+                {% endfor %}
+            </fieldset>
+            <label class="flex items-center gap-2" data-advisor-remind><input type="checkbox" class="dd-checkbox" name="remind"> {% trans "Ask again in 90 days" %}</label>
+            <label class="font-semibold" for="advisor-dismiss-note">{% trans "Note" %}</label>
+            <textarea class="dd-input w-full" id="advisor-dismiss-note" name="note" rows="3" maxlength="2000"></textarea>
+            <span class="dd-field-error" data-advisor-dismiss-error hidden></span>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-advisor-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary" data-advisor-dismiss-submit>{% trans "Dismiss" %}</button></div>
+    </form>
+</dialog>

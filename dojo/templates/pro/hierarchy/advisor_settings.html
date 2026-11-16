@@ -1,0 +1,41 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Advisor > Hierarchy settings (superusers, Q6): the thresholds the checks use, the checks turned off, and the
+instance-wide flat structure switch. Organizations kept flat are set per organization through the API.
+{% endcomment %}
+{% block pro_page_key %}advisor-hierarchy-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% trans "Hierarchy Suggestion Settings" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<form method="post" class="flex flex-col gap-4" data-advisor-settings-form>{% csrf_token %}
+    <section class="dd-card" aria-labelledby="settings-thresholds-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="settings-thresholds-title">{% trans "Thresholds" %}</h2></div>
+        <div class="dd-card__body grid grid-cols-1 md:grid-cols-2 gap-3">
+            {% for field in thresholds %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold" for="setting-{{ field.name }}">{{ field.label }}</label>
+                    <input type="number" class="dd-input" id="setting-{{ field.name }}" name="{{ field.name }}" value="{{ field.value }}" min="0" required>
+                    {% if field.error %}<span class="dd-field-error">{{ field.error }}</span>{% endif %}
+                </div>
+            {% endfor %}
+        </div>
+    </section>
+    <section class="dd-card" aria-labelledby="settings-checks-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="settings-checks-title">{% trans "Checks Turned Off" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-2">
+            <p class="m-0 text-sm text-text-muted">{% trans "A turned-off check stops running, and its open, snoozed and dismissed suggestions are hidden until it is on again." %}</p>
+            {% for item in checks %}
+                <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="disabled_checks" value="{{ item.check.key }}"{% if item.disabled %} checked{% endif %}{% if not item.check.available %} disabled{% endif %}> <span class="tabular-nums">{{ item.check.key }}</span> {{ item.check.title }}{% if not item.check.available %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% endif %}</label>
+            {% endfor %}
+            <label class="flex items-center gap-2 mt-2"><input type="checkbox" class="dd-checkbox" name="flat_structure_instance"{% if flat_structure_instance %} checked{% endif %}> {% trans "We keep a flat structure on purpose (the structural checks stay off for the whole instance)" %}</label>
+            <label class="flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="notify"{% if notify %} checked{% endif %}> {% trans "Notify" %}</label>
+            {% if flat_organizations %}<p class="m-0 text-sm text-text-muted">{% trans "Kept flat" %}: {% for org in flat_organizations %}{{ org.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+        </div>
+    </section>
+    <div class="flex gap-2"><button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button><a class="dd-btn dd-btn--secondary" href="{% url 'pro_advisor_hierarchy' %}">{% trans "Cancel" %}</a></div>
+</form>
+{% endblock %}

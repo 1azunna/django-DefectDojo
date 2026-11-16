@@ -114,6 +114,8 @@ class ChangePlan(models.Model):
     summary = models.JSONField(default=dict)
     inverse_of = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
                                    verbose_name=_("Undoes"))
+    suggestion = models.ForeignKey("pro_hierarchy.HierarchySuggestion", null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name="plans")
     created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
     applied_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
@@ -133,3 +135,247 @@ class ChangePlan(models.Model):
 
     def __str__(self):
         return self.name
+
+
+# --------------------------------------------------------------------------------------------------
+# Advisor > Hierarchy (Pro's hierarchy suggestions: rule checks, no AI)
+# --------------------------------------------------------------------------------------------------
+
+class SuggestionStatus(models.TextChoices):
+
+    """Pro's HierarchySuggestion.status, in Pro's order."""
+
+    OPEN = "open", _("Open")
+    APPLYING = "applying", _("Applying")
+    APPLIED = "applied", _("Applied")
+    PARTLY_APPLIED = "partly_applied", _("Partly Applied")
+    UNDONE = "undone", _("Undone")
+    SNOOZED = "snoozed", _("Snoozed")
+    DISMISSED = "dismissed", _("Dismissed")
+    RESOLVED = "resolved", _("Resolved")
+
+
+# A check finds a problem (check, target_key) at most once among these: the next run updates it rather than opening
+# another. Applied, partly applied, undone and resolved suggestions are history; a problem found again after them is
+# a new suggestion that names the old one (reappeared_from).
+ACTIVE_SUGGESTION_STATUSES = (SuggestionStatus.OPEN, SuggestionStatus.APPLYING, SuggestionStatus.SNOOZED,
+                              SuggestionStatus.DISMISSED)
+
+
+class ScopeType(models.TextChoices):
+    ORGANIZATION = "organization", _("Organization")
+    CONNECTOR_CONFIG = "connector_config", _("Connector")
+    INSTANCE = "instance", _("Instance")
+
+
+class Confidence(models.TextChoices):
+    HIGH = "high", _("High")
+    MEDIUM = "medium", _("Medium")
+    INFO = "info", _("Informational")
+
+
+class DismissReason(models.TextChoices):
+    INTENTIONAL = "intentional", _("This is intentional")
+    WRONG_GROUPING = "wrong_grouping", _("The grouping is wrong")
+    FIX_AT_SOURCE = "fix_at_source", _("We will fix it at the source")
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.UpdateEvent(), pghistory.DeleteEvent(),
+                 exclude=["params", "facts", "groups"])
+class HierarchySuggestion(models.Model):
+
+    """
+    One structural problem a check found, with its fix (``checks``, ``suggestions``). ``groups`` is the fix of an
+    actionable suggestion: ``[{"gid", "name", "existing_id", "members": [asset ids]}]``, each group a parent asset the
+    plan creates (``existing_id`` null) or reuses, and the assets it places under it. The check's key is stored in the
+    ``check`` column (``check_key`` here: a field named ``check`` would hide ``Model.check``).
+    """
+
+    check_key = models.CharField(max_length=16, db_column="check")
+    check_version = models.PositiveSmallIntegerField(default=1)
+    kind = models.CharField(max_length=48)
+    status = models.CharField(max_length=16, choices=SuggestionStatus.choices, default=SuggestionStatus.OPEN)
+    step = models.PositiveSmallIntegerField(default=1)
+    informational = models.BooleanField(default=False)
+    scope_type = models.CharField(max_length=16, choices=ScopeType.choices)
+    scope_id = models.PositiveIntegerField(null=True, blank=True)
+    organization = models.ForeignKey("dojo.Product_Type", null=True, blank=True, on_delete=models.CASCADE,
+                                     related_name="+")
+    target_key = models.CharField(max_length=255)
+    params = models.JSONField(default=dict)
+    facts = models.JSONField(default=list)
+    groups = models.JSONField(default=list)
+    assets_affected = models.PositiveIntegerField(default=0)
+    confidence = models.CharField(max_length=8, choices=Confidence.choices, default=Confidence.INFO)
+    fallback_title = models.CharField(max_length=255)
+    fallback_rationale = models.TextField(blank=True, default="")
+    dismiss_reason = models.CharField(max_length=16, choices=DismissReason.choices, blank=True, default="")
+    dismiss_note = models.TextField(blank=True, default="")
+    remind_at = models.DateTimeField(null=True, blank=True)
+    reappeared_from = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    status_changed_at = models.DateTimeField(null=True, blank=True)
+    status_changed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                          related_name="+")
+    applied = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("hierarchy suggestion")
+        constraints = [
+            models.UniqueConstraint(fields=["check_key", "target_key"],
+                                    condition=Q(status__in=[str(s) for s in ACTIVE_SUGGESTION_STATUSES]),
+                                    name="pro_hier_suggestion_active_unique"),
+        ]
+        indexes = [
+            models.Index(fields=["status", "-assets_affected"], name="pro_hier_sugg_status_idx"),
+            models.Index(fields=["organization", "status"], name="pro_hier_sugg_org_idx"),
+            models.Index(fields=["scope_type", "scope_id", "status"], name="pro_hier_sugg_scope_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.check_key} {self.kind} {self.target_key}"
+
+    @property
+    def previewable(self):
+        return not self.informational and self.status == SuggestionStatus.OPEN
+
+
+class SuggestionDraft(models.Model):
+
+    """
+    One viewer's review of an actionable suggestion (Pro's HierarchySuggestionDraft): their edits, the review built
+    from them, and the advisor change plan the preview dry-ran. Every preview bumps ``revision``; apply names it.
+    """
+
+    suggestion = models.ForeignKey(HierarchySuggestion, on_delete=models.CASCADE, related_name="drafts")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    revision = models.PositiveIntegerField(default=0)
+    edits = models.JSONField(default=dict)
+    review = models.JSONField(default=dict)
+    plan = models.ForeignKey(ChangePlan, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    expires_at = models.DateTimeField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["suggestion", "user"], name="pro_hier_draft_unique")]
+
+    def __str__(self):
+        return f"{self.suggestion_id} {self.user_id} r{self.revision}"
+
+
+class HierarchyHealthSettings(models.Model):
+
+    """Pro's HierarchyHealthSettings: the thresholds the checks use, the checks turned off, flat structure. One row."""
+
+    flat_org_min_assets = models.PositiveIntegerField(default=25)
+    flat_org_max_parented_percent = models.PositiveSmallIntegerField(default=10)
+    dimension_min_coverage_percent = models.PositiveSmallIntegerField(default=60)
+    dimension_min_values = models.PositiveSmallIntegerField(default=2)
+    dimension_max_values = models.PositiveSmallIntegerField(default=12)
+    placement_high_coverage_percent = models.PositiveSmallIntegerField(default=90)
+    stale_days = models.PositiveIntegerField(default=90)
+    stale_min_age_days = models.PositiveIntegerField(default=30)
+    sprawl_min_engagements = models.PositiveIntegerField(default=20)
+    duplicate_min_jaccard_percent = models.PositiveSmallIntegerField(default=80)
+    duplicate_min_shared_hashes = models.PositiveIntegerField(default=10)
+    phone_apply_max_assets = models.PositiveIntegerField(default=50)
+    left_out_blocking_percent = models.PositiveSmallIntegerField(default=50)
+    debounce_minutes = models.PositiveSmallIntegerField(default=10)
+    disabled_checks = models.JSONField(default=list, blank=True)
+    flat_structure_instance = models.BooleanField(default=False)
+    flat_structure_organizations = models.ManyToManyField("dojo.Product_Type", blank=True, related_name="+")
+    notify = models.BooleanField(default=False)
+    sensei_names = models.BooleanField(null=True, blank=True)
+    last_check_at = models.DateTimeField(null=True, blank=True)
+    last_sweep_at = models.DateTimeField(null=True, blank=True)
+    last_incremental_sweep_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("hierarchy suggestion settings")
+        verbose_name_plural = _("hierarchy suggestion settings")
+
+    def __str__(self):
+        return "Hierarchy suggestion settings"
+
+    @classmethod
+    def load(cls):
+        return cls.objects.get_or_create(pk=1)[0]
+
+
+class CheckRunStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")
+    RUNNING = "running", _("Running")
+    COMPLETED = "completed", _("Completed")
+    PARTIAL = "partial", _("Partly Completed")
+    FAILED = "failed", _("Failed")
+
+
+class CheckRunTrigger(models.TextChoices):
+    CHECK_NOW = "check_now", _("Check Now")
+    NIGHTLY = "nightly", _("Nightly")
+
+
+class HierarchyCheckRun(models.Model):
+
+    """One run of the checks (Check Now or the nightly sweep) over a scope, run by a Celery task (``checks.run``)."""
+
+    scope_type = models.CharField(max_length=16, choices=ScopeType.choices)
+    scope_id = models.PositiveIntegerField(null=True, blank=True)
+    status = models.CharField(max_length=12, choices=CheckRunStatus.choices, default=CheckRunStatus.QUEUED)
+    trigger = models.CharField(max_length=12, choices=CheckRunTrigger.choices, default=CheckRunTrigger.CHECK_NOW)
+    requested_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    result = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("hierarchy check run")
+        indexes = [models.Index(fields=["scope_type", "scope_id", "-created_at"], name="pro_hier_run_scope_idx")]
+
+    def __str__(self):
+        return f"{self.scope_type} {self.scope_id or ''} {self.status}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Edge suggestions (Pro's /api/vue/edge_suggestions: deploys_to from container image evidence)
+# --------------------------------------------------------------------------------------------------
+
+class EdgeSuggestionStatus(models.TextChoices):
+    SUGGESTED = "suggested", _("Suggested")
+    ACCEPTED = "accepted", _("Accepted")
+    DISMISSED = "dismissed", _("Dismissed")
+
+
+class EdgeSuggestion(models.Model):
+
+    """
+    A ``deploys_to`` link the container evidence suggests: an image built from ``source`` seen running in ``target``
+    (same Organization, no such link yet). Accepting draws the link through ``services.add_link``. This build records
+    no container images, so nothing creates these rows (``edges.availability``).
+    """
+
+    source = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    target = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    relationship = models.CharField(max_length=20, choices=Relationship.choices, default=Relationship.DEPLOYS_TO)
+    status = models.CharField(max_length=12, choices=EdgeSuggestionStatus.choices,
+                              default=EdgeSuggestionStatus.SUGGESTED)
+    evidence = models.JSONField(default=list)
+    evidence_count = models.PositiveIntegerField(default=0)
+    dismiss_reason = models.CharField(max_length=255, blank=True, default="")
+    decided_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("edge suggestion")
+        constraints = [models.UniqueConstraint(fields=["source", "target", "relationship"],
+                                               name="pro_hier_edge_suggestion_unique")]
+
+    def __str__(self):
+        return f"{self.source_id} {self.relationship} {self.target_id} ({self.status})"

@@ -1,0 +1,157 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+Advisor > Hierarchy (Pro's /ui/advisor/hierarchy): the two measures, Check Now, the Open / Applied / Dismissed lists
+(most assets affected first), the checks and why some are not available here, and the edge suggestions (unavailable:
+no container image data). Pro's page is behind a flag that is off on the demo, so it is built from Pro's docs and API
+(not checked against a demo). hierarchy-advisor.js sends Check Now, Dismiss, Snooze and Restore to the v2 endpoints.
+{% endcomment %}
+{% block pro_page_key %}advisor-hierarchy{% endblock %}
+{% block pro_icon %}fa-solid fa-sitemap{% endblock %}
+{% block pro_title %}{% trans "Hierarchy" %}{% endblock %}
+{% block pro_tag %}<span class="dd-tag dd-tag--neutral">{% trans "Advisor" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Hierarchy suggestions look at how the hierarchy ended up, describe each problem with its counts, and offer a fix you review before anything changes." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+    {% if request.user.is_superuser %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_advisor_hierarchy_settings' %}" data-advisor-settings><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Settings" %}</a>{% endif %}
+    <button type="button" class="dd-btn dd-btn--primary" data-advisor-check-open{% if running %} disabled title="{% trans 'The checks are running.' %}"{% endif %}><i class="fa-solid fa-magnifying-glass-chart" aria-hidden="true"></i> {% trans "Check Now" %}</button>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-advisor-hierarchy>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {% for measure in measures %}
+            <div class="dd-kpi" data-advisor-measure="{{ measure.key }}">
+                <span class="dd-kpi__label">{{ measure.label }}</span>
+                <span class="dd-kpi__value">{% if measure.percent is None %}—{% else %}{{ measure.percent }}%{% endif %}</span>
+                <span class="dd-kpi__sub">{% blocktrans with value=measure.value|intcomma total=measure.total|intcomma %}{{ value }} of {{ total }} assets you can see{% endblocktrans %}</span>
+            </div>
+        {% endfor %}
+        <div class="dd-kpi" data-advisor-measure="open">
+            <span class="dd-kpi__label">{% trans "Open Suggestions" %}</span>
+            <span class="dd-kpi__value">{{ open_count|intcomma }}</span>
+            <span class="dd-kpi__sub">{% if last_check_at %}{% blocktrans with when=last_check_at|naturaltime %}Last checked {{ when }}{% endblocktrans %}{% else %}{% trans "Not checked yet" %}{% endif %}</span>
+        </div>
+    </div>
+
+    {% if last_run %}
+        <div class="dd-alert {% if running %}dd-alert--info{% elif last_run.status == 'failed' %}dd-alert--danger{% elif last_run.status == 'partial' %}dd-alert--warn{% else %}dd-alert--info{% endif %}" role="status" data-advisor-run="{{ last_run.status }}">
+            <i class="fa-solid {% if running %}fa-spinner fa-spin{% elif last_run.status == 'failed' %}fa-circle-exclamation{% else %}fa-circle-info{% endif %}" aria-hidden="true"></i>
+            <div class="flex flex-wrap items-center gap-2">
+                <span>{% trans "Last check" %}:</span>
+                <span class="dd-tag dd-tag--sm {{ run_tag }}">{{ run_label }}</span>
+                <span>{% if last_run.scope_type == "instance" %}{% trans "Whole instance" %}{% elif last_run.scope_type == "organization" %}{% trans "One organization" %}{% else %}{% trans "One connector" %}{% endif %}</span>
+                <span class="text-text-muted">{{ last_run.created_at|date:"N d, Y h:i A" }}</span>
+                {% if not running %}<span class="text-text-muted">{% blocktrans with opened=last_run.result.opened|default:0 resolved=last_run.result.resolved|default:0 checked=last_run.result.organizations_checked|default:0 %}{{ checked }} organizations checked, {{ opened }} opened, {{ resolved }} resolved{% endblocktrans %}</span>{% endif %}
+            </div>
+        </div>
+    {% endif %}
+    <div class="dd-alert" role="alert" data-advisor-banner hidden><i aria-hidden="true"></i><span data-advisor-banner-text></span></div>
+
+    <section class="dd-card" aria-labelledby="advisor-suggestions-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-suggestions-title">{% trans "Suggestions" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <nav class="dd-tabs" aria-label="{% trans 'Suggestions' %}">
+                {% for item in tabs %}<a class="dd-tab{% if item.key == tab %} is-active{% endif %}" href="?tab={{ item.key }}"{% if item.key == tab %} aria-current="page"{% endif %} data-advisor-tab="{{ item.key }}">{{ item.label }} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ item.count|intcomma }}</span></a>{% endfor %}
+            </nav>
+            {% include "pro/explorer/_pager.html" with pager_id="advisor-top" %}
+            <div class="dd-table-wrap">
+                <table class="dd-table" data-advisor-table>
+                    <thead>
+                        <tr>
+                            <th scope="col">{% trans "Suggestion" %}</th>
+                            <th scope="col">{% trans "Check" %}</th>
+                            <th scope="col">{% trans "Status" %}</th>
+                            <th scope="col">{% trans "Confidence" %}</th>
+                            <th scope="col">{% trans "Assets Affected" %}</th>
+                            <th scope="col">{% trans "Last Seen" %}</th>
+                            <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for item in rows %}{% with s=item.suggestion %}
+                            <tr data-suggestion-id="{{ s.id }}">
+                                <td>
+                                    <a href="{% url 'pro_advisor_hierarchy_suggestion' s.id %}" class="font-medium" style="color: var(--dd-link);">{{ item.title }}</a>
+                                    <p class="m-0 text-sm text-text-muted">{{ s.fallback_title }}</p>
+                                </td>
+                                <td class="whitespace-nowrap">{{ item.check_title }}</td>
+                                <td><span class="dd-tag dd-tag--sm {{ item.status_tag }}">{{ s.get_status_display }}</span></td>
+                                <td><span class="dd-tag dd-tag--sm {{ item.confidence_tag }}">{{ s.get_confidence_display }}</span></td>
+                                <td class="tabular-nums">{{ s.assets_affected|intcomma }}</td>
+                                <td class="whitespace-nowrap">{{ s.last_seen_at|date:"N d, Y h:i A"|default:"" }}</td>
+                                <td class="whitespace-nowrap text-right">
+                                    {% if s.status == "open" %}
+                                        {% if s.previewable %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_advisor_hierarchy_suggestion' s.id %}">{% trans "Review" %}</a>{% endif %}
+                                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-advisor-snooze="{{ s.id }}">{% trans "Not Now" %}</button>
+                                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-advisor-dismiss-open="{{ s.id }}">{% trans "Dismiss" %}</button>
+                                    {% elif s.status == "dismissed" or s.status == "snoozed" %}
+                                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-advisor-restore="{{ s.id }}">{% trans "Restore" %}</button>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endwith %}{% empty %}
+                            <tr><td colspan="7">
+                                <div class="dd-empty" data-advisor-empty>
+                                    <i class="fa-solid fa-sitemap dd-empty__icon" aria-hidden="true"></i>
+                                    <p class="dd-empty__title">{% if tab == "open" %}{% trans "Nothing to review." %}{% elif tab == "applied" %}{% trans "No suggestion has been applied yet." %}{% else %}{% trans "No dismissed suggestions." %}{% endif %}</p>
+                                    {% if tab == "open" %}<p class="m-0 text-sm text-text-muted">{% trans "Suggestions appear after the checks run: every night, or when you select Check Now." %}</p>{% endif %}
+                                </div>
+                            </td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% include "pro/explorer/_pager.html" with pager_id="advisor-bottom" %}
+        </div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="advisor-edges-title" data-advisor-edges>
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-edges-title">{% trans "Suggested Hierarchy Edges" %}</h2>{% if not edges_available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% endif %}</div>
+        <div class="dd-card__body flex flex-col gap-2">
+            <p class="m-0 text-sm text-text-muted">{% trans "Each pair is an image built from one asset and seen running in another, with no deploys-to edge between them. Accepting draws that edge, so the deployed asset inherits its host's exposure. Nothing is drawn until the suggestion is accepted." %}</p>
+            {% if not edges_available %}<div class="dd-alert dd-alert--info m-0" role="status" data-advisor-edges-unavailable><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{{ edges_reason }}</span></div>{% endif %}
+        </div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="advisor-checks-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-checks-title">{% trans "Checks" %}</h2></div>
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-advisor-checks>
+                <thead><tr><th scope="col">{% trans "Key" %}</th><th scope="col">{% trans "Check" %}</th><th scope="col">{% trans "State" %}</th><th scope="col">{% trans "Notes" %}</th></tr></thead>
+                <tbody>
+                    {% for item in checks %}
+                        <tr data-check="{{ item.check.key }}">
+                            <td class="tabular-nums">{{ item.check.key }}</td>
+                            <td>{{ item.check.title }}</td>
+                            <td>{% if not item.check.available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% elif item.active %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</td>
+                            <td class="text-sm text-text-muted">{% if item.check.reason %}{{ item.check.reason }}{% elif item.check.structural %}{% trans "Structural: turned off where the structure is kept flat on purpose." %}{% endif %}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+
+<dialog class="dd-dialog m-auto" id="advisor-check" aria-labelledby="advisor-check-title">
+    <form class="m-0" data-advisor-check novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="advisor-check-title">{% trans "Check Now" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-advisor-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% trans "The checks run in the background. A scope is checked at most once every five minutes this way; superusers are exempt." %}</p>
+            <label class="font-semibold" for="advisor-check-scope">{% trans "Scope" %}</label>
+            <select id="advisor-check-scope" class="dd-select" data-advisor-check-scope>
+                {% if can_check_instance %}<option value="instance:">{% trans "Whole instance" %}</option>{% endif %}
+                {% for id, name in organizations %}<option value="organization:{{ id }}">{{ name }}</option>{% endfor %}
+            </select>
+            {% if more_organizations %}<p class="m-0 text-sm text-text-muted">{% blocktrans %}The first {{ organizations|length }} organizations you can edit are listed.{% endblocktrans %}</p>{% endif %}
+            <span class="dd-field-error" data-advisor-check-error hidden></span>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-advisor-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary" data-advisor-check-submit>{% trans "Check Now" %}</button></div>
+    </form>
+</dialog>
+{% include "pro/hierarchy/_advisor_dismiss.html" %}
+{{ advisor_config|json_script:"advisor-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/hierarchy-advisor.js' %}?v={% static_v 'dojo/js/pro/hierarchy-advisor.js' %}"></script>
+{% endblock %}

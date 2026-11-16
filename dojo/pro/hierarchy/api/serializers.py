@@ -304,7 +304,7 @@ class PlanListSerializer(serializers.Serializer):
 
     @extend_schema_field(serializers.IntegerField(allow_null=True, read_only=True))
     def get_suggestion(self, plan):
-        return None  # hierarchy suggestions arrive in phase 4
+        return plan.suggestion_id
 
 
 class PlanDetailSerializer(PlanListSerializer):

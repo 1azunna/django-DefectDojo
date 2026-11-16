@@ -1,0 +1,147 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+One hierarchy suggestion (Pro's review page): what the check found, its fix as groups (a parent per group, created or
+reused, and the assets placed under it) or, for an informational check, its own list; the reviewer's draft (Preview
+builds the advisor change plan as a dry run, Apply applies that revision); the plans it made. Members and rows name only
+assets the viewer can see. hierarchy-advisor.js sends Preview, Apply, Dismiss, Not Now, Restore and Undo to the v2
+endpoints and fills the review with textContent only.
+{% endcomment %}
+{% block pro_page_key %}advisor-hierarchy-suggestion{% endblock %}
+{% block pro_icon %}fa-solid fa-sitemap{% endblock %}
+{% block pro_title %}<span class="break-words">{{ title }}</span>{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--sm {{ status_tag }}" data-suggestion-status="{{ suggestion.status }}">{{ suggestion.get_status_display }}</span>{% endblock %}
+{% block pro_subtitle %}{{ suggestion.fallback_title }}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+    {% if suggestion.status == "open" %}
+        <button type="button" class="dd-btn dd-btn--secondary" data-advisor-snooze="{{ suggestion.id }}">{% trans "Not Now" %}</button>
+        <button type="button" class="dd-btn dd-btn--secondary" data-advisor-dismiss-open="{{ suggestion.id }}">{% trans "Dismiss" %}</button>
+    {% elif suggestion.status == "dismissed" or suggestion.status == "snoozed" %}
+        <button type="button" class="dd-btn dd-btn--secondary" data-advisor-restore="{{ suggestion.id }}">{% trans "Restore" %}</button>
+    {% elif suggestion.status == "applied" or suggestion.status == "partly_applied" %}
+        <button type="button" class="dd-btn dd-btn--secondary" data-advisor-undo="{{ suggestion.id }}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Undo" %}</button>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-advisor-suggestion="{{ suggestion.id }}">
+    <section class="dd-card" aria-label="{% trans 'Suggestion' %}">
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0">{{ suggestion.fallback_rationale }}</p>
+            <dl class="dd-plan-meta m-0">
+                <div><dt>{% trans "Check" %}</dt><dd>{{ check_title }} ({{ suggestion.check_key }})</dd></div>
+                {% if suggestion.organization %}<div><dt>{% trans "Organization" %}</dt><dd>{{ suggestion.organization.name }}</dd></div>{% endif %}
+                <div><dt>{% trans "Confidence" %}</dt><dd><span class="dd-tag dd-tag--sm {{ confidence_tag }}">{{ suggestion.get_confidence_display }}</span></dd></div>
+                <div><dt>{% trans "Assets Affected" %}</dt><dd class="tabular-nums">{{ suggestion.assets_affected|intcomma }}</dd></div>
+                <div><dt>{% trans "Last Seen" %}</dt><dd>{{ suggestion.last_seen_at|date:"N d, Y h:i A"|default:"" }}</dd></div>
+                {% if suggestion.dismiss_reason %}<div><dt>{% trans "Dismissed" %}</dt><dd>{{ suggestion.get_dismiss_reason_display }}{% if suggestion.dismiss_note %}: {{ suggestion.dismiss_note }}{% endif %}</dd></div>{% endif %}
+                {% if suggestion.remind_at %}<div><dt>{% trans "Back On" %}</dt><dd>{{ suggestion.remind_at|date:"N d, Y" }}</dd></div>{% endif %}
+            </dl>
+        </div>
+    </section>
+    {% if suggestion.status == "applying" %}
+        <div class="dd-alert dd-alert--info" role="status" data-advisor-applying><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>{% trans "Applying the reviewed plan." %}</span></div>
+    {% endif %}
+    <div class="dd-alert" role="alert" data-advisor-banner hidden><i aria-hidden="true"></i><span data-advisor-banner-text></span></div>
+
+    {% if groups %}
+        <section class="dd-card" aria-labelledby="advisor-groups-title">
+            <div class="dd-card__header items-center">
+                <h2 class="dd-card__title" id="advisor-groups-title">{% trans "Groups" %}</h2>
+                <span class="dd-tag dd-tag--sm dd-tag--neutral">{% blocktrans with n=groups.count|intcomma m=groups.members_total|intcomma %}{{ n }} groups, {{ m }} assets{% endblocktrans %}</span>
+            </div>
+            <div class="dd-table-wrap">
+                <table class="dd-table" data-advisor-groups>
+                    <thead><tr>
+                        {% if suggestion.previewable %}<th scope="col"><span class="sr-only">{% trans "Include" %}</span></th>{% endif %}
+                        <th scope="col">{% trans "Parent" %}</th><th scope="col">{% trans "Lands In" %}</th><th scope="col">{% trans "Assets" %}</th><th scope="col">{% trans "Examples" %}</th>
+                    </tr></thead>
+                    <tbody>
+                        {% for group in groups.results %}
+                            <tr data-group="{{ group.gid }}">
+                                {% if suggestion.previewable %}<td><input type="checkbox" class="dd-checkbox" data-advisor-include="{{ group.gid }}" aria-label="{% blocktrans with name=group.name %}Include {{ name }}{% endblocktrans %}"{% if not group.excluded %} checked{% endif %}></td>{% endif %}
+                                <td>
+                                    {% if suggestion.previewable and group.lands_in == "new" and group.name %}
+                                        <input type="text" class="dd-input dd-input--sm" value="{{ group.name }}" maxlength="255" data-advisor-rename="{{ group.gid }}" data-original="{{ group.name }}" aria-label="{% trans 'Group parent name' %}">
+                                    {% else %}{{ group.name|default:_("Hidden") }}{% endif %}
+                                </td>
+                                <td>{% if group.lands_in == "new" %}<span class="dd-tag dd-tag--sm dd-plan-status--blue">{% trans "New" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Existing" %}</span>{% endif %}</td>
+                                <td class="tabular-nums">{{ group.members_included|intcomma }}{% if group.members != group.members_visible %} <span class="text-sm text-text-muted">({% blocktrans with n=group.members|intcomma %}{{ n }} in all{% endblocktrans %})</span>{% endif %}</td>
+                                <td class="text-sm">{% for example in group.examples %}{{ example.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if groups.count > groups.results|length %}<p class="m-0 p-3 text-sm text-text-muted">{% blocktrans with n=groups.results|length total=groups.count %}The first {{ n }} of {{ total }} groups are listed; the API lists them all.{% endblocktrans %}</p>{% endif %}
+            {% if suggestion.previewable %}
+                <div class="dd-card__body flex flex-wrap items-center gap-2 border-t">
+                    <button type="button" class="dd-btn dd-btn--primary" data-advisor-preview><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
+                    <span class="text-sm text-text-muted">{% trans "Preview builds the change plan as a dry run: nothing changes until you apply it." %}</span>
+                </div>
+            {% endif %}
+        </section>
+    {% endif %}
+
+    {% if suggestion.previewable %}
+        <section class="dd-card" aria-labelledby="advisor-review-title" data-advisor-review{% if not draft %} hidden{% endif %}>
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-review-title">{% trans "Review" %}</h2><span class="dd-tag dd-tag--sm dd-tag--neutral" data-advisor-revision>{% if draft %}{% blocktrans with n=draft.revision %}Revision {{ n }}{% endblocktrans %}{% endif %}</span></div>
+            <div class="dd-card__body flex flex-col gap-3">
+                <dl class="dd-plan-meta m-0">
+                    <div><dt>{% trans "Parents Created" %}</dt><dd class="text-lg font-bold" data-advisor-review-created>{{ draft.review.created|length|default:0 }}</dd></div>
+                    <div><dt>{% trans "Assets Placed" %}</dt><dd class="text-lg font-bold" data-advisor-review-moves>{{ draft.review.moves|default:0 }}</dd></div>
+                    <div><dt>{% trans "Access Lost" %}</dt><dd class="text-lg font-bold">0</dd></div>
+                </dl>
+                <p class="m-0 text-sm text-text-muted">{% trans "Placing assets under a parent never changes who can see them." %}</p>
+                <ul class="m-0 pl-4 text-sm" data-advisor-review-notes></ul>
+                <div class="flex flex-wrap items-center gap-2">
+                    <a class="dd-btn dd-btn--secondary" data-advisor-review-plan href="{% if draft %}{% url 'pro_hierarchy_plan' draft.plan_id %}{% else %}#{% endif %}"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "View Change Plan" %}</a>
+                    <button type="button" class="dd-btn dd-btn--primary" data-advisor-apply data-draft="{{ draft.id|default:'' }}" data-revision="{{ draft.revision|default:'' }}"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Apply" %}</button>
+                </div>
+            </div>
+        </section>
+    {% endif %}
+
+    {% if rows %}
+        <section class="dd-card" aria-labelledby="advisor-rows-title">
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-rows-title">{% trans "Details" %}</h2>{% if rows.hidden %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% blocktrans with n=rows.hidden|intcomma %}{{ n }} you cannot see{% endblocktrans %}</span>{% endif %}</div>
+            {% if rows.results %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table" data-advisor-rows>
+                        <thead><tr>{% for column in row_columns %}{% if column != "id" %}<th scope="col">{{ column|title }}</th>{% endif %}{% endfor %}</tr></thead>
+                        <tbody>
+                            {% for entry in rows.results %}
+                                <tr>{% for column, value in entry.items %}{% if column != "id" %}<td>{% if column == "name" and suggestion.kind != "unmapped_records" %}<a href="{% url 'view_product' entry.id %}" style="color: var(--dd-link);">{{ value }}</a>{% else %}{{ value|default_if_none:"—" }}{% endif %}</td>{% endif %}{% endfor %}</tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if rows.count > rows.results|length %}<p class="m-0 p-3 text-sm text-text-muted">{% blocktrans with n=rows.results|length total=rows.count %}The first {{ n }} of {{ total }} are listed; the API lists them all.{% endblocktrans %}</p>{% endif %}
+            {% else %}
+                <div class="dd-card__body"><p class="m-0 text-sm text-text-muted">{% if suggestion.kind == "empty_organization" %}{% trans "This organization holds no assets." %}{% else %}{% trans "Nothing you can see is listed here now." %}{% endif %}</p></div>
+            {% endif %}
+        </section>
+    {% endif %}
+
+    {% if plans %}
+        <section class="dd-card" aria-labelledby="advisor-plans-title">
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-plans-title">{% trans "Change Plans" %}</h2></div>
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col">{% trans "Source" %}</th><th scope="col">{% trans "Created" %}</th></tr></thead>
+                    <tbody>
+                        {% for plan in plans %}
+                            <tr><td><a href="{% url 'pro_hierarchy_plan' plan.id %}" style="color: var(--dd-link);">{{ plan.name }}</a></td><td>{{ plan.get_status_display }}</td><td>{{ plan.get_source_display }}</td><td class="whitespace-nowrap">{{ plan.created_at|date:"N d, Y h:i A" }}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    {% endif %}
+</div>
+{% include "pro/hierarchy/_advisor_dismiss.html" %}
+{{ advisor_config|json_script:"advisor-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/hierarchy-advisor.js' %}?v={% static_v 'dojo/js/pro/hierarchy-advisor.js' %}"></script>
+{% endblock %}

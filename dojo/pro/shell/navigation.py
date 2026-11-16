@@ -87,6 +87,12 @@ def _admin(ctx: NavContext) -> bool:
     return ctx.is_admin
 
 
+def _hierarchy_suggestions(ctx: NavContext) -> bool:
+    # The view's own check (dojo.pro.hierarchy.ui.advisor): superusers and anyone who can edit an Organization.
+    from dojo.pro.hierarchy.suggestions import can_use  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and can_use(ctx.user)
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -153,6 +159,10 @@ def _sensei() -> NavSection:
                 active_for=("pro_threat_model", "pro_threat_model_new")),
         NavItem("advisor", _("Advisor"), "fa-wand-magic-sparkles", ("pro_advisor",),
                 visible=lambda ctx: ctx.config("pro_sensei.add_advisoranalysis"), active_for=("pro_advisor_analysis",)),
+        NavItem("advisor_hierarchy", _("Hierarchy Suggestions"), "fa-sitemap", ("pro_advisor_hierarchy",),
+                visible=_hierarchy_suggestions,
+                active_for=("pro_advisor_hierarchy_suggestion", "pro_advisor_hierarchy_settings"),
+                keywords=("advisor", "hierarchy", "check now", "flat", "name families")),
         NavItem("mcp", _("MCP"), "fa-plug", ("pro_mcp_service",), keywords=("model context protocol", "ai", "claude"),
                 description=_("Let AI assistants read DefectDojo through the Model Context Protocol.")),
         NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", ("pro_ai_model_settings",),

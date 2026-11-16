@@ -1308,10 +1308,10 @@ def bounded_dry_run(user, ops):
     return run, diff
 
 
-def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, notes=()):
+def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, notes=(), suggestion=None):
     """
     Dry-run ``ops`` as ``user`` and save the draft (the only write). Raises PermissionDenied for a caller who cannot
-    edit any asset.
+    edit any asset. ``suggestion``: the hierarchy suggestion the plan fixes (an advisor plan) or undoes.
     """
     if not can_create(user):
         raise PermissionDenied(_("You need permission to edit at least one asset to create a change plan."))
@@ -1320,7 +1320,7 @@ def create_plan(user, name, ops, *, source=PlanSource.API, inverse_of=None, note
         diff["warnings"].extend(notes)
         diff["summary"] = summarize(diff)
     return ChangePlan.objects.create(name=name, ops=stored_ops(run), diff=diff, summary=diff["summary"],
-                                     source=source, inverse_of=inverse_of, created_by=user)
+                                     source=source, inverse_of=inverse_of, created_by=user, suggestion=suggestion)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1506,16 +1506,18 @@ def _refuse_source(plan):
         raise PlanError(_("This plan belongs to a hierarchy suggestion: act on it from there."), code="advisor_plan")
 
 
-def apply(plan, user):
+def apply(plan, user, *, from_suggestion=False):
     """
     Pro's apply: refuse (400) a plan that is not a draft or has errors (stored, or in a new dry run as ``user``);
     hold (409 locked) while an asset recalculates; mark it stale (409) when the new dry run no longer matches the
-    recorded diff; else mark it applying and write it in the background (``execute``). Returns the plan.
+    recorded diff; else mark it applying and write it in the background (``execute``). Returns the plan. An advisor
+    plan is applied only from its suggestion (``suggestions.apply``, ``from_suggestion``).
     """
     stale = None
     with transaction.atomic():
         plan = ChangePlan.objects.select_for_update().get(pk=plan.pk)
-        _refuse_source(plan)
+        if not from_suggestion:
+            _refuse_source(plan)
         if plan.status != PlanStatus.DRAFT:
             raise PlanError(_("Only a draft plan can be applied."))
         if plan.diff.get("errors"):
@@ -1576,7 +1578,7 @@ def fail_applying(plan_id, message):
             return plan
         _failed(plan, message)
         plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
-    _record(plan, plan.applied_by)
+    _finished(plan, plan.applied_by)
     return plan
 
 
@@ -1602,7 +1604,7 @@ def fail_stalled(now=None):
                             "changed. Rebuild it to try again."))
             plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
     for plan in stalled:
-        _record(plan, plan.applied_by)
+        _finished(plan, plan.applied_by)
     return len(stalled)
 
 
@@ -1663,7 +1665,7 @@ def _execute(plan_id, user_id):
                 _failed(plan, _("Checking or writing the plan took too long and was stopped, so nothing was changed. "
                                 "Split it into smaller plans."))
         plan.save(update_fields=["status", "result", "applied_at", "updated_at"])
-    _record(plan, user)
+    _finished(plan, user)
     return plan
 
 
@@ -1690,6 +1692,15 @@ def _check_and_write(plan, user):
     plan.status = PlanStatus.APPLIED
     plan.result = {"applied_ops": every, "failed_ops": [], "not_applied_ops": [], **created}
     plan.applied_at = timezone.now()
+
+
+def _finished(plan, user):
+    """A plan stopped applying (applied, failed or stale): record it, and tell its hierarchy suggestion."""
+    _record(plan, user)
+    if plan.suggestion_id is not None:
+        from dojo.pro.hierarchy import suggestions  # noqa: PLC0415 -- suggestions imports this module
+
+        suggestions.on_plan_finished(plan)
 
 
 def _record(plan, user):
@@ -1816,13 +1827,15 @@ def rebuild(plan, user, exclude_ops=()):
     return rebuilt
 
 
-def undo(plan, user):
+def undo(plan, user, *, from_suggestion=False):
     """
     A new draft (source undo) that reverses what ``plan`` applied: every asset that changed Organization moves back
     on its own, removed parent links and changed parents are restored, fields return to their recorded values.
-    Organizations and assets the plan created are kept (listed in the notes): plans here never delete.
+    Organizations and assets the plan created are kept (listed in the notes): plans here never delete. An advisor
+    plan is undone only from its suggestion (``from_suggestion``); the undo plan then names the suggestion.
     """
-    _refuse_source(plan)
+    if not from_suggestion:
+        _refuse_source(plan)
     if plan.status not in {PlanStatus.APPLIED, PlanStatus.FAILED}:
         raise PlanError(_("Only an applied or failed plan can be undone."))
     applied = set(plan.result.get("applied_ops", []))
@@ -1871,7 +1884,7 @@ def undo(plan, user):
                   "message": _("Organization %(name)s, which the plan created, is left in place.") % {"name": e["name"]}}
                  for e in plan.result.get("organizations_created", []))
     rebuilt = create_plan(user, (_("Undo %(name)s") % {"name": plan.name})[:255], ops, source=PlanSource.UNDO,
-                          inverse_of=plan, notes=notes)
+                          inverse_of=plan, notes=notes, suggestion=plan.suggestion if from_suggestion else None)
     kept = [{"asset_id": entry["id"], "asset_name": entry["name"],
              "reasons": [_("Change plans here never delete an asset. Delete it from its page if it is not needed.")]}
             for entry in plan.result.get("assets_created", [])]

@@ -1,8 +1,11 @@
 from django.urls import path
 
 from dojo.pro.hierarchy.api import plan_views
+from dojo.pro.hierarchy.api import suggestion_views as sv
 from dojo.pro.hierarchy.api import views as api_views
-from dojo.pro.hierarchy.ui import plans, views
+from dojo.pro.hierarchy.ui import advisor, plans, views
+
+SUGGESTION = "api/v2/hierarchy/suggestions/<int:id>/"
 
 urlpatterns = [
     # Asset Hierarchy. Literal paths: Pro URLs are included before OSS ones, so nothing here may swallow asset/<id>.
@@ -47,4 +50,54 @@ urlpatterns = [
     path("api/v2/hierarchy/plans/<int:id>/export.csv/", plan_views.PlanExportView.as_view(),
          name="pro_api_hierarchy_plan_export"),
     path("api/v2/hierarchy/assets.csv/", plan_views.AssetsCsvView.as_view(), name="pro_api_hierarchy_assets_csv"),
+    # Advisor > Hierarchy: the suggestion checks (Pro's /ui/advisor/hierarchy and /api/v2/hierarchy/...).
+    path("advisor/hierarchy", advisor.hierarchy, name="pro_advisor_hierarchy"),
+    path("advisor/hierarchy/settings", advisor.settings_page, name="pro_advisor_hierarchy_settings"),
+    path("advisor/hierarchy/<int:suggestion_id>", advisor.suggestion, name="pro_advisor_hierarchy_suggestion"),
+    path("api/v2/hierarchy/suggestions/", sv.SuggestionsView.as_view(), name="pro_api_hierarchy_suggestions"),
+    path("api/v2/hierarchy/suggestions/touching/", sv.SuggestionTouchingView.as_view(),
+         name="pro_api_hierarchy_suggestions_touching"),
+    path(SUGGESTION, sv.SuggestionDetailView.as_view(), name="pro_api_hierarchy_suggestion"),
+    path(f"{SUGGESTION}groups/", sv.SuggestionGroupsView.as_view(), name="pro_api_hierarchy_suggestion_groups"),
+    path(f"{SUGGESTION}groups/<str:gid>/members/", sv.SuggestionGroupMembersView.as_view(),
+         name="pro_api_hierarchy_suggestion_members"),
+    path(f"{SUGGESTION}rows/", sv.SuggestionRowsView.as_view(), name="pro_api_hierarchy_suggestion_rows"),
+    path(f"{SUGGESTION}preview/", sv.SuggestionPreviewView.as_view(), name="pro_api_hierarchy_suggestion_preview"),
+    path(f"{SUGGESTION}apply/", sv.SuggestionApplyView.as_view(), name="pro_api_hierarchy_suggestion_apply"),
+    path(f"{SUGGESTION}dismiss/", sv.SuggestionDismissView.as_view(), name="pro_api_hierarchy_suggestion_dismiss"),
+    path(f"{SUGGESTION}snooze/", sv.SuggestionSnoozeView.as_view(), name="pro_api_hierarchy_suggestion_snooze"),
+    path(f"{SUGGESTION}restore/", sv.SuggestionRestoreView.as_view(), name="pro_api_hierarchy_suggestion_restore"),
+    path(f"{SUGGESTION}undo/", sv.SuggestionUndoView.as_view(), name="pro_api_hierarchy_suggestion_undo"),
+    path("api/v2/hierarchy/health/", sv.HealthView.as_view(), name="pro_api_hierarchy_health"),
+    path("api/v2/hierarchy/health/check/", sv.HealthCheckView.as_view(), name="pro_api_hierarchy_health_check"),
+    path("api/v2/hierarchy/health/organizations/", sv.HealthOrganizationsView.as_view(),
+         name="pro_api_hierarchy_health_organizations"),
+    path("api/v2/hierarchy/health/settings/", sv.HealthSettingsView.as_view(),
+         name="pro_api_hierarchy_health_settings"),
+    path("api/v2/hierarchy/health/settings/flat_structure/", sv.FlatStructureView.as_view(),
+         name="pro_api_hierarchy_health_flat_structure"),
+    # Pro endpoints this build has no data for: 404 with the reason (suggestion_views.NOT_BUILT).
+    path(f"{SUGGESTION}groups/<str:gid>/name/", sv.NotBuiltView.as_view(feature="name")),
+    path(f"{SUGGESTION}rows/<str:row>/name/", sv.NotBuiltView.as_view(feature="name")),
+    path(f"{SUGGESTION}pairs/<str:pair>/", sv.NotBuiltView.as_view(feature="pairs")),
+    path(f"{SUGGESTION}pairs/<str:pair>/not_copies/", sv.NotBuiltView.as_view(feature="pairs")),
+    path(f"{SUGGESTION}pairs/<str:pair>/restore/", sv.NotBuiltView.as_view(feature="pairs")),
+    path(f"{SUGGESTION}placement/", sv.NotBuiltView.as_view(feature="placement")),
+    path(f"{SUGGESTION}discovery/", sv.NotBuiltView.as_view(feature="discovery")),
+    path(f"{SUGGESTION}label/", sv.NotBuiltView.as_view(feature="label")),
+    path(f"{SUGGESTION}prevention/", sv.NotBuiltView.as_view(feature="prevention")),
+    path("api/v2/hierarchy/health/organize/", sv.NotBuiltView.as_view(feature="organize")),
+    path("api/v2/hierarchy/health/shadow/", sv.NotBuiltView.as_view(feature="shadow")),
+    path("api/v2/hierarchy/health/precision/", sv.NotBuiltView.as_view(feature="precision")),
+    path("api/v2/hierarchy/health/telemetry/", sv.NotBuiltView.as_view(feature="telemetry")),
+    # Edge suggestions: Pro's UI endpoints (403 feature_disabled while there is no container evidence, Q7).
+    path("api/vue/edge_suggestions", sv.EdgeSuggestionsView.as_view(), name="pro_api_edge_suggestions"),
+    path("api/vue/edge_suggestions/summary", sv.EdgeSuggestionsSummaryView.as_view(),
+         name="pro_api_edge_suggestions_summary"),
+    path("api/vue/edge_suggestions/<int:id>/accept", sv.EdgeSuggestionActionView.as_view(action="accept"),
+         name="pro_api_edge_suggestion_accept"),
+    path("api/vue/edge_suggestions/<int:id>/dismiss", sv.EdgeSuggestionActionView.as_view(action="dismiss"),
+         name="pro_api_edge_suggestion_dismiss"),
+    path("api/vue/edge_suggestions/<int:id>/reopen", sv.EdgeSuggestionActionView.as_view(action="reopen"),
+         name="pro_api_edge_suggestion_reopen"),
 ]

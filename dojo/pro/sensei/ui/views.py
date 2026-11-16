@@ -20,6 +20,7 @@ from dojo.authorization.authorization import (
 )
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.hierarchy import suggestions as hierarchy_suggestions
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.read_only import read_only_mode_on
 from dojo.pro.remediation.queries import authorized_actions
@@ -605,6 +606,7 @@ def advisor(request):
     add_breadcrumb(title=_("Sensei Advisor"), top_level=True, request=request)
     return render(request, "pro/sensei/advisor.html", {
         "ai_settings": ai_settings,
+        "can_use_hierarchy": hierarchy_suggestions.can_use(request.user),
         "domains": AdvisorDomain.choices,
         "limit": limit,
         "left": max(0, limit - used),
