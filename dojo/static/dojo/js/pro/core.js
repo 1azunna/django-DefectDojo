@@ -44,7 +44,8 @@
  *     choice fires bubbling 'input' and 'change' events on it. Programmatic writes (value, selectedIndex,
  *     option.selected, jQuery .val()), added options, disabled/required changes, form resets, htmx swaps
  *     and new selects are picked up automatically. A search box appears above 10 options (data-dd-search=
- *     "true"|"false" overrides), options render lazily above 200, optgroups and disabled options are kept.
+ *     "true"|"false" overrides), options render lazily above 200, optgroups and disabled options are kept,
+ *     hidden options are left out (as a native select does).
  *     DDPro.select.enhance(select, { search })   enhance one select; returns its instance
  *     DDPro.select.refresh(select) / .destroy(select) / .get(select) / .enhanceAll(rootNode)
  *     data-dd-creatable (or { creatable: true }): typing a new value and pressing Enter, Tab or comma adds it.
@@ -709,6 +710,7 @@
         var lastGroup = null;
         Array.prototype.forEach.call(this.select.options, function (o) {
             var text = o.text;
+            if (o.hidden) { return; } // as in a native select: a hidden option is not offered
             if (q && text.toLowerCase().indexOf(q) === -1) { return; }
             var group = o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
             if (group !== lastGroup) {
