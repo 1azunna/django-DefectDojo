@@ -8,6 +8,7 @@
  *  - Load Parents / Load call the JSON endpoints and merge what they return; nothing is drawn twice.
  *  - The left rail acts on the selected node; the right panel shows the overview, the node, or an action form.
  *    Changes POST to pro_asset_hierarchy_change, which checks permissions; the rail's disabled states only mirror it.
+ *  - As on Pro, the asset table scrolls in a short box and the rail / canvas / panel fill the rest of the viewport.
  */
 (function () {
     'use strict';
@@ -34,6 +35,8 @@
     var panelOverview = document.querySelector('[data-ah-overview]');
     var panelNode = document.querySelector('[data-ah-node]');
     var railHead = document.querySelector('[data-ah-rail-head]');
+    var workspace = document.querySelector('[data-ah-workspace]');
+    var stacked = window.matchMedia('(max-width: 1100px)');
 
     function el(tag, className, text) {
         var node = document.createElement(tag);
@@ -99,7 +102,18 @@
         var url = new URL(window.location.href);
         if (value) { url.searchParams.set('assets', value); } else { url.searchParams.delete('assets'); }
         window.history.replaceState(null, '', url.pathname + url.search);
+        sizeWorkspace();
     }
+
+    // The workspace reaches down to the bottom of the viewport (Pro: the card ends ~55px above it), never below 280px.
+    // Sized again once the page has loaded: the Pro selects above it are built after this script runs.
+    function sizeWorkspace() {
+        if (stacked.matches) { workspace.style.height = ''; return; }
+        var top = workspace.getBoundingClientRect().top + window.scrollY;
+        workspace.style.height = Math.max(280, Math.round(window.innerHeight - top - 56)) + 'px';
+    }
+    window.addEventListener('resize', function () { sizeWorkspace(); fit(); });
+    window.addEventListener('load', function () { sizeWorkspace(); fit(); });
 
     document.addEventListener('change', function (e) {
         var box = e.target.closest('[data-ah-pick]');
@@ -137,6 +151,8 @@
         toggleList.setAttribute('aria-expanded', String(!hide));
         toggleList.querySelector('[data-ah-toggle-label]').textContent = hide ? t.chooseAssets : t.hideList;
         toggleList.querySelector('[data-ah-toggle-icon]').className = hide ? 'fa-solid fa-list-check' : 'fa-solid fa-chevron-up';
+        sizeWorkspace();
+        fit();
     });
 
     document.querySelectorAll('[data-ah-show]').forEach(function (box) { show[box.getAttribute('data-ah-show')] = box.checked; });
@@ -182,24 +198,26 @@
     function loadChildren(id) {
         var offset = loadedChildren(id).length;
         DDPro.fetchJSON(config.urls.children + query({ node: id, offset: offset, limit: PER_LEVEL }))
-            .then(function (data) { merge(data.nodes, data.edges); nodes[id].has_more_children = data.has_more; draw(); })
+            .then(function (data) { merge(data.nodes, data.edges); nodes[id].has_more_children = data.has_more; draw(); fit(); })
             .catch(function (error) { fail(t.loadFailed, error); });
     }
 
     function loadParents(id) {
         DDPro.fetchJSON(config.urls.parents + query({ node: id, depth_up: 2, per_level: PER_LEVEL }))
-            .then(function (data) { merge([data.tree.root].concat(data.tree.nodes), data.tree.edges); draw(); })
+            .then(function (data) { merge([data.tree.root].concat(data.tree.nodes), data.tree.edges); draw(); fit(); })
             .catch(function (error) { fail(t.loadFailed, error); });
     }
 
     // ----------------------------------------------------------------------------------------------
-    // Layout: a top-down tidy tree over the loaded parent/child edges (first edge into a node wins)
+    // Layout: a top-down tidy tree over the loaded edges. A node sits under its parent; only a node with no loaded
+    // parent link sits under the first other link into it. The other links are drawn without moving it.
     // ----------------------------------------------------------------------------------------------
 
     function layout() {
         var placedUnder = {};
-        Object.keys(edges).forEach(function (key) {
-            var edge = edges[key];
+        Object.keys(edges).map(function (key) { return edges[key]; }).sort(function (a, b) {
+            return (a.relationship_code === 'parent' ? 0 : 1) - (b.relationship_code === 'parent' ? 0 : 1);
+        }).forEach(function (edge) {
             if (nodes[edge.source_id] && nodes[edge.target_id] && placedUnder[edge.target_id] === undefined
                 && edge.source_id !== edge.target_id) {
                 placedUnder[edge.target_id] = edge.source_id;
@@ -236,7 +254,7 @@
         }
         // A pulled-in ancestor that is not a root yet is drawn above its child: depth comes from the chain.
         roots.forEach(function (root) { place(root, 0); cursor += GAP_X; });
-        return pos;
+        return { pos: pos, under: placedUnder };
     }
 
     // ----------------------------------------------------------------------------------------------
@@ -316,7 +334,8 @@
         empty.hidden = ids.length > 0;
         if (!ids.length) { stage = null; return; }
         stage = svgEl('g', { 'class': 'dd-hier-stage' });
-        var pos = layout();
+        var placed = layout();
+        var pos = placed.pos;
         var edgeLayer = svgEl('g', { 'class': 'dd-hier-edges' });
         Object.keys(edges).forEach(function (key) {
             var edge = edges[key];
@@ -327,7 +346,11 @@
             var related = current !== null && (edge.source_id === current || edge.target_id === current);
             edgeLayer.appendChild(svgEl('path', { 'class': 'dd-hier-edge' + (related ? ' is-related' : ''),
                 d: 'M' + x1 + ',' + y1 + ' V' + mid + ' H' + x2 + ' V' + y2, 'marker-end': 'url(#ah-arrow)' }));
-            var label = svgEl('g', { 'class': 'dd-hier-edge-label', transform: 'translate(' + x2 + ',' + (mid + (y2 - mid) / 2) + ')' });
+            // The link a node is placed by is labelled above the node; any other link into it is labelled below its
+            // own source, so two links into one node never share a label spot.
+            var tree = placed.under[edge.target_id] === edge.source_id;
+            var label = svgEl('g', { 'class': 'dd-hier-edge-label', transform: tree
+                ? 'translate(' + x2 + ',' + (mid + (y2 - mid) / 2) + ')' : 'translate(' + x1 + ',' + (y1 + (mid - y1) / 2) + ')' });
             var text = svgEl('text', { x: 0, y: 0, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
             text.textContent = edge.relationship_label;
             var width = Math.max(36, edge.relationship_label.length * 7 + 10);
@@ -414,16 +437,45 @@
 
     var actions = {};
     document.querySelectorAll('[data-ah-action]').forEach(function (button) {
+        // Pro shows the help (or why the action is off) in a bubble beside the action, not a native tooltip.
         actions[button.getAttribute('data-ah-action')] = { button: button, help: button.title };
+        button.removeAttribute('title');
         button.addEventListener('click', function () { runAction(button.getAttribute('data-ah-action')); });
     });
 
     function setAction(name, enabled, reason) {
         var action = actions[name];
         action.button.disabled = !enabled;
-        action.button.title = enabled ? action.help : reason;
+        action.button.setAttribute('data-ah-tip', enabled ? action.help : reason);
         action.button.classList.remove('is-active');
     }
+
+    var tip = el('div', 'dd-tooltip dd-hier-tip');
+    tip.id = 'ah-action-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+    function showTip(button) {
+        tip.textContent = button.getAttribute('data-ah-tip') || '';
+        var r = button.getBoundingClientRect();
+        tip.style.left = (r.right + 4) + 'px';
+        tip.style.top = (r.top + r.height / 2) + 'px';
+        tip.classList.add('is-visible');
+        button.setAttribute('aria-describedby', tip.id);
+    }
+    function hideTip() {
+        tip.classList.remove('is-visible');
+        document.querySelectorAll('[data-ah-action][aria-describedby]').forEach(function (b) { b.removeAttribute('aria-describedby'); });
+    }
+    var actionList = document.querySelector('.dd-hier__actions');
+    // A disabled button gets no pointer events (CSS), so its <li> is what the pointer is over.
+    actionList.addEventListener('mouseover', function (e) {
+        var item = e.target.closest('li');
+        if (item) { showTip(item.querySelector('[data-ah-action]')); }
+    });
+    actionList.addEventListener('mouseleave', hideTip);
+    actionList.addEventListener('focusin', function (e) { if (e.target.matches('[data-ah-action]')) { showTip(e.target); } });
+    actionList.addEventListener('focusout', hideTip);
+    window.addEventListener('scroll', hideTip, true);
 
     function syncRail() {
         var node = current !== null ? nodes[current] : null;
@@ -559,8 +611,10 @@
         var select = el('select', 'dd-select w-full');
         select.id = id;
         select.required = true;
+        select.setAttribute('data-dd-search', 'true'); // Pro's picker always has a search box
         var placeholder = el('option', '', t.selectAsset);
         placeholder.value = '';
+        placeholder.hidden = true; // shown on the closed picker, not listed as a choice
         select.appendChild(placeholder);
         body.appendChild(select);
         DDPro.fetchJSON(config.urls.options + query({ node: node.id, mode: mode }))
@@ -611,10 +665,11 @@
             });
         } else if (name === 'add_child') {
             actionPanel(t.addChild, function (body) {
-                var tabs = el('div', 'dd-segmented dd-hier-tabs');
+                // Pro: two buttons, the active one filled.
+                var tabs = el('div', 'dd-hier-tabs');
                 tabs.setAttribute('role', 'tablist');
-                var existingTab = el('button', 'dd-segmented__item is-active', t.existing);
-                var newTab = el('button', 'dd-segmented__item', t.createNew);
+                var existingTab = el('button', 'dd-btn dd-btn--primary', t.existing);
+                var newTab = el('button', 'dd-btn dd-btn--secondary', t.createNew);
                 [existingTab, newTab].forEach(function (tab) { tab.type = 'button'; tab.setAttribute('role', 'tab'); tabs.appendChild(tab); });
                 existingTab.setAttribute('aria-selected', 'true');
                 newTab.setAttribute('aria-selected', 'false');
@@ -634,8 +689,8 @@
                 body.appendChild(existing);
                 body.appendChild(create);
                 function activate(onExisting) {
-                    existingTab.classList.toggle('is-active', onExisting);
-                    newTab.classList.toggle('is-active', !onExisting);
+                    existingTab.className = 'dd-btn ' + (onExisting ? 'dd-btn--primary' : 'dd-btn--secondary');
+                    newTab.className = 'dd-btn ' + (onExisting ? 'dd-btn--secondary' : 'dd-btn--primary');
                     existingTab.setAttribute('aria-selected', String(onExisting));
                     newTab.setAttribute('aria-selected', String(!onExisting));
                     existing.hidden = !onExisting;
