@@ -24,6 +24,7 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.urls import reverse
@@ -76,6 +77,14 @@ def cross_organization_message(relationship):
              "organization") % {"relationship": relationship}
 
 
+def no_parent_message():
+    return _("This asset has no parent to detach from.")
+
+
+def not_found_message(value):
+    return _("'%(id)s' was not found, or you cannot see it.") % {"id": value}
+
+
 def cycle_message(relationship):
     return _("Relationship '%(relationship)s' would create a cycle: an asset cannot be linked below one of its own "
              "descendants") % {"relationship": relationship}
@@ -107,12 +116,15 @@ def _organizations_of(*product_ids):
                 .values_list("id", "prod_type_id"))
 
 
-def _lock_for(*product_ids):
-    """Lock the Organizations of ``product_ids``; read again under the lock in case one moved in between."""
+def _lock_for(*product_ids, organizations=()):
+    """
+    Lock the Organizations of ``product_ids`` (and ``organizations``); read again under the lock in case an asset
+    moved in between.
+    """
     locked: set[int] = set()
     while True:
         orgs = _organizations_of(*product_ids)
-        wanted = set(orgs.values())
+        wanted = set(orgs.values()) | {i for i in organizations if i is not None}
         newly = set(lock_organizations(wanted - locked)) if not wanted <= locked else set()
         if not newly:
             return orgs
@@ -212,7 +224,7 @@ def remove_parent(asset: Product, *, orphan_children: bool, user):
         _lock_for(asset.id)
         link = AssetLink.objects.filter(relationship=Relationship.PARENT, target_id=asset.id).first()
         if link is None:
-            raise HierarchyError(_("This asset has no parent to detach from."), "no_parent")
+            raise HierarchyError(no_parent_message(), "no_parent")
         child_links = list(AssetLink.objects.filter(relationship=Relationship.PARENT, source_id=asset.id))
         require_edit(user, [asset.id, link.source_id, *(c.target_id for c in child_links)])
         former_parent = link.source_id
@@ -223,6 +235,106 @@ def remove_parent(asset: Product, *, orphan_children: bool, user):
             else:
                 child_link.source_id = former_parent
                 child_link.save(update_fields=["source"])
+
+
+def remove_visible_parent(asset: Product, *, orphan_children: bool, user):
+    """
+    API ``remove_parent``: as ``remove_parent``, except that a parent the user cannot view counts as no parent (D3:
+    the asset is top-level for them), so the answer is the same as for an asset that has none.
+    """
+    with transaction.atomic():
+        _lock_for(asset.id)
+        if not queries.visible_links(user).filter(relationship=Relationship.PARENT, target_id=asset.id).exists():
+            raise HierarchyError(no_parent_message(), "no_parent")
+        remove_parent(asset, orphan_children=orphan_children, user=user)
+
+
+# --------------------------------------------------------------------------------------------------
+# Bulk update (Pro's /api/v2/assets/bulk_update/, hierarchy fields)
+# --------------------------------------------------------------------------------------------------
+
+UNSET = object()
+
+
+class BulkUpdateRejectedError(HierarchyError):
+
+    """A bulk update with at least one refused asset: nothing was written. ``errors`` lists every refusal."""
+
+    def __init__(self, errors):
+        super().__init__(_("The bulk update was refused, so nothing was changed."), "rejected")
+        self.errors = errors
+
+
+def _bulk_error(product, field, error):
+    message = str(error.detail) if isinstance(error, HierarchyError) else str(error)
+    return {"product": product.id, "name": product.name, "field": field, "message": message}
+
+
+def _hierarchy_state(user, product_ids):
+    """``{asset id: (Organization id, visible parent id)}``: what the caller sees change."""
+    columns = queries.list_columns(user, product_ids)
+    return {pid: (organization, (columns[pid]["parent"] or (None,))[0])
+            for pid, organization in Product.objects.filter(id__in=product_ids).values_list("id", "prod_type_id")}
+
+
+def bulk_update(product_ids, *, user, parent=UNSET, organization_id=None, move_children=True):
+    """
+    Apply one hierarchy change to many assets, all or nothing, under the Organization locks: move them to
+    ``organization_id`` (with their subtrees unless ``move_children`` is false), then set their ``parent`` (``None``
+    detaches, keeping the subtree), in Pro's order (moves, then parents). Every asset is checked by the same services
+    as a single change; any refusal rolls everything back and raises BulkUpdateRejectedError listing each one. An
+    asset or parent the user cannot view is "not found". A destination the user may not add assets to raises
+    HierarchyPermissionError before anything is read.
+    """
+    ids = list(dict.fromkeys(product_ids))
+    if organization_id is not None and not queries.can_add_to_organization(user, organization_id):
+        raise HierarchyPermissionError(_("No permission to add assets to this organization."))
+    with transaction.atomic():
+        visible = queries.viewable_products(user)
+        found = set(visible.filter(id__in=ids).values_list("id", flat=True))
+        errors = [{"product": pid, "field": "products", "message": not_found_message(pid)}
+                  for pid in ids if pid not in found]
+        if parent not in {UNSET, None} and not visible.filter(id=parent).exists():
+            errors.append({"product": None, "field": "parent", "message": not_found_message(parent)})
+        if errors:
+            raise BulkUpdateRejectedError(errors)
+        _lock_for(*ids, None if parent is UNSET else parent, organizations=[organization_id])
+        before = _hierarchy_state(user, ids)
+        descendants_moved, links_removed = set(), 0
+        if organization_id is not None:
+            organization = Product_Type.objects.get(id=organization_id)
+            for pid in ids:
+                asset = Product.objects.get(id=pid)
+                if asset.prod_type_id == organization_id:
+                    continue
+                carried = set(Product.objects.filter(id__in=moving_assets(pid, move_children=move_children) - {pid})
+                              .exclude(prod_type_id=organization_id).values_list("id", flat=True))
+                removed = [link for link in crossing_links(pid, organization_id, move_children=move_children)
+                           if link["relationship"] == Relationship.PARENT]
+                try:
+                    move_to_organization(asset, organization, move_children=move_children, user=user)
+                except (HierarchyError, PermissionDenied) as error:
+                    errors.append(_bulk_error(asset, "prod_type", error))
+                else:
+                    descendants_moved |= carried
+                    links_removed += len(removed)
+        if parent is not UNSET:
+            new_parent = Product.objects.get(id=parent) if parent is not None else None
+            state = _hierarchy_state(user, ids)  # after the moves; setting one asset's parent changes no other's
+            assets = Product.objects.in_bulk(ids)
+            for asset in (assets[pid] for pid in ids):
+                if state[asset.id][1] == parent:
+                    continue  # already there; a parent the user cannot view stays (D3)
+                try:
+                    set_parent(asset, new_parent, user=user)
+                except HierarchyError as error:
+                    errors.append(_bulk_error(asset, "parent", error))
+        if errors:
+            raise BulkUpdateRejectedError(errors)
+        after = _hierarchy_state(user, ids)
+    updated = sum(1 for pid in ids if before[pid] != after[pid])
+    return {"updated": updated, "unchanged": len(ids) - updated,
+            "descendants_moved": len(descendants_moved - set(ids)), "parent_links_removed": links_removed}
 
 
 # --------------------------------------------------------------------------------------------------

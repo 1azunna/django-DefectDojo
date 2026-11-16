@@ -1,0 +1,527 @@
+"""Asset Hierarchy (phase 2): Pro's v2 hierarchy API (tree reads, remove_parent, bulk_update) and its schema."""
+import json
+
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
+from drf_spectacular.drainage import GENERATOR_STATS
+from drf_spectacular.settings import spectacular_settings
+from rest_framework.authtoken.models import Token
+from rest_framework.test import APIClient
+
+from dojo.models import Finding, Product, Product_Type
+from dojo.pro.hierarchy import services
+from dojo.pro.hierarchy.models import AssetLink
+from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.test_hierarchy import WRITES, HierarchyWorld
+
+API = "/api/v2/asset_hierarchy/"
+# Pro's Node, Edge and Relationship keys (the v2 schema and the demo's own load_tree response).
+NODE_KEYS = {"id", "name", "url", "parent_id", "relationship", "level", "has_more_children", "total_children",
+             "findings_count", "direct_findings_count", "indirect_findings_count", "asset_type", "asset_type_label",
+             "asset_type_icon", "permissions"}
+EDGE_KEYS = {"source_id", "target_id", "relationship_code", "relationship_label"}
+PERMISSION_KEYS = {"organization", "organization_label", "has_view_permission", "has_edit_permission"}
+SEVERITIES = {"Critical", "High", "Medium", "Low", "Info"}
+CROSS_ORGANIZATION = ("Relationship 'parent' cannot cross organizations: both assets must belong to the same "
+                      "organization")
+
+
+class HierarchyApiMixin(PinnedMfaClockMixin, HierarchyWorld):
+    def api(self, user=None):
+        client = APIClient()
+        if user is not None:
+            client.force_authenticate(user)
+        return client
+
+    def read(self, user, endpoint, **body):
+        return self.api(user).post(f"{API}{endpoint}/", body, format="json")
+
+    def remove_parent(self, user, product, alias="assets", **body):
+        return self.api(user).post(f"/api/v2/{alias}/{product.id}/remove_parent/", body, format="json")
+
+    def bulk(self, user, alias="assets", **body):
+        return self.api(user).post(f"/api/v2/{alias}/bulk_update/", body, format="json")
+
+    def all_links(self):
+        return set(AssetLink.objects.values_list("source_id", "relationship", "target_id"))
+
+    def organizations(self):
+        return dict(Product.objects.values_list("id", "prod_type_id"))
+
+    def assert_node_shape(self, node):
+        self.assertEqual(NODE_KEYS, set(node))
+        self.assertEqual(PERMISSION_KEYS, set(node["permissions"]))
+
+    def kid(self, name, parent, organization=None):
+        product = Product.objects.create(name=name, prod_type=organization or parent.prod_type, description="k")
+        services.set_parent(product, parent, user=None)
+        return product
+
+
+class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # Partial sees Root and Leaf only (asset-level membership); Branch, between them, is hidden.
+        cls.root.authorized_users.add(cls.partial)
+        cls.leaf.authorized_users.add(cls.partial)
+
+    def test_load_tree_shape_and_relationship_filter(self):
+        response = self.read(self.editor, "load_tree", root_node_ids=[self.root.id], initial_depth=3,
+                             nodes_per_level=10)
+        self.assertEqual(200, response.status_code, response.content)
+        data = response.json()
+        self.assertEqual({"trees", "relationships"}, set(data))
+        self.assertEqual(["parent", "contains", "derived_from", "deploys_to"], [r["code"] for r in data["relationships"]])
+        tree = data["trees"][0]
+        self.assertEqual({"root", "nodes", "edges"}, set(tree))
+        for node in [tree["root"], *tree["nodes"]]:
+            self.assert_node_shape(node)
+        for edge in tree["edges"]:
+            self.assertEqual(EDGE_KEYS, set(edge))
+        root = tree["root"]
+        # The demo's root: level null, findings_count = direct; indirect over parent + contains (Q4).
+        self.assertEqual((self.root.id, None, None, 3, False), (root["id"], root["level"], root["parent_id"],
+                                                                root["total_children"], root["has_more_children"]))
+        self.assertEqual((1, 1, 9), (root["findings_count"], root["direct_findings_count"],
+                                     root["indirect_findings_count"]))
+        self.assertEqual({"organization": self.org1.id, "organization_label": "AH Org One",
+                          "has_view_permission": True, "has_edit_permission": True}, root["permissions"])
+        # Every link type when relationship_types is empty.
+        self.assertEqual({(self.root.id, self.branch.id, "parent"), (self.branch.id, self.leaf.id, "parent"),
+                          (self.root.id, self.contained.id, "contains"),
+                          (self.root.id, self.base.id, "derived_from")},
+                         {(e["source_id"], e["target_id"], e["relationship_code"]) for e in tree["edges"]})
+        leaf = next(n for n in tree["nodes"] if n["id"] == self.leaf.id)
+        self.assertEqual((2, self.branch.id, "parent"), (leaf["level"], leaf["parent_id"], leaf["relationship"]))
+        # Only parent links when asked; total_children counts the same types.
+        tree = self.read(self.editor, "load_tree", root_node_ids=[self.root.id],
+                         relationship_types=["parent"]).json()["trees"][0]
+        self.assertEqual({"parent"}, {e["relationship_code"] for e in tree["edges"]})
+        self.assertEqual(1, tree["root"]["total_children"])
+        self.assertEqual(9, tree["root"]["indirect_findings_count"])
+
+    def test_load_forest_roots_parent_only_and_ordered(self):
+        other_kid = self.kid("AH Other Kid", self.other)
+        response = self.read(self.editor, "load_forest")
+        self.assertEqual(200, response.status_code, response.content)
+        data = response.json()
+        self.assertEqual({"trees", "relationships", "total_roots", "has_more_roots", "unconnected_count"}, set(data))
+        # Organization name, then name: AH Org One's Root, then AH Org Two's Other.
+        self.assertEqual([self.root.id, self.other.id], [t["root"]["id"] for t in data["trees"]])
+        self.assertEqual((2, False), (data["total_roots"], data["has_more_roots"]))
+        # Parent links only by default: Contained (contains) and Base (derived_from) are not drawn.
+        self.assertEqual({(self.root.id, self.branch.id), (self.branch.id, self.leaf.id),
+                          (self.other.id, other_kid.id)},
+                         {(e["source_id"], e["target_id"]) for t in data["trees"] for e in t["edges"]})
+        self.assertEqual(1, data["trees"][0]["root"]["total_children"])
+        # Not in any parent tree: Contained, Base, Spare.
+        self.assertEqual(3, data["unconnected_count"])
+        capped = self.read(self.editor, "load_forest", max_roots=1).json()
+        self.assertEqual(([self.root.id], 2, True), ([t["root"]["id"] for t in capped["trees"]],
+                                                     capped["total_roots"], capped["has_more_roots"]))
+        empty = self.read(self.outsider, "load_forest")
+        self.assertEqual(200, empty.status_code)
+        self.assertEqual(([], 0, False, 0), (empty.json()["trees"], empty.json()["total_roots"],
+                                             empty.json()["has_more_roots"], empty.json()["unconnected_count"]))
+
+    def test_expand_tree_down_pages_children(self):
+        response = self.read(self.editor, "expand_tree_down", node_id=self.root.id, limit=2, offset=2)
+        self.assertEqual(200, response.status_code, response.content)
+        data = response.json()
+        self.assertEqual({"nodes", "edges", "has_more", "total"}, set(data))
+        # Root's children by name: Base, Branch, Contained; the second page holds Contained.
+        self.assertEqual([self.contained.id], [n["id"] for n in data["nodes"]])
+        self.assert_node_shape(data["nodes"][0])
+        self.assertEqual((False, 3), (data["has_more"], data["total"]))
+        data = self.read(self.editor, "expand_tree_down", node_id=self.root.id, depth=2, limit=10,
+                         relationship_types=["parent"]).json()
+        self.assertEqual([self.branch.id, self.leaf.id], [n["id"] for n in data["nodes"]])
+        self.assertEqual(1, data["total"])
+
+    def test_expand_tree_up_ancestors_and_depth_down(self):
+        grandkid = self.kid("AH Leaf Kid", self.leaf)
+        response = self.read(self.editor, "expand_tree_up", target_node_id=self.leaf.id, depth_up=2, depth_down=1)
+        self.assertEqual(200, response.status_code, response.content)
+        data = response.json()
+        self.assertEqual({"tree", "highlight_node_id", "target_level"}, set(data))
+        self.assertEqual((self.root.id, self.leaf.id, 2), (data["tree"]["root"]["id"], data["highlight_node_id"],
+                                                           data["target_level"]))
+        levels = {n["id"]: n["level"] for n in data["tree"]["nodes"]}
+        self.assertEqual(2, levels[self.leaf.id])
+        self.assertEqual(3, levels[grandkid.id])  # depth_down loads the target's children
+        self.assertEqual(None, data["tree"]["root"]["level"])
+        top = self.read(self.editor, "expand_tree_up", target_node_id=self.leaf.id, depth_up=0, depth_down=1).json()
+        self.assertEqual((self.leaf.id, 0), (top["tree"]["root"]["id"], top["target_level"]))
+        self.assertEqual([grandkid.id], [n["id"] for n in top["tree"]["nodes"]])
+
+    def test_node_stats_counts(self):
+        critical = self.make_finding(self.make_test(self.branch), "AH Branch critical")
+        Finding.objects.filter(id=critical.id).update(severity="Critical")
+        response = self.read(self.editor, "node_stats", node_id=self.root.id)
+        self.assertEqual(200, response.status_code, response.content)
+        data = response.json()
+        self.assertEqual({"node_id": self.root.id, "direct_findings": 1, "indirect_findings": 10,
+                          # Parent relationship only (the schema): Branch and Leaf, not Contained.
+                          "descendant_count": 2,
+                          "direct_by_severity": {"Critical": 0, "High": 1, "Medium": 0, "Low": 0, "Info": 0},
+                          # Parent + contains (Q4): Branch 2 + 1 critical, Leaf 3, Contained 4.
+                          "indirect_by_severity": {"Critical": 1, "High": 9, "Medium": 0, "Low": 0, "Info": 0}},
+                         data)
+
+    def test_structure_summary(self):
+        duplicate = Product.objects.create(name="ah root", prod_type=self.org1, description="d")
+        empty = Product_Type.objects.create(name="AH Org Empty")
+        empty.authorized_users.add(self.editor)
+        response = self.read(self.editor, "structure_summary", limit=2)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual({
+            "totals": {"organizations": 3, "assets": 8, "roots": 1, "max_depth": 2},
+            # Outside any parent tree: Base, Contained, Other, Spare and the duplicate (two examples by name).
+            "orphans": {"count": 5, "examples": [
+                {"id": self.base.id, "name": "AH Base", "url": reverse("view_product", args=[self.base.id])},
+                {"id": self.contained.id, "name": "AH Contained",
+                 "url": reverse("view_product", args=[self.contained.id])}]},
+            "duplicate_names": {"count": 1, "examples": [{"name": "AH Root",
+                                                          "asset_ids": [self.root.id, duplicate.id]}]},
+            "organizations_without_assets": {"count": 1, "examples": [
+                {"id": empty.id, "name": "AH Org Empty", "url": reverse("view_product_type", args=[empty.id])}]},
+        }, response.json())
+
+    def test_hidden_assets_left_out_of_every_read(self):
+        """Partial cannot see Branch: it, and Leaf's place below it, add nothing to any tree, count or name."""
+        tree = self.read(self.partial, "load_tree", root_node_ids=[self.root.id, self.branch.id]).json()["trees"]
+        self.assertEqual([self.root.id], [t["root"]["id"] for t in tree])
+        self.assertEqual(([], 0, 0), (tree[0]["nodes"], tree[0]["root"]["total_children"],
+                                      tree[0]["root"]["indirect_findings_count"]))
+        stats = self.read(self.partial, "node_stats", node_id=self.root.id).json()
+        self.assertEqual((1, 0, 0), (stats["direct_findings"], stats["indirect_findings"], stats["descendant_count"]))
+        up = self.read(self.partial, "expand_tree_up", target_node_id=self.leaf.id).json()
+        self.assertEqual((self.leaf.id, [], 0), (up["tree"]["root"]["id"], up["tree"]["nodes"], up["target_level"]))
+        self.assertIsNone(up["tree"]["root"]["parent_id"])
+        forest = self.read(self.partial, "load_forest").json()
+        self.assertEqual(([], 0, 2), (forest["trees"], forest["total_roots"], forest["unconnected_count"]))
+        summary = self.read(self.partial, "structure_summary").json()
+        # Partial is a member of two assets, not of their Organization, so sees no Organization.
+        self.assertEqual({"organizations": 0, "assets": 2, "roots": 0, "max_depth": 0}, summary["totals"])
+        # A hidden id is a 404 exactly like an id that does not exist (IDOR), on every read that takes one.
+        missing = Product.objects.order_by("-id").first().id + 1000
+        for endpoint, key in (("node_stats", "node_id"), ("expand_tree_down", "node_id"),
+                              ("expand_tree_up", "target_node_id")):
+            hidden = self.read(self.partial, endpoint, **{key: self.branch.id})
+            absent = self.read(self.partial, endpoint, **{key: missing})
+            self.assertEqual((404, absent.json()), (hidden.status_code, hidden.json()), endpoint)
+        for response in (tree, stats, up, forest, summary):
+            self.assertNotIn("AH Branch", json.dumps(response))
+
+    def test_bad_input_is_a_400_with_the_field_named(self):
+        cases = [
+            ("load_tree", {"root_node_ids": []}, "root_node_ids"),
+            ("load_tree", {"root_node_ids": [self.root.id], "initial_depth": 11}, "initial_depth"),
+            ("load_tree", {"root_node_ids": [self.root.id], "initial_depth": 0}, "initial_depth"),
+            ("load_tree", {"root_node_ids": [self.root.id], "nodes_per_level": 101}, "nodes_per_level"),
+            ("load_tree", {"root_node_ids": ["x"]}, "root_node_ids"),
+            ("load_tree", {"root_node_ids": [self.root.id], "relationship_types": [""]}, "relationship_types"),
+            ("load_forest", {"max_roots": 101}, "max_roots"),
+            ("load_forest", {"initial_depth": 11}, "initial_depth"),
+            ("expand_tree_down", {}, "node_id"),
+            ("expand_tree_down", {"node_id": self.root.id, "depth": 6}, "depth"),
+            ("expand_tree_down", {"node_id": self.root.id, "limit": 0}, "limit"),
+            ("expand_tree_down", {"node_id": self.root.id, "offset": -1}, "offset"),
+            ("expand_tree_up", {"target_node_id": self.leaf.id, "depth_up": 11}, "depth_up"),
+            ("expand_tree_up", {"target_node_id": self.leaf.id, "depth_down": 21}, "depth_down"),
+            ("expand_tree_up", {"target_node_id": self.leaf.id, "depth_down": 0}, "depth_down"),
+            ("node_stats", {"node_id": "x"}, "node_id"),
+            ("structure_summary", {"limit": 101}, "limit"),
+        ]
+        for endpoint, body, field in cases:
+            with self.subTest(endpoint=endpoint, body=body):
+                response = self.read(self.editor, endpoint, **body)
+                self.assertEqual(400, response.status_code, response.content)
+                self.assertEqual({field, "message"}, set(response.json()))
+                self.assertTrue(response.json()["message"].startswith(field), response.json()["message"])
+        # The upper limits themselves are accepted.
+        for endpoint, body in (("load_tree", {"root_node_ids": [self.root.id], "initial_depth": 10,
+                                              "nodes_per_level": 100}),
+                               ("expand_tree_up", {"target_node_id": self.leaf.id, "depth_up": 10, "depth_down": 20}),
+                               ("expand_tree_down", {"node_id": self.root.id, "depth": 5, "limit": 100})):
+            self.assertEqual(200, self.read(self.editor, endpoint, **body).status_code, endpoint)
+
+    def test_read_only_posts_write_nothing(self):
+        bodies = {"load_tree": {"root_node_ids": [self.root.id]}, "load_forest": {},
+                  "expand_tree_down": {"node_id": self.root.id}, "expand_tree_up": {"target_node_id": self.leaf.id},
+                  "node_stats": {"node_id": self.root.id}, "structure_summary": {}}
+        for endpoint, body in bodies.items():
+            with CaptureQueriesContext(connection) as ctx:
+                response = self.read(self.editor, endpoint, **body)
+            self.assertEqual(200, response.status_code, endpoint)
+            self.assertEqual([], [q["sql"] for q in ctx.captured_queries if WRITES.search(q["sql"])], endpoint)
+
+    def test_read_query_counts_do_not_grow_with_the_tree(self):
+        bodies = {"load_tree": {"root_node_ids": [self.root.id], "initial_depth": 5, "nodes_per_level": 100},
+                  "load_forest": {"initial_depth": 5, "nodes_per_level": 100},
+                  "expand_tree_down": {"node_id": self.branch.id, "depth": 3, "limit": 100},
+                  "expand_tree_up": {"target_node_id": self.branch.id, "depth_down": 3, "nodes_per_level": 100},
+                  "node_stats": {"node_id": self.root.id}, "structure_summary": {}}
+
+        def counts():
+            result = {}
+            for endpoint, body in bodies.items():
+                with CaptureQueriesContext(connection) as ctx:
+                    self.assertEqual(200, self.read(self.editor, endpoint, **body).status_code)
+                result[endpoint] = len(ctx.captured_queries)
+            return result
+
+        small = counts()
+        for i in range(15):
+            self.kid(f"AH Grandkid {i}", self.kid(f"AH Kid {i}", self.branch))
+            self.kid(f"AH Other Kid {i}", self.other)
+        tree = self.read(self.editor, "load_tree", root_node_ids=[self.root.id], initial_depth=5,
+                         nodes_per_level=100).json()["trees"][0]
+        self.assertEqual(34, len(tree["nodes"]))
+        self.assertEqual(small, counts())
+
+    def test_authentication_token_and_pro_error_bodies(self):
+        url = f"{API}load_tree/"
+        body = {"root_node_ids": [self.root.id]}
+        response = APIClient().post(url, body, format="json")
+        self.assertEqual(401, response.status_code)
+        self.assertEqual({"detail": "Authentication credentials were not provided.", "code": "not_authenticated"},
+                         response.json())
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Token not-a-token")
+        response = client.post(url, body, format="json")
+        self.assertEqual((401, "authentication_failed"), (response.status_code, response.json()["code"]))
+        client.credentials(HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.reader).key}")
+        response = client.post(url, body, format="json")
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual(self.root.id, response.json()["trees"][0]["root"]["id"])
+        # Reads are POST only.
+        self.assertEqual(405, client.get(url).status_code)
+
+    def test_schema_includes_the_routes_with_pro_shapes(self):
+        GENERATOR_STATS.reset()
+        schema = spectacular_settings.DEFAULT_GENERATOR_CLASS().get_schema(request=None, public=True)
+        self.assertEqual([], list(GENERATOR_STATS._error_cache))
+        self.assertEqual([], [str(w) for w in GENERATOR_STATS._warn_cache])
+        operations = {path: {method: op["operationId"] for method, op in item.items()}
+                      for path, item in schema["paths"].items()
+                      if "asset_hierarchy" in path or "remove_parent" in path or "bulk_update" in path}
+        expected = {f"/api/v2/asset_hierarchy/{name}/": {"post": f"asset_hierarchy_{name}_create"}
+                    for name in ("load_tree", "load_forest", "expand_tree_down", "expand_tree_up", "node_stats",
+                                 "structure_summary")}
+        for alias in ("assets", "products"):
+            expected[f"/api/v2/{alias}/{{id}}/remove_parent/"] = {"post": f"{alias}_remove_parent_create"}
+            expected[f"/api/v2/{alias}/bulk_update/"] = {"post": f"{alias}_bulk_update_create"}
+        self.assertEqual(expected, operations)
+        components = schema["components"]["schemas"]
+        self.assertEqual(NODE_KEYS, set(components["Node"]["properties"]))
+        self.assertEqual(["root_node_ids"], components["LoadTreeRequestRequest"]["required"])
+        self.assertEqual({"type": "integer", "maximum": 20, "minimum": 1, "default": 8},
+                         components["LoadTreeFromNodeRequestRequest"]["properties"]["depth_down"])
+        self.assertEqual(["orphan_child_children"], components["RemoveParentRequest"]["required"])
+        self.assertEqual({"detail", "errors"}, set(components["BulkUpdateRejected"]["properties"]))
+        self.assertEqual(["code", "detail"], components["ProErrorResponse"]["required"])
+
+
+class HierarchyApiWriteTest(HierarchyApiMixin, DojoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        # Partial: an asset-level member of Branch and Spare only (not of Root, Branch's parent).
+        cls.branch.authorized_users.add(cls.partial)
+        cls.spare.authorized_users.add(cls.partial)
+
+    def test_remove_parent_closes_the_gap_or_scatters(self):
+        response = self.remove_parent(self.admin, self.branch, orphan_child_children=False)
+        self.assertEqual((204, b""), (response.status_code, response.content))
+        self.assertIsNone(self.parent_of(self.branch))
+        self.assertEqual(self.root.id, self.parent_of(self.leaf))  # moved up under the former parent
+        services.set_parent(self.branch, self.root, user=None)
+        services.set_parent(self.leaf, self.branch, user=None)
+        response = self.remove_parent(self.admin, self.branch, alias="products", orphan_child_children=True)
+        self.assertEqual(204, response.status_code, response.content)
+        self.assertEqual((None, None), (self.parent_of(self.branch), self.parent_of(self.leaf)))
+        response = self.remove_parent(self.admin, self.root, orphan_child_children=True)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual({"detail": "This asset has no parent to detach from.", "code": "no_parent"}, response.json())
+        response = self.remove_parent(self.admin, self.leaf)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual({"orphan_child_children": ["This field is required."],
+                          "message": "orphan_child_children: This field is required."}, response.json())
+
+    def test_remove_parent_permission_matrix(self):
+        before = self.all_links()
+        missing = Product.objects.order_by("-id").first().id + 1000
+        # Outsider: Branch does not exist for them, exactly like an id that does not exist.
+        hidden = self.remove_parent(self.outsider, self.branch, orphan_child_children=False)
+        absent = self.api(self.outsider).post(f"/api/v2/assets/{missing}/remove_parent/",
+                                              {"orphan_child_children": False}, format="json")
+        self.assertEqual((404, absent.json()), (hidden.status_code, hidden.json()))
+        # Reader (view only): Pro's 403 body.
+        self.read_only(self.reader)
+        response = self.remove_parent(self.reader, self.branch, orphan_child_children=False)
+        self.assertEqual(403, response.status_code)
+        self.assertEqual({"detail": "No permission to edit this asset.", "code": "permission_denied"},
+                         response.json())
+        # Partial may edit Branch but cannot see Root, its parent: for them Branch has no parent (D3).
+        response = self.remove_parent(self.partial, self.branch, orphan_child_children=False)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual("no_parent", response.json()["code"])
+        self.assertNotIn("AH Root", response.content.decode())
+        self.assertEqual(before, self.all_links())
+        # Editor of every asset involved, by token.
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.editor).key}")
+        response = client.post(f"/api/v2/assets/{self.branch.id}/remove_parent/", {"orphan_child_children": True},
+                               format="json")
+        self.assertEqual(204, response.status_code, response.content)
+        self.assertEqual((None, None), (self.parent_of(self.branch), self.parent_of(self.leaf)))
+
+    def test_remove_parent_locks_the_organization_before_reading_links(self):
+        with CaptureQueriesContext(connection) as ctx:
+            self.assertEqual(204, self.remove_parent(self.editor, self.leaf,
+                                                     orphan_child_children=True).status_code)
+        statements = [q["sql"] for q in ctx.captured_queries]
+        lock = next((i for i, sql in enumerate(statements) if "FOR UPDATE" in sql and "dojo_product_type" in sql),
+                    None)
+        self.assertIsNotNone(lock, "the Organization row is not locked")
+        self.assertLess(lock, next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql))
+
+    def test_bulk_update_sets_and_detaches_parents(self):
+        response = self.bulk(self.editor, products=[self.spare.id, self.contained.id], parent=self.branch.id)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual({"updated": 2, "unchanged": 0, "descendants_moved": 0, "parent_links_removed": 0},
+                         response.json())
+        self.assertEqual((self.branch.id, self.branch.id), (self.parent_of(self.spare), self.parent_of(self.contained)))
+        response = self.bulk(self.editor, alias="products", products=[self.spare.id, self.contained.id],
+                             parent=self.branch.id)
+        self.assertEqual({"updated": 0, "unchanged": 2, "descendants_moved": 0, "parent_links_removed": 0},
+                         response.json())
+        # null detaches and keeps the subtree.
+        response = self.bulk(self.editor, products=[self.branch.id], parent=None)
+        self.assertEqual(1, response.json()["updated"])
+        self.assertEqual((None, self.branch.id), (self.parent_of(self.branch), self.parent_of(self.leaf)))
+
+    def test_bulk_update_is_all_or_nothing(self):
+        before = self.all_links()
+        # Spare could be nested under Root; Other (another Organization) cannot, so neither is.
+        response = self.bulk(self.editor, products=[self.spare.id, self.other.id], parent=self.root.id)
+        self.assertEqual(400, response.status_code, response.content)
+        self.assertEqual({"detail": "The bulk update was refused, so nothing was changed.", "errors": [
+            {"product": self.other.id, "name": "AH Other", "field": "parent", "message": CROSS_ORGANIZATION}]},
+            response.json())
+        self.assertEqual(before, self.all_links())
+        # A loop is refused the same way, after Spare's own change went through.
+        response = self.bulk(self.editor, products=[self.spare.id, self.root.id], parent=self.leaf.id)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual([(self.root.id, "parent")], [(e["product"], e["field"]) for e in response.json()["errors"]])
+        self.assertIn("would create a cycle", response.json()["errors"][0]["message"])
+        self.assertEqual(before, self.all_links())
+        # An Organization move that one asset refuses moves none: Partial may add to Organization Two and edit Spare
+        # and Branch, but not Leaf (which would move along with Branch) or Root (whose link to Branch would go).
+        organizations = self.organizations()
+        self.org2.authorized_users.add(self.partial)
+        response = self.bulk(self.partial, products=[self.spare.id, self.branch.id], prod_type=self.org2.id)
+        self.assertEqual(400, response.status_code, response.content)
+        self.assertEqual([{"product": self.branch.id, "name": "AH Branch", "field": "prod_type",
+                           "message": "No permission to edit this asset."}], response.json()["errors"])
+        self.assertEqual((before, organizations), (self.all_links(), self.organizations()))
+
+    def test_bulk_update_permissions_and_hidden_ids(self):
+        before, organizations = self.all_links(), self.organizations()
+        missing = Product.objects.order_by("-id").first().id + 1000
+
+        def not_found(value, product, field):
+            return {"product": product, "field": field, "message": f"'{value}' was not found, or you cannot see it."}
+
+        # Outsider: a hidden asset reads exactly like one that does not exist.
+        hidden = self.bulk(self.outsider, products=[self.spare.id], parent=None)
+        absent = self.bulk(self.outsider, products=[missing], parent=None)
+        self.assertEqual((400, 400), (hidden.status_code, absent.status_code))
+        self.assertEqual([not_found(self.spare.id, self.spare.id, "products")], hidden.json()["errors"])
+        self.assertEqual([not_found(missing, missing, "products")], absent.json()["errors"])
+        # Partial may edit Spare but cannot see Root: a hidden parent is "not found" too, and its name never shows.
+        response = self.bulk(self.partial, products=[self.spare.id], parent=self.root.id)
+        self.assertEqual([not_found(self.root.id, None, "parent")], response.json()["errors"])
+        self.assertNotIn("AH Root", response.content.decode())
+        # Partial may see and edit Branch, not Root (its current parent): refused per asset.
+        response = self.bulk(self.partial, products=[self.branch.id, self.spare.id], parent=self.spare.id)
+        self.assertEqual(400, response.status_code)
+        self.assertEqual([{"product": self.branch.id, "name": "AH Branch", "field": "parent",
+                           "message": "No permission to edit this asset."},
+                          {"product": self.spare.id, "name": "AH Spare", "field": "parent",
+                           "message": "Relationship 'parent' would create a cycle: an asset cannot be linked below "
+                                      "one of its own descendants"}], response.json()["errors"])
+        # Reader (view only).
+        self.read_only(self.reader)
+        response = self.bulk(self.reader, products=[self.spare.id], parent=self.root.id)
+        self.assertEqual([{"product": self.spare.id, "name": "AH Spare", "field": "parent",
+                           "message": "No permission to edit this asset."}], response.json()["errors"])
+        # A destination the user may not add assets to: Pro's 403, before any asset is looked at.
+        response = self.bulk(self.partial, products=[self.spare.id], prod_type=self.org2.id)
+        self.assertEqual(403, response.status_code)
+        self.assertEqual({"detail": "No permission to add assets to this organization.", "code": "permission_denied"},
+                         response.json())
+        self.assertEqual((before, organizations), (self.all_links(), self.organizations()))
+        # Editor of everything, by token.
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Token {Token.objects.create(user=self.editor).key}")
+        response = client.post("/api/v2/assets/bulk_update/", {"products": [self.spare.id], "parent": self.root.id},
+                               format="json")
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual(self.root.id, self.parent_of(self.spare))
+
+    def test_bulk_update_moves_organization_with_or_without_children(self):
+        response = self.bulk(self.editor, products=[self.branch.id], prod_type=self.org2.id)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual({"updated": 1, "unchanged": 0, "descendants_moved": 1, "parent_links_removed": 1},
+                         response.json())
+        self.assertEqual((self.org2.id, self.org2.id), (self.organizations()[self.branch.id],
+                                                        self.organizations()[self.leaf.id]))
+        self.assertEqual((None, self.branch.id), (self.parent_of(self.branch), self.parent_of(self.leaf)))
+        # Back to Organization One under Root, then move without the children: Leaf stays behind as a root.
+        response = self.bulk(self.editor, products=[self.branch.id], prod_type=self.org1.id)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual(200, self.bulk(self.editor, products=[self.branch.id], parent=self.root.id).status_code)
+        response = self.bulk(self.editor, products=[self.branch.id, self.spare.id], prod_type=self.org2.id,
+                             move_children=False)
+        self.assertEqual({"updated": 2, "unchanged": 0, "descendants_moved": 0, "parent_links_removed": 2},
+                         response.json())
+        self.assertEqual(self.org1.id, self.organizations()[self.leaf.id])
+        self.assertEqual((None, None), (self.parent_of(self.branch), self.parent_of(self.leaf)))
+
+    def test_bulk_update_refuses_unsupported_fields_and_empty_requests(self):
+        before = self.all_links()
+        for body in ({"business_criticality": "high"}, {"tags": ["a"]}, {"dry_run": True},
+                     {"technical_contact": None}, {"sla_configuration": 1}, {"asset_type": "repository"}):
+            with self.subTest(body=body):
+                response = self.bulk(self.editor, products=[self.spare.id], parent=self.root.id, **body)
+                self.assertEqual(400, response.status_code)
+                field = next(iter(body))
+                self.assertEqual({"detail": "The bulk update was refused, so nothing was changed.", "errors": [
+                    {"product": None, "field": field, "message": "This field is not supported by this bulk update."}]},
+                    response.json())
+        self.assertEqual(before, self.all_links())
+        response = self.bulk(self.editor, products=[self.spare.id])
+        self.assertEqual(400, response.status_code)
+        self.assertEqual({"non_field_errors": ["Set at least one field to update."],
+                          "message": "Set at least one field to update."}, response.json())
+        response = self.bulk(self.editor, products=list(range(1, 502)), parent=None)
+        self.assertEqual((400, {"products", "message"}), (response.status_code, set(response.json())))
+        # Values that apply nothing in Pro are accepted.
+        response = self.bulk(self.editor, products=[self.spare.id], parent=self.root.id, dry_run=False, tags=[],
+                             sla_configuration=None, prioritization_engine=None)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual(self.root.id, self.parent_of(self.spare))
+
+    def test_bulk_update_locks_organizations_before_reading_links(self):
+        with CaptureQueriesContext(connection) as ctx:
+            self.assertEqual(200, self.bulk(self.editor, products=[self.spare.id], parent=self.root.id).status_code)
+        statements = [q["sql"] for q in ctx.captured_queries]
+        lock = next((i for i, sql in enumerate(statements) if "FOR UPDATE" in sql and "dojo_product_type" in sql),
+                    None)
+        self.assertIsNotNone(lock, "the Organization rows are not locked")
+        self.assertLess(lock, next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql))
