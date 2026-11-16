@@ -63,6 +63,12 @@ def row(suggestion):
             "confidence_tag": CONFIDENCE_TAGS.get(suggestion.confidence, "dd-tag--neutral")}
 
 
+def row_labels():
+    return {"name": _("Name"), "business_criticality": _("Business Criticality"), "user_records": _("User Records"),
+            "revenue": _("Revenue"), "ci_engagements": _("CI/CD Engagements"), "vendor_id": _("Vendor ID"),
+            "first_seen": _("First Seen")}
+
+
 def page_config(request, suggestion=None):
     urls = {"check": reverse("pro_api_hierarchy_health_check"), "health": reverse("pro_api_hierarchy_health"),
             "list": reverse("pro_advisor_hierarchy")}
@@ -158,7 +164,8 @@ def suggestion(request, suggestion_id):
         "edits": edits,
         "groups": groups,
         "rows": rows,
-        "row_columns": list(rows["results"][0]) if rows and rows["results"] else [],
+        "row_columns": [(key, row_labels().get(key, key)) for key in rows["results"][0] if key != "id"]
+        if rows and rows["results"] else [],
         "plans": item_plans,
         "dismiss_reasons": dismiss_reasons(),
         "documentation_url": DOCUMENTATION_URL,

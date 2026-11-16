@@ -108,7 +108,7 @@ endpoints and fills the review with textContent only.
             {% if rows.results %}
                 <div class="dd-table-wrap">
                     <table class="dd-table" data-advisor-rows>
-                        <thead><tr>{% for column in row_columns %}{% if column != "id" %}<th scope="col">{{ column|title }}</th>{% endif %}{% endfor %}</tr></thead>
+                        <thead><tr>{% for key, label in row_columns %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
                         <tbody>
                             {% for entry in rows.results %}
                                 <tr>{% for column, value in entry.items %}{% if column != "id" %}<td>{% if column == "name" and suggestion.kind != "unmapped_records" %}<a href="{% url 'view_product' entry.id %}" style="color: var(--dd-link);">{{ value }}</a>{% else %}{{ value|default_if_none:"—" }}{% endif %}</td>{% endif %}{% endfor %}</tr>
