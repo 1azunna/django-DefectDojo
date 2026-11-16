@@ -25,6 +25,7 @@ from dojo.authorization.roles_permissions import Action, permission_to_action
 from dojo.models import Product, Product_Type, SLA_Configuration
 from dojo.pro.hierarchy import plans, queries, services, tasks
 from dojo.pro.hierarchy.models import AssetLink, ChangePlan
+from dojo.pro.prioritization.models import PrioritizationEngine
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_hierarchy import WRITES
@@ -1204,3 +1205,41 @@ class PlanPreloadTest(PlanMixin, DojoTestCase):
         self.assertEqual([("parent", None, self.other.id, "", "AH Other")],
                          [(c["field"], c["from"], c["to"], c["from_label"], c["to_label"])
                           for c in body["diff"]["changes"] if c["field"] == "parent"])
+
+    def test_a_move_to_the_current_organization_reads_nothing_of_the_subtree(self):
+        big, _kids = self.big_tree()
+        with patch("dojo.pro.hierarchy.plans.MAX_PLAN_ROWS", 40):  # fewer rows than the subtree has assets
+            for move_children in (True, False):
+                body = self.create(self.editor, [{"op": "set_organization", "asset": big.id,
+                                                  "organization": {"match": {"name": "AH Org One"}},
+                                                  "move_children": move_children}]).json()
+                with self.subTest(move_children=move_children):
+                    self.assertEqual([], body["diff"]["errors"])
+                    self.assertEqual([("set_organization", "unchanged", True)],
+                                     [(o["op"], o["status"], o["allowed"]) for o in body["diff"]["ops"]])
+
+    def test_no_statement_runs_after_the_preload(self):
+        engine = PrioritizationEngine.objects.create(name="AH Engine", description="e", low_risk_threshold=10.0,
+                                                     medium_risk_threshold=20.0, needs_action_risk_threshold=30.0,
+                                                     urgent_risk_threshold=40.0)
+        ops = [{"op": "set_fields", "asset": self.spare.id, "fields": {
+                   "prioritization_engine": {"match": {"name": "AH Engine"}}, "business_criticality": "high",
+                   "technical_contact": {"match": {"username": "ah-owner"}}}},
+               {"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id},
+               {"op": "set_organization", "asset": self.leaf.id, "organization": self.org2.id},
+               {"op": "set_organization", "asset": self.contained.id, "organization": self.org2.id,
+                "move_children": False}]
+        with CaptureQueriesContext(connection) as ctx:
+
+            class Marked(plans.DryRun):
+                def resolve(self, ops):
+                    super().resolve(ops)
+                    self.preloaded = len(ctx.captured_queries)
+
+            run = Marked(self.editor)
+            diff = run.run(ops)
+        self.assertEqual([], diff["errors"])
+        self.assertEqual(("Default", "AH Engine"), next((c["from_label"], c["to_label"]) for c in diff["changes"]
+                                                       if c["field"] == "prioritization_engine"))
+        self.assertEqual(engine.id, next(c["to"] for c in diff["changes"] if c["field"] == "prioritization_engine"))
+        self.assertEqual([], [q["sql"][:100] for q in ctx.captured_queries[run.preloaded:]])

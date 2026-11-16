@@ -723,6 +723,26 @@ class DryRun:
                 found.add(key)
         return found
 
+    def _stays(self, op):
+        """
+        Whether a set_organization names its asset's current Organization (a no-op), in the database state the
+        preload sees: nothing of it is preloaded then. An earlier move of the same plan may still change the asset's
+        Organization first (a move of the asset itself, or of an ancestor that carries it); the operation then reads
+        its subtree or links itself when it runs, so the preload only saves statements and never decides a result.
+        """
+        asset = self._referenced([op], "asset")
+        ref = op.refs.get("organization")
+        if len(asset) != 1 or ref is None:
+            return False
+        if ref.kind == "id":
+            organization = ref.value if ref.value in self.lookups["org_id"] else None
+        else:
+            organization = None if ref.value in {o.values.get("name") for o in self.ops
+                                                 if o.name == "create_organization"} else (
+                self.lookups["org_name"].get(ref.value))
+        row = self.rows.get(next(iter(asset)))
+        return row is not None and isinstance(organization, int) and row["prod_type_id"] == organization
+
     def _preload_hierarchy(self, ops):
         """
         Before any operation runs, what the operations read, in set-based statements by LOAD_CHUNK ids, and nothing
@@ -745,7 +765,7 @@ class DryRun:
         nested = self._referenced(ops, "asset", {"set_parent"})
         self._load_parents_up(nested | self._referenced(ops, "parent", {"set_parent", "create_asset"}))
         self._load({self.db_parent[i] for i in nested if i in self.db_parent})
-        moves = [op for op in ops if op.name == "set_organization" and not op.errors]
+        moves = [op for op in ops if op.name == "set_organization" and not op.errors and not self._stays(op)]
         self._load_subtrees(self._referenced([op for op in moves if op.values.get("move_children", True)], "asset"))
         self._load_links(self._referenced([op for op in moves if not op.values.get("move_children", True)], "asset"))
         organizations = sorted({i for i in (*self.lookups["org_id"], *self.lookups["org_name"].values())
@@ -816,7 +836,7 @@ class DryRun:
         current = {"user": {self.rows[i][f"{c}_id"] for i in ids for c in CONTACT_FIELDS},
                    "sla": {self.rows[i]["sla_configuration_id"] for i in ids},
                    "lifecycle": {self.rows[i]["lifecycle_id"] for i in ids},
-                   "engine": {self.engines[i] for i in ids if i in self.engines}}
+                   "engine": {self.engines.get(i, getattr(self.default_engine, "id", None)) for i in ids}}
         for bucket, model, key in (("user", Dojo_User, "username"), ("sla", SLA_Configuration, "name"),
                                    ("lifecycle", Product_Lifecycle, "name"), ("engine", PrioritizationEngine, "name")):
             labels = self.lookups[bucket]["label"]
