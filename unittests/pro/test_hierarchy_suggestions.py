@@ -265,14 +265,14 @@ class SuggestionRulesTest(SuggestionMixin, DojoTestCase):
     def test_disabled_checks_and_flat_structure_stop_and_hide(self):
         suggestion = self.flat_suggestion()
         self.assertIn(suggestion.id, [s["id"] for s in self.get(self.editor, SUGGESTIONS).json()["results"]])
-        response = self.post(self.editor, f"{API}health/settings/flat_structure/", {"organization": self.flat.id,
-                                                                                   "flat": True})
+        response = self.post(self.admin, f"{API}health/settings/flat_structure/", {"organization": self.flat.id,
+                                                                                  "flat": True})
         self.assertEqual((200, {"organization": self.flat.id, "flat": True}), (response.status_code, response.json()))
         self.assertNotIn(suggestion.id, [s["id"] for s in self.get(self.editor, SUGGESTIONS).json()["results"]])
         self.run_checks("organization", self.flat.id)  # h2 does not run there: its suggestion is left as it is
         suggestion.refresh_from_db()
         self.assertEqual("open", suggestion.status)
-        self.post(self.editor, f"{API}health/settings/flat_structure/", {"organization": self.flat.id, "flat": False})
+        self.post(self.admin, f"{API}health/settings/flat_structure/", {"organization": self.flat.id, "flat": False})
         self.assertEqual(200, self.api(self.admin).patch(f"{API}health/settings/", {"disabled_checks": ["h2"]},
                                                          format="json").status_code)
         self.assertNotIn(suggestion.id, [s["id"] for s in self.get(self.admin, SUGGESTIONS).json()["results"]])
@@ -306,27 +306,96 @@ class SuggestionVisibilityTest(SuggestionMixin, DojoTestCase):
         suggestion = self.flat_suggestion()
         self.hide(self.editor, self.flat_assets["webshop-c"])
         groups = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/groups/").json()
+        self.assertEqual({"count", "members_total", "results"}, set(groups))
         webshop = next(g for g in groups["results"] if g["name"] == "webshop")
-        self.assertEqual((3, 2, ["webshop-a", "webshop-b"]),
-                         (webshop["members"], webshop["members_visible"], [e["name"] for e in webshop["examples"]]))
+        self.assertEqual((2, 2, ["webshop-a", "webshop-b"]),
+                         (webshop["members"], webshop["members_included"], [e["name"] for e in webshop["examples"]]))
+        self.assertNotIn("members_visible", webshop)
+        self.assertEqual(4, groups["members_total"])
         members = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/groups/{webshop['gid']}/members/").json()
-        self.assertEqual((2, 1, ["webshop-a", "webshop-b"]),
-                         (members["count"], members["hidden"], [m["name"] for m in members["results"]]))
+        self.assertEqual(({"count", "results"}, 2, ["webshop-a", "webshop-b"]),
+                         (set(members), members["count"], [m["name"] for m in members["results"]]))
         draft = self.preview(self.editor, suggestion).json()
         plan = ChangePlan.objects.get(id=draft["plan"]["id"])
         self.assertNotIn(self.flat_assets["webshop-c"].id, [op["asset"]["id"] for op in plan.ops
                                                              if op["op"] == "set_parent"])
-        self.assertIn({"gid": webshop["gid"], "reason": "hidden", "members": 1}, draft["review"]["left_out"])
-        # A group whose assets the viewer sees none of has no name.
-        self.hide(self.editor, self.flat_assets["gateway-a"], self.flat_assets["gateway-b"])
-        names = [g["name"] for g in self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/groups/").json()["results"]]
-        self.assertNotIn("gateway", names)
-        self.assertIn("", names)
-        # Rows: hidden assets counted, not listed.
-        self.run_checks("organization", self.flat.id)
+        self.assertEqual([], draft["review"]["left_out"])  # nothing names or counts the asset they cannot see
+        # An asset of the group they cannot see is not one they may exclude or move: refused like an unknown one.
+        response = self.preview(self.editor, suggestion, {"members_excluded": [self.flat_assets["webshop-c"].id]})
+        self.assertEqual((400, f"Asset {self.flat_assets['webshop-c'].id} is not a member of this suggestion."),
+                         (response.status_code, response.json()["detail"]))
+        # Rows: only the assets they can see, and no count of the others.
         rows = self.get(self.editor, f"{SUGGESTIONS}{self.one('h6', self.flat).id}/rows/").json()
-        self.assertEqual((3, 3), (rows["count"], rows["hidden"]))
+        self.assertEqual(({"count", "filters", "results"}, 5), (set(rows), rows["count"]))
         self.assertNotIn("webshop-c", [r["name"] for r in rows["results"]])
+
+    def test_counts_are_computed_over_the_viewers_assets(self):
+        flat = self.flat_suggestion()
+        priority = self.one("h6", self.flat)
+        self.assertEqual(({"count": 6, "linked": 0, "placeable": 5}, 5, 6),  # stored: every asset
+                         ({k: flat.params[k] for k in ("count", "linked", "placeable")}, flat.assets_affected,
+                          priority.assets_affected))
+        self.hide(self.editor, self.flat_assets["webshop-c"])
+        listed = {s["id"]: s for s in self.get(self.editor, SUGGESTIONS, limit=100).json()["results"]}
+        detail = self.get(self.editor, f"{SUGGESTIONS}{flat.id}/").json()
+        for body in (listed[flat.id], detail):
+            with self.subTest(body="list" if body is listed[flat.id] else "detail"):
+                self.assertEqual(({"organization": {"id": self.flat.id, "name": "AH Flat Org"}, "count": 5, "linked": 0,
+                                   "groups": 2, "placeable": 4}, 4),
+                                 (body["params"], body["assets_affected"]))
+                self.assertEqual([{"key": "flat_organization", "params": {
+                    "organization": {"id": self.flat.id, "name": "AH Flat Org"}, "count": 5, "linked": 0}},
+                    {"key": "grouping_dimension", "params": {"dimension": "name", "coverage_percent": 80}}],
+                    body["facts"])
+                self.assertEqual("5 assets in AH Flat Org have no structure: 0 have a parent or child",
+                                 body["fallback_title"])
+        self.assertEqual(({"organization": {"id": self.flat.id, "name": "AH Flat Org"}, "count": 5, "total": 5}, 5,
+                          "5 of the 5 assets in AH Flat Org lack priority data"),
+                         (listed[priority.id]["params"], listed[priority.id]["assets_affected"],
+                          listed[priority.id]["fallback_title"]))
+        # The superuser sees every asset: the same numbers as the check.
+        admin = self.get(self.admin, f"{SUGGESTIONS}{flat.id}/").json()
+        self.assertEqual(({"count": 6, "placeable": 5}, 5), ({k: admin["params"][k] for k in ("count", "placeable")},
+                                                            admin["assets_affected"]))
+        # The page: the editor's numbers.
+        page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy")).content.decode()
+        self.assertIn("5 assets in AH Flat Org have no structure", page)
+        self.assertIn("5 of the 5 assets in AH Flat Org lack priority data", page)
+        self.assertNotIn("6 assets in AH Flat Org", page)
+        self.assertNotIn("of the 6 assets", page)
+        detail_page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy_suggestion", args=[flat.id]))
+        self.assertContains(detail_page, '<dd class="tabular-nums">4</dd>')
+
+    def test_a_suggestion_that_holds_only_through_hidden_assets_is_hidden(self):
+        self.run_checks("organization", self.flat.id)
+        self.run_checks("organization", self.fam.id)
+        flat, fam = self.one("h2", self.flat), self.one("h3", self.fam)
+        # The editor sees 4 of the 6 Flat Org assets: under flat_org_min_assets (5), so no Large Flat Organization.
+        self.hide(self.editor, self.flat_assets["webshop-c"], self.flat_assets["misc"],
+                  self.fam_assets["ah-orders-prod"])
+        ids = {s["id"] for s in self.get(self.editor, SUGGESTIONS, limit=100).json()["results"]}
+        self.assertNotIn(flat.id, ids)
+        self.assertIn(fam.id, ids)
+        self.assertEqual(404, self.get(self.editor, f"{SUGGESTIONS}{flat.id}/").status_code)
+        self.assertEqual(404, self.get(self.editor, f"{SUGGESTIONS}{flat.id}/groups/").status_code)
+        self.assertEqual(404, self.preview(self.editor, flat).status_code)
+        touching = self.get(self.editor, f"{SUGGESTIONS}touching/", organizations=str(self.flat.id), limit=5).json()
+        self.assertNotIn(flat.id, [s["id"] for s in touching["results"]])
+        tabs = self.get(self.editor, f"{API}health/").json()["tabs"]
+        self.assertEqual(len(ids), tabs["open"])
+        self.assertEqual(404, self.client_for(self.editor).get(
+            reverse("pro_advisor_hierarchy_suggestion", args=[flat.id])).status_code)
+        self.assertIn(flat.id, {s["id"] for s in self.get(self.admin, SUGGESTIONS, limit=100).json()["results"]})
+        # ah-orders is a family through ah-orders-prod, which the editor cannot see: that group is not theirs.
+        groups = self.get(self.editor, f"{SUGGESTIONS}{fam.id}/groups/").json()
+        self.assertEqual(["ah-billing", "ah-payments"], [g["name"] for g in groups["results"]])
+        # editor2 sees every asset: ah-orders (qa unplaced, prod already under ah-orders) is a family for them.
+        groups = self.get(self.editor2, f"{SUGGESTIONS}{fam.id}/groups/").json()
+        self.assertEqual(["ah-billing", "ah-orders", "ah-payments"], [g["name"] for g in groups["results"]])
+        detail = self.get(self.editor, f"{SUGGESTIONS}{fam.id}/").json()
+        self.assertEqual(({"families": 2, "groups": 1, "placeable": 5}, 5),
+                         ({k: detail["params"][k] for k in ("families", "groups", "placeable")},
+                          detail["assets_affected"]))
 
     def test_another_organizations_suggestion_is_not_found(self):
         suggestion = self.flat_suggestion()
@@ -609,6 +678,52 @@ class SuggestionCheckNowTest(SuggestionMixin, DojoTestCase):
         self.assertTrue(self.found("h2", self.flat).exists())  # the other organizations were checked
         self.assertTrue(self.found("h5", self.empty).exists())
 
+    def test_run_figures_are_the_viewers_own(self):
+        response, calls = self.check_now(self.editor, scope_type="organization", scope_id=self.fam.id)
+        calls[0].args[0](response.json()["id"])
+        own = HierarchyCheckRun.objects.get(id=response.json()["id"])
+        self.run_checks()  # a later instance run: the instance's last_check_at moves past the editor's own check
+        health = self.get(self.editor, f"{API}health/").json()
+        self.assertEqual(own.id, health["last_run"]["id"])
+        self.assertLess(own.finished_at, HierarchyHealthSettings.load().last_check_at)
+        self.assertEqual({"organizations_checked": 1, "organizations_skipped": 0, "connectors_checked": 0,
+                          "connectors_skipped": 0, "skipped_checks": [], "errors": []}, health["last_run"]["result"])
+        self.assertEqual(own.finished_at.isoformat().replace("+00:00", "Z"), health["last_check_at"])
+        admin = self.get(self.admin, f"{API}health/").json()
+        self.assertIn("opened", admin["last_run"]["result"])
+        self.assertEqual(HierarchyHealthSettings.load().last_check_at.isoformat().replace("+00:00", "Z"),
+                         admin["last_check_at"])
+        page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy")).content.decode()
+        self.assertIn("1 organization checked", page)
+        self.assertNotIn(" opened, ", page)
+
+    def test_a_scope_stops_at_the_run_deadline(self):
+        class Clock:
+
+            """A clock one second later at every reading (checks._now, the run deadline's seam)."""
+
+            def __init__(self):
+                self.now = 0.0
+
+            def __call__(self):
+                self.now += 1.0
+                return self.now
+
+        # Deadline at 1 + 6 = 7: the scope starts at 2, and its statements read 3, 4, 5, 6, then 7 (none left).
+        with self.settings(PRO_HIERARCHY_CHECK_DEADLINE_S=6), patch("dojo.pro.hierarchy.checks._now", Clock()):
+            run = self.run_checks("organization", self.flat.id)
+        self.assertEqual("partial", run.status)
+        self.assertEqual([{"scope_type": "organization", "scope_id": self.flat.id, "code": "deadline"}],
+                         run.result["errors"])
+        self.assertEqual((0, 0, 0), (run.result["organizations_checked"], run.result["opened"],
+                                     run.result["organizations_skipped"]))
+        self.assertFalse(HierarchySuggestion.objects.filter(organization=self.flat).exists())  # rolled back
+        # With the time it needs, the same scope completes.
+        with self.settings(PRO_HIERARCHY_CHECK_DEADLINE_S=600), patch("dojo.pro.hierarchy.checks._now", Clock()):
+            run = self.run_checks("organization", self.flat.id)
+        self.assertEqual(("completed", []), (run.status, run.result["errors"]))
+        self.assertTrue(HierarchySuggestion.objects.filter(organization=self.flat).exists())
+
     def test_work_is_bounded(self):
         suggestion = self.flat_suggestion()
         before = self.groups(suggestion)
@@ -686,7 +801,7 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
         visible = Product.objects.filter(prod_type__in=[self.org1, self.org2, self.fam, self.flat]).count()
         self.assertEqual({"total_assets": visible, "placed": visible, "priority_complete": 6}, health["measures"])
         self.assertEqual({"open": 0, "applied": 0, "dismissed": 0}, health["tabs"])
-        settings = self.get(self.editor, f"{API}health/settings/").json()
+        settings = self.get(self.admin, f"{API}health/settings/").json()
         self.assertEqual(SETTINGS_KEYS, set(settings))
         self.assertEqual([c.key for c in checks.CHECKS], [c["key"] for c in settings["checks"]])
         self.assertEqual({"h2", "h3", "h5", "h6", "h10", "h17"}, {c["key"] for c in settings["checks"] if c["available"]})
@@ -700,17 +815,44 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
         self.assertIn("disabled_checks", response.json())
         response = self.api(self.admin).patch(f"{API}health/settings/", {"stale_days": 5}, format="json")
         self.assertEqual((200, 5), (response.status_code, response.json()["stale_days"]))
-        response = self.post(self.editor, f"{API}health/settings/flat_structure/", {"flat": True})
-        self.assertEqual(403, response.status_code)
-        response = self.post(self.editor, f"{API}health/settings/flat_structure/", {"organization": self.org1.id,
-                                                                                   "flat": True})
+        response = self.post(self.admin, f"{API}health/settings/flat_structure/", {"organization": self.org1.id,
+                                                                                  "flat": True})
         self.assertEqual(200, response.status_code)
-        self.org2.authorized_users.remove(self.editor)
-        self.assertEqual(404, self.post(self.editor, f"{API}health/settings/flat_structure/",
-                                        {"organization": self.org2.id, "flat": True}).status_code)
+        self.assertEqual(404, self.post(self.admin, f"{API}health/settings/flat_structure/",
+                                        {"organization": 999999, "flat": True}).status_code)
         organizations = self.get(self.editor, f"{API}health/organizations/", search="AH F").json()
         self.assertEqual({"count": 2, "results": [{"id": self.fam.id, "name": "AH Fam Org"},
                                                   {"id": self.flat.id, "name": "AH Flat Org"}]}, organizations)
+
+    def test_settings_routes_are_for_superusers_only(self):
+        settings = f"{API}health/settings/"
+        flat = f"{API}health/settings/flat_structure/"
+        requests = (("get", settings, None), ("patch", settings, {"stale_days": 7}),
+                    ("post", flat, {"organization": self.flat.id, "flat": True}), ("post", flat, {"flat": True}))
+        for method, path, body in requests:
+            with self.subTest(method=method, path=path, body=body):
+                response = getattr(self.api(self.editor), method)(path, body, format="json")
+                self.assertEqual((403, {"detail": "Only a superuser can see or change the hierarchy suggestion "
+                                                  "settings.", "code": "permission_denied"}),
+                                 (response.status_code, response.json()))
+        config = HierarchyHealthSettings.load()
+        self.assertEqual((90, False, []), (config.stale_days, config.flat_structure_instance,
+                                           list(config.flat_structure_organizations.all())))
+        for method, path, body in requests:
+            with self.subTest(method=method, path=path, body=body, user="admin"):
+                response = getattr(self.api(self.admin), method)(path, body, format="json")
+                self.assertEqual(200, response.status_code, response.content)
+        config = HierarchyHealthSettings.load()
+        self.assertEqual((7, True, [self.flat.id]), (config.stale_days, config.flat_structure_instance,
+                                                     [o.id for o in config.flat_structure_organizations.all()]))
+        # The page shows the checks' availability, not whether a superuser turned one off.
+        HierarchyHealthSettings.objects.filter(pk=1).update(disabled_checks=["h10"])
+        page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy")).content.decode()
+        row = page[page.index('data-check="h10"'):page.index('data-check="h11"')]
+        self.assertIn("Available", row)
+        self.assertNotIn(">Off<", row)
+        admin_page = self.client_for(self.admin).get(reverse("pro_advisor_hierarchy")).content.decode()
+        self.assertIn(">Off<", admin_page[admin_page.index('data-check="h10"'):admin_page.index('data-check="h11"')])
 
     def test_reads_write_nothing_and_run_under_the_statement_timeout(self):
         suggestion = self.flat_suggestion()
@@ -719,10 +861,10 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
         priority = self.one("h6", self.flat)
         reads = (SUGGESTIONS, f"{SUGGESTIONS}{suggestion.id}/", f"{SUGGESTIONS}{suggestion.id}/groups/",
                  f"{SUGGESTIONS}{suggestion.id}/groups/{gid}/members/", f"{SUGGESTIONS}{priority.id}/rows/",
-                 f"{SUGGESTIONS}touching/", f"{API}health/", f"{API}health/settings/", f"{API}health/organizations/")
-        for path in reads:
+                 f"{SUGGESTIONS}touching/", f"{API}health/", f"{API}health/organizations/")
+        for user, path in (*((self.editor, path) for path in reads), (self.admin, f"{API}health/settings/")):
             with self.subTest(path=path), CaptureQueriesContext(connection) as ctx:
-                self.assertEqual(200, self.get(self.editor, path).status_code)
+                self.assertEqual(200, self.get(user, path).status_code)
             self.assertEqual([], [q["sql"][:80] for q in ctx.captured_queries if WRITES.search(q["sql"])])
 
         def slow(execute, sql, params, many, context):
@@ -734,7 +876,7 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
             with self.subTest(path=path), self.settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=100), \
                     self.assertNoLogs("django.request", level="WARNING"), connection.execute_wrapper(slow):
                 response = self.get(self.editor, path)
-            if path.endswith(("organizations/", "settings/")):
+            if path.endswith("organizations/"):
                 continue  # reads no suggestion
             self.assertEqual((503, "timeout"), (response.status_code, response.json().get("code")))
 

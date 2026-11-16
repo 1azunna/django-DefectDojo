@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -71,6 +71,10 @@ MAX_GROUPS = 200
 MAX_GROUP_MEMBERS = 2000
 # A run still queued or running this long after it was created is failed (its worker is gone).
 RUN_STALL_MINUTES = 30
+# The run deadline bounds each scope too (as plans.DEADLINE_STEP_MS bounds a dry run): every statement runs with a
+# statement_timeout of at most the run time left, lowered in steps of this many milliseconds; with less than one step
+# left the scope stops (code "deadline") and the run ends partial.
+DEADLINE_STEP_MS = 250
 
 SEPARATORS = re.compile(r"[-_. /:]+")
 ENVIRONMENTS = frozenset({"prod", "production", "prd", "live", "staging", "stage", "stg", "preprod", "uat", "qa",
@@ -187,6 +191,42 @@ class CheckSkippedError(Exception):
         self.code = code
 
 
+def render(kind, params):
+    """
+    The title and rationale of a suggestion from its params: the check's own, or the viewer's (``suggestions.View``
+    recomputes the params from what the viewer can see, so the text never counts an asset they cannot see).
+    """
+    organization = (params.get("organization") or {}).get("name", "")
+    values = {**params, "organization": organization}
+    texts = {
+        "name_families": (_("%(placeable)s assets in %(organization)s are variants of %(families)s services"),
+                          _("Adds %(groups)s group parents and places each variant under its service. Access does "
+                            "not change.")),
+        "flat_organization": (_("%(count)s assets in %(organization)s have no structure: %(linked)s have a parent or "
+                                "child"),
+                              _("Adds %(groups)s group parents. Access does not change.") if params.get("placeable")
+                              else _("No part of their names is shared widely enough to group them by. Nothing to "
+                                     "apply here.")),
+        "empty_organization": (_("%(organization)s holds no assets"),
+                               _("Nothing to apply here. Delete it from its page if it is not needed, or keep it for "
+                                 "the assets to come.")),
+        "stale_assets": (_("%(count)s assets in %(organization)s have had no test for %(days)s days"),
+                         _("Nothing to apply here. Archive or delete the ones that are gone, from their pages.")),
+        "priority_data": (_("%(count)s of the %(total)s assets in %(organization)s lack priority data"),
+                          _("Business criticality, user records and revenue feed priority. Nothing to apply here: "
+                            "fill them on each asset, or in a change plan.")),
+        "engagement_sprawl": (_("%(count)s assets in %(organization)s have %(min_engagements)s or more CI/CD "
+                                "engagements"),
+                              _("Each CI run that opens its own engagement splits the asset's history. Nothing to "
+                                "apply here: reuse one engagement per pipeline.")),
+        "unmapped_records": (_("%(count)s records from %(connector_name)s are not mapped"),
+                             _("Nothing to apply here. Map them, or ignore the ones you do not need, on the "
+                               "connector's page.")),
+    }
+    title, rationale = texts[kind]
+    return {"title": title % values, "rationale": rationale % values}
+
+
 def gid(name):
     """A group's id: stable for its name (case-insensitive), safe in a URL."""
     return hashlib.sha1(name.lower().encode()).hexdigest()[:12]  # noqa: S324 -- an id, not a secret
@@ -238,10 +278,22 @@ def _names(organization_id, *, linked=False):
     return rows
 
 
-def _linked():
-    """An asset with a parent or a child."""
+def _linked(visible=None):
+    """
+    An asset with a parent or a child; with ``visible`` (a subquery of asset ids) only a parent or child among them,
+    so a viewer's count never counts a link to an asset they cannot see.
+    """
     links = AssetLink.objects.filter(relationship=Relationship.PARENT)
-    return Exists(links.filter(source_id=OuterRef("pk"))) | Exists(links.filter(target_id=OuterRef("pk")))
+    children, parents = links.filter(source_id=OuterRef("pk")), links.filter(target_id=OuterRef("pk"))
+    if visible is not None:
+        children, parents = children.filter(target_id__in=visible), parents.filter(source_id__in=visible)
+    return Exists(children) | Exists(parents)
+
+
+def flat_counts(assets, visible=None):
+    """``(assets, assets with a parent or child)`` of ``assets``, in one aggregate."""
+    counts = assets.order_by().aggregate(total=Count("id"), linked=Count("id", filter=_linked(visible)))
+    return counts["total"], counts["linked"]
 
 
 def _with_parent(organization_id):
@@ -293,11 +345,10 @@ def check_name_families(organization, config, claimed):
         existing = by_name.get(key)
         dimensions = sorted({dimension for _pid, dimension, _value in family["variants"]})
         candidates.append({"name": family["base"] if existing is None else next(n for i, n in rows if i == existing),
-                           "existing_id": existing, "members": members, "dimensions": dimensions})
+                           "existing_id": existing, "members": members, "dimensions": dimensions,
+                           "variants": {str(pid): value for pid, _dimension, value in family["variants"]}})
     taken = _taken({c["name"] for c in candidates if c["existing_id"] is None})
-    groups = [{"gid": gid(c["name"]), "name": c["name"], "existing_id": c["existing_id"], "members": c["members"],
-               "dimensions": c["dimensions"]}
-              for c in candidates if c["existing_id"] is not None or c["name"] not in taken]
+    groups = [{"gid": gid(c["name"]), **c} for c in candidates if c["existing_id"] is not None or c["name"] not in taken]
     if not groups:
         return []
     groups, left = _cap_groups(groups)
@@ -313,24 +364,18 @@ def check_name_families(organization, config, claimed):
         facts.append({"key": "names_taken", "params": {"count": len(taken)}})
     if left:
         facts.append({"key": "groups_left_out", "params": {"count": left}})
+    params = {"organization": organization_ref(organization.id, organization.name), "families": len(groups),
+              "groups": new, "placeable": members}
     return [Found(
         check="h3", kind="name_families", target_key=f"org:{organization.id}", organization_id=organization.id,
         scope_id=organization.id, informational=False,
         confidence=Confidence.HIGH if new == 0 else Confidence.MEDIUM,
-        params={"organization": organization_ref(organization.id, organization.name), "families": len(groups),
-                "groups": new, "placeable": members},
-        facts=facts, groups=groups, assets_affected=members,
-        title=_("%(count)s assets in %(organization)s are variants of %(families)s services")
-        % {"count": members, "organization": organization.name, "families": len(groups)},
-        rationale=_("Adds %(count)s group parents and places each variant under its service. Access does not change.")
-        % {"count": new})]
+        params=params, facts=facts, groups=groups, assets_affected=members, **render("name_families", params))]
 
 
 def check_flat_organization(organization, config, claimed):
     """h2: a large Organization with almost no parent links; the fix groups unlinked assets by their names."""
-    counts = Product.objects.filter(prod_type_id=organization.id).aggregate(
-        total=Count("id"), linked=Count("id", filter=_linked()))
-    total, linked_count = counts["total"], counts["linked"]
+    total, linked_count = flat_counts(Product.objects.filter(prod_type_id=organization.id))
     if total < max(config.flat_org_min_assets, 1):
         return []
     if linked_count * 100 > config.flat_org_max_parented_percent * total:
@@ -368,17 +413,14 @@ def check_flat_organization(organization, config, claimed):
     if left:
         facts.append({"key": "groups_left_out", "params": {"count": left}})
     new = sum(1 for g in groups if g["existing_id"] is None)
+    params = {"organization": organization_ref(organization.id, organization.name), "count": total,
+              "linked": linked_count, "groups": new, "placeable": members}
     return [Found(
         check="h2", kind="flat_organization", target_key=f"org:{organization.id}", organization_id=organization.id,
         scope_id=organization.id, informational=not groups,
         confidence=Confidence.MEDIUM if groups else Confidence.INFO,
-        params={"organization": organization_ref(organization.id, organization.name), "count": total,
-                "linked": linked_count, "groups": new, "placeable": members},
-        facts=facts, groups=groups, assets_affected=members if groups else total,
-        title=_("%(count)s assets in %(organization)s have no structure: %(linked)s have a parent or child")
-        % {"count": total, "organization": organization.name, "linked": linked_count},
-        rationale=(_("Adds %(count)s group parents. Access does not change.") % {"count": new}) if groups else
-        _("No part of their names is shared widely enough to group them by. Nothing to apply here."))]
+        params=params, facts=facts, groups=groups, assets_affected=members if groups else total,
+        **render("flat_organization", params))]
 
 
 def check_empty_and_stale(organization, config, claimed):
@@ -389,27 +431,22 @@ def check_empty_and_stale(organization, config, claimed):
         return [Found(
             check="h5", kind="empty_organization", target_key=f"org:{organization.id}:empty",
             organization_id=organization.id, scope_id=organization.id, params={"organization": ref},
-            title=_("%(organization)s holds no assets") % {"organization": organization.name},
-            rationale=_("Nothing to apply here. Delete it from its page if it is not needed, or keep it for the "
-                        "assets to come."))]
+            **render("empty_organization", {"organization": ref}))]
     count = stale_assets(organization.id, config).count()
     if not count:
         return []
+    params = {"organization": ref, "count": count, "days": config.stale_days}
     return [Found(
         check="h5", kind="stale_assets", target_key=f"org:{organization.id}:stale", organization_id=organization.id,
-        scope_id=organization.id, params={"organization": ref, "count": count, "days": config.stale_days},
-        assets_affected=count,
-        title=_("%(count)s assets in %(organization)s have had no test for %(days)s days")
-        % {"count": count, "organization": organization.name, "days": config.stale_days},
-        rationale=_("Nothing to apply here. Archive or delete the ones that are gone, from their pages."))]
+        scope_id=organization.id, params=params, assets_affected=count, **render("stale_assets", params))]
 
 
-def stale_assets(organization_id, config, now=None):
+def stale_assets(organization_id, config, now=None, assets=None):
     now = now or timezone.now()
     recent = Test.objects.filter(engagement__product_id=OuterRef("pk"),
                                  updated__gte=now - timedelta(days=config.stale_days))
-    return (Product.objects.filter(prod_type_id=organization_id,
-                                   created__lte=now - timedelta(days=config.stale_min_age_days))
+    assets = Product.objects.all() if assets is None else assets
+    return (assets.filter(prod_type_id=organization_id, created__lte=now - timedelta(days=config.stale_min_age_days))
             .exclude(Exists(recent)))
 
 
@@ -418,6 +455,10 @@ PRIORITY_MISSING = {
     "user_records": Q(user_records__isnull=True),
     "revenue": Q(revenue__isnull=True),
 }
+
+
+def priority_counts(assets):
+    return assets.order_by().aggregate(total=Count("id"), missing=Count("id", filter=priority_missing()))
 
 
 def priority_missing():
@@ -430,23 +471,19 @@ def priority_missing():
 
 def check_priority_data(organization, config, claimed):
     """h6: assets without business criticality, user records or revenue."""
-    counts = Product.objects.filter(prod_type_id=organization.id).aggregate(
-        total=Count("id"), missing=Count("id", filter=priority_missing()))
+    counts = priority_counts(Product.objects.filter(prod_type_id=organization.id))
     if not counts["missing"]:
         return []
+    params = {"organization": organization_ref(organization.id, organization.name), "count": counts["missing"],
+              "total": counts["total"]}
     return [Found(
         check="h6", kind="priority_data", target_key=f"org:{organization.id}", organization_id=organization.id,
-        scope_id=organization.id, assets_affected=counts["missing"],
-        params={"organization": organization_ref(organization.id, organization.name), "count": counts["missing"],
-                "total": counts["total"]},
-        title=_("%(count)s of the %(total)s assets in %(organization)s lack priority data")
-        % {"count": counts["missing"], "total": counts["total"], "organization": organization.name},
-        rationale=_("Business criticality, user records and revenue feed priority. Nothing to apply here: fill them "
-                    "on each asset, or in a change plan."))]
+        scope_id=organization.id, assets_affected=counts["missing"], params=params, **render("priority_data", params))]
 
 
-def sprawling_assets(organization_id, config):
-    return (Product.objects.filter(prod_type_id=organization_id)
+def sprawling_assets(organization_id, config, assets=None):
+    assets = Product.objects.all() if assets is None else assets
+    return (assets.filter(prod_type_id=organization_id)
             .annotate(ci_engagements=Count("engagement", filter=Q(engagement__engagement_type="CI/CD")))
             .filter(ci_engagements__gte=max(config.sprawl_min_engagements, 1)))
 
@@ -456,15 +493,11 @@ def check_engagement_sprawl(organization, config, claimed):
     count = sprawling_assets(organization.id, config).count()
     if not count:
         return []
+    params = {"organization": organization_ref(organization.id, organization.name), "count": count,
+              "min_engagements": config.sprawl_min_engagements}
     return [Found(
         check="h10", kind="engagement_sprawl", target_key=f"org:{organization.id}", organization_id=organization.id,
-        scope_id=organization.id, assets_affected=count,
-        params={"organization": organization_ref(organization.id, organization.name), "count": count,
-                "min_engagements": config.sprawl_min_engagements},
-        title=_("%(count)s assets in %(organization)s have %(min)s or more CI/CD engagements")
-        % {"count": count, "organization": organization.name, "min": config.sprawl_min_engagements},
-        rationale=_("Each CI run that opens its own engagement splits the asset's history. Nothing to apply here: "
-                    "reuse one engagement per pipeline."))]
+        scope_id=organization.id, assets_affected=count, params=params, **render("engagement_sprawl", params))]
 
 
 ORGANIZATION_CHECKS = {"h3": check_name_families, "h2": check_flat_organization, "h5": check_empty_and_stale,
@@ -478,12 +511,11 @@ def check_unmapped_records(connector, config):
     count = connector.records.filter(state=RecordState.NEW).count()
     if not count:
         return []
+    params = {"connector_name": connector.label, "count": count}
     return [Found(
         check="h17", kind="unmapped_records", target_key=f"connector:{connector.id}",
-        scope_type=ScopeType.CONNECTOR_CONFIG, scope_id=connector.id, assets_affected=count,
-        params={"connector_name": connector.label, "count": count},
-        title=_("%(count)s records from %(connector)s are not mapped") % {"count": count, "connector": connector.label},
-        rationale=_("Nothing to apply here. Map them, or ignore the ones you do not need, on the connector's page."))]
+        scope_type=ScopeType.CONNECTOR_CONFIG, scope_id=connector.id, assets_affected=count, params=params,
+        **render("unmapped_records", params))]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -588,18 +620,52 @@ def empty_result():
             "opened": 0, "updated": 0, "reopened": 0, "resolved": 0, "skipped_checks": [], "errors": []}
 
 
-def _isolated(result, scope_type, scope_id, step):
-    """One Organization or connector in its own transaction under the statement timeout: a failure is recorded."""
+class _Deadline:
+
+    """
+    The guard of every statement of one scope: refused once less than DEADLINE_STEP_MS of the run is left
+    (queries.ReadTimeoutError), else run with a statement_timeout of at most the time left (never below one step), so
+    no scope outlives the run's deadline.
+    """
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.timeout_ms = int(getattr(settings, "PRO_HIERARCHY_STATEMENT_TIMEOUT_MS", queries.STATEMENT_TIMEOUT_MS))
+        self.passed = False
+
+    def __call__(self, execute, sql, params, many, context):
+        left_ms = int((self.deadline - _now()) * 1000)
+        if left_ms < DEADLINE_STEP_MS:
+            self.passed = True
+            raise queries.ReadTimeoutError
+        step = left_ms // DEADLINE_STEP_MS * DEADLINE_STEP_MS
+        if step < self.timeout_ms:
+            context["cursor"].cursor.execute(f"SET LOCAL statement_timeout = {step:d}")
+            self.timeout_ms = step
+        return execute(sql, params, many, context)
+
+
+def _isolated(result, scope_type, scope_id, step, deadline):
+    """
+    One Organization or connector in its own transaction under the statement timeout and the run's deadline: a
+    failure, a timeout or the deadline is recorded (and its writes rolled back), and the run goes on.
+    """
+    guard = _Deadline(deadline)
+    scratch = {"opened": 0, "updated": 0, "reopened": 0, "resolved": 0, "skipped_checks": []}
     try:
-        with queries.statement_timeout():
-            step()
+        with queries.statement_timeout(), connection.execute_wrapper(guard):
+            step(scratch)
     except queries.ReadTimeoutError:
-        result["errors"].append({"scope_type": scope_type, "scope_id": scope_id, "code": "timeout"})
+        code = "deadline" if guard.passed else "timeout"
+        result["errors"].append({"scope_type": scope_type, "scope_id": scope_id, "code": code})
         return False
     except Exception:
         logger.exception("Hierarchy checks: %s %s failed", scope_type, scope_id)
         result["errors"].append({"scope_type": scope_type, "scope_id": scope_id, "code": "error"})
         return False
+    for key in ("opened", "updated", "reopened", "resolved"):  # counted only for a scope that committed
+        result[key] += scratch[key]
+    result["skipped_checks"] += scratch["skipped_checks"]
     return True
 
 
@@ -641,7 +707,8 @@ def run(run_id):
                     result["organizations_skipped"] += 1
                     continue
                 if _isolated(result, ScopeType.ORGANIZATION, organization.id,
-                             lambda organization=organization: check_organization(organization, config, result)):
+                             lambda scratch, organization=organization: check_organization(organization, config, scratch),
+                             deadline):
                     result["organizations_checked"] += 1
         if run.scope_type in {ScopeType.INSTANCE, ScopeType.CONNECTOR_CONFIG}:
             connectors = UpstreamConnector.objects.select_related("tool_configuration").order_by("id")
@@ -655,7 +722,7 @@ def run(run_id):
                     result["connectors_skipped"] += 1
                     continue
                 if _isolated(result, ScopeType.CONNECTOR_CONFIG, connector.id,
-                             lambda connector=connector: check_connector(connector, config, result)):
+                             lambda scratch, connector=connector: check_connector(connector, config, scratch), deadline):
                     result["connectors_checked"] += 1
         if (result["errors"] or result["skipped_checks"] or result["organizations_skipped"]
                 or result["connectors_skipped"] or result.get("organizations_truncated")

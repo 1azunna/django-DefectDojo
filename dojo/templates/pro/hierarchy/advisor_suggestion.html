@@ -11,7 +11,7 @@ endpoints and fills the review with textContent only.
 {% block pro_icon %}fa-solid fa-sitemap{% endblock %}
 {% block pro_title %}<span class="break-words">{{ title }}</span>{% endblock %}
 {% block pro_tag %} <span class="dd-tag dd-tag--sm {{ status_tag }}" data-suggestion-status="{{ suggestion.status }}">{{ suggestion.get_status_display }}</span>{% endblock %}
-{% block pro_subtitle %}{{ suggestion.fallback_title }}{% endblock %}
+{% block pro_subtitle %}{{ view.fallback_title }}{% endblock %}
 {% block pro_actions %}
     <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
     {% if suggestion.status == "open" %}
@@ -27,12 +27,12 @@ endpoints and fills the review with textContent only.
 <div class="flex flex-col gap-4" data-advisor-suggestion="{{ suggestion.id }}">
     <section class="dd-card" aria-label="{% trans 'Suggestion' %}">
         <div class="dd-card__body flex flex-col gap-3">
-            <p class="m-0">{{ suggestion.fallback_rationale }}</p>
+            <p class="m-0">{{ view.fallback_rationale }}</p>
             <dl class="dd-plan-meta m-0">
                 <div><dt>{% trans "Check" %}</dt><dd>{{ check_title }} ({{ suggestion.check_key }})</dd></div>
                 {% if suggestion.organization %}<div><dt>{% trans "Organization" %}</dt><dd>{{ suggestion.organization.name }}</dd></div>{% endif %}
-                <div><dt>{% trans "Confidence" %}</dt><dd><span class="dd-tag dd-tag--sm {{ confidence_tag }}">{{ suggestion.get_confidence_display }}</span></dd></div>
-                <div><dt>{% trans "Assets Affected" %}</dt><dd class="tabular-nums">{{ suggestion.assets_affected|intcomma }}</dd></div>
+                <div><dt>{% trans "Confidence" %}</dt><dd><span class="dd-tag dd-tag--sm {{ confidence_tag }}">{{ confidence_label }}</span></dd></div>
+                <div><dt>{% trans "Assets Affected" %}</dt><dd class="tabular-nums">{{ view.assets_affected|intcomma }}</dd></div>
                 <div><dt>{% trans "Last Seen" %}</dt><dd>{{ suggestion.last_seen_at|date:"N d, Y h:i A"|default:"" }}</dd></div>
                 {% if suggestion.dismiss_reason %}<div><dt>{% trans "Dismissed" %}</dt><dd>{{ suggestion.get_dismiss_reason_display }}{% if suggestion.dismiss_note %}: {{ suggestion.dismiss_note }}{% endif %}</dd></div>{% endif %}
                 {% if suggestion.remind_at %}<div><dt>{% trans "Back On" %}</dt><dd>{{ suggestion.remind_at|date:"N d, Y" }}</dd></div>{% endif %}
@@ -53,20 +53,20 @@ endpoints and fills the review with textContent only.
             <div class="dd-table-wrap">
                 <table class="dd-table" data-advisor-groups>
                     <thead><tr>
-                        {% if suggestion.previewable %}<th scope="col"><span class="sr-only">{% trans "Include" %}</span></th>{% endif %}
+                        {% if view.previewable %}<th scope="col"><span class="sr-only">{% trans "Include" %}</span></th>{% endif %}
                         <th scope="col">{% trans "Parent" %}</th><th scope="col">{% trans "Lands In" %}</th><th scope="col">{% trans "Assets" %}</th><th scope="col">{% trans "Examples" %}</th>
                     </tr></thead>
                     <tbody>
                         {% for group in groups.results %}
                             <tr data-group="{{ group.gid }}">
-                                {% if suggestion.previewable %}<td><input type="checkbox" class="dd-checkbox" data-advisor-include="{{ group.gid }}" aria-label="{% blocktrans with name=group.name %}Include {{ name }}{% endblocktrans %}"{% if not group.excluded %} checked{% endif %}></td>{% endif %}
+                                {% if view.previewable %}<td><input type="checkbox" class="dd-checkbox" data-advisor-include="{{ group.gid }}" aria-label="{% blocktrans with name=group.name %}Include {{ name }}{% endblocktrans %}"{% if not group.excluded %} checked{% endif %}></td>{% endif %}
                                 <td>
-                                    {% if suggestion.previewable and group.lands_in == "new" and group.name %}
+                                    {% if view.previewable and group.lands_in == "new" and group.name %}
                                         <input type="text" class="dd-input dd-input--sm" value="{{ group.name }}" maxlength="255" data-advisor-rename="{{ group.gid }}" data-original="{{ group.name }}" aria-label="{% trans 'Group parent name' %}">
                                     {% else %}{{ group.name|default:_("Hidden") }}{% endif %}
                                 </td>
                                 <td>{% if group.lands_in == "new" %}<span class="dd-tag dd-tag--sm dd-plan-status--blue">{% trans "New" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Existing" %}</span>{% endif %}</td>
-                                <td class="tabular-nums">{{ group.members_included|intcomma }}{% if group.members != group.members_visible %} <span class="text-sm text-text-muted">({% blocktrans with n=group.members|intcomma %}{{ n }} in all{% endblocktrans %})</span>{% endif %}</td>
+                                <td class="tabular-nums">{{ group.members_included|intcomma }}</td>
                                 <td class="text-sm">{% for example in group.examples %}{{ example.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
                             </tr>
                         {% endfor %}
@@ -74,7 +74,7 @@ endpoints and fills the review with textContent only.
                 </table>
             </div>
             {% if groups.count > groups.results|length %}<p class="m-0 p-3 text-sm text-text-muted">{% blocktrans with n=groups.results|length total=groups.count %}The first {{ n }} of {{ total }} groups are listed; the API lists them all.{% endblocktrans %}</p>{% endif %}
-            {% if suggestion.previewable %}
+            {% if view.previewable %}
                 <div class="dd-card__body flex flex-wrap items-center gap-2 border-t">
                     <button type="button" class="dd-btn dd-btn--primary" data-advisor-preview><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</button>
                     <span class="text-sm text-text-muted">{% trans "Preview builds the change plan as a dry run: nothing changes until you apply it." %}</span>
@@ -83,7 +83,7 @@ endpoints and fills the review with textContent only.
         </section>
     {% endif %}
 
-    {% if suggestion.previewable %}
+    {% if view.previewable %}
         <section class="dd-card" aria-labelledby="advisor-review-title" data-advisor-review{% if not draft %} hidden{% endif %}>
             <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-review-title">{% trans "Review" %}</h2><span class="dd-tag dd-tag--sm dd-tag--neutral" data-advisor-revision>{% if draft %}{% blocktrans with n=draft.revision %}Revision {{ n }}{% endblocktrans %}{% endif %}</span></div>
             <div class="dd-card__body flex flex-col gap-3">
@@ -104,7 +104,7 @@ endpoints and fills the review with textContent only.
 
     {% if rows %}
         <section class="dd-card" aria-labelledby="advisor-rows-title">
-            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-rows-title">{% trans "Details" %}</h2>{% if rows.hidden %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% blocktrans with n=rows.hidden|intcomma %}{{ n }} you cannot see{% endblocktrans %}</span>{% endif %}</div>
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-rows-title">{% trans "Details" %}</h2></div>
             {% if rows.results %}
                 <div class="dd-table-wrap">
                     <table class="dd-table" data-advisor-rows>

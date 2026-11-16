@@ -41,7 +41,7 @@ no container image data). Pro's page is behind a flag that is off on the demo, s
                 <span class="dd-tag dd-tag--sm {{ run_tag }}">{{ run_label }}</span>
                 <span>{% if last_run.scope_type == "instance" %}{% trans "Whole instance" %}{% elif last_run.scope_type == "organization" %}{% trans "One organization" %}{% else %}{% trans "One connector" %}{% endif %}</span>
                 <span class="text-text-muted">{{ last_run.created_at|date:"N d, Y h:i A" }}</span>
-                {% if not running %}<span class="text-text-muted">{% blocktrans with opened=last_run.result.opened|default:0 resolved=last_run.result.resolved|default:0 checked=last_run.result.organizations_checked|default:0 %}{{ checked }} organizations checked, {{ opened }} opened, {{ resolved }} resolved{% endblocktrans %}</span>{% endif %}
+                {% if not running %}{% if request.user.is_superuser %}<span class="text-text-muted">{% blocktrans with opened=last_run.result.opened|default:0 resolved=last_run.result.resolved|default:0 checked=last_run.result.organizations_checked|default:0 %}{{ checked }} organizations checked, {{ opened }} opened, {{ resolved }} resolved{% endblocktrans %}</span>{% else %}<span class="text-text-muted">{% blocktrans count checked=last_run.result.organizations_checked|default:0 %}{{ checked }} organization checked{% plural %}{{ checked }} organizations checked{% endblocktrans %}</span>{% endif %}{% endif %}
             </div>
         </div>
     {% endif %}
@@ -72,16 +72,16 @@ no container image data). Pro's page is behind a flag that is off on the demo, s
                             <tr data-suggestion-id="{{ s.id }}">
                                 <td>
                                     <a href="{% url 'pro_advisor_hierarchy_suggestion' s.id %}" class="font-medium" style="color: var(--dd-link);">{{ item.title }}</a>
-                                    <p class="m-0 text-sm text-text-muted">{{ s.fallback_title }}</p>
+                                    <p class="m-0 text-sm text-text-muted">{{ item.view.fallback_title }}</p>
                                 </td>
                                 <td class="whitespace-nowrap">{{ item.check_title }}</td>
                                 <td><span class="dd-tag dd-tag--sm {{ item.status_tag }}">{{ s.get_status_display }}</span></td>
-                                <td><span class="dd-tag dd-tag--sm {{ item.confidence_tag }}">{{ s.get_confidence_display }}</span></td>
-                                <td class="tabular-nums">{{ s.assets_affected|intcomma }}</td>
+                                <td><span class="dd-tag dd-tag--sm {{ item.confidence_tag }}">{{ item.confidence_label }}</span></td>
+                                <td class="tabular-nums">{{ item.view.assets_affected|intcomma }}</td>
                                 <td class="whitespace-nowrap">{{ s.last_seen_at|date:"N d, Y h:i A"|default:"" }}</td>
                                 <td class="whitespace-nowrap text-right">
                                     {% if s.status == "open" %}
-                                        {% if s.previewable %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_advisor_hierarchy_suggestion' s.id %}">{% trans "Review" %}</a>{% endif %}
+                                        {% if item.view.previewable %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_advisor_hierarchy_suggestion' s.id %}">{% trans "Review" %}</a>{% endif %}
                                         <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-advisor-snooze="{{ s.id }}">{% trans "Not Now" %}</button>
                                         <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-advisor-dismiss-open="{{ s.id }}">{% trans "Dismiss" %}</button>
                                     {% elif s.status == "dismissed" or s.status == "snoozed" %}
@@ -123,7 +123,7 @@ no container image data). Pro's page is behind a flag that is off on the demo, s
                         <tr data-check="{{ item.check.key }}">
                             <td class="tabular-nums">{{ item.check.key }}</td>
                             <td>{{ item.check.title }}</td>
-                            <td>{% if not item.check.available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% elif item.active %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</td>
+                            <td>{% if not item.check.available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% elif not show_check_state %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "Available" %}</span>{% elif item.active %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</td>
                             <td class="text-sm text-text-muted">{% if item.check.reason %}{{ item.check.reason }}{% elif item.check.structural %}{% trans "Structural: turned off where the structure is kept flat on purpose." %}{% endif %}</td>
                         </tr>
                     {% endfor %}

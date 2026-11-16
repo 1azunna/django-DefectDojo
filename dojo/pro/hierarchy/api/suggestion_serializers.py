@@ -54,6 +54,22 @@ class HierarchySuggestionListSerializer(serializers.Serializer):
     last_seen_at = serializers.DateTimeField(read_only=True, allow_null=True)
     applied = serializers.JSONField(read_only=True, allow_null=True)
 
+    # Computed for the viewer at read time (suggestions.View): the stored values count every asset.
+    PRESENTED = ("params", "facts", "assets_affected", "confidence", "informational", "previewable", "fallback_title",
+                 "fallback_rationale")
+
+    def presented(self, suggestion):
+        return self.context["view"].present(suggestion)
+
+    def to_representation(self, suggestion):
+        data = super().to_representation(suggestion)
+        presented = self.presented(suggestion) or {}
+        for name in self.PRESENTED:
+            data[name] = presented.get(name)
+        if isinstance(data.get("applied"), dict):
+            data["applied"] = {key: value for key, value in data["applied"].items() if key != "summary"}
+        return data
+
 
 class HierarchySuggestionDraftSerializer(serializers.Serializer):
     id = serializers.IntegerField()
@@ -114,7 +130,7 @@ class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
     @extend_schema_field(serializers.ListField(child=serializers.DictField(), read_only=True))
     def get_dimensions(self, suggestion):
         found = {}
-        for group in suggestion.groups:
+        for group in (self.presented(suggestion) or {}).get("groups", []):
             for dimension in group.get("dimensions", []):
                 found[dimension] = found.get(dimension, 0) + 1
         return [{"key": key, "groups": count} for key, count in sorted(found.items())]
@@ -134,7 +150,7 @@ class HierarchySuggestionDetailSerializer(HierarchySuggestionListSerializer):
 
     @extend_schema_field(serializers.IntegerField(read_only=True))
     def get_phone_apply_max_assets(self, suggestion):
-        return self.context["settings"].phone_apply_max_assets
+        return self.context["view"].config.phone_apply_max_assets
 
 
 class PaginatedHierarchySuggestionListListSerializer(serializers.Serializer):

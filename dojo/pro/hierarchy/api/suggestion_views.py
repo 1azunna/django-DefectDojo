@@ -31,7 +31,7 @@ NOT_FOUND = {404: OpenApiResponse(description="Not found, or not yours to see.")
 
 class SuggestionPagination(LimitOffsetPagination):
     default_limit = 25
-    max_limit = 250
+    max_limit = 100  # each row's numbers are computed for the viewer (suggestions.View)
 
 
 def suggestion_error(error):
@@ -52,6 +52,10 @@ class SuggestionAPIView(HierarchyAPIView):
         if not suggestions.can_use(request.user):
             raise exceptions.PermissionDenied(_("You need permission to edit an organization to use hierarchy "
                                                 "suggestions."))
+        self.view = suggestions.View(request.user)
+
+    def context(self, **extra):
+        return {"view": self.view, **extra}
 
     def query(self, serializer_class):
         serializer = serializer_class(data=self.request.query_params)
@@ -59,16 +63,16 @@ class SuggestionAPIView(HierarchyAPIView):
         return serializer.validated_data
 
     def suggestion(self, suggestion_id):
-        suggestion = suggestions.get_visible(self.request.user, suggestion_id)
+        suggestion = suggestions.get_visible(self.request.user, suggestion_id, self.view)
         if suggestion is None:
             raise exceptions.NotFound
         return suggestion
 
     def detail(self, suggestion, code=status.HTTP_200_OK):
         user = self.request.user
-        context = {"settings": suggestions.load_settings(), "draft": suggestions.draft_of(suggestion, user),
-                   "plans": list(plans.visible_plans(user).filter(suggestion=suggestion).defer("ops", "diff", "result")
-                                 .order_by("-created_at", "-id")[:20])}
+        context = self.context(settings=self.view.config, draft=suggestions.draft_of(suggestion, user),
+                               plans=list(plans.visible_plans(user).filter(suggestion=suggestion)
+                                          .defer("ops", "diff", "result").order_by("-created_at", "-id")[:20]))
         return Response(sapi.HierarchySuggestionDetailSerializer(suggestion, context=context).data, status=code)
 
     def edits(self, suggestion):
@@ -93,10 +97,12 @@ class SuggestionsView(SuggestionAPIView):
     def get(self, request):
         query = self.query(sapi.SuggestionListQuerySerializer)
         rows = suggestions.listed(request.user, tab=query["tab"], check=query.get("check") or None,
-                                  connector_config=query.get("connector_config"), actionable=query["actionable"])
+                                  connector_config=query.get("connector_config"), actionable=query["actionable"],
+                                  view=self.view)
         paginator = SuggestionPagination()
         page = paginator.paginate_queryset(rows, request, view=self)
-        return paginator.get_paginated_response(sapi.HierarchySuggestionListSerializer(page, many=True).data)
+        return paginator.get_paginated_response(
+            sapi.HierarchySuggestionListSerializer(page, many=True, context=self.context()).data)
 
 
 class SuggestionDetailView(SuggestionAPIView):
@@ -125,7 +131,7 @@ class SuggestionGroupsView(SuggestionAPIView):
     def get(self, request, id):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)
         query = self.query(sapi.GroupsQuerySerializer)
-        return Response(suggestions.groups_view(suggestion, request.user, self.edits(suggestion), **query))
+        return Response(suggestions.groups_view(suggestion, self.view, self.edits(suggestion), **query))
 
 
 class SuggestionGroupMembersView(SuggestionAPIView):
@@ -142,7 +148,7 @@ class SuggestionGroupMembersView(SuggestionAPIView):
     def get(self, request, id, gid):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)
         query = self.query(sapi.PagedQuerySerializer)
-        body = suggestions.members_view(suggestion, request.user, gid, self.edits(suggestion), **query)
+        body = suggestions.members_view(suggestion, self.view, gid, self.edits(suggestion), **query)
         if body is None:
             raise exceptions.NotFound
         return Response(body)
@@ -165,7 +171,7 @@ class SuggestionRowsView(SuggestionAPIView):
     def get(self, request, id):  # noqa: A002 -- Pro's path parameter name
         suggestion = self.suggestion(id)
         query = self.query(sapi.RowsQuerySerializer)
-        body = suggestions.rows_view(suggestion, request.user, row_filter=query["filter"], search=query["search"],
+        body = suggestions.rows_view(suggestion, self.view, row_filter=query["filter"], search=query["search"],
                                      limit=query["limit"], offset=query["offset"])
         if body is None:
             return Response({"detail": _("This suggestion has no list of its own: see its groups."),
@@ -313,16 +319,17 @@ class SuggestionTouchingView(SuggestionAPIView):
         count, rows = suggestions.touching(
             request.user, assets=query["assets"], organizations=query["organizations"],
             connector_config=query.get("connector_config"), check_keys=query["checks"],
-            actionable=query["actionable"], limit=query["limit"])
-        return Response({"count": count, "results": sapi.HierarchySuggestionListSerializer(rows, many=True).data})
+            actionable=query["actionable"], limit=query["limit"], view=self.view)
+        return Response({"count": count, "results": sapi.HierarchySuggestionListSerializer(
+            rows, many=True, context=self.context()).data})
 
 
 # --------------------------------------------------------------------------------------------------
 # Health
 # --------------------------------------------------------------------------------------------------
 
-def run_body(run):
-    summary = suggestions.run_summary(run)
+def run_body(run, user):
+    summary = suggestions.run_summary(run, user)
     return {**summary, "status_label": run.get_status_display()} if summary else None
 
 
@@ -338,10 +345,10 @@ class HealthView(SuggestionAPIView):
                     "arrival (at least 100 new assets in the last 7 days, else null). Over the assets you can see.")
     @timed
     def get(self, request):
-        body = suggestions.health(request.user)
-        body["top"] = sapi.HierarchySuggestionListSerializer(body["top"], many=True).data
+        body = suggestions.health(request.user, self.view)
+        body["top"] = sapi.HierarchySuggestionListSerializer(body["top"], many=True, context=self.context()).data
         last = suggestions.visible_runs(request.user).order_by("-created_at").first()
-        body["last_run"] = run_body(last)
+        body["last_run"] = run_body(last, request.user)
         return Response(body)
 
 
@@ -364,7 +371,7 @@ class HealthCheckView(SuggestionAPIView):
             return suggestion_error(error)
         except DjangoPermissionDenied as error:
             raise exceptions.PermissionDenied(str(error)) from None
-        return Response(run_body(run))
+        return Response(run_body(run, request.user))
 
 
 class HealthOrganizationsView(SuggestionAPIView):
@@ -386,12 +393,23 @@ class HealthOrganizationsView(SuggestionAPIView):
         return Response({"count": rows.count(), "results": list(page)})
 
 
-class HealthSettingsView(SuggestionAPIView):
+class SettingsAPIView(SuggestionAPIView):
+
+    """The suggestion settings: superusers only (Q6); everyone else gets 403 permission_denied."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not suggestions.can_read_settings(request.user):
+            raise exceptions.PermissionDenied(_("Only a superuser can see or change the hierarchy suggestion "
+                                                "settings."))
+
+
+class HealthSettingsView(SettingsAPIView):
     @extend_schema(tags=[TAG], operation_id="hierarchy_health_settings_retrieve",
                    responses={200: sapi.HierarchyHealthSettingsSerializer, **READ_ERRORS},
-                   description="The thresholds the checks use, every check (whether it is on, and whether it is "
-                               "available in this build, with the reason), and where the structure is kept flat on "
-                               "purpose (among the organizations you can see).")
+                   description="Superusers: the thresholds the checks use, every check (whether it is on, and whether "
+                               "it is available in this build, with the reason), and where the structure is kept flat "
+                               "on purpose.")
     @timed
     def get(self, request):
         return Response(suggestions.settings_view(request.user))
@@ -414,14 +432,14 @@ class HealthSettingsView(SuggestionAPIView):
         return Response(suggestions.settings_view(request.user, config))
 
 
-class FlatStructureView(SuggestionAPIView):
+class FlatStructureView(SettingsAPIView):
     @extend_schema(tags=[TAG], operation_id="hierarchy_health_settings_flat_structure_create",
                    request=sapi.HierarchyFlatStructureSerializer,
                    responses={200: sapi.HierarchyFlatStructureSerializer, **NOT_FOUND, **PRO_ERRORS},
-                   description="We keep a flat structure on purpose: turn the structural checks (large flat "
-                               "organization, name families) off or on again for one organization (you need "
-                               "permission to edit it; 404 otherwise) or, with no organization, for the whole "
-                               "instance (superusers). Their suggestions there are hidden while it is on.")
+                   description="Superusers: we keep a flat structure on purpose: turn the structural checks (large "
+                               "flat organization, name families) off or on again for one organization (404 when it "
+                               "does not exist) or, with no organization, for the whole instance. Their suggestions "
+                               "there are hidden while it is on.")
     def post(self, request):
         data = self.body(sapi.HierarchyFlatStructureSerializer)
         try:

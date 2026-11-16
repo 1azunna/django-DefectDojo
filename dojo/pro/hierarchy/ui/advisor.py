@@ -17,7 +17,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from dojo.pro.explorer.constants import PAGE_SIZES
 from dojo.pro.hierarchy import checks, edges, plans, suggestions
-from dojo.pro.hierarchy.models import DismissReason, SuggestionStatus
+from dojo.pro.hierarchy.models import Confidence, DismissReason, SuggestionStatus
 from dojo.pro.hierarchy.ui.views import _int, bounded_page
 from dojo.utils import add_breadcrumb
 
@@ -56,11 +56,14 @@ def percent(part, whole):
     return round(part * 100 / whole) if whole else None
 
 
-def row(suggestion):
-    return {"suggestion": suggestion, "title": checks.title_of(suggestion),
+def row(suggestion, view):
+    """A suggestion with what the viewer sees of it (``suggestions.View``: numbers over the assets they can see)."""
+    presented = view.present(suggestion) or {}
+    return {"suggestion": suggestion, "view": presented, "title": checks.title_of(suggestion),
             "check_title": str(getattr(checks.BY_KEY.get(suggestion.check_key), "title", suggestion.check_key)),
             "status_tag": STATUS_TAGS.get(suggestion.status, "dd-tag--neutral"),
-            "confidence_tag": CONFIDENCE_TAGS.get(suggestion.confidence, "dd-tag--neutral")}
+            "confidence_tag": CONFIDENCE_TAGS.get(presented.get("confidence"), "dd-tag--neutral"),
+            "confidence_label": dict(Confidence.choices).get(presented.get("confidence"), "")}
 
 
 def row_labels():
@@ -93,11 +96,12 @@ def hierarchy(request):
     tab = tab if tab in suggestions.TABS else "open"
     page_size = _int(request.GET.get("page_size"), PAGE_SIZES[1])
     page_size = page_size if page_size in PAGE_SIZES else PAGE_SIZES[1]
-    page = Paginator(suggestions.listed(user, tab=tab).select_related("organization"), page_size).get_page(
+    view = suggestions.View(user)
+    page = Paginator(suggestions.listed(user, tab=tab, view=view).select_related("organization"), page_size).get_page(
         request.GET.get("page"))
-    health = suggestions.health(user)
+    health = suggestions.health(user, view)
     measures = health["measures"]
-    config = suggestions.load_settings()
+    config = view.config
     active = {check.key for check in checks.active_checks(config)}
     organizations = list(suggestions.editable_organizations(user).order_by("name", "id")
                          .values_list("id", "name")[:MAX_PICKER_ORGANIZATIONS + 1])
@@ -108,7 +112,7 @@ def hierarchy(request):
     return render(request, "pro/hierarchy/advisor.html", {
         "tab": tab,
         "tabs": [{"key": key, "label": label, "count": health["tabs"][key]} for key, label in tab_labels()],
-        "rows": [row(s) for s in page.object_list],
+        "rows": [row(s, view) for s in page.object_list],
         "page": page,
         "total": page.paginator.count,
         "page_size": page_size,
@@ -130,6 +134,8 @@ def hierarchy(request):
         "can_check_instance": user.is_superuser,
         "organizations": organizations[:MAX_PICKER_ORGANIZATIONS],
         "more_organizations": len(organizations) > MAX_PICKER_ORGANIZATIONS,
+        # Whether a check is on is a setting (Q6: superusers); others see whether it is available in this build.
+        "show_check_state": user.is_superuser,
         "checks": [{"check": check, "active": check.key in active, "enabled": check.key not in config.disabled_checks}
                    for check in checks.CHECKS],
         "edges_available": available,
@@ -146,20 +152,21 @@ def hierarchy(request):
 def suggestion(request, suggestion_id):
     user = request.user
     _require(user)
-    item = suggestions.get_visible(user, suggestion_id)
+    view = suggestions.View(user)
+    item = suggestions.get_visible(user, suggestion_id, view)
     if item is None:
         raise Http404
     draft = suggestions.draft_of(item, user)
     edits = draft.edits if draft is not None else {}
-    groups = suggestions.groups_view(item, user, edits, limit=50) if item.groups else None
-    rows = suggestions.rows_view(item, user, limit=50) if not item.groups else None
+    groups = suggestions.groups_view(item, view, edits, limit=50) if item.groups else None
+    rows = suggestions.rows_view(item, view, limit=50) if not item.groups else None
     item_plans = list(plans.visible_plans(user).filter(suggestion=item).defer("ops", "diff", "result")
                       .order_by("-created_at", "-id")[:20])
     add_breadcrumb(title=_("Advisor"), top_level=True, request=request)
     add_breadcrumb(title=_("Hierarchy"), url=reverse("pro_advisor_hierarchy"), top_level=False, request=request)
     add_breadcrumb(title=checks.title_of(item), top_level=False, request=request)
     return render(request, "pro/hierarchy/advisor_suggestion.html", {
-        **row(item),
+        **row(item, view),
         "draft": draft if draft is not None and draft.plan_id is not None else None,
         "edits": edits,
         "groups": groups,

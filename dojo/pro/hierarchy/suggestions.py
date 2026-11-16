@@ -127,19 +127,198 @@ def visible(user, config=None):
                        organization_id__in=editable_organizations(user).order_by().values("id"))
 
 
-def listed(user, *, tab="open", check=None, connector_config=None, actionable=False):
-    rows = visible(user).filter(status__in=TABS[tab])
+# A viewer who cannot see every asset of some Organizations: at most this many of their suggestions in those
+# Organizations are checked against what they can see per request; the rest are left out (fail closed).
+MAX_PARTIAL_SUGGESTIONS = 100
+
+
+class View:
+
+    """
+    What one viewer sees of suggestions (D3). Every number about assets (params and facts counts, assets_affected,
+    the title and rationale built from them, group and member counts) is computed at read time from the assets the
+    viewer can view (get_authorized_products), in aggregates bounded like the checks; the stored numbers count every
+    asset and are never shown. In an Organization where the viewer cannot see every asset ("partial"), a suggestion
+    that does not hold over what they can see (a large flat organization they see as small, a family of which they see
+    one variant) is hidden from them, before lists are counted and paged.
+    """
+
+    def __init__(self, user, config=None):
+        self.user = user
+        self.config = config or load_settings()
+        self.viewable = queries.viewable_products(user)
+        self.visible_ids = self.viewable.order_by().values("id")
+        # The assets the viewer can view as a plain queryset (the authorized one may be DISTINCT, which aggregates
+        # with subqueries cannot wrap).
+        self.assets = Product.objects.filter(id__in=self.visible_ids)
+        self._partial: dict[int, bool] = {}
+        self._presented: dict[int, dict | None] = {}
+
+    # ---- whose assets the viewer cannot all see ------------------------------------------------------
+
+    def partial_in(self, rows):
+        """The Organizations of ``rows`` holding an asset the viewer cannot see (one query)."""
+        organizations = rows.order_by().filter(organization__isnull=False).values("organization_id")
+        return set(Product.objects.filter(prod_type_id__in=organizations).exclude(id__in=self.visible_ids)
+                   .order_by().values_list("prod_type_id", flat=True).distinct())
+
+    def partial(self, organization_id):
+        if organization_id is None:
+            return False
+        if organization_id not in self._partial:
+            self._partial[organization_id] = Product.objects.filter(prod_type_id=organization_id).exclude(
+                id__in=self.visible_ids).exists()
+        return self._partial[organization_id]
+
+    def seen(self, ids):
+        ids = [i for i in ids if i is not None]
+        return set(self.viewable.filter(id__in=ids).values_list("id", flat=True)) if ids else set()
+
+    # ---- the fix ---------------------------------------------------------------------------------------
+
+    def _holds(self, kind, group, seen):
+        """Whether a stored group is still a group over the assets the viewer can see (the check's own rule)."""
+        if kind == "name_families":
+            values = {value for pid, value in group.get("variants", {}).items() if int(pid) in seen}
+            return len(values) >= max(self.config.dimension_min_values, 1)
+        return len([m for m in group["members"] if m in seen]) >= max(self.config.dimension_min_values, 2)
+
+    def groups(self, suggestion, edits=None):
+        """
+        The fix's groups under ``edits`` as the viewer sees them: only groups that hold over the assets they can see,
+        whose existing parent they can see, with only the members they can see. Nothing names or counts the rest.
+        """
+        stored = {group["gid"]: group for group in suggestion.groups}
+        wanted = {m for g in suggestion.groups for m in g["members"]} | {
+            int(pid) for g in suggestion.groups for pid in g.get("variants", {})} | {
+            g["existing_id"] for g in suggestion.groups}
+        seen = self.seen(wanted)
+        shown = []
+        for group in edited_groups(suggestion, edits or {}):
+            original = stored[group["gid"]]
+            if original["existing_id"] is not None and original["existing_id"] not in seen:
+                continue
+            if not self._holds(suggestion.kind, original, seen):
+                continue
+            for key in ("members", "excluded_members", "moved_in"):
+                group[key] = [m for m in group[key] if m in seen]
+            group.pop("variants", None)
+            if group["members"] or group["excluded_members"]:
+                shown.append(group)
+        return shown
+
+    # ---- what the viewer sees of one suggestion -------------------------------------------------------------------
+
+    def present(self, suggestion):
+        """
+        ``{params, facts, assets_affected, confidence, informational, previewable, fallback_title,
+        fallback_rationale, groups}`` for the viewer, or None when the suggestion is hidden from them (it does not
+        hold over what they can see in an Organization where they cannot see every asset).
+        """
+        if suggestion.id in self._presented:
+            return self._presented[suggestion.id]
+        presented = self._present(suggestion)
+        self._presented[suggestion.id] = presented
+        return presented
+
+    def _present(self, suggestion):
+        kind, config, organization = suggestion.kind, self.config, suggestion.organization_id
+        partial = self.partial(organization)
+        assets = self.assets.filter(prod_type_id=organization)
+        ref = suggestion.params.get("organization")
+        groups, facts, informational, confidence = [], [], True, "info"
+        if kind in {"name_families", "flat_organization"}:
+            groups = self.groups(suggestion)
+            placeable = sum(len(g["members"]) for g in groups)
+            new = sum(1 for g in groups if g["existing_id"] is None)
+            if kind == "name_families":
+                if partial and not groups:
+                    return None
+                kinds: dict[str, int] = {}
+                for group in groups:
+                    for dimension in group.get("dimensions", []):
+                        kinds[dimension] = kinds.get(dimension, 0) + 1
+                params = {"organization": ref, "families": len(groups), "groups": new, "placeable": placeable}
+                facts = [{"key": "family_kinds", "params": {"kinds": kinds}}]
+                affected, informational = placeable, False
+                confidence = "high" if groups and new == 0 else "medium"
+            else:
+                total, linked = checks.flat_counts(assets, self.visible_ids)
+                if partial and (total < max(config.flat_org_min_assets, 1)
+                                or linked * 100 > config.flat_org_max_parented_percent * total):
+                    return None
+                params = {"organization": ref, "count": total, "linked": linked, "groups": new, "placeable": placeable}
+                facts = [{"key": "flat_organization", "params": {"organization": ref, "count": total, "linked": linked}},
+                         {"key": "grouping_dimension", "params": {
+                             "dimension": "name", "coverage_percent": round(placeable * 100 / total) if total else 0}}]
+                informational = not groups
+                affected, confidence = (placeable, "medium") if groups else (total, "info")
+        elif kind == "empty_organization":
+            if partial and assets.exists():
+                return None
+            params, affected = {"organization": ref}, 0
+        elif kind == "stale_assets":
+            affected = checks.stale_assets(organization, config, assets=self.assets).count()
+            params = {"organization": ref, "count": affected, "days": config.stale_days}
+        elif kind == "priority_data":
+            counts = checks.priority_counts(assets)
+            affected = counts["missing"]
+            params = {"organization": ref, "count": affected, "total": counts["total"]}
+        elif kind == "engagement_sprawl":
+            affected = checks.sprawling_assets(organization, config, assets=self.assets).count()
+            params = {"organization": ref, "count": affected, "min_engagements": config.sprawl_min_engagements}
+        else:  # unmapped_records: connector records, not assets (superusers only)
+            params, affected = suggestion.params, suggestion.assets_affected
+        if partial and kind in {"stale_assets", "priority_data", "engagement_sprawl"} and not affected:
+            return None
+        texts = checks.render(kind, params)
+        return {"params": params, "facts": facts, "assets_affected": affected, "confidence": confidence,
+                "informational": informational,
+                "previewable": not informational and suggestion.status == SuggestionStatus.OPEN,
+                "fallback_title": texts["title"][:255], "fallback_rationale": texts["rationale"], "groups": groups}
+
+    # ---- lists ---------------------------------------------------------------------------------------
+
+    def shown(self, rows, *, actionable=False):
+        """
+        ``rows`` (visible suggestions) without those hidden from the viewer (and, with ``actionable``, those that have
+        nothing to apply over what they can see). Only suggestions of partial Organizations can be hidden or change;
+        at most MAX_PARTIAL_SUGGESTIONS of them are checked, the rest are left out.
+        For such a viewer the list is ordered newest first: the stored "most assets affected" order would rank by
+        assets they cannot see.
+        """
+        partial = self.partial_in(rows)
+        if not partial:
+            return rows.order_by("-assets_affected", "-id")
+        self._partial.update(dict.fromkeys(partial, True))
+        suspects = list(rows.filter(organization_id__in=partial).order_by("-id")[:MAX_PARTIAL_SUGGESTIONS])
+        hidden = [s.id for s in suspects if self.present(s) is None
+                  or (actionable and self.present(s)["informational"])]
+        checked = [s.id for s in suspects]
+        return (rows.exclude(id__in=hidden).exclude(Q(organization_id__in=partial) & ~Q(id__in=checked))
+                .order_by("-last_seen_at", "-id"))
+
+
+def listed(user, *, tab="open", check=None, connector_config=None, actionable=False, view=None):
+    """The suggestions of a list tab the viewer sees (``View.shown``); ``actionable`` as the viewer sees them."""
+    view = view or View(user)
+    rows = visible(user, view.config).filter(status__in=TABS[tab])
     if check:
         rows = rows.filter(check_key=check)
     if connector_config is not None:
         rows = rows.filter(scope_type=ScopeType.CONNECTOR_CONFIG, scope_id=connector_config)
     if actionable:
         rows = rows.filter(informational=False)
-    return rows.defer("groups").order_by("-assets_affected", "-id")
+    return view.shown(rows, actionable=actionable)
 
 
-def get_visible(user, suggestion_id):
-    return visible(user).filter(id=suggestion_id).first()
+def get_visible(user, suggestion_id, view=None):
+    """The suggestion, or None when the viewer may not see it or it is hidden from them (``View``)."""
+    view = view or View(user)
+    suggestion = visible(user, view.config).filter(id=suggestion_id).first()
+    if suggestion is not None and view.present(suggestion) is None:
+        return None
+    return suggestion
 
 
 # --------------------------------------------------------------------------------------------------
@@ -203,15 +382,19 @@ def restore(suggestion, user):
 # The fix: groups, edits, preview, apply, undo
 # --------------------------------------------------------------------------------------------------
 
-def _clean_edits(suggestion, edits):
-    """Pro's edits, checked against the suggestion's groups. Returns them normalised or raises SuggestionError."""
+def _clean_edits(suggestion, edits, view):
+    """
+    Pro's edits, checked against the groups and members the viewer sees (a group or asset they cannot see is
+    refused as not part of the suggestion). Returns them normalised or raises SuggestionError.
+    """
     if not edits:
         edits = {}
     if not isinstance(edits, dict) or set(edits) - set(EDIT_KEYS):
         raise SuggestionError(_("edits takes group_renames, groups_excluded, members_excluded and member_moves."),
                               "invalid")
-    gids = {group["gid"]: group for group in suggestion.groups}
-    members = {m for group in suggestion.groups for m in group["members"]}
+    shown = view.groups(suggestion)
+    gids = {group["gid"]: group for group in shown}
+    members = {m for group in shown for m in group["members"]}
     renames = edits.get("group_renames") or {}
     excluded = edits.get("groups_excluded") or []
     left_out = edits.get("members_excluded") or []
@@ -263,28 +446,19 @@ def edited_groups(suggestion, edits):
     return groups
 
 
-def build_ops(suggestion, user, edits):
+def build_ops(suggestion, view, edits):
     """
-    The change plan operations of the fix under ``edits``, as ``user`` may write them: only members they can see
-    (the others are left out, counted), each group's parent created (new) or reused (existing, if they can see it).
-    Returns ``(ops, left_out)``.
+    The change plan operations of the fix under ``edits``, over the groups the viewer sees (``View.groups``: only
+    members and parents they can see; nothing else is named or counted), each group's parent created (new) or reused
+    (existing). Returns ``(ops, left_out)``: the groups the reviewer left out.
     """
-    groups = edited_groups(suggestion, edits)
-    wanted = {m for g in groups for m in g["members"]} | {g["existing_id"] for g in groups if g["existing_id"]}
-    seen = set(queries.viewable_products(user).filter(id__in=wanted).values_list("id", flat=True))
     ops, left_out = [], []
-    for group in groups:
+    for group in view.groups(suggestion, edits):
         if group["excluded"]:
             left_out.append({"gid": group["gid"], "reason": "excluded", "members": len(group["members"])})
             continue
-        members = [m for m in group["members"] if m in seen]
-        hidden = len(group["members"]) - len(members)
-        if hidden:
-            left_out.append({"gid": group["gid"], "reason": "hidden", "members": hidden})
+        members = group["members"]
         existing = group["existing_id"]
-        if existing is not None and existing not in seen:
-            left_out.append({"gid": group["gid"], "reason": "parent_hidden", "members": len(members)})
-            continue
         if not members:
             continue
         if existing is None:
@@ -321,10 +495,12 @@ def preview(suggestion, user, edits):
     previous draft plan is discarded). A refused preview also moves the revision on and drops the plan, so nothing
     reviewed earlier can be applied instead. Returns the draft; raises SuggestionError (400).
     """
-    if not suggestion.previewable:
+    view = View(user)
+    presented = view.present(suggestion)
+    if presented is None or not presented["previewable"]:
         raise SuggestionError(_("This suggestion has nothing to apply right now. Reload it."), "not_previewable")
     try:
-        edits = _clean_edits(suggestion, edits)
+        edits = _clean_edits(suggestion, edits, view)
     except SuggestionError:
         _refused(suggestion, user)
         raise
@@ -333,7 +509,7 @@ def preview(suggestion, user, edits):
         if not suggestion.previewable:
             raise SuggestionError(_("This suggestion has nothing to apply right now. Reload it."), "not_previewable")
         draft = _next_revision(suggestion, user)
-        ops, left_out = build_ops(suggestion, user, edits)
+        ops, left_out = build_ops(suggestion, View(user, view.config), edits)
         plan = plans.create_plan(user, _plan_name(suggestion), ops, source=PlanSource.ADVISOR, suggestion=suggestion)
         draft.edits, draft.plan, draft.review = edits, plan, _review(plan, left_out)
         draft.save()
@@ -408,12 +584,13 @@ def on_plan_finished(plan):
             return
         if plan.source == PlanSource.ADVISOR and suggestion.status == SuggestionStatus.APPLYING:
             if plan.status == PlanStatus.APPLIED:
-                draft = SuggestionDraft.objects.filter(suggestion=suggestion, plan=plan).first()
-                left = bool(draft and draft.review.get("left_out"))
+                # Partly applied when the plan placed fewer assets than the fix holds (left out by the reviewer, or
+                # not theirs to see).
+                placed = sum(1 for op in plan.ops if isinstance(op, dict) and op.get("op") == "set_parent")
+                left = placed < sum(len(group["members"]) for group in suggestion.groups)
                 _set_status(suggestion, SuggestionStatus.PARTLY_APPLIED if left else SuggestionStatus.APPLIED,
                             plan.applied_by, applied={"plan": plan.id, "applied_at": plan.applied_at.isoformat(),
-                                                      "applied_by": plan.applied_by_id,
-                                                      "summary": plan.summary or {}})
+                                                      "applied_by": plan.applied_by_id})
             elif plan.status in {PlanStatus.FAILED, PlanStatus.STALE}:
                 _set_status(suggestion, SuggestionStatus.OPEN, plan.applied_by)
         elif plan.source == PlanSource.UNDO and plan.status == PlanStatus.APPLIED and suggestion.status in {
@@ -435,27 +612,23 @@ def undo(suggestion, user):
         raise SuggestionError(str(error.detail), error.code or "invalid") from None
 
 
-def groups_view(suggestion, user, edits=None, *, search="", ordering="", limit=50, offset=0):
+def groups_view(suggestion, view, edits=None, *, search="", ordering="", limit=50, offset=0):
     """
-    The groups of the fix under ``edits`` (the viewer's draft): name (blank when the viewer can see none of its
-    assets), existing_id (when they can see it), members and visible members, a few visible examples.
+    The groups of the fix under ``edits`` (the viewer's draft) as the viewer sees them (``View.groups``): name,
+    existing_id, the members they can see (included or not), a few examples. Nothing counts an asset they cannot see.
     """
-    groups = edited_groups(suggestion, edits or {})
-    wanted = {m for g in groups for m in [*g["members"], *g["excluded_members"]]} | {
-        g["existing_id"] for g in groups if g["existing_id"]}
-    names = dict(queries.viewable_products(user).filter(id__in=wanted).values_list("id", "name"))
+    groups = view.groups(suggestion, edits)
+    ids = {m for g in groups for m in [*g["members"], *g["excluded_members"]]}
+    names = dict(view.viewable.filter(id__in=list(ids)).values_list("id", "name")) if ids else {}
     rows = []
     for group in groups:
         everyone = [*group["members"], *group["excluded_members"]]
-        shown = [m for m in everyone if m in names]
-        named = bool(shown) or group["existing_id"] in names
-        rows.append({"gid": group["gid"], "name": group["name"] if named else "",
+        rows.append({"gid": group["gid"], "name": group["name"],
                      "lands_in": "existing" if group["existing_id"] is not None else "new",
-                     "existing_id": group["existing_id"] if group["existing_id"] in names else None,
-                     "excluded": group["excluded"], "members": len(everyone), "members_visible": len(shown),
-                     "members_included": len([m for m in group["members"] if m in names]),
-                     "examples": [{"id": m, "name": names[m]} for m in sorted(shown, key=lambda m: names[m].lower())
-                                  [:EXAMPLES]],
+                     "existing_id": group["existing_id"], "excluded": group["excluded"], "members": len(everyone),
+                     "members_included": len(group["members"]),
+                     "examples": [{"id": m, "name": names[m]}
+                                  for m in sorted(everyone, key=lambda m: names[m].lower())[:EXAMPLES]],
                      "dimensions": group.get("dimensions", [])})
     if search:
         rows = [row for row in rows if search.lower() in row["name"].lower()]
@@ -464,62 +637,54 @@ def groups_view(suggestion, user, edits=None, *, search="", ordering="", limit=5
     return {"count": len(rows), "members_total": sum(r["members"] for r in rows), "results": rows[offset:offset + limit]}
 
 
-def members_view(suggestion, user, group_id, edits=None, *, search="", limit=50, offset=0):
-    """One group's members the viewer can see (included, excluded or moved in), paged; the rest counted as hidden."""
-    groups = {g["gid"]: g for g in edited_groups(suggestion, edits or {})}
-    group = groups.get(group_id)
+def members_view(suggestion, view, group_id, edits=None, *, search="", limit=50, offset=0):
+    """One group's members the viewer can see (included, excluded or moved in), paged. None for a group they do not see."""
+    group = next((g for g in view.groups(suggestion, edits) if g["gid"] == group_id), None)
     if group is None:
         return None
-    everyone = [*group["members"], *group["excluded_members"]]
-    assets = queries.viewable_products(user).filter(id__in=everyone)
+    assets = view.viewable.filter(id__in=[*group["members"], *group["excluded_members"]])
     if search:
         assets = assets.filter(name__icontains=search)
-    total = assets.count()
     page = list(assets.order_by("name", "id").values_list("id", "name")[offset:offset + limit])
     state = dict.fromkeys(group["excluded_members"], "excluded") | dict.fromkeys(group["moved_in"], "moved")
-    return {"count": total, "hidden": len(everyone) - queries.viewable_products(user).filter(id__in=everyone).count(),
-            "results": [{"id": pid, "name": name, "state": state.get(pid, "included"),
-                         "reason": suggestion.kind} for pid, name in page]}
+    return {"count": assets.count(), "results": [{"id": pid, "name": name, "state": state.get(pid, "included"),
+                                                  "reason": suggestion.kind} for pid, name in page]}
 
 
 ROW_FILTERS = {"priority_data": tuple(checks.PRIORITY_MISSING)}
 
 
-def rows_view(suggestion, user, *, row_filter="", search="", limit=50, offset=0):
+def rows_view(suggestion, view, *, row_filter="", search="", limit=50, offset=0):
     """
-    An informational suggestion's own list, live and paged: the assets it is about (that the viewer can see; the
-    others are counted in ``hidden``), or the connector's unmapped records. None for a suggestion with groups.
+    An informational suggestion's own list, live and paged: the assets it is about that the viewer can see, or the
+    connector's unmapped records. ``filters`` counts the viewer's rows behind each filter. None for a suggestion with
+    groups.
     """
     from dojo.pro.connectors.constants import RecordState  # noqa: PLC0415 -- app registry
     from dojo.pro.connectors.models import UpstreamRecord  # noqa: PLC0415 -- app registry
 
-    config = load_settings()
-    org = suggestion.organization_id
-    filters = {}
+    config, org, filters = view.config, suggestion.organization_id, {}
     if suggestion.kind == "unmapped_records":
         records = UpstreamRecord.objects.filter(connector_id=suggestion.scope_id, state=RecordState.NEW)
         if search:
             records = records.filter(vendor_name__icontains=search)
-        return {"count": records.count(), "hidden": 0, "filters": {}, "results": [
+        return {"count": records.count(), "filters": {}, "results": [
             {"id": rid, "name": name or vendor_id, "vendor_id": vendor_id, "first_seen": seen}
             for rid, name, vendor_id, seen in records.order_by("vendor_name", "id").values_list(
                 "id", "vendor_name", "vendor_id", "first_seen")[offset:offset + limit]]}
     if suggestion.kind == "empty_organization":
-        everyone = Product.objects.none()
+        shown = view.assets.none()
     elif suggestion.kind == "stale_assets":
-        everyone = checks.stale_assets(org, config)
+        shown = checks.stale_assets(org, config, assets=view.assets)
     elif suggestion.kind == "priority_data":
-        everyone = Product.objects.filter(prod_type_id=org).filter(checks.priority_missing())
-        filters = {key: everyone.filter(condition).filter(
-            id__in=queries.viewable_products(user).order_by().values("id")).count()
-            for key, condition in checks.PRIORITY_MISSING.items()}
+        shown = view.assets.filter(prod_type_id=org).filter(checks.priority_missing())
+        filters = {key: shown.filter(condition).count() for key, condition in checks.PRIORITY_MISSING.items()}
         if row_filter in checks.PRIORITY_MISSING:
-            everyone = everyone.filter(checks.PRIORITY_MISSING[row_filter])
+            shown = shown.filter(checks.PRIORITY_MISSING[row_filter])
     elif suggestion.kind == "engagement_sprawl":
-        everyone = checks.sprawling_assets(org, config)
+        shown = checks.sprawling_assets(org, config, assets=view.assets)
     else:
         return None
-    shown = everyone.filter(id__in=queries.viewable_products(user).order_by().values("id"))
     if search:
         shown = shown.filter(name__icontains=search)
     columns = ["id", "name"]
@@ -527,15 +692,15 @@ def rows_view(suggestion, user, *, row_filter="", search="", limit=50, offset=0)
         columns += ["business_criticality", "user_records", "revenue"]
     if suggestion.kind == "engagement_sprawl":
         columns += ["ci_engagements"]
-    hidden = everyone.count() - everyone.filter(id__in=queries.viewable_products(user).order_by().values("id")).count()
-    return {"count": shown.count(), "hidden": hidden, "filters": filters,
+    return {"count": shown.count(), "filters": filters,
             "results": [dict(zip(columns, row, strict=True))
                         for row in shown.order_by("name", "id").values_list(*columns)[offset:offset + limit]]}
 
 
-def touching(user, *, assets=(), organizations=(), connector_config=None, check_keys=(), actionable=False, limit=3):
-    """Open suggestions touching what a page shows (Pro's touching/): count and the first few."""
-    rows = listed(user, tab="open", actionable=actionable).filter(status=SuggestionStatus.OPEN)
+def touching(user, *, assets=(), organizations=(), connector_config=None, check_keys=(), actionable=False, limit=3,
+             view=None):
+    """Open suggestions touching what a page shows (Pro's touching/): count and the first few, as the viewer sees them."""
+    rows = listed(user, tab="open", actionable=actionable, view=view).filter(status=SuggestionStatus.OPEN)
     if check_keys:
         rows = rows.filter(check_key__in=list(check_keys))
     scope = Q()
@@ -571,12 +736,23 @@ def measures(user):
             "priority_complete": counts["priority_complete"]}
 
 
-def run_summary(run):
+# What a run's result shows to someone other than a superuser: how much of their scope was checked, and the codes of
+# what went wrong. The suggestion counts (opened, updated, reopened, resolved) count suggestions of every viewer.
+RESULT_FOR_EVERYONE = ("organizations_checked", "organizations_skipped", "connectors_checked", "connectors_skipped")
+
+
+def run_summary(run, user=None):
     if run is None:
         return None
+    result = run.result or {}
+    if user is not None and not user.is_superuser:
+        result = {**{key: result[key] for key in RESULT_FOR_EVERYONE if key in result},
+                  "skipped_checks": [{"check": s.get("check"), "code": s.get("code")}
+                                     for s in result.get("skipped_checks", [])],
+                  "errors": [{"code": e.get("code")} for e in result.get("errors", [])]}
     return {"id": run.id, "status": run.status, "scope_type": run.scope_type, "scope_id": run.scope_id,
             "trigger": run.trigger, "created_at": run.created_at, "started_at": run.started_at,
-            "finished_at": run.finished_at, "result": run.result}
+            "finished_at": run.finished_at, "result": result}
 
 
 def visible_runs(user):
@@ -599,21 +775,31 @@ def check_available_at(user, scope_type=ScopeType.INSTANCE, scope_id=None, now=N
     return last.created_at + CHECK_NOW_INTERVAL
 
 
-def health(user):
-    config = load_settings()
-    rows = visible(user, config)
-    tabs = {tab: rows.filter(status__in=statuses).count() for tab, statuses in TABS.items()}
+def health(user, view=None):
+    """
+    Pro's health/ for the viewer: their measures, their tab counts and top three (``View``), the last check they
+    can see (the instance's for superusers, their own Check Now otherwise), and the arrival over their assets.
+    """
+    view = view or View(user)
+    config = view.config
+    tabs = {tab: listed(user, tab=tab, view=view).count() for tab in TABS}
     now = timezone.now()
     last_own = visible_runs(user).filter(trigger=CheckRunTrigger.CHECK_NOW).order_by("-created_at").first()
     available_at = None
     if last_own is not None and not user.is_superuser:
         available_at = check_available_at(user, last_own.scope_type, last_own.scope_id, now)
     arrival = queries.viewable_products(user).filter(created__gte=now - timedelta(days=7)).count()
+    if user.is_superuser:
+        last_check_at = config.last_check_at
+    else:
+        last_check_at = (visible_runs(user).exclude(finished_at=None).order_by("-finished_at")
+                         .values_list("finished_at", flat=True).first())
+    opened = listed(user, view=view)
     return {"measures": measures(user),
-            "open": rows.filter(status=SuggestionStatus.OPEN).count(), "tabs": tabs,
-            "top": list(listed(user)[:3]),
-            "last_check_at": config.last_check_at,
-            "last_run": run_summary(visible_runs(user).order_by("-created_at").first()),
+            "open": opened.filter(status=SuggestionStatus.OPEN).count(), "tabs": tabs,
+            "top": list(opened[:3]),
+            "last_check_at": last_check_at,
+            "last_run": run_summary(visible_runs(user).order_by("-created_at").first(), user),
             "check_available_at": available_at,
             "arrival": {"count": arrival, "days": 7} if arrival >= 100 else None}
 
@@ -708,7 +894,8 @@ SETTINGS_FIELDS = (*THRESHOLDS, "disabled_checks", "flat_structure_instance", "n
 
 
 def can_read_settings(user):
-    return can_use(user)
+    """Q6: the suggestion settings (thresholds, checks turned off, flat structure) are for superusers only."""
+    return _authenticated(user) and user.is_superuser
 
 
 def update_settings(user, values):
@@ -728,11 +915,10 @@ def update_settings(user, values):
 
 
 def set_flat_structure(user, organization_id, flat):
-    """Keep one Organization (Product_Type_Edit on it), or the whole instance (superuser), flat on purpose."""
-    if organization_id is None:
-        if not user.is_superuser:
-            raise PermissionDenied(_("Only a superuser can keep the whole instance flat."))
-    elif not editable_organizations(user).filter(id=organization_id).exists():
+    """Keep one Organization, or the whole instance, flat on purpose: a suggestion setting, for superusers (Q6)."""
+    if not can_read_settings(user):
+        raise PermissionDenied(_("Only a superuser can change the hierarchy suggestion settings."))
+    if organization_id is not None and not Product_Type.objects.filter(id=organization_id).exists():
         return None
     with transaction.atomic():
         config = HierarchyHealthSettings.objects.select_for_update().get_or_create(pk=1)[0]
