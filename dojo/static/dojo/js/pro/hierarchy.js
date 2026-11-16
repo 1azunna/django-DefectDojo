@@ -210,18 +210,25 @@
 
     // ----------------------------------------------------------------------------------------------
     // Layout: a top-down tidy tree over the loaded edges. A node sits under its parent; only a node with no loaded
-    // parent link sits under the first other link into it. The other links are drawn without moving it.
+    // parent link sits under the first other link into it, and only when that does not close a loop (loops are
+    // checked per link type, so parent A->B with contains B->A is allowed). The placement is therefore a forest:
+    // every node reaches a root and gets a position. Links not used for placement are drawn without moving a node.
     // ----------------------------------------------------------------------------------------------
 
     function layout() {
         var placedUnder = {};
+        // Walks up the placement forest from `from` (it has no loop, so this ends); true when it meets `to`.
+        function reaches(from, to) {
+            for (var n = from; n !== undefined; n = placedUnder[n]) { if (n === to) { return true; } }
+            return false;
+        }
         Object.keys(edges).map(function (key) { return edges[key]; }).sort(function (a, b) {
             return (a.relationship_code === 'parent' ? 0 : 1) - (b.relationship_code === 'parent' ? 0 : 1);
         }).forEach(function (edge) {
-            if (nodes[edge.source_id] && nodes[edge.target_id] && placedUnder[edge.target_id] === undefined
-                && edge.source_id !== edge.target_id) {
-                placedUnder[edge.target_id] = edge.source_id;
-            }
+            var source = edge.source_id, target = edge.target_id;
+            if (!nodes[source] || !nodes[target] || source === target || placedUnder[target] !== undefined) { return; }
+            if (reaches(source, target)) { return; }
+            placedUnder[target] = source;
         });
         var kids = {};
         Object.keys(placedUnder).forEach(function (child) {
@@ -254,6 +261,8 @@
         }
         // A pulled-in ancestor that is not a root yet is drawn above its child: depth comes from the chain.
         roots.forEach(function (root) { place(root, 0); cursor += GAP_X; });
+        // The forest reaches every node from a root; this only guards that every node is drawn.
+        Object.keys(nodes).map(Number).forEach(function (id) { if (!pos[id]) { place(id, 0); cursor += GAP_X; } });
         return { pos: pos, under: placedUnder };
     }
 
@@ -340,17 +349,35 @@
         Object.keys(edges).forEach(function (key) {
             var edge = edges[key];
             var a = pos[edge.source_id], b = pos[edge.target_id];
-            if (!a || !b) { return; }
-            var x1 = a.x + NODE_W / 2, y1 = a.y + NODE_H, x2 = b.x + NODE_W / 2, y2 = b.y;
-            var mid = (y1 + y2) / 2;
+            if (!a || !b || edge.source_id === edge.target_id) { return; }
+            var x1 = a.x + NODE_W / 2, y1 = a.y + NODE_H, x2 = b.x + NODE_W / 2;
+            var tree = placed.under[edge.target_id] === edge.source_id;
+            var d, lx, ly;
+            if (b.y > a.y) {
+                // Down: source bottom to target top. The link a node is placed by is labelled above the node; any
+                // other link into it below its own source, so two links into one node never share a label spot.
+                var mid = (y1 + b.y) / 2;
+                d = 'M' + x1 + ',' + y1 + ' V' + mid + ' H' + x2 + ' V' + b.y;
+                lx = tree ? x2 : x1;
+                ly = tree ? mid + (b.y - mid) / 2 : y1 + (mid - y1) / 2;
+            } else if (b.y === a.y) {
+                // Same row: below the row, into the target's bottom.
+                var turn = y1 + 30;
+                d = 'M' + x1 + ',' + y1 + ' V' + turn + ' H' + x2 + ' V' + (b.y + NODE_H);
+                lx = x1;
+                ly = y1 + 15;
+            } else {
+                // Up (a link back to an ancestor): out of the source's right side, up the gutter, into the target's.
+                var gutter = Math.max(a.x, b.x) + NODE_W + GAP_X / 2;
+                var ya = a.y + NODE_H / 2, yb = b.y + NODE_H / 2;
+                d = 'M' + (a.x + NODE_W) + ',' + ya + ' H' + gutter + ' V' + yb + ' H' + (b.x + NODE_W);
+                lx = gutter;
+                ly = (ya + yb) / 2;
+            }
             var related = current !== null && (edge.source_id === current || edge.target_id === current);
             edgeLayer.appendChild(svgEl('path', { 'class': 'dd-hier-edge' + (related ? ' is-related' : ''),
-                d: 'M' + x1 + ',' + y1 + ' V' + mid + ' H' + x2 + ' V' + y2, 'marker-end': 'url(#ah-arrow)' }));
-            // The link a node is placed by is labelled above the node; any other link into it is labelled below its
-            // own source, so two links into one node never share a label spot.
-            var tree = placed.under[edge.target_id] === edge.source_id;
-            var label = svgEl('g', { 'class': 'dd-hier-edge-label', transform: tree
-                ? 'translate(' + x2 + ',' + (mid + (y2 - mid) / 2) + ')' : 'translate(' + x1 + ',' + (y1 + (mid - y1) / 2) + ')' });
+                d: d, 'marker-end': 'url(#ah-arrow)' }));
+            var label = svgEl('g', { 'class': 'dd-hier-edge-label', transform: 'translate(' + lx + ',' + ly + ')' });
             var text = svgEl('text', { x: 0, y: 0, 'text-anchor': 'middle', 'dominant-baseline': 'central' });
             text.textContent = edge.relationship_label;
             var width = Math.max(36, edge.relationship_label.length * 7 + 10);
