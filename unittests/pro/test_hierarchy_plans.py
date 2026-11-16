@@ -670,7 +670,8 @@ class PlanRedactionTest(PlanMixin, DojoTestCase):
         plan = self.make(self.editor, [
             {"op": "set_fields", "asset": self.leaf.id, "fields": {
                 "business_criticality": "high", "sla_configuration": {"match": {"name": "AH Redaction SLA"}}}},
-            {"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 3}}])
+            {"op": "set_fields", "asset": self.spare.id, "fields": {"user_records": 3}},
+            {"op": "set_organization", "asset": self.spare.id, "organization": self.org2.id}])  # recalculates both
         stored = plan.diff["recalculation"]
         self.assertEqual((2, 1), (stored["assets_reprioritized"], stored["sla_recalculated"]))
         self.hide_from_editor(self.leaf)
@@ -688,6 +689,9 @@ class PlanRedactionTest(PlanMixin, DojoTestCase):
         plan.save(update_fields=["diff"])
         recalculation = self.api(self.editor).get(f"{PLANS}{plan.id}/").json()["diff"]["recalculation"]
         self.assertEqual((None, None), (recalculation["assets_reprioritized"], recalculation["sla_recalculated"]))
+        content = page.get(reverse("pro_hierarchy_plan", args=[plan.id])).content.decode()
+        self.assertEqual([("Reprioritized", "—"), ("SLA Recalculated", "—")],
+                         re.findall(r"<dt>(Reprioritized|SLA Recalculated)</dt><dd[^>]*>([^<]*)</dd>", content))
         admin = self.api(self.admin).get(f"{PLANS}{plan.id}/").json()["diff"]["recalculation"]
         self.assertEqual((2, 1), (admin["assets_reprioritized"], admin["sla_recalculated"]))
 

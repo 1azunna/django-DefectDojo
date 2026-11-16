@@ -91,8 +91,8 @@ sends the menu's actions to Pro's v2 endpoints and builds its banners with textC
                         <div class="dd-plan-section__body">
                             {% if section.key == "recalculation" %}
                                 <dl class="dd-plan-meta m-0">
-                                    <div><dt>{% trans "Reprioritized" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.assets_reprioritized|intcomma }}</dd></div>
-                                    <div><dt>{% trans "SLA Recalculated" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.sla_recalculated|intcomma }}</dd></div>
+                                    <div><dt>{% trans "Reprioritized" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.assets_reprioritized|default_if_none:"—"|intcomma }}</dd></div>
+                                    <div><dt>{% trans "SLA Recalculated" %}</dt><dd class="text-lg font-bold">{{ section.recalculation.sla_recalculated|default_if_none:"—"|intcomma }}</dd></div>
                                     {% if section.recalculation.organizations %}<div><dt>{% trans "Organizations" %}</dt><dd>{% for org in section.recalculation.organizations %}{{ org.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
                                 </dl>
                             {% else %}
