@@ -87,6 +87,10 @@ MAX_PLAN_ROWS = 100_000
 # chains, subtrees, links), so a plan of 30,000 operations needs a few hundred statements at most.
 MAX_DRY_RUN_QUERIES = 1_000
 DRY_RUN_DEADLINE_S = 60
+# The statement_timeout of a dry run's statements is lowered in steps of this many milliseconds and never below one
+# step: with less than a step left the deadline counts as passed. A timeout of a few milliseconds would also cancel the
+# savepoint ROLLBACK / RELEASE Django runs after an error, leaving the request's transaction broken.
+DEADLINE_STEP_MS = 250
 LOAD_CHUNK = 1_000
 # An asset CSV upload: bytes (checked before the file is read, and again on a read of at most this plus one) and the
 # characters of one cell.
@@ -165,6 +169,11 @@ def required_message():
 
 def forbidden_organization_message():
     return _("No permission to add assets to this organization.")
+
+
+def _now():
+    """The dry run's clock (time.monotonic), one name for tests to drive."""
+    return time.monotonic()
 
 
 def too_many_queries_message():
@@ -487,7 +496,7 @@ class DryRun:
         self.steps: list[tuple[Op, str]] = []  # (operation, step) in the order they ran
         self.rows_read = 0  # rows read so far, every read charged (MAX_PLAN_ROWS)
         self.queries = 0  # statements run so far (MAX_DRY_RUN_QUERIES)
-        self.deadline = None  # time.monotonic() past which no statement starts (DRY_RUN_DEADLINE_S)
+        self.deadline = None  # _now() past which no statement starts (DRY_RUN_DEADLINE_S)
         self.timeout_ms = None  # the statement_timeout set for the time left, when it was lowered
         self.links: dict[int, dict] = {}  # AssetLink rows read, by id
         self.node_links: dict[int, set[int]] = {}  # asset id -> ids of its links (both ends), once read
@@ -863,19 +872,20 @@ class DryRun:
 
     def _guard(self, execute, sql, params, many, context):
         """
-        Every statement of the dry run: counted against MAX_DRY_RUN_QUERIES (too_large past it), refused once the
-        deadline has passed (queries.ReadTimeoutError), and inside a transaction run with a statement_timeout of at
-        most the time left (lowered in 250 ms steps, never above what is left), so no statement outlives the deadline.
+        Every statement of the dry run: counted against MAX_DRY_RUN_QUERIES (too_large past it), refused once less
+        than DEADLINE_STEP_MS is left before the deadline (queries.ReadTimeoutError), and inside a transaction run
+        with a statement_timeout of at most the time left (lowered in DEADLINE_STEP_MS steps, never above what is
+        left, never below one step), so no statement outlives the deadline.
         """
         self.queries += 1
         if self.queries > MAX_DRY_RUN_QUERIES:
             self.exhausted = True
             raise _OpError(code="too_large", field="asset", message=too_many_queries_message())
-        left_ms = int((self.deadline - time.monotonic()) * 1000)
-        if left_ms <= 0:
+        left_ms = int((self.deadline - _now()) * 1000)
+        if left_ms < DEADLINE_STEP_MS:
             raise queries.ReadTimeoutError
         if connection.in_atomic_block:
-            step = max(left_ms // 250 * 250, 1)
+            step = left_ms // DEADLINE_STEP_MS * DEADLINE_STEP_MS
             if self.timeout_ms is None or step < self.timeout_ms:
                 context["cursor"].cursor.execute(f"SET LOCAL statement_timeout = {step:d}")
                 self.timeout_ms = step
@@ -889,7 +899,7 @@ class DryRun:
         if len(raw_ops) > MAX_DRY_RUN_OPS:
             raise PlanError(_("A plan holds at most %(max)s operations. Split it into smaller plans.")
                             % {"max": MAX_DRY_RUN_OPS})
-        self.deadline = time.monotonic() + float(getattr(settings, "PRO_HIERARCHY_DRY_RUN_DEADLINE_S",
+        self.deadline = _now() + float(getattr(settings, "PRO_HIERARCHY_DRY_RUN_DEADLINE_S",
                                                          DRY_RUN_DEADLINE_S))
         timeout = int(getattr(settings, "PRO_HIERARCHY_STATEMENT_TIMEOUT_MS", queries.STATEMENT_TIMEOUT_MS))
         self.timeout_ms = timeout if connection.in_atomic_block else None

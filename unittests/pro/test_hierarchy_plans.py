@@ -1128,4 +1128,29 @@ class PlanDryRunBoundsTest(PlanMixin, DojoTestCase):
             run.run(self.plan_ops(assets) * 4)
         self.assertGreater(len(seen), 3, seen)
         self.assertEqual([], [(timeout, left) for timeout, left in seen if timeout > left], seen)
+        # Never below one step: a timeout of a few milliseconds would also cancel Django's savepoint rollback.
+        self.assertEqual([], [timeout for timeout, _left in seen if timeout < plans.DEADLINE_STEP_MS], seen)
         self.assertGreater(len({timeout for timeout, _left in seen}), 1, seen)  # lowered as the time ran out
+
+    def test_the_last_step_stops_instead_of_a_tiny_timeout(self):
+        # A clock that moves 200 ms per reading: the dry run runs out of time after a few statements.
+        ticks = iter(range(0, 10**6, 200))
+        timeouts = []
+
+        def probe(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if not sql.startswith("SET LOCAL statement_timeout"):
+                raw = context["cursor"].cursor
+                raw.execute("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+                timeouts.append(raw.fetchone()[0])
+            return result
+
+        with patch("dojo.pro.hierarchy.plans._now", side_effect=lambda: next(ticks) / 1000), \
+                self.settings(PRO_HIERARCHY_DRY_RUN_DEADLINE_S=1.0), self.assertRaises(queries.ReadTimeoutError), \
+                queries.statement_timeout(), connection.execute_wrapper(probe):
+            plans.DryRun(self.editor).run([{"op": "set_parent", "asset": self.spare.id, "parent": self.branch.id},
+                                           {"op": "set_organization", "asset": self.leaf.id,
+                                            "organization": self.org2.id}])
+        # 800, 600 and 400 ms left: each statement ran with a timeout of whole steps under it; at 200 ms it stopped.
+        self.assertEqual([750, 500, 250], timeouts)
+        self.assertEqual(0, ChangePlan.objects.count())  # the transaction is still usable
