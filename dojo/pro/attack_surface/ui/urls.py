@@ -1,0 +1,18 @@
+from django.urls import path
+
+from dojo.pro.attack_surface.ui import views
+
+urlpatterns = [
+    # Pro's /ui/location/..., /ui/url/... and /ui/component/... pages, without the /ui prefix. Literal paths that
+    # no OSS route uses (OSS keeps endpoint/..., endpoints/... and components).
+    path("location/all", views.locations, name="pro_locations"),
+    path("location/view/<int:location_id>", views.location_detail, name="pro_location"),
+    path("location/view/<int:location_id>/assets", views.location_assets, name="pro_location_assets"),
+    path("location/view/<int:location_id>/findings", views.location_findings, name="pro_location_findings"),
+    path("location/view/<int:location_id>/reference-status", views.location_reference_status,
+         name="pro_location_reference_status"),
+    path("url/all", views.urls, name="pro_urls"),
+    path("url/new", views.url_new, name="pro_url_new"),
+    path("url/edit/<int:url_id>", views.url_edit, name="pro_url_edit"),
+    path("component/all", views.components, name="pro_components"),
+]

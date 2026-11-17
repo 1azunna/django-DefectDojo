@@ -1,0 +1,72 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}New URL / Edit URL (Pro's URLForm): Assets, Findings, Protocol, Host, Port, Path, Query, Fragment, User Info, Tags.{% endcomment %}
+{% block pro_page_key %}attack-surface-url-form{% endblock %}
+{% block pro_icon %}fa-solid fa-link{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-as-url-form-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-url-form-title">{{ heading }}</h2></div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="id_products">{% trans "Assets" %}</label>
+                <select id="id_products" name="products" multiple class="dd-select w-full" data-placeholder="{% trans 'Select Assets' %}" data-dd-search="true">
+                    {% for value, label in product_options %}<option value="{{ value }}"{% if value|stringformat:"s" in selected_products %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                {% for error in form.products.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="id_findings">{% trans "Findings" %}</label>
+                <select id="id_findings" name="findings" multiple class="dd-select w-full" data-placeholder="{% trans 'Select Findings' %}" data-dd-search="true">
+                    {% for value, label in finding_options %}<option value="{{ value }}"{% if value|stringformat:"s" in selected_findings %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                {% for error in form.findings.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-4 md:flex-row">
+                <div class="flex flex-col gap-2 md:w-48">
+                    <label class="font-medium" for="{{ form.protocol.id_for_label }}">{{ form.protocol.label }}</label>
+                    {{ form.protocol }}
+                    {% for error in form.protocol.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-1 flex-col gap-2">
+                    <label class="font-medium" for="{{ form.host.id_for_label }}">{{ form.host.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                    {{ form.host }}
+                    {% for error in form.host.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2 md:w-48">
+                    <label class="font-medium" for="{{ form.port.id_for_label }}">{{ form.port.label }}</label>
+                    {{ form.port }}
+                    {% for error in form.port.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <div class="flex flex-col gap-4 md:flex-row">
+                {% for field in form %}{% if field.name == "path" or field.name == "query" or field.name == "fragment" %}
+                    <div class="flex flex-1 flex-col gap-2">
+                        <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                        {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                    </div>
+                {% endif %}{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.user_info.id_for_label }}">{{ form.user_info.label }}</label>
+                {{ form.user_info }}
+                {% for error in form.user_info.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="id_tags">{% trans "Tags" %}</label>
+                <select id="id_tags" name="tags" multiple class="dd-select w-full" data-dd-creatable data-dd-search="true" data-placeholder="{% trans 'Press Enter or comma to add a tag' %}">
+                    {% for tag in tags %}<option value="{{ tag }}" selected>{{ tag }}</option>{% endfor %}
+                </select>
+                {% for error in form.tags.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

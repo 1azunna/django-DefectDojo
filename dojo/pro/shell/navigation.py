@@ -93,6 +93,12 @@ def _hierarchy_suggestions(ctx: NavContext) -> bool:
     return ctx.authenticated and can_use(ctx.user)
 
 
+def _locations(ctx: NavContext) -> bool:
+    # The attack surface views' own check: they 404 while the Locations feature is off.
+    from dojo.location.feature import locations_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return locations_enabled()
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -249,13 +255,15 @@ def _act() -> NavSection:
 
 def _explore() -> NavSection:
     return NavSection("explore", _("Explore"), (
+        # Pro's group, phase 1 (dojo/pro/attack_surface): Locations, URLs and Components. Dependencies, Source Code and
+        # Cloud Resources come with later phases. The OSS endpoint pages stay reachable by their URLs.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
-            NavItem("attack_surface.endpoints", _("Endpoints"), "fa-link", ("endpoint",), keywords=("urls", "locations")),
-            NavItem("attack_surface.hosts", _("Hosts"), "fa-server", ("endpoint_host",)),
-            NavItem("attack_surface.vulnerable_endpoints", _("Vulnerable Endpoints"), "fa-triangle-exclamation", ("vulnerable_endpoints",)),
-            NavItem("attack_surface.vulnerable_hosts", _("Vulnerable Hosts"), "fa-circle-exclamation", ("vulnerable_endpoint_hosts",)),
-            NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("components",),
-                    dom_id="product_component_view"),
+            NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
+                    active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
+            NavItem("attack_surface.urls", _("URLs"), "fa-link", ("pro_urls",), active_for=("pro_url_new", "pro_url_edit"),
+                    visible=_locations, keywords=("endpoints",)),
+            NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("pro_components",),
+                    active_for=("components",), dom_id="product_component_view"),
             NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),
         )),
         NavItem("organizations", _labels("ORG_PLURAL_LABEL"), "fa-bag-shopping", ("product_type",)),

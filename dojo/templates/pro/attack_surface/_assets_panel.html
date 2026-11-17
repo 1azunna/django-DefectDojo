@@ -1,0 +1,42 @@
+{% load i18n humanize %}{% comment %}Referenced By: the viewer's asset references to this location (fragment swapped into [data-pro-swap]).{% endcomment %}
+<div class="flex flex-col gap-3">
+    <div class="dd-toolbar flex flex-wrap items-center gap-2">
+        <form method="get" action="{{ base }}" class="min-w-[220px] flex-1" role="search" hx-get="{{ base }}" hx-target="closest [data-pro-swap]">
+            {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+            <label class="sr-only" for="pro-as-assets-search">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon" style="width: 100%;">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-as-assets-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+            </span>
+        </form>
+        {% include "pro/explorer/_table_tools.html" with table="as-location-assets" %}
+        <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ base }}" hx-get="{{ base }}" hx-target="closest [data-pro-swap]" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+    </div>
+    {% include "pro/explorer/_pager.html" with pager_id="as-assets-top" %}
+    <div class="dd-table-wrap" data-pro-table="as-location-assets">
+        <table class="dd-table">
+            <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+            <tbody>
+                {% for reference in page.object_list %}
+                    <tr data-testid="location-asset-row">
+                        <td data-col="asset"><a href="{% url 'view_product' reference.product_id %}" style="color: var(--dd-link);">{{ reference.product.name }}</a></td>
+                        <td data-col="status">{% if reference.status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                        <td data-col="relationship">{% if reference.relationship == "owned_by" %}{% trans "Owned By" %}{% elif reference.relationship == "used_by" %}{% trans "Used By" %}{% endif %}</td>
+                        <td data-col="created" class="whitespace-nowrap">{{ reference.created|date:"M. d, Y h:i A" }}</td>
+                        <td data-col="updated" class="whitespace-nowrap">{{ reference.updated|date:"M. d, Y h:i A" }}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                        {% if filtered %}
+                            <p class="dd-empty__title">{% blocktrans with asset=asset_label %}No {{ asset }} reference matches these filters.{% endblocktrans %}</p>
+                        {% else %}
+                            <p class="dd-empty__title">{% blocktrans with asset=asset_label %}No {{ asset }} references this location.{% endblocktrans %}</p>
+                        {% endif %}
+                    </div></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% include "pro/explorer/_pager.html" with pager_id="as-assets-bottom" %}
+    {% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+</div>

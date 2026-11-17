@@ -1,0 +1,102 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}All Locations and All URLs (urls_only): Pro's table with per-row kebab actions and no row selection.{% endcomment %}
+{% block pro_page_key %}{% if urls_only %}attack-surface-urls{% else %}attack-surface-locations{% endif %}{% endblock %}
+{% block pro_icon %}fa-solid {% if urls_only %}fa-link{% else %}fa-location-dot{% endif %}{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_content %}
+{% with table=urls_only|yesno:"as-urls,as-locations" %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_url_new' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% if urls_only %}{% trans "New URL" %}{% else %}{% trans "New Location" %}{% endif %}</a>{% endif %}
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-top" %}
+        <div class="dd-table-wrap" data-pro-table="{{ table }}" data-pro-default-hidden="created updated">
+            <table class="dd-table">
+                <thead>
+                    <tr><th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with location=row.location url=row.url %}
+                        <tr data-location-id="{{ location.id }}">
+                            <td class="w-8">
+                                {% if not urls_only or row.can_edit or row.can_delete %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this location.' %}" title="{% trans 'Click for options on this location.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if not urls_only %}<a class="dd-menu__item" href="{% url 'pro_location' location.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Location" %}</a>{% endif %}
+                                        {% if row.can_edit and url %}<a class="dd-menu__item" href="{% url 'pro_url_edit' url.id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit URL" %}</a>{% endif %}
+                                        {% if row.can_edit and not urls_only %}<a class="dd-menu__item" href="{% url 'add_endpoint_meta_data' location.id %}"><i class="fa-solid fa-plus fa-fw" aria-hidden="true"></i> {% trans "Add Custom Field" %}</a>{% endif %}
+                                        {% if row.can_delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'delete_endpoint' location.id %}"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% if urls_only %}{% trans "Delete URL" %}{% else %}{% trans "Delete Location" %}{% endif %}</a>{% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            {% if urls_only %}
+                                <td data-col="url_id" class="tabular-nums">{{ url.id }}</td>
+                                <td data-col="value" class="max-w-[22rem]"><span class="block truncate" title="{{ location.location_value }}">{{ location.location_value }}</span></td>
+                            {% else %}
+                                <td data-col="id" class="tabular-nums">{{ location.id }}</td>
+                                <td data-col="type">{{ row.type_label }}</td>
+                                <td data-col="value" class="max-w-[16rem]"><a class="block truncate" href="{% url 'pro_location' location.id %}" style="color: var(--dd-link);" title="{{ location.location_value }}">{{ location.location_value }}</a></td>
+                            {% endif %}
+                            <td data-col="tags">{% for tag in location.readable_tags %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{{ tag.name }}</span> {% endfor %}</td>
+                            {% if urls_only %}
+                                <td data-col="protocol">{{ url.protocol }}</td>
+                                <td data-col="host" class="max-w-[12rem]"><span class="block truncate" title="{{ url.host }}">{{ url.host }}</span></td>
+                                <td data-col="port" class="tabular-nums">{{ url.port|default_if_none:"" }}</td>
+                                <td data-col="path" class="max-w-[12rem]"><span class="block truncate" title="{{ url.path }}">{{ url.path }}</span></td>
+                                <td data-col="query" class="max-w-[10rem]"><span class="block truncate" title="{{ url.query }}">{{ url.query }}</span></td>
+                                <td data-col="fragment">{{ url.fragment }}</td>
+                                <td data-col="user_info">{{ url.user_info }}</td>
+                            {% else %}
+                                <td data-col="relative_status"></td>
+                                <td data-col="relative_relationship"></td>
+                            {% endif %}
+                            <td data-col="overall_status">{% if location.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if location.active_findings %}<a href="{% url 'open_findings' %}?endpoints={{ location.id }}&amp;location_status=Active">{{ location.active_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="total_findings" class="tabular-nums">{% if location.total_findings %}<a href="{% url 'all_findings' %}?endpoints={{ location.id }}">{{ location.total_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{% if location.mitigated_findings %}<a href="{% url 'all_findings' %}?endpoints={{ location.id }}{% for status in closed_statuses %}&amp;location_status={{ status }}{% endfor %}">{{ location.mitigated_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="active_assets" class="tabular-nums">{% if location.active_products %}<a href="{% url 'product' %}?endpoints={{ location.id }}&amp;location_status=Active">{{ location.active_products|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="total_assets" class="tabular-nums">{% if location.total_products %}<a href="{% url 'product' %}?endpoints={{ location.id }}">{{ location.total_products|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{{ location.created|date:"M. d, Y h:i A" }}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{{ location.updated|date:"M. d, Y h:i A" }}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid {% if urls_only %}fa-link{% else %}fa-location-dot{% endif %} dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% if urls_only %}{% trans "No URLs match these filters." %}{% else %}{% trans "No locations match these filters." %}{% endif %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                                {% else %}
+                                    <p class="dd-empty__title">{% if urls_only %}{% trans "No URLs found." %}{% else %}{% trans "No locations found." %}{% endif %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="https://docs.defectdojo.com/asset_modelling/locations/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endwith %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

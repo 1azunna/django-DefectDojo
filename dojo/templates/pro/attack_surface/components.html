@@ -1,0 +1,63 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}All Components (Pro's AllComponents): the viewer's findings grouped by component, with every version reported.{% endcomment %}
+{% block pro_page_key %}attack-surface-components{% endblock %}
+{% block pro_icon %}fa-solid fa-table-cells-large{% endblock %}
+{% block pro_title %}{% trans "All Components" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'All Components' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-components-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-components-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-components" %}
+            <a class="dd-btn dd-btn--outlined ml-auto{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-components-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-components">
+            <table class="dd-table">
+                <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for row in page.object_list %}
+                        <tr>
+                            {% if row.component_name is None %}
+                                <td data-col="component"><a href="{% url 'all_findings' %}?has_component=false" style="color: var(--dd-link);">{% trans "None" %}</a></td>
+                            {% else %}
+                                <td data-col="component" class="max-w-[16rem]"><a class="block truncate" href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}" style="color: var(--dd-link);" title="{{ row.component_name }}">{{ row.component_name }}</a></td>
+                            {% endif %}
+                            <td data-col="version" class="max-w-[12rem]">{% if row.component_version %}<span class="dd-tag dd-tag--low dd-tag--sm block truncate" title="{{ row.component_version }}">{{ row.component_version }}</span>{% endif %}</td>
+                            {% if row.component_name is None %}
+                                <td data-col="active" class="tabular-nums"><a href="{% url 'open_findings' %}?has_component=false">{{ row.active|intcomma }}</a></td>
+                                <td data-col="duplicate" class="tabular-nums"><a href="{% url 'all_findings' %}?has_component=false&amp;duplicate=1">{{ row.duplicate|intcomma }}</a></td>
+                                <td data-col="total" class="tabular-nums"><a href="{% url 'all_findings' %}?has_component=false">{{ row.total|intcomma }}</a></td>
+                            {% else %}
+                                <td data-col="active" class="tabular-nums"><a href="{% url 'open_findings' %}?component_name={{ row.component_name|urlencode }}">{{ row.active|intcomma }}</a></td>
+                                <td data-col="duplicate" class="tabular-nums"><a href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}&amp;duplicate=1">{{ row.duplicate|intcomma }}</a></td>
+                                <td data-col="total" class="tabular-nums"><a href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}">{{ row.total|intcomma }}</a></td>
+                            {% endif %}
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                            <i class="fa-solid fa-table-cells-large dd-empty__icon" aria-hidden="true"></i>
+                            <p class="dd-empty__title">{% trans "No components found." %}</p>
+                            {% if filtered %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>{% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-components-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

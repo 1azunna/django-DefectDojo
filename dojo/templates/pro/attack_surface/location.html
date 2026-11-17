@@ -1,0 +1,86 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+Location detail (Pro's ViewLocation): header with the overall status and the gear menu, the severity breakdown and
+monthly trend of the viewer's open findings here, Referenced By, Custom Fields and Affected Open Findings. The two
+tables are fragments loaded into their cards (pro_location_assets / pro_location_findings).
+{% endcomment %}
+{% block pro_page_key %}attack-surface-location{% endblock %}
+{% block pro_icon %}fa-solid fa-location-dot{% endblock %}
+{% block pro_title %}<span class="break-all">{{ location.location_value }}</span>{% endblock %}
+{% block pro_tag %} {% if location.overall_status == "Active" %}<span class="dd-tag dd-tag--danger" data-pro-overall-status>{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok" data-pro-overall-status>{% trans "Mitigated" %}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}<span data-pro-location-type>{{ type_label }}</span>{% if first_seen %}<span class="mr-1">,</span> {% trans "First Seen" %} <span data-testid="location-first-seen">{{ first_seen|date:"M. d, Y h:i A" }}</span>{% endif %}{% if last_seen %}<span class="mr-1">,</span> {% trans "Last Seen" %} <span data-testid="location-last-seen">{{ last_seen|date:"M. d, Y h:i A" }}</span>{% endif %}{% endblock %}
+{% block pro_actions %}
+    {% if can_edit or can_delete %}
+        <details class="relative" data-pro-menu>
+            <summary class="dd-btn dd-btn--text dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this location.' %}" title="{% trans 'Click for options on this location.' %}"><i class="fa-solid fa-gear" style="color: var(--dd-accent);" aria-hidden="true"></i></summary>
+            <div class="dd-menu absolute right-0 mt-1 w-max">
+                {% if can_edit and url %}<a class="dd-menu__item" href="{% url 'pro_url_edit' url.id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit URL" %}</a>{% endif %}
+                {% if can_edit %}<a class="dd-menu__item" href="{% url 'add_endpoint_meta_data' location.id %}"><i class="fa-solid fa-plus fa-fw" aria-hidden="true"></i> {% trans "Add Custom Field" %}</a>{% endif %}
+                {% if can_delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'delete_endpoint' location.id %}"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% trans "Delete Location" %}</a>{% endif %}
+            </div>
+        </details>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+    <section class="dd-card" aria-labelledby="pro-as-severity">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-severity">{% trans "Open Findings Severity Breakdown" %}</h2></div>
+        <div class="dd-card__body">
+            {% if metrics.severity.total %}
+                <div class="relative h-72"><canvas id="pro-as-severity-chart" role="img" aria-label="{% blocktrans with total=metrics.severity.total %}Open findings by severity, {{ total }} in total{% endblocktrans %}"></canvas></div>
+            {% else %}
+                <div class="dd-empty"><p class="dd-empty__title">{% trans "No open findings at this location." %}</p></div>
+            {% endif %}
+        </div>
+    </section>
+    <section class="dd-card lg:col-span-2" aria-labelledby="pro-as-monthly">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-monthly">{% trans "Open Findings Monthly" %}</h2></div>
+        <div class="dd-card__body">
+            {% if metrics.monthly.labels %}
+                <div class="relative h-72"><canvas id="pro-as-monthly-chart" role="img" aria-label="{% trans 'Open findings per month and severity' %}"></canvas></div>
+            {% else %}
+                <div class="dd-empty"><p class="dd-empty__title">{% trans "No open findings at this location." %}</p></div>
+            {% endif %}
+        </div>
+    </section>
+</div>
+
+<section class="dd-card mt-4" aria-labelledby="pro-as-assets">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-assets"><i class="fa-solid fa-cubes mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Referenced By" %}</h2></div>
+    <div class="dd-card__body" data-pro-swap aria-live="polite" hx-get="{% url 'pro_location_assets' location.id %}" hx-trigger="load">
+        <div class="dd-skeleton h-24" aria-label="{% trans 'Loading' %}"></div>
+    </div>
+</section>
+
+{% if custom_fields %}
+<section class="dd-card mt-4" aria-labelledby="pro-as-custom-fields">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-custom-fields"><i class="fa-solid fa-table-list mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Custom Fields" %}</h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Value" %}</th><th scope="col">{% trans "Scope" %}</th></tr></thead>
+                <tbody>
+                    {% for field in custom_fields %}
+                        <tr><td>{{ field.name }}</td><td class="break-all">{{ field.value }}</td><td>{% if field.location_product %}{{ field.location_product.name }}{% else %}{% trans "Not tied to any asset" %}{% endif %}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endif %}
+
+<section class="dd-card mt-4" aria-labelledby="pro-as-findings">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-findings"><i class="fa-solid fa-flag mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Affected Open Findings" %}</h2></div>
+    <div class="dd-card__body" data-pro-swap aria-live="polite" hx-get="{% url 'pro_location_findings' location.id %}" hx-trigger="load">
+        <div class="dd-skeleton h-24" aria-label="{% trans 'Loading' %}"></div>
+    </div>
+</section>
+{{ metrics|json_script:"pro-as-metrics" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/attack-surface.js' %}?v={% static_v 'dojo/js/pro/attack-surface.js' %}"></script>
+{% endblock %}

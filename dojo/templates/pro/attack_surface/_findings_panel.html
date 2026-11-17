@@ -1,0 +1,81 @@
+{% load i18n humanize pro_explorer pro_prioritization %}{% comment %}
+Affected Open Findings: the viewer's active findings at this location (fragment swapped into [data-pro-swap]). Rows the
+viewer may edit can be selected for Pro's "Reference Status" bulk action, which sets this location's reference status
+on the selected findings (pro_location_reference_status; the finding itself is not changed).
+{% endcomment %}
+<div class="flex flex-col gap-3" data-pro-as-findings>
+    <div class="dd-toolbar flex flex-wrap items-center gap-2">
+        <form method="get" action="{{ base }}" class="min-w-[220px] flex-1" role="search" hx-get="{{ base }}" hx-target="closest [data-pro-swap]">
+            {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+            <label class="sr-only" for="pro-as-findings-search">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon" style="width: 100%;">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-as-findings-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+            </span>
+        </form>
+        {% include "pro/explorer/_table_tools.html" with table="as-location-findings" %}
+        <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ base }}" hx-get="{{ base }}" hx-target="closest [data-pro-swap]" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-border p-2 text-sm">
+        <span class="dd-chip is-active"><i class="fa-solid fa-lock text-xs" aria-hidden="true"></i> {% trans "Status" %} <em>{% trans "is any of" %}</em> <strong>{% trans "Active" %}</strong></span>
+        <span class="ml-auto text-text-muted" data-testid="findings-result-count">{% blocktrans count n=total %}{{ n }} result{% plural %}{{ n }} results{% endblocktrans %}</span>
+    </div>
+
+    <form id="pro-as-bulk-form" method="post" data-missing="{% trans 'Choose a reference status first.' %}" action="{% url 'pro_location_reference_status' location.id %}" class="m-0" data-pro-as-bulk>{% csrf_token %}</form>
+        <div class="flex flex-col gap-2 rounded-md p-3" style="background: var(--dd-panel-2);" data-pro-as-selbar hidden>
+            <p class="m-0 text-sm font-semibold" data-pro-as-selcount data-label="{% trans '%(count)s Selected' %}" aria-live="polite"></p>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="dd-btn dd-btn--outlined" popovertarget="pro-as-bulk-edit" aria-haspopup="dialog">{% trans "Bulk Edit" %} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></button>
+            </div>
+        </div>
+        <div popover id="pro-as-bulk-edit" class="dd-menu pro-colfilter fixed m-0 w-80 p-3" data-pro-colfilter>
+            <div class="flex flex-col gap-3">
+                <label class="text-sm font-medium" for="pro-as-reference-status">{% trans "Reference Status" %}</label>
+                <select id="pro-as-reference-status" name="status" form="pro-as-bulk-form" class="dd-select w-full" data-placeholder="{% trans 'Select a Status' %}">
+                    <option value="">{% trans "Select a Status" %}</option>
+                    {% for value, label in reference_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                </select>
+                <button type="submit" form="pro-as-bulk-form" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
+            </div>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-findings-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-location-findings">
+            {% pro_prefetch_risk page.object_list %}
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col" class="w-10">{% if selectable %}<input type="checkbox" class="dd-checkbox" data-pro-as-all aria-label="{% trans 'Select every finding on this page' %}">{% endif %}</th>
+                    <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                    {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for row in rows %}{% with finding=row.finding %}
+                        <tr data-finding-id="{{ finding.id }}">
+                            <td class="w-10">{% if row.can_edit %}<input type="checkbox" class="dd-checkbox" name="finding" value="{{ finding.id }}" form="pro-as-bulk-form" data-pro-as-row aria-label="{% blocktrans with title=finding.title %}Select {{ title }}{% endblocktrans %}">{% endif %}</td>
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with id=finding.id %}Actions for finding {{ id }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'view_finding' finding.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Finding" %}</a>
+                                        {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'edit_finding' finding.id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit Finding" %}</a>{% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="severity">{% severity_tag finding.severity %}</td>
+                            <td data-col="risk">{% risk_gauge finding %}</td>
+                            <td data-col="finding" class="max-w-[22rem]"><a class="block truncate" href="{% url 'view_finding' finding.id %}" style="color: var(--dd-link);" title="{{ row.label }}">{{ row.label }}</a></td>
+                            <td data-col="product" class="max-w-[12rem]"><a class="block truncate" href="{% url 'view_product' finding.test.engagement.product_id %}" style="color: var(--dd-link);" title="{{ finding.test.engagement.product.name }}">{{ finding.test.engagement.product.name }}</a></td>
+                            <td data-col="finding_status">{{ finding.status }}</td>
+                            <td data-col="sla" class="whitespace-nowrap tabular-nums">{% with sla=finding.sla_days_remaining %}{% if sla is None %}<span class="dd-unavailable" title="{% trans 'No SLA applies to this finding' %}"></span>{% else %}{% blocktrans count n=sla %}{{ n }} day{% plural %}{{ n }} days{% endblocktrans %}{% if sla < 0 %} <i class="fa-solid fa-circle-xmark" style="color: var(--dd-danger);" title="{% trans 'Past its SLA' %}" aria-hidden="true"></i>{% endif %}{% endif %}{% endwith %}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:2 }}"><div class="dd-empty">
+                            {% if filtered %}<p class="dd-empty__title">{% trans "No open findings match these filters." %}</p>{% else %}<p class="dd-empty__title">{% trans "No open findings at this location." %}</p>{% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% include "pro/explorer/_pager.html" with pager_id="as-findings-bottom" %}
+    {% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+</div>

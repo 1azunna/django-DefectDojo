@@ -1,6 +1,6 @@
-{% load i18n %}{% comment %}Pro's per-column filter popover (native [popover], positioned by explorer.js). Needs: column.{% endcomment %}
+{% load i18n %}{% comment %}Pro's per-column filter popover (native [popover], positioned by explorer.js). Needs: column. Optional: base, a fragment URL (inside a lazy panel, Apply and Clear swap the closest [data-pro-swap] with htmx).{% endcomment %}
 <div popover id="pro-filter-{{ column.key }}" class="dd-menu pro-colfilter fixed m-0 w-72 p-3" data-pro-colfilter>
-    <form method="get" action="{{ request.path }}" class="flex flex-col gap-3">
+    <form method="get" action="{{ base|default:request.path }}" class="flex flex-col gap-3"{% if base %} hx-get="{{ base }}" hx-target="closest [data-pro-swap]"{% endif %}>
         {% for key, value in column.state.hidden %}{% if key != column.key %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
         <p class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">{{ column.filter_label|default:column.label }}</p>
         {% if column.kind == "select" %}
@@ -59,7 +59,7 @@
             <input id="pro-f-{{ column.key }}-v" type="text" name="{{ column.key }}" value="{{ column.state.value }}" class="dd-input dd-input--sm w-full" placeholder="{{ column.placeholder }}" maxlength="200">
         {% endif %}
         <div class="flex items-center justify-between gap-2">
-            <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ request.path }}{% if column.state.clear_query %}?{{ column.state.clear_query }}{% endif %}">{% trans "Clear" %}</a>
+            <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ base|default:request.path }}{% if column.state.clear_query %}?{{ column.state.clear_query }}{% endif %}"{% if base %} hx-get="{{ base }}{% if column.state.clear_query %}?{{ column.state.clear_query }}{% endif %}" hx-target="closest [data-pro-swap]"{% endif %}>{% trans "Clear" %}</a>
             <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Apply" %}</button>
         </div>
     </form>

@@ -1,0 +1,12 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}An attack surface page whose reads ran past the statement timeout (served as a 503).{% endcomment %}
+{% block pro_page_key %}attack-surface-timeout{% endblock %}
+{% block pro_icon %}fa-solid fa-sitemap{% endblock %}
+{% block pro_title %}{% trans "Attack Surface" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% include "pro/attack_surface/_timeout_fragment.html" %}
+{% endblock %}
