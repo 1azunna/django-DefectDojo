@@ -32,21 +32,19 @@
                     {% for row in rows %}{% with location=row.location url=row.url %}
                         <tr data-location-id="{{ location.id }}">
                             <td class="w-8">
-                                {% if not urls_only or row.can_edit or row.can_delete %}
                                 <details class="relative" data-pro-menu>
                                     <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this location.' %}" title="{% trans 'Click for options on this location.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
                                     <div class="dd-menu absolute left-0 mt-1 w-max">
-                                        {% if not urls_only %}<a class="dd-menu__item" href="{% url 'pro_location' location.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Location" %}</a>{% endif %}
+                                        <a class="dd-menu__item" href="{% url 'pro_location' location.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Location" %}</a>
                                         {% if row.can_edit and url %}<a class="dd-menu__item" href="{% url 'pro_url_edit' url.id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit URL" %}</a>{% endif %}
                                         {% if row.can_edit and not urls_only %}<a class="dd-menu__item" href="{% url 'add_endpoint_meta_data' location.id %}"><i class="fa-solid fa-plus fa-fw" aria-hidden="true"></i> {% trans "Add Custom Field" %}</a>{% endif %}
                                         {% if row.can_delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'delete_endpoint' location.id %}"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% if urls_only %}{% trans "Delete URL" %}{% else %}{% trans "Delete Location" %}{% endif %}</a>{% endif %}
                                     </div>
                                 </details>
-                                {% endif %}
                             </td>
                             {% if urls_only %}
                                 <td data-col="url_id" class="tabular-nums">{{ url.id }}</td>
-                                <td data-col="value" class="max-w-[22rem]"><span class="block truncate" title="{{ location.location_value }}">{{ location.location_value }}</span></td>
+                                <td data-col="value" class="max-w-[22rem]"><a class="block truncate" href="{% url 'pro_location' location.id %}" style="color: var(--dd-link);" title="{{ location.location_value }}">{{ location.location_value }}</a></td>
                             {% else %}
                                 <td data-col="id" class="tabular-nums">{{ location.id }}</td>
                                 <td data-col="type">{{ row.type_label }}</td>

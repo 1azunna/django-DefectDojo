@@ -194,6 +194,19 @@ class AttackSurfaceListTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestCas
         body = reader_page[reader_page.index("<tbody>"):reader_page.index("</tbody>")]
         self.assertNotIn('type="checkbox"', body)
 
+    def test_urls_list_links_every_url_to_its_location(self):
+        self.read_only(self.reader)
+        page = self.get(self.reader, "pro_urls").content.decode()
+        body = page[page.index("<tbody>"):page.index("</tbody>")]
+        for url in (self.own, self.shared):
+            detail = reverse("pro_location", args=[url.location_id])
+            row = body[body.index(f'data-location-id="{url.location_id}"'):]
+            row = row[:row.index("</tr>")]
+            # Linked twice: the URL value and the row menu's View Location (a read-only user gets no other item).
+            self.assertEqual(2, row.count(f'href="{detail}"'), row)
+            self.assertIn("View Location", row)
+            self.assertNotIn(reverse("pro_url_edit", args=[url.id]), row)
+
     def test_list_query_count_is_bounded(self):
         def queries(name, **params):
             self.client.force_login(self.admin)
