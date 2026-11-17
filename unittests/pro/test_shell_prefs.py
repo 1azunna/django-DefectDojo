@@ -112,6 +112,15 @@ class ShellPrefsEndpointTests(DojoTestCase):
         response = anonymous.post(self.url, data=json.dumps({"theme": "dark"}), content_type="application/json")
         self.assertIn(response.status_code, {302, 403})
 
+    def test_pinned_block_folds_like_a_section(self):
+        response = self._post({"collapsed_sections": ["pinned", "act"]})
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual(["pinned", "act"], self._stored(self.admin)["collapsed_sections"])
+        self.assertEqual(["pinned", "act"], services.get_shell_prefs(self.admin)["collapsed_sections"])
+        self.assertEqual(200, self._post({"collapsed_sections": ["act"]}).status_code)
+        self.assertEqual(["act"], self._stored(self.admin)["collapsed_sections"])
+        self.assertEqual(400, self._post({"collapsed_sections": ["pinned", "pins"]}).status_code)
+
     def test_stored_garbage_is_ignored_when_reading(self):
         UserContactInfo.objects.update_or_create(user=self.reader, defaults={"user_state_details": {PREFS_KEY: {
             "pins": [{"to": 5}, "x"], "collapsed_sections": ["act", "bogus"], "rail_collapsed": "true", "theme": "neon"}}})
@@ -137,6 +146,27 @@ class ShellPrefsRenderTests(DojoTestCase):
         pinned_block = content.split("data-dd-pinned-list", 1)[1].split("</ul>", 1)[0]
         self.assertIn(f'href="{reverse("all_findings")}"', pinned_block)
         self.assertIn("Findings &rsaquo; All", pinned_block)
+
+    def test_pinned_block_renders_its_fold_state(self):
+        admin = Dojo_User.objects.get(username="admin")
+        services.update_shell_prefs(admin, {"pins": [{"to": reverse("all_findings"), "query": {}}]})
+        self.client.force_login(admin)
+
+        def pinned_header():
+            content = self.client.get(reverse("dashboard")).content.decode()
+            return content.split("data-dd-pinned ", 1)[0].rsplit("<div ", 1)[1], content.split("data-dd-pinned ", 1)[1].split("data-dd-pinned-list", 1)[0]
+
+        wrapper, header = pinned_header()
+        self.assertIn('class="dd-pinned dd-nav-section"', wrapper)
+        self.assertIn('data-section="pinned"', wrapper)
+        self.assertIn('aria-expanded="true" aria-controls="dd-section-pinned"', header)
+        services.update_shell_prefs(admin, {"collapsed_sections": ["pinned"]})
+        wrapper, header = pinned_header()
+        self.assertIn('class="dd-pinned dd-nav-section is-collapsed"', wrapper)
+        self.assertIn('aria-expanded="false" aria-controls="dd-section-pinned"', header)
+        services.update_shell_prefs(admin, {"pins": []})
+        wrapper, _header = pinned_header()
+        self.assertIn('class="dd-pinned dd-nav-section is-collapsed is-empty"', wrapper)
 
     def test_default_theme_is_left_to_the_browser(self):
         self.client.force_login(Dojo_User.objects.get(username="admin"))

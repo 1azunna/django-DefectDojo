@@ -19,6 +19,7 @@ from dojo.pro.shell.constants import (
     MAX_PIN_QUERY_KEYS,
     MAX_PIN_VALUE_LENGTH,
     MAX_PINS,
+    PINNED_SECTION_KEY,
     PREFS_KEY,
     TAG_DEPRECATED,
     TAG_LOCKED,
@@ -28,6 +29,9 @@ from dojo.pro.shell.constants import (
 from dojo.pro.shell.navigation import SECTION_KEYS, NavItem, registry
 
 logger = logging.getLogger(__name__)
+
+# Keys accepted in collapsed_sections: the registry sections and the Pinned block.
+COLLAPSIBLE_KEYS = (*SECTION_KEYS, PINNED_SECTION_KEY)
 
 LOCKED_TITLE = "Not available in this edition"
 HOME_URL_NAMES = ("pro_home", "dashboard", "home")
@@ -218,7 +222,7 @@ def _walk(nodes):
 def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
     """
     Resolve the registry for one user: visible sections and items, the current page,
-    the user's pins and collapsed sections. ``prefs`` defaults to the stored preferences.
+    the user's pins and collapsed sections (Pinned included). ``prefs`` defaults to the stored preferences.
     """
     ctx = NavContext(request=request, user=user)
     if prefs is None:
@@ -259,7 +263,12 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
             node["pinned"] = True
             pinned.append(node)
 
-    return {"sections": sections, "pinned": pinned, "prefs": prefs}
+    return {
+        "sections": sections,
+        "pinned": pinned,
+        "pinned_collapsed": PINNED_SECTION_KEY in prefs["collapsed_sections"],
+        "prefs": prefs,
+    }
 
 
 def _recompute_open(nodes) -> bool:
@@ -346,7 +355,7 @@ def _normalize_stored(raw) -> dict:
         ]
     sections = raw.get("collapsed_sections")
     if isinstance(sections, list):
-        prefs["collapsed_sections"] = [s for s in sections if s in SECTION_KEYS]
+        prefs["collapsed_sections"] = [s for s in sections if s in COLLAPSIBLE_KEYS]
     if isinstance(raw.get("rail_collapsed"), bool):
         prefs["rail_collapsed"] = raw["rail_collapsed"]
     if raw.get("theme") in THEMES:
@@ -415,7 +424,7 @@ def validate_prefs_patch(user, patch) -> dict:
         sections = patch["collapsed_sections"]
         if not isinstance(sections, list) or any(not isinstance(s, str) for s in sections):
             raise ShellPrefsError(_("'collapsed_sections' must be a list of section keys."))
-        unknown = [s for s in sections if s not in SECTION_KEYS]
+        unknown = [s for s in sections if s not in COLLAPSIBLE_KEYS]
         if unknown:
             raise ShellPrefsError(_("Unknown section."))
         clean["collapsed_sections"] = list(dict.fromkeys(sections))

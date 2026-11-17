@@ -2246,14 +2246,14 @@ input[type="radio"] {
 
   /* Sections */
   .dd-menu-root, .dd-nav-list, .dd-nav-sub { list-style: none; margin: 0; padding: 0; }
-  .dd-nav-section__toggle, .dd-pinned__label {
+  .dd-nav-section__toggle {
     display: flex; align-items: center; gap: .35rem; width: 100%; margin: .9rem 0 .35rem; padding: 0 .25rem;
     background: none; border: 0; cursor: pointer; text-align: start;
     font: inherit; font-size: .72rem; font-weight: 600; line-height: 1.2; letter-spacing: .12em; text-transform: uppercase;
     color: var(--dd-faint);
   }
-  :lang(ar, fa, he, ur) .dd-nav-section__toggle, :lang(ar, fa, he, ur) .dd-pinned__label, :lang(ar, fa, he, ur) .dd-kpi__label { letter-spacing: normal; }
-  .dd-pinned__label { cursor: default; margin-top: .25rem; }
+  :lang(ar, fa, he, ur) .dd-nav-section__toggle, :lang(ar, fa, he, ur) .dd-kpi__label { letter-spacing: normal; }
+  .dd-pinned > .dd-nav-section__toggle { margin-top: .25rem; }
   .dd-nav-section__toggle:hover { color: var(--dd-accent); }
   .dd-nav-section__caret { font-size: 85%; transition: transform .2s; }
   .dd-nav-section__toggle[aria-expanded="false"] .dd-nav-section__caret { transform: rotate(-90deg); }
@@ -2572,8 +2572,7 @@ input[type="radio"] {
   html.dd-rail-collapsed .dd-rail__search-field > i { font-size: 1rem; color: var(--dd-nav-text); }
   html.dd-rail-collapsed .dd-rail__search-text,
   html.dd-rail-collapsed .dd-rail__search-field .dd-kbd { display: none; }
-  html.dd-rail-collapsed .dd-nav-section__toggle,
-  html.dd-rail-collapsed .dd-pinned__label { font-size: 0; height: 0; padding: 0; margin: .55rem .35rem; border-top: 1px solid var(--dd-line); pointer-events: none; }
+  html.dd-rail-collapsed .dd-nav-section__toggle { font-size: 0; height: 0; padding: 0; margin: .55rem .35rem; border-top: 1px solid var(--dd-line); pointer-events: none; }
   html.dd-rail-collapsed .dd-nav-section__caret { display: none; }
   html.dd-rail-collapsed .dd-nav-section.is-collapsed > .dd-nav-list { display: block; }
   html.dd-rail-collapsed .dd-rail__nav > .dd-menu-root > .dd-nav-section > .dd-nav-list > .dd-nav-li > .dd-nav-item,

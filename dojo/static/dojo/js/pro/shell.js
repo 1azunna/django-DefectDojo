@@ -110,16 +110,20 @@
 
     /* ---------------- sections and groups ---------------- */
 
+    // Sections and the Pinned block (data-section="pinned") fold the same way and share collapsed_sections.
+    function setSectionCollapsed(section, collapsed) {
+        section.classList.toggle('is-collapsed', collapsed);
+        section.querySelector(':scope > .dd-nav-section__toggle').setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        var keys = [];
+        document.querySelectorAll('.dd-nav-section.is-collapsed').forEach(function (s) { keys.push(s.getAttribute('data-section')); });
+        DDShell.savePrefs({ collapsed_sections: keys });
+    }
+
     document.addEventListener('click', function (e) {
         var sectionBtn = e.target.closest('.dd-nav-section__toggle');
         if (sectionBtn) {
             var section = sectionBtn.closest('.dd-nav-section');
-            var collapsed = !section.classList.contains('is-collapsed');
-            section.classList.toggle('is-collapsed', collapsed);
-            sectionBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-            var keys = [];
-            document.querySelectorAll('.dd-nav-section.is-collapsed').forEach(function (s) { keys.push(s.getAttribute('data-section')); });
-            DDShell.savePrefs({ collapsed_sections: keys });
+            setSectionCollapsed(section, !section.classList.contains('is-collapsed'));
             return;
         }
         var groupBtn = e.target.closest('.dd-nav-group');
@@ -257,6 +261,9 @@
         }
         DDShell.savePrefs({ pins: pins });
         renderPins();
+        // A page pinned while Pinned is folded would land out of sight: unfold it.
+        var block = document.querySelector('[data-dd-pinned]');
+        if (pinned && block && block.classList.contains('is-collapsed')) { setSectionCollapsed(block, false); }
         return pinned;
     };
 

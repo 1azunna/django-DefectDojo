@@ -1,7 +1,9 @@
 {% load i18n %}{% with nav=shell.nav %}
-<div class="dd-pinned{% if not nav.pinned %} is-empty{% endif %}" data-dd-pinned data-title-pin="{% trans 'Pin to sidebar' %}" data-title-unpin="{% trans 'Unpin from sidebar' %}">
-  <div class="dd-pinned__label">{% trans "Pinned" %}</div>
-  <ul class="dd-nav-list" data-dd-pinned-list aria-label="{% trans 'Pinned' %}">
+<div class="dd-pinned dd-nav-section{% if nav.pinned_collapsed %} is-collapsed{% endif %}{% if not nav.pinned %} is-empty{% endif %}" data-section="pinned" data-dd-pinned data-title-pin="{% trans 'Pin to sidebar' %}" data-title-unpin="{% trans 'Unpin from sidebar' %}">
+  <button type="button" class="dd-nav-section__toggle" aria-expanded="{% if nav.pinned_collapsed %}false{% else %}true{% endif %}" aria-controls="dd-section-pinned">
+    <i class="fa-solid fa-caret-down dd-nav-section__caret" aria-hidden="true"></i><span>{% trans "Pinned" %}</span>
+  </button>
+  <ul class="dd-nav-list" id="dd-section-pinned" data-dd-pinned-list aria-label="{% trans 'Pinned' %}">
     {% for node in nav.pinned %}
       <li class="dd-nav-li" data-key="{{ node.key }}">
         <a class="dd-nav-item{% if node.active %} is-active{% endif %}" href="{{ node.href }}"{% if node.active %} aria-current="page"{% endif %} data-depth="0" data-dd-tip="{{ node.label }}" data-nav-key="{{ node.key }}">

@@ -3,6 +3,9 @@
 # Key under UserContactInfo.user_state_details that holds the shell preferences.
 PREFS_KEY = "shell"
 
+# The Pinned block folds like a section; its key is stored in collapsed_sections next to theirs (as in Pro).
+PINNED_SECTION_KEY = "pinned"
+
 THEME_SYSTEM = "system"
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
