@@ -199,7 +199,10 @@
             form.appendChild(input);
         });
         var count = form.querySelector("[data-pro-dep-support-count]");
-        if (count) { count.textContent = (count.getAttribute("data-label") || "").replace("%(count)s", String(chosen.length)); }
+        if (count) {
+            var label = chosen.length === 1 ? count.getAttribute("data-label-one") : count.getAttribute("data-label");
+            count.textContent = (label || "").replace("%(count)s", String(chosen.length));
+        }
         DDPro.drawer.open(form, { title: open.getAttribute("data-title") || "", width: "28rem" });
     });
 

@@ -111,7 +111,7 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
     <form method="post" action="{% url 'pro_dependency_support' %}" class="flex flex-col gap-4" data-pro-dep-support-form>
         {% csrf_token %}
         <input type="hidden" name="return_query" value="{{ request.GET.urlencode }}">
-        <p class="m-0 text-sm text-text-muted" data-pro-dep-support-count data-label="{% trans 'Applies to %(count)s selected dependencies. A field left empty is left unchanged.' %}"></p>
+        <p class="m-0 text-sm text-text-muted" data-pro-dep-support-count data-label-one="{% trans 'Applies to the selected dependency. A field left empty is left unchanged.' %}" data-label="{% trans 'Applies to %(count)s selected dependencies. A field left empty is left unchanged.' %}"></p>
         <div class="flex flex-col gap-2">
             <label class="font-medium" for="pro-dep-bulk-supplier">{% trans "Supplier" %}</label>
             <input id="pro-dep-bulk-supplier" type="text" name="supplier_name" maxlength="255" class="dd-input w-full" placeholder="{% trans 'Leave Unchanged' %}">
