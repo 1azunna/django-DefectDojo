@@ -22,7 +22,7 @@ on the selected findings (pro_location_reference_status; the finding itself is n
     </div>
 
     <form id="pro-as-bulk-form" method="post" data-missing="{% trans 'Choose a reference status first.' %}" action="{% url 'pro_location_reference_status' location.id %}" class="m-0" data-pro-as-bulk>{% csrf_token %}</form>
-        <div class="flex flex-col gap-2 rounded-md p-3" style="background: var(--dd-panel-2);" data-pro-as-selbar hidden>
+    <div class="flex flex-col gap-2 rounded-md p-3" style="background: var(--dd-panel-2);" data-pro-as-selbar hidden>
             <p class="m-0 text-sm font-semibold" data-pro-as-selcount data-label="{% trans '%(count)s Selected' %}" aria-live="polite"></p>
             <div class="flex flex-wrap gap-2">
                 <button type="button" class="dd-btn dd-btn--outlined" popovertarget="pro-as-bulk-edit" aria-haspopup="dialog">{% trans "Bulk Edit" %} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></button>
@@ -32,7 +32,7 @@ on the selected findings (pro_location_reference_status; the finding itself is n
             <div class="flex flex-col gap-3">
                 <label class="text-sm font-medium" for="pro-as-reference-status">{% trans "Reference Status" %}</label>
                 <select id="pro-as-reference-status" name="status" form="pro-as-bulk-form" class="dd-select w-full" data-placeholder="{% trans 'Select a Status' %}">
-                    <option value="">{% trans "Select a Status" %}</option>
+                    <option value="" hidden>{% trans "Select a Status" %}</option>
                     {% for value, label in reference_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
                 </select>
                 <button type="submit" form="pro-as-bulk-form" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
