@@ -1,0 +1,646 @@
+# Pro feature map: DefectDojo Pro 3.5.101 against this fork
+
+This maps every page and feature flag that the DefectDojo Pro demo (3.5.101, all flags turned on) shows to what branch `dev`
+of this fork has, and plans the outstanding work. It was written from a read-only pass over `dev` at `19dbf1f9d`.
+Every fork status below was checked against the code (routes, navigation, templates, models), not inferred from
+keyword search. The Pro side comes from a capture of the demo taken on 2026-11-17 (see [Sources](#sources)).
+
+Citation shorthand:
+
+| Short form | Means |
+|---|---|
+| `nav:N` | `dojo/pro/shell/navigation.py:N` |
+| `<app>/ui/urls.py:N` | `dojo/pro/<app>/ui/urls.py:N` |
+| `PROG:N` | `dojo/pro/guide/PROGRESS.md:N` |
+| `IG:N` | `dojo/pro/IMPLEMENTATION_GUIDE.md:N` (the owner-decisions table is IG:174-219) |
+| `<spec>.md:N` | `dojo/pro/guide/<spec>.md:N`, the line of the feature's `##` heading |
+
+Fork routes have no `/ui/` prefix. Pro serves `/ui/x`, and the fork serves the same page at `/x` (for example Pro
+`/ui/asset/hierarchy` is the fork's `/asset/hierarchy`). Route differences beyond that prefix are noted in the rows.
+
+Status values:
+
+| Status | Meaning |
+|---|---|
+| **Built (matches Pro)** | Implemented, and neither PROGRESS nor the code records a deviation. Visual parity with the demo was not re-checked in this pass (see [Not verified](#6-not-verified)). |
+| **Built with deviations** | Implemented, and the listed differences are recorded or visible in code, including deliberate owner decisions. |
+| **Partial** | Part of the Pro feature exists in the fork, and the rest is missing. |
+| **Locked/stub in fork** | The fork renders a LOCKED nav item, a disabled button or palette node, or a NotBuilt route. |
+| **Missing** | Nothing in the fork implements it. |
+| **OSS-equivalent** | The Pro page maps to an upstream OSS page that the fork already exposes in its Pro navigation. |
+| **Not applicable** | Not something this fork can or should have. The row gives the reason. |
+
+---
+
+## 1. Feature map
+
+Where Pro gates a page behind a flag, the flag sits in that page's row, so a flag is counted once. Rows for flags
+that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-their-own).
+
+### 1.1 Overview
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Overview | Home (Command Center scene, posture, TV mode) | `/ui/` | — | Built with deviations | command_center `/` `pro_home` (command_center/ui/urls.py:6); nav `home` (nav:127) | first wave; PROG:138 | The Exec Brief and Ops Triage widgets are not built (analytics.md:350). "Review Claimed" stays unavailable on purpose (analytics.md, Deliberately not planned). |
+| Overview | Dashboards 2.0 (layouts, sharing, kiosk, PDF, Schedule Exec Pack) | `/ui/dashboard-v2` | `dashboard_v2` | Built with deviations | dashboards `pro_dashboards` (dashboards/ui/urls.py:6); nav `dashboards` (nav:128) | PROG:7-8; analytics.md:672 | Export as PDF uses the browser print dialog (`templates/pro/dashboards/dashboard.html:38`). Schedule Exec Pack is disabled (`dashboard.html:40`). Add to Report (analytics.md:318) and the Platform Health layout (:635) are missing. Pro turns off the classic dashboard when this flag is on, but the fork still shows it (see §1.9). |
+| Overview | Executive Insights | `/ui/metrics/executive-insights` | — | Built (matches Pro) | insights `pro_insights_executive` (insights/ui/urls.py:6); nav `insights.executive` (nav:130) | first wave | — |
+| Overview | Priority Insights | `/ui/metrics/priority-insights` | `next_generation_priority` | Built (matches Pro) | `pro_insights_priority` (insights/ui/urls.py:7); nav:131 | first wave | Uses the fork's own risk engine (prioritization). Pro's formula is proprietary (prioritization.md, Deliberately not planned). |
+| Overview | Program Insights | `/ui/metrics/program-insights` | — | Built with deviations | `pro_insights_program` (insights/ui/urls.py:8); nav:132 | PROG:5 | The fork's Estimates settings sit in the nav under Settings › Configuration (nav:367). The Pro demo has no such nav item. |
+| Overview | Remediation Insights | `/ui/metrics/remediation-insights` | — | Built (matches Pro) | `pro_insights_remediation` (insights/ui/urls.py:9); nav:133 | first wave | — |
+| Overview | Tool Insights | `/ui/metrics/tool-insights` | — | Built (matches Pro) | `pro_insights_tool` (insights/ui/urls.py:10); nav:134 | first wave | — |
+| Overview | My Work | `/ui/my-work` | `work_assignment` | Built (matches Pro) | `pro_my_work` (insights/ui/urls.py:14); nav `my_work` (nav:146) | first wave; PROG:150 (flaky query count) | — |
+| Overview | Reporting › Generated Reports | `/ui/reporting/generated` | `reporting` | Built with deviations | reporting `pro_reporting_generated` (reporting/ui/urls.py:6); nav:148 | PROG:6, PROG:9; analytics.md:751, :779 | No retention setting (Pro calls `generated_reports/retention/`). There is no server-rendered PDF (decision IG:197). |
+| Overview | Reporting › Report Schedules | `/ui/reporting/schedules/all` | `reporting` | Missing | — (only the disabled Schedule Exec Pack button, `dashboard.html:40`) | analytics.md:705; decision IG:196 (open) | New nav item between Generated and Templates. |
+| Overview | Reporting › Report Templates | `/ui/reporting/templates/all` | `reporting` | Built (matches Pro) | `pro_reporting_templates` (reporting/ui/urls.py:12); nav:149 | first wave | Pro also has a classic-migration status (`report_templates/classic-migration-status/`). That has no fork counterpart and needs none. |
+| Overview | Reporting › Report Blocks | `/ui/reporting/blocks/all` | `reporting` | Built with deviations | `pro_reporting_blocks` (reporting/ui/urls.py:24); nav:150 | PROG:9; analytics.md:508 | Unclear whether all of Pro's block models are covered (analytics.md:508). |
+| Overview | Reporting › Report Themes | `/ui/reporting/themes/all` | `reporting` | Built (matches Pro) | `pro_reporting_themes` (reporting/ui/urls.py:32); nav:151 | first wave | — |
+| Overview | Calendar | `/ui/calendar` | `calendar` | OSS-equivalent | OSS `engagement_calendar`; nav `calendar` (nav:154), gated by `enable_calendar` | — | Pro's calendar is a Pro page (engagement/test type filters). The fork links the OSS calendar. |
+| Overview | Calendar Feeds & Exports (iCal subscription) | `/ui/calendar-exports` | `calendar` | Missing | OSS has only a per-engagement `.ics` (`dojo/engagement/ui/urls.py:15`, `engagement_ics`) | none | A token-authenticated feed URL needs an owner decision (Q12). |
+
+### 1.2 Sensei + AI
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Sensei + AI | Sensei hub (capability cards, repositories, fix status) | `/ui/ai/sensei` | — | Built with deviations | sensei `pro_sensei` (sensei/ui/urls.py:10); nav `sensei` (nav:161) | ai-sensei.md:308, :462; PROG:41-42 | Hosted scanning, Cloud Account and AI Agent are shown as not available (`templates/pro/sensei/hub.html:12-13`, `:33`; `_activity.html:2`). The human approval gate replaces auto-remediation (ai-sensei.md, Deliberately not planned). |
+| Sensei + AI | Sensei Connections (GitHub App, cloud, agent targets) | `/ui/ai/sensei/connections` | — | Built with deviations | GitHub App setup `pro_sensei_github_app_setup` at `ai/sensei/setup` (sensei/ui/urls.py:15-27) | PROG:50 | The route differs. Only GitHub App connections exist; the cloud and agent connection cards are not available. |
+| Sensei + AI | AI Model Settings | `/ui/ai/sensei/model-settings` | — | Built with deviations | `pro_ai_model_settings` at `ai/model-settings` (sensei/ui/urls.py:6); nav (nav:174), superuser | ai-sensei.md:35; PROG:39 | The route differs. Only the Anthropic SDK is supported; OpenAI and Gemini are deliberately left out. The demo shows this item LOCKED for its admin, while the fork shows it to superusers. |
+| Sensei + AI | Ask Sensei and Assistant Gallery | `/ui/sensei/ask`, `/ui/sensei/ask/gallery` | `assistant` | Not applicable | — | — | Both return Pro's 404 page on 3.5.101 and are not in the Pro nav. Pro has retired them. |
+| Sensei + AI | Threat Modeling (list and New Threat Model wizard) | `/ui/threat-modeling`, `/ui/threat-modeling/new` | `threat_modeling` | Built with deviations | `pro_threat_modeling`, `pro_threat_model_new` (sensei/ui/urls.py:38-39); nav (nav:164), admin | ai-sensei.md:1007; PROG:45 | There is no flag. Access uses Product_Edit. The quota endpoint (`threat_models/quota/`) has no counterpart. |
+| Sensei + AI | Advisor | `/ui/advisor` | `ai_recommendations` | Built with deviations | `pro_advisor` (sensei/ui/urls.py:33); nav (nav:166) | ai-sensei.md:859; PROG:44 | It parses model output differently from the spec (PROG:44). |
+| Sensei + AI | Advisor › Hierarchy Suggestions | `/ui/advisor/hierarchy` | `advisor_hierarchy` | Built with deviations | hierarchy `pro_advisor_hierarchy` (hierarchy/ui/urls.py:54); nav (nav:168) | remediation-explorer.md:370; PROG:55 | 13 API routes return NotBuilt (hierarchy/ui/urls.py:80-92). The fork shows this as its own nav leaf; Pro reaches it from Advisor. |
+| Sensei + AI | Advisor › Tier Advisor | `/ui/advisor/tier` | `tier_advisor` | Locked/stub in fork | disabled "Tier Advisor" button (`templates/pro/sensei/advisor.html:10`) | ai-sensei.md, Deliberately not planned ("Hierarchy and Tier Advisor") | Pro calls `recommendations/capacity/` and `/projection/`. Q11. |
+| Sensei + AI | MCP Service page and MCP server | `/ui/ai/mcp-service`; server `/api/v2/mcp/` | `mcp` | Built with deviations | connectors `pro_mcp_service`, `/mcp`, `/api/v2/mcp/` (connectors/ui/urls.py:55-62); mcp_oauth clients (mcp_oauth/ui/urls.py:12-16); nav `mcp` (nav:172) | ai-sensei.md:220, :713; PROG:40, PROG:46 | There are 11 read-only tools over organizations, assets, findings, SLA, scanners, remediation and root causes (`dojo/pro/connectors/mcp.py:471-546`). Pro's core Engagement and Test tools and its write tools are absent. There are no MCP sessions or SSE (not planned). IG:219 is still blank though the route is built. |
+| Sensei + AI | MCP: Asset Hierarchy toolset | (server toolset) | `mcp_asset_hierarchy` | Missing | — | none | It can reuse the hierarchy services behind `api/v2/asset_hierarchy/*` (hierarchy/ui/urls.py:23-52). |
+| Sensei + AI | MCP: Reporting toolset | (server toolset) | `mcp_reporting` | Missing | — | none | It can reuse `dojo/pro/reporting` services and `generate_report_task`. |
+| Sensei + AI | MCP: Dashboards 2.0 toolset | (server toolset) | `mcp_dashboards` | Missing | — | none | It can reuse the dashboards widget catalog (`dojo/pro/dashboards/catalog.py`). |
+| Sensei + AI | MCP: PSIRT toolset | (server toolset) | `mcp_psirt` | Not applicable | — | — | It needs PSIRT, which is a separately licensed Pro module and is LOCKED in the fork (see §1.5). |
+
+### 1.3 Agent Shield (new sidebar section)
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Agent Shield | Agent Shield overview (hooked agents, intercepted prompts, blocked calls) | `/ui/agent-shield` | `agent_shield` | Missing | — | none | It needs AI Guardrails data. The fork's sidebar has no AGENT SHIELD section (nav:125-416). |
+| Agent Shield | AI Inventory (AI-BOM: assistants, MCP servers, models, packages, skills, keys) | `/ui/location/ai-inventory` | `ai_inventory` | Partial | attack_surface `pro_ai_inventory` (attack_surface/ui/urls.py:32); nav `attack_surface.ai_inventory` (nav:277) | PROG:60 | Only the AI Package kind is filled, from finding components matched against a package catalog (`dojo/pro/attack_surface/ai.py:1-11`). The other kinds are shown as unavailable (`ai_inventory.html:27`). There is no AI-BOM export and no policy decisions. Pro moves this item into Agent Shield when that flag is on. |
+| Agent Shield | Agent Targets | `/ui/agent-shield/agent-targets` | `agent_shield` | Missing | Sensei hub "AI Agents" card says not available (`hub.html:33`) | none | No honest data source exists. Q28. |
+| Agent Shield | Prompt Activity (hook decisions ledger) | `/ui/ai-guardrails/activity` | `ai_inventory` | Missing | — | none | It is fed by Claude Code hooks posting to Pro's `/api/v2/ai_guardrails/claude_code/hook/`. Q1. |
+| Agent Shield | AI Guardrails (policies, collectors) | `/ui/settings/ai-guardrails` | `ai_inventory` | Missing | — | none | Q1. |
+| Agent Shield | AI Governance Policies | `/ui/settings/ai-governance-policies` | `ai_inventory` | Missing | — | prioritization.md, Deliberately not planned ("not feasible: no inventory") | An AI Inventory now exists for AI packages (PROG:60), so that rationale is partly out of date (see §3). |
+
+### 1.4 Connect
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Connect | Upstream Connectors | `/ui/connections/upstream` | — | Built with deviations | connectors `pro_connectors_upstream` (connectors/ui/urls.py:7-23); nav `upstream` (nav:182) | connectors-import.md:96-1535; PROG:16-31, PROG:51 | 131 of the 145 Pro catalog entries render as not available (`dojo/pro/connectors/registry.py:1080`, `:1169`). Four connectors were never run against a live API (PROG:28-31). There is no Ingestion Health link (see §1.7). |
+| Connect | Downstream Connectors (ticketing, incident, messaging catalog) | `/ui/connections/downstream` | — | Built with deviations | `pro_connectors_downstream` (connectors/ui/urls.py:24-52); catalog `dojo/pro/connectors/downstream.py:55-80` | connectors-import.md:1860; PROG:49 | GitHub is a Pro integrator. The Jira, Slack, Teams, Email and Webhook tiles show OSS configuration (`downstream.py:1-9`). The other 14 services are not available. Pro's legacy Jira migration plan has no counterpart. |
+| Connect | Authorization › Providers (SSO) | `/ui/connections/authorization` | — | Built with deviations | governance `pro_authorization_providers` (governance/ui/urls.py:15-17); identity OIDC/OAuth (identity/ui/urls.py:20-23); nav (nav:189) | identity.md:447, :595, :759, :797; PROG:47 | OIDC and 7 OAuth 2.0 providers are built. SAML, LDAP and SCIM are listed with no page (`dojo/pro/identity/providers.py:11-12`, `:113`, `:174`). Their decisions are open: IG:215, :217, :218. |
+| Connect | Authorization › Login Settings | `/ui/settings/login` | — | Built with deviations | `pro_login_settings` (governance/ui/urls.py:13); nav (nav:192) | identity.md:243; PROG:38 | It uses the request-scoped cache. Break-glass login is for superusers only (IG:213). |
+| Connect | Authorization › MFA Settings and administrator MFA reset | `/ui/settings/mfa` | `admin_mfa_reset` | Built with deviations | identity `pro_mfa_settings`, `pro_mfa_reset`, `pro_mfa_reset_api` (identity/ui/urls.py:6-17); nav (nav:194) | identity.md:96; PROG:37 | The set-up steps render as pages, not dialogs. |
+| Connect | Diagnostics | `/ui/diagnostics/all` | — | Built with deviations | diagnostics `pro_diagnostics` (diagnostics/ui/urls.py:6); nav (nav:199) | prioritization.md:569 | It is unclear whether failed imports are covered (`diagnostics.tasks.record_import_event` exists). |
+| Connect | Import › Add Findings | `/ui/import` | — | Built with deviations | `pro_add_findings` (connectors/ui/urls.py:53-54); nav (nav:201) | connectors-import.md:2279 | Asynchronous Add Findings is missing (decision IG:186). |
+| Connect | Import › Smart Upload and Unassigned Findings | `/ui/smart-upload/import`, `/ui/smart-upload/findings` | `smart_upload` | Locked/stub in fork | nav `import.smart_upload` locked (nav:202) | connectors-import.md:2036; IG:184 (open) | — |
+| Connect | Import › Universal Importer (External Tools) | `/ui/external-tools` | — | Missing | — | connectors-import.md:2317; IG:187 (open) | It is also linked from Pro's account menu. |
+| Connect | Import › Universal Parser (list and 3-step wizard) | `/ui/universal-parser/all`, `/new` | `universal_parser` | Locked/stub in fork | nav `import.universal_parser` locked (nav:203) | connectors-import.md:1703; IG:182 (open) | — |
+
+### 1.5 Act
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Act | Triage Engine › Rules (builder, versions, templates) | `/ui/rules-engine-v2/all` | `rules_engine_v2` | Built with deviations | rules `pro_rules` (rules/ui/urls.py:6-24); nav (nav:228-231) | rules-engine.md:45-453; PROG:13-15, PROG:24 | 9 palette nodes are greyed out as "Not available in this build" (`dojo/pro/rules/nodes.py:236-246`). The visual canvas is unclear against Pro (rules-engine.md:371). Accept Risk into an existing acceptance (:218), Preview with planned tags (:269) and engine item kinds (:528) are missing. There is no Rules REST API (:959). |
+| Act | Triage Engine › Runs | `/ui/rules-engine-v2/runs` | `rules_engine_v2` | Built (matches Pro) | `pro_rule_runs` (rules/ui/urls.py:8); nav:232 | first wave | — |
+| Act | Triage Engine › Deliveries | `/ui/rules-engine-v2/deliveries` | `rules_engine_v2` | Built (matches Pro) | `pro_rule_deliveries` (rules/ui/urls.py:9); nav:234 | PROG:13 | — |
+| Act | Triage Engine › Webhook Receivers and the Inbound Webhooks gateway | `/ui/rules-engine-v2/webhook-receivers` | `inbound_webhooks` (OFF on the demo) | Locked/stub in fork | palette stubs `trigger.webhook`, `lookup.finding` (nodes.py:240-241); no page | rules-engine.md:620; IG:200 (open) | The demo shows the page with a "Webhook Gateway Turned Off" banner. |
+| Act | Triage Engine › Classic Rules | `/ui/rules-engine/all` | `rules_engine` | Not applicable | — | rules-engine.md, Deliberately not planned | This is Pro's legacy v1 engine, which Pro converts to v2. The fork never had a classic engine, so there is nothing to convert. |
+| Act | Vulnerability Explorer | `/ui/vulnerability-explorer` | — | Built with deviations | explorer `pro_vulnerability_explorer` (explorer/ui/urls.py:8-12); nav (nav:239) | remediation-explorer.md:602 | "Sync KEV/EPSS Data" is present (`vulnerability_list.html:19`). Link as Alias / Unlink is missing (:602). Source Ratings shows Pro's empty state. |
+| Act | Root Causes | `/ui/root-cause/all/` | `finding_correlation` | Built with deviations | `pro_root_causes` (explorer/ui/urls.py:22-27); nav (nav:241) | remediation-explorer.md:662 | The Domain and Sensei columns are not feasible. It is unclear whether the list runs in SQL (:662). |
+| Act | Remediation Center › Overview | `/ui/remediation-center/` | `remediation_center` | Built with deviations | remediation `pro_remediation_overview` (remediation/ui/urls.py:6); nav (nav:243) | remediation-explorer.md:692; PROG:11-12 | The My Teams / Work by Team view renders, but actions have no owning team (`remediation/ui/views.py:146-151`; IG:211 open). |
+| Act | Remediation Center › Action Queue | `/ui/remediation-center/actions/` | `remediation_center` | Built with deviations | `pro_remediation_actions` (remediation/ui/urls.py:9-15); nav (nav:244) | remediation-explorer.md:45, :299 | Create Ticket through Jira is missing (:299). |
+| Act | Remediation Center › Campaigns | `/ui/remediation-center/campaigns/` | `remediation_center` | Built (matches Pro) | `pro_remediation_campaigns` (remediation/ui/urls.py:16-17); nav (nav:246) | first wave | — |
+| Act | Risk Acceptances | `/ui/risk-acceptance/all` | — | Built with deviations | explorer `pro_risk_acceptances` (explorer/ui/urls.py:36); nav (nav:250) | platform-settings.md:226; PROG:34 | There is no Assignees column. New Risk Acceptance and the Decision / Security Recommendation columns belong to Risk Acceptances 2.0 (§1.8). |
+| Act | Targeted Risk Analyses (PCI DSS 12.3.1) | `/ui/regulatory/targeted-risk-analyses` | none at route level (`pci_dss` per the spec) | Missing | — | platform-settings.md:748; IG:193 (open) | — |
+| Act | PCI Scan Evidence (Req. 11, quarterly) and PCI DSS scope | `/ui/pci/scan-evidence` | `pci_dss` | Missing | — | platform-settings.md:748 | The flag also adds CDE scope on assets, the 6.3.3 patch clock and a scope inventory export. |
+| Act | CRA Article 14 Reports | `/ui/regulatory/reports` | `remediation_center` (router meta) | Missing | — | platform-settings.md:748 | The spec says the Regulatory Profile flag gates it; see §3. |
+| Act | PSIRT (10 pages: Import SBOM, Advisory Feeds, Components, Feed Rules, Matching Rules, Feed Findings, Cases, Advisories, SLA Policies, PSIRT Settings) | `/ui/psirt/*` | `psirt` (+ `psirt_engine` licence) | Locked/stub in fork | nav `psirt` group and 10 leaves locked (nav:209-225, :252) | platform-settings.md, Deliberately not planned | Locked on the demo too. Every PSIRT API returns `not_licensed`. Q15. |
+
+### 1.6 Explore
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Explore | Attack Surface › Locations | `/ui/location/all` | `locations` | Built with deviations | attack_surface `pro_locations` (attack_surface/ui/urls.py:8-14); nav (nav:263) | remediation-explorer.md:194; PROG:57 | There are no default saved views. Edit and Delete open pages, not dialogs. The STATUS and RELATIONSHIP columns are blank. Kebab menus and Export are omitted. |
+| Explore | Attack Surface › URLs | `/ui/url/all` | `locations` | Built with deviations | `pro_urls`, `pro_url_new`, `pro_url_edit` (attack_surface/ui/urls.py:15-17); nav (nav:265) | PROG:57 | Same deviations as Locations. |
+| Explore | Attack Surface › Dependencies (incl. supplier and support metadata) | `/ui/dependency/all` | `locations` | Built with deviations | `pro_dependencies` … `pro_dependency_support` (attack_surface/ui/urls.py:18-22); nav (nav:267) | remediation-explorer.md:476; PROG:58 | Records are kept per Organization, where Pro keeps them per pURL; the owner has not yet confirmed this (PROG:58). Q19. |
+| Explore | Attack Surface › Source Code | `/ui/location/code` | `locations` | Built (matches Pro) | `pro_code_locations` (attack_surface/ui/urls.py:9); nav (nav:270) | PROG:58 | — |
+| Explore | Attack Surface › Cloud Resources | `/ui/location/cloud` | `locations`, filled by `connector_locations` | Partial | `pro_cloud_resources` (attack_surface/ui/urls.py:31); nav (nav:272) | PROG:60 | Rows are Google Cloud projects only (`attack_surface/ui/views.py:873-884`). Other cloud connectors do not feed it. |
+| Explore | Attack Surface › Images | `/ui/location/images` | `container_images` | Built with deviations | `pro_container_images` (attack_surface/ui/urls.py:24-30); nav `attack_surface.container_images` labelled "Container Images" (nav:274) | PROG:59 | The label differs (Pro says "Images"). Records are kept per Organization (Q19). Images are captured only from Trivy, Grype and Anchore imports. |
+| Explore | Attack Surface › Domains | `/ui/location/domains` | `asset_discovery` | Built with deviations | `pro_domains` (attack_surface/ui/urls.py:33); nav (nav:279) | PROG:60 | Derived from the hosts of visible URLs. There is no New Location. |
+| Explore | Attack Surface › IP Addresses | `/ui/location/ips` | `asset_discovery` | Built with deviations | `pro_ip_addresses` (attack_surface/ui/urls.py:34); nav (nav:281) | PROG:60 | Same as Domains. |
+| Explore | Attack Surface › Certificates | `/ui/location/certificates` | `asset_discovery` | Built with deviations | `pro_certificates` (attack_surface/ui/urls.py:35); nav (nav:283) | PROG:60 | Empty until something writes the Certificate side table. There is no New Location. |
+| Explore | Attack Surface › Asset Discovery (unmanaged devices seen by EDR) | `/ui/device/unmanaged` | `device_discovery` | Missing | — (the fork uses "asset discovery" only as a search keyword on Domains, IPs and Certificates, nav:280-284) | none | It needs EDR asset connectors, and none is built. Q10. |
+| Explore | Attack Surface › Components | `/ui/component/all` | — | Built (matches Pro) | `pro_components` (attack_surface/ui/urls.py:23); nav (nav:285) | PROG:57 | — |
+| Explore | Organizations | `/ui/organization/all` | `v3_relabel` (labels) | OSS-equivalent | OSS `product_type`; nav (nav:289) | — | Pro's list and grid views and saved table views are not in the OSS page. |
+| Explore | Assets › Hierarchy | `/ui/asset/hierarchy` | `asset_hierarchy_v2` (menu); internal `assetHierarchy` | Built with deviations | hierarchy `pro_asset_hierarchy` (hierarchy/ui/urls.py:12-17); nav (nav:291) | remediation-explorer.md:370; PROG:52-55 | The Organization row is locked and traversal stops at hidden assets. There is no Asset_Hierarchy_Edit permission. The 400 error body differs. |
+| Explore | Assets › Change Plans | `/ui/asset/hierarchy/plans` | internal `changePlans` | Built with deviations | `pro_hierarchy_plans` (hierarchy/ui/urls.py:18-19); nav (nav:293) | remediation-explorer.md:531; PROG:54 | Apply is all or nothing; Pro applies batch by batch. |
+| Explore | Assets › All | `/ui/asset/all` | — | OSS-equivalent | OSS `product`; nav (nav:295) | — | Pro adds hierarchy columns, a suggestions banner and Bulk Edit. |
+| Explore | Assets › Needs Attention | `/ui/asset/needs-attention` | internal `assetOnboardingInbox` | Built (matches Pro) | explorer `pro_assets_needs_attention` (explorer/ui/urls.py:16-18); nav (nav:296) | remediation-explorer.md:828 | Includes the Unplaced reason (`explorer/constants.py:51`). |
+| Explore | Engagements › Active, All | `/ui/engagement/active`, `/ui/engagement/all` | — | OSS-equivalent | OSS `active_engagements`, `all_engagements`; nav (nav:299-300) | — | — |
+| Explore | Tests | `/ui/test/all` | — | Built with deviations | explorer `pro_tests` (explorer/ui/urls.py:31-32); nav (nav:304) | platform-settings.md:153; PROG:33 | Helper and annotation names differ from the spec. |
+| Explore | Findings › Active, Mitigated, All, Groups, Risk Accepted, Templates | `/ui/finding/*`, `/ui/finding-group/all`, `/ui/finding-template/all` | — | OSS-equivalent | OSS `open_findings`, `closed_findings`, `all_findings`, `open_finding_groups`, `accepted_findings`, `templates`; nav (nav:306-312) | — | Pro's lists add the Triage button (Keyboard Triage), bulk Archive and Merge, and custom-field columns. |
+| Explore | Surveys › Surveys, Questions | `/ui/survey/all`, `/ui/question/all` | — | OSS-equivalent | OSS `questionnaire`, `questions`; nav (nav:314-317) | — | — |
+| Explore | Archived (soft-removed records) | `/ui/archived` | `hierarchy_archive` | Missing | — | PROG:141 (upstream `archived_at` columns are never read or written) | Pro also adds a bulk Archive action to the Findings lists. Q8. |
+
+### 1.7 Settings
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Settings | All Settings hub | `/ui/settings/all` | — | Built with deviations | shell `pro_settings_all` (shell/ui/urls.py:6); nav (nav:324) | first wave | Pro counts "53 in total". The fork's hub lists only the fork's pages. |
+| Settings | Feature Flags (67 flags in 7 areas, incl. the Custom Fields conversion and the Locations Data Migrations panels) | `/ui/settings/feature-flags` | internal | Missing | — | platform-settings.md:315; IG:189 (open) | REST: `/api/v2/defectdojo_information/feature_flags/`. Q18. |
+| Settings | System › System Settings | `/ui/settings` | — | OSS-equivalent | OSS `system_settings`; nav (nav:326) | — | — |
+| Settings | System › Appearance | `/ui/settings/appearance` | internal `appearance` | Partial | shell `pro_settings_appearance` (shell/ui/urls.py:7); nav (nav:328) | platform-settings.md:662; PROG:169 | Only the System / Light / Dark preference exists (`dojo/pro/shell/constants.py:12`). The severity, risk, grade, CVSS and accent colour editors are missing. Leaving out the Legacy preset is an owner decision (PROG:169), but the IG:192 cell is still blank. |
+| Settings | System › Announcement Banner | `/ui/settings/announcement-banner` | — | OSS-equivalent | OSS `configure_announcement` (nav:331) | — | — |
+| Settings | System › Login Banner | `/ui/settings/login-banner` | — | OSS-equivalent | OSS `configure_banner` (nav:333) | — | — |
+| Settings | System › Email (SMTP, Test Connection) | `/ui/settings/email` | — (perm TunerView) | Missing | — | platform-settings.md:403; IG:190 (open) | The demo shows it editable, with Submit and Test Connection. Q22. |
+| Settings | UI Defaults › Form Configuration | `/ui/settings/form-configuration` | — (perm FormConfigurationEdit) | Missing | — | platform-settings.md:811; IG:194 (open) | — |
+| Settings | UI Defaults › Sidebar Presets | `/ui/settings/sidebar-preferences` | `sidebar_presets` | Missing | the fork has per-user pins and rail collapse only (`pro_shell_prefs`, shell/ui/urls.py:8; PROG:56, PROG:62) | none | Presets are named sets of hidden sidebar entries, either shared or personal. |
+| Settings | UI Defaults › Defaults (Instance Defaults, Default Profiles; `/ui/settings/layout-defaults` and `/default-profiles` redirect here) | `/ui/settings/defaults` | — | Missing | — | platform-settings.md:614 (as "Layout Defaults", now out of date); IG:191 (open) | Covers Restrict Layout Customization, Instance Landing Page, default dashboards, page layouts, sidebar presets and table views, plus ranked per-group and per-user profiles. |
+| Settings | Users & Permissions › Users | `/ui/user/active` | — | OSS-equivalent | OSS `users` (nav:337) | — | Permission Audit, bulk Add To / Remove From and the user Access tab belong to Access Administration (§1.8). |
+| Settings | Users & Permissions › Groups | `/ui/group/all` | — | Missing | OSS 3.5 hands RBAC over to Pro (`dojo/db_migrations/0268_release_authorization_to_pro.py`; `dojo/urls.py:113-142`) | identity.md:658; IG:216 (open) | There is no OSS group page left to link. Q7. |
+| Settings | Users & Permissions › Unowned Content | `/ui/settings/unowned-content` | `group_ownership` | Missing | — | none | It needs Groups. Q7. |
+| Settings | Users & Permissions › Roles | `/ui/settings/roles` | — | Missing | — | identity.md:658; IG:216 (open) | Q7. |
+| Settings | Users & Permissions › Service Users | `/ui/settings/service-users` | `service_users` | Missing | — | none | Q6. |
+| Settings | Finding Workflow › Dedupe Pools | `/ui/settings/dedupe-pools` | — | Missing | — | prioritization.md:776; IG:207 (open) | — |
+| Settings | Finding Workflow › Matching Configuration | `/ui/settings/matching-configuration` | — | Missing | — | prioritization.md:846; IG:208 (open) | The global dedup flags belong here (§1.8). |
+| Settings | Finding Workflow › Finding Enrichment | `/ui/settings/finding-enrichment` | — | Built with deviations | prioritization `pro_finding_enrichment` (prioritization/ui/urls.py:18-19); nav (nav:341) | first wave | Pro's vulnerability-alias feed is missing (prioritization.md:361, OSV). |
+| Settings | Finding Workflow › Reachability Probe (and the Exposure card on the asset view) | `/ui/settings/reachability-probe` | `asset_exposure` | Missing | the fork's reachability is scanner evidence only (`api/v2/reachability/verdicts/`, prioritization/ui/urls.py:22) | none | It needs a deployed network probe. Q9. |
+| Settings | Finding Workflow › Service Level Agreements (incl. Criticality to SLA mapping, risk-based SLAs) | `/ui/sla/all` | — | OSS-equivalent | OSS `sla_config` (nav:344) | prioritization.md:430; IG:205 (open) | Risk-based SLAs and the criticality mapping are missing. |
+| Settings | Finding Workflow › Framework Presets (UK Cyber Essentials, Essential Eight) | `/ui/settings/framework-presets` | `framework_presets` | Missing | — | none | It needs Scan Cadence and risk-based SLAs first. |
+| Settings | Finding Workflow › Remediation Center settings | `/ui/settings/remediation-center` | `remediation_center` | Built (matches Pro) | `pro_remediation_settings` (remediation/ui/urls.py:18); nav (nav:347) | first wave | — |
+| Settings | Finding Workflow › Prioritization Engines | `/ui/prioritization-engine/all` | — | Built with deviations | `pro_prioritization_engines` (prioritization/ui/urls.py:7-17); nav (nav:350) | first wave | The edit form shows "Use recommended" rather than pre-filling silently. The correlation multiplier is disabled. |
+| Settings | Finding Workflow › Mitigation Policies | `/ui/mitigation-policy/all` | — | Missing | — | prioritization.md:614 | — |
+| Settings | Configuration › Custom Fields | `/ui/settings/custom-fields` | `custom_fields` | Missing | — | prioritization.md:723; IG:206 (open) | — |
+| Settings | Configuration › Environments | `/ui/environment/all` | — | OSS-equivalent | OSS `dev_env` (nav:356) | — | — |
+| Settings | Configuration › Platforms, Lifecycles, Origins | `/ui/platform/all`, `/ui/lifecycle/all`, `/ui/origin/all` | — | Partial | the OSS pages exist (`dojo/product_attributes/ui/urls.py:7-17`: `product_platforms`, `product_lifecycles`, `product_origins`) but have no nav item | prioritization.md:672 | Only three NavItems are needed. |
+| Settings | Configuration › Regulations, Note Types, Test Types, CI/CD Infrastructure | `/ui/regulation/all`, `/ui/note-type/all`, `/ui/test-type/all`, `/ui/cicd-infrastructure/all` | — | OSS-equivalent | OSS `regulations`, `note_type`, `test_type`, `cicd_infrastructure` (nav:358-365) | — | — |
+| Settings | Configuration › Tool Types, Tool Configurations (DEPRECATED) | `/ui/tool-type/all`, `/ui/tool-configuration/all` | — | OSS-equivalent | OSS `tool_type`, `tool_config` (nav:377-379) | — | — |
+| Settings | Notifications › Personal, System, Template | `/ui/notifications/{personal,system,template}` | — | OSS-equivalent | OSS `notifications`, `system_notifications`, `template_notifications` (nav:384-390) | — | — |
+| Settings | Operations › Audit Logs (and Legacy Audit Logs) | `/ui/audit-log/all`, `/ui/audit-log/legacy` | — | Built with deviations | governance `pro_audit_log` (governance/ui/urls.py:6-9); nav (nav:396) | identity.md:49; PROG:36 | There is no "View Legacy Audit Logs" link. OSS keeps per-object history (`action_history`) instead. |
+| Settings | Operations › Usage Logs | `/ui/usage-log/all` | — | Built with deviations | `pro_usage_log` (governance/ui/urls.py:10-12); nav (nav:398) | identity.md:322, :361 | Bulk finding deletes are not metered because upstream has no hook for them (`dojo/pro/governance/constants.py:87-88`). |
+| Settings | Operations › Scan Cadence (policies, asset status, attestation) | `/ui/scan-cadence` | `scan_cadence` | Missing | — | platform-settings.md:460 | No owner decision is needed. Pro also shows a dashboard widget. |
+| Settings | Operations › Ingestion Health (zero-finding anomalies against a 30-day baseline) | `/ui/settings/ingestion-health` | `ingestion_health` | Missing | — | none | It can run on the fork's `UpstreamOperation` history and rule schedules. |
+| Settings | Operations › Celery Status | `/ui/settings/celery-status` | `celery_status` | OSS-equivalent | OSS `celery_status` (nav:400), superuser | — | — |
+| Settings | License & Support › License Manager | `/ui/license` | — | Not applicable | — | — | It manages the vendor's licence and quotas. This fork has no licence. |
+| Settings | License & Support › Version Manager | `/ui/version` | — | Not applicable | — | — | It is the vendor's update channel. The fork follows upstream releases. |
+| Settings | License & Support › Support (and the airgapped variant) | `/ui/cloud/support` | `support_hub`, `support_hub_airgapped` | Not applicable | the fork links the OSS `support` page (nav:405) | PROG:171 | Pro's customer support portal (requests, voting). |
+
+### 1.8 Off-nav pages, cross-cutting UI and flags that change behaviour
+
+| Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
+|---|---|---|---|---|---|---|---|
+| Cross-cutting | Global search / command palette (⌘K) | any page | — | Partial | shell `pro_shell_search` (shell/ui/urls.py:9) | platform-settings.md:574 | There is no Locations tab: `SEARCH_TYPES` lacks it (`dojo/pro/shell/constants.py:28`). |
+| Off-nav | Full search results page | `/ui/search` | — | OSS-equivalent | OSS `simple_search` (`dojo/search/urls.py`) | — | Pro's `tag:`, `id:`, `product-tag:` and `vulnerability_id:` operators come from OSS search. |
+| Cross-cutting | Keyboard Triage | `/ui/finding/triage/` | `keyboard_triage` | Missing | — | none | Q17. |
+| Cross-cutting | Inline Editing on view pages | `/ui/finding/view/:id` | `inline_edit` | Missing | — | none | Q17. |
+| Cross-cutting | Multilingual UI (account-menu Language) | menu | `multilingual_ui` | Built with deviations | `pro_shell_language` (shell/ui/urls.py:10; `shell/ui/views.py:119-135`) over OSS `LANGUAGES` (`dojo/settings/settings.dist.py:421`) | — | The locale list is OSS's, not Pro's 24. Translations of the Pro pages were not checked. |
+| Cross-cutting | What's New panel | menu | `whats_new_panel` | Missing | — | none | Q25. |
+| Cross-cutting | In-App Walkthroughs | User Profile | `walkthroughs` | Missing | — | platform-settings.md, Deliberately not planned | Left out on purpose. Q26. |
+| Cross-cutting | Default Landing Page (per user, instance default) | `/ui/landing` | `landing_page` | Missing | `/` always opens Home (command_center/ui/urls.py:6) | platform-settings.md:614 | Part of the Defaults work (§1.7). |
+| Cross-cutting | Customizable Page Layouts | finding view etc. | `page_layouts` | Missing | — | none | Part of the Defaults work. |
+| Off-nav | User Profile | `/ui/user/profile` | — | OSS-equivalent | OSS `view_profile` | — | Pro's Walkthroughs, Landing Page, Sidebar Preset and Muted Records sections depend on the rows above. |
+| Cross-cutting | Location Map (an asset's locations as a canvas) | `/ui/asset/:id/location/all/` | `location_map` | Missing | — | none | The hierarchy canvas JS (`hierarchy.js`) can be reused. |
+| Cross-cutting | Access Administration (Permission Audit, user Access tab, effective access) | `/ui/user/view/:id` | `access_administration` | Missing | — | none | It needs RBAC. Q7. |
+| Cross-cutting | View As User (read-only impersonation, audited) | `/ui/user/view/:id` | `view_as_user` | Missing | — | none | Q7. |
+| Off-nav | Legacy and filtered routes (`/ui/product-type/all/`, `/ui/product/all/`, `/ui/endpoint/all/`, `/ui/user/all`, `/ui/finding/verified/`, `/ui/finding/duplicate/`, `/ui/user/global-owners`) | as listed | `locations` disables `/ui/endpoint/all/` | OSS-equivalent | OSS `product_type`, `product`, endpoint pages, `users`, `verified_findings`, All Findings with the Duplicate filter (`dojo/finding/ui/filters.py:89`) | — | Global Owners needs RBAC. |
+| Off-nav | Offboarding export | `/ui/settings/offboarding-export` | route guard | Not applicable | — | — | It returns Pro's 404 for the demo admin. Its purpose and guard are unknown. |
+| Findings and Triage flags | Vulnerability Response Policies | — | `vulnerability_response` | Missing | — | prioritization.md:430 (closest) | A response-policy matrix on the Priority and SLA surfaces. Frameworks use it. |
+| Findings and Triage flags | Risk Acceptances 2.0 (lifecycle, assignees, decisions) | — | `risk_acceptance_workflows` | Missing | — | platform-settings.md, Deliberately not planned | Q27. |
+| Findings and Triage flags | Global Component / Vulnerability ID / Locations Deduplication | — | `global_component_dedup`, `global_vulnerability_id_dedup`, `global_locations_dedup` | Missing | — | prioritization.md:846 (global algorithms "not feasible" through the existing hooks) | Build with Matching Configuration. |
+| Findings and Triage flags | Restrict Triage Engine Emails to DefectDojo Users | — | `restrict_outbound_email` (Pro's safeguard, on) | Missing | Send an Email accepts any address (`dojo/pro/rules/nodes.py:169-172`; `dojo/pro/rules/egress.py:511-515`) | none | A rule author can mail finding data to any address. P1. |
+| Assets and Locations flags | Locations (Endpoints to Locations) and its Data Migrations panel | — | `locations` (env `V3_FEATURE_LOCATIONS`) | OSS-equivalent | OSS setting; Pro pages gated by `locations_enabled()` (nav:96-99); Migrate Endpoints nav item (nav:287) | PROG:61 | Pro puts the migrations on the Feature Flags card, and the fork has a nav item for them (an owner decision). |
+| Assets and Locations flags | Organization / Asset Relabeling | — | `v3_relabel` (env) | OSS-equivalent | OSS `DD_ENABLE_V3_ORGANIZATION_ASSET_RELABEL` (`dojo/settings/settings.dist.py:330`, `:779`) | — | — |
+| Assets and Locations flags | Asset Identity (aliases on the asset view) | — | `asset_aliases` | Missing | — | none | Q13. |
+| Assets and Locations flags | Imports Follow Renames and Moves | — | `import_name_tolerance` | Missing | — | none | It needs Asset Identity and an OSS importer touch point. Q13. |
+| Assets and Locations flags | Deeper Hierarchy Cleanup | — | `advisor_hierarchy_cleanup` | Locked/stub in fork | NotBuilt routes for placement, discovery, label, prevention, organize, shadow, precision and telemetry (hierarchy/ui/urls.py:85-92) | remediation-explorer.md:370 | — |
+| Assets and Locations flags | Connector Location Inventory | — | `connector_locations` | Partial | Google Cloud connectors only (see Cloud Resources, §1.6) | connectors-import.md:1150 | — |
+| Compliance and Regulatory flags | Component Support Metadata | — | `component_support_metadata` | Partial | manual Set Support Metadata built (`pro_dependency_support`, attack_surface/ui/urls.py:22; `dojo/pro/attack_surface/models.py:45-62`) | PROG:58 | Supplier and support data is not read from imported SBOMs, and the SBOM exporters do not carry it. |
+| Compliance and Regulatory flags | Regulatory Profile (CRA class, critical function, support period, security contact) | asset view tab | `regulatory_profile` | Missing | — | platform-settings.md:748 | The base for the CRA reports, Scan Cadence scope and the evidence packs. |
+| Compliance and Regulatory flags | Certification Control Catalogs (ISO 27001 Annex A, SOC 2, NIS2) | regulatory views | `certification_catalogs` | Missing | — | none | Q3. |
+| Compliance and Regulatory flags | Compliance (FedRAMP POA&M and ConMon, CMMC L2, NIST 800-53 coverage) | regulatory views | `compliance` | Missing | — | none | Q3. |
+| Compliance and Regulatory flags | EU Evidence Packs (CRA, DORA) | regulatory views | `eu_evidence_packs` | Missing | — | none | Q3. |
+| Compliance and Regulatory flags | FDA Cyber Device Pack (FD&C Act 524B) | asset view | `fda_cyber_device_pack` | Missing | — | none | Q3. |
+| Compliance and Regulatory flags | Supply Chain Security (OSSF malicious packages, licence policy, allow/warn/block API) | dependency views | `supply_chain` | Missing | — | none | Q4. |
+| Compliance and Regulatory flags | Package Analysis (npm and PyPI code inspection) | dependency views | `supply_chain_package_analysis` (OFF on the demo) | Missing | — | none | It sends package names to public registries and needs Sensei. Q5. |
+
+### 1.9 Fork features with no Pro counterpart
+
+| Fork feature | Location | Note |
+|---|---|---|
+| Metrics group: Classic Dashboard, Metrics Dashboard, critical asset, organization, counts, tag counts, simple and engineer metrics (OSS) | nav:136-144 | Pro turns off the classic dashboard when Dashboards 2.0 is on, and has no Metrics group. |
+| Report Builder (OSS) | nav:152 | Pro has no classic report builder in its nav. |
+| Export OpenVEX | rules `pro_openvex_export` (rules/ui/urls.py:24); nav:237 | There is no OpenVEX item in Pro's Triage Engine group. |
+| Program Insights Estimates nav item | nav:367 (PROG:5) | Pro's Configuration group has no such item. |
+| Jira and GitHub configuration pages (OSS) under Configuration | nav:371-375 | Pro reaches these through Downstream Connectors. |
+| Notification Webhooks (OSS) | nav:391 | Pro's Notifications group has three items. Pro lists Webhook in its messaging catalog. |
+| Engagements "by asset" (OSS) | nav:301 | Pro has Active and All only. |
+| Migrate Endpoints | nav:287 (PROG:61, owner request) | Pro has this on the Locations Feature Flags card. |
+| My MCP clients page and MCP OAuth 2.1 server | mcp_oauth `pro_mcp_my_clients` (mcp_oauth/ui/urls.py:16); `.well-known/*` | PROG:46. Not seen in the Pro capture. |
+| Vulners upstream connector (OSS-only) and the OSS `api_*` importers offered as connectors | `dojo/pro/connectors/registry.py:680-687` | connectors-import.md:9. |
+| GitLab security reports connector (proposed) | — | IG:180 (open). Not built. |
+| Pinned sidebar section that unfolds when a page is pinned | shell | PROG:56. Pro does not unfold it. |
+| Add Organization permission carve-out (local OSS fix) | `dojo/authorization/` | PROG:43. |
+
+---
+
+## 2. Coverage summary
+
+Counted over the rows of section 1.1-1.8 (one row per Pro feature or flag after deduplication). A row that bundles
+several Pro pages (PSIRT's 10 pages, the 6 Findings lists, and similar) counts once.
+
+### 2.1 By status
+
+| Status | Rows |
+|---|---|
+| Built (matches Pro) | 14 |
+| Built with deviations | 41 |
+| Partial | 7 |
+| Locked/stub in fork | 6 |
+| Missing | 55 |
+| OSS-equivalent | 21 |
+| Not applicable | 7 |
+| **Total** | **151** |
+
+Built in some form (the first three rows): 62 of 151 (41%). Locked or missing: 61 (40%).
+
+### 2.2 By area
+
+| Area | Built (matches Pro) | Built with deviations | Partial | Locked/stub | Missing | OSS-equivalent | Not applicable | Total |
+|---|---|---|---|---|---|---|---|---|
+| Overview | 7 | 5 | 0 | 0 | 2 | 1 | 0 | 15 |
+| Sensei + AI | 0 | 7 | 0 | 1 | 3 | 0 | 2 | 13 |
+| Agent Shield | 0 | 0 | 1 | 0 | 5 | 0 | 0 | 6 |
+| Connect | 0 | 7 | 0 | 2 | 1 | 0 | 0 | 10 |
+| Act | 3 | 6 | 0 | 2 | 3 | 0 | 1 | 15 |
+| Explore | 3 | 10 | 1 | 0 | 2 | 5 | 0 | 21 |
+| Settings | 1 | 5 | 2 | 0 | 17 | 10 | 3 | 38 |
+| Off-nav, cross-cutting, flags | 0 | 1 | 3 | 1 | 22 | 5 | 1 | 33 |
+
+---
+
+## 3. Accuracy issues
+
+These are places where the specs, PROGRESS.md, the IG table or the fork nav disagree with what the 3.5.101 demo now
+shows, or with the code on `dev`.
+
+**New or moved nav sections and items**
+
+1. **AGENT SHIELD is a new sidebar section.** It holds Overview, AI Inventory, Agent Targets, Prompt Activity, AI
+   Guardrails and AI Governance Policies, and appears when `agent_shield` is on. The registry docstring and
+   `registry()` list six sections and no Agent Shield (nav:5-6, nav:411-416). The fork keeps AI Inventory under
+   Explore › Attack Surface (nav:277). That matches Pro only while `agent_shield` is off.
+2. **ACT › Triage Engine** now has five children: Rules, Runs, Deliveries, Webhook Receivers and Classic Rules. The fork has
+   Rules, Runs, Deliveries and a fork-only Export OpenVEX (nav:228-237).
+3. **ACT** has Targeted Risk Analyses, PCI Scan Evidence and CRA Article 14 Reports after Risk Acceptances, as
+   platform-settings.md:748 says. But Pro's router gates CRA Article 14 Reports on `remediation_center`, not on the
+   Regulatory Profile flag the spec names, and it puts no route-level flag on Targeted Risk Analyses or PCI Scan
+   Evidence.
+4. **EXPLORE › Attack Surface:** Pro labels the item "Images", and the fork says "Container Images" (nav:274). Pro has a
+   separate **Asset Discovery** leaf (`/ui/device/unmanaged`, `device_discovery`) for EDR-seen devices. The fork
+   uses "asset discovery" only as a search keyword on Domains, IPs and Certificates (nav:280-284). The two are
+   different features (`device_discovery` and `asset_discovery`).
+5. **EXPLORE › Archived** (`/ui/archived`, `hierarchy_archive`) is a new top-level item. The PROG:141 row ("no change
+   needed") covered upstream's `archived_at` query semantics, not this page.
+6. **SETTINGS** now has a top-level **Feature Flags**, a System › **Email**, a **UI Defaults** group (Form Configuration,
+   Sidebar Presets, Defaults), Users & Permissions › **Groups, Unowned Content, Roles, Service Users**, Finding
+   Workflow › **Dedupe Pools, Matching Configuration, Reachability Probe, Framework Presets, Mitigation Policies**,
+   Configuration › **Custom Fields, Platforms, Lifecycles, Origins**, Operations › **Scan Cadence, Ingestion Health**, and
+   License & Support › **License Manager, Version Manager**. Pro's Configuration group no longer lists Jira, GitHub or
+   Program Insights Estimates, and Notifications has no Webhooks item. The fork keeps all four (nav:367-391).
+7. **OVERVIEW › Reporting** has **Schedules** (`/ui/reporting/schedules/all`). Pro also has **Calendar Feeds &
+   Exports** (`/ui/calendar-exports`). No spec covers the calendar feeds.
+
+**Specs that are out of date**
+
+8. **platform-settings.md:614 "Layout Defaults"** describes a two-tile UI Defaults group and the
+   `/ui/settings/layout-defaults` page. On the demo that route redirects to **`/ui/settings/defaults`**, which has
+   two tabs: Instance Defaults (Restrict Layout Customization, Instance Landing Page, default Dashboard, Page Layouts,
+   Sidebar Presets, Table Views) and **Default Profiles**, ranked per group and per user (`/ui/settings/default-profiles` →
+   `?tab=profiles`). The group has three items.
+9. **platform-settings.md:315 Feature Flags** says "the page was not captured" and lists 11 flags with a fork
+   counterpart. The demo shows **67 flags in 7 areas**: Findings and Triage 13, Assets and Locations 14, Compliance
+   and Regulatory 11, Connectors and Ingestion 6, AI and MCP 8, Interface and Workspace 8, System and Support 7.
+   65 are on, and the two off are `inbound_webhooks` and `supply_chain_package_analysis`. The page also has badges
+   (NEW, BETA, Experimental, Potential Data Loss, Cannot Be Disabled, Removes a Safeguard When Off) and two embedded
+   panels: Custom Fields "Convert Existing Metadata" and Locations "Data Migrations".
+10. **platform-settings.md:403 Email, :460 Scan Cadence, :811 Form Configuration** also say "the page was not
+    captured". They now are (part B screenshots). Email shows an editable form with Submit and Test Connection on a
+    cloud demo, which contradicts "Pro shows the page only on on-premise instances".
+11. **remediation-explorer.md, Deliberately not planned**, says Cloud Resources and AI Inventory are "not feasible" and
+    should be LOCKED nav items, and that "New Dependency" is not feasible. All of them are built and available
+    (PROG:58, PROG:60; nav:267-278).
+12. **prioritization.md, Deliberately not planned**, says AI Governance Policies is "not feasible: OSS has no inventory".
+    An AI Inventory now exists for AI packages (PROG:60), and Pro groups the page under Agent Shield. The rationale
+    should be restated: there is still no evaluator for six of the seven component kinds.
+13. **ai-sensei.md, Deliberately not planned**, files "Hierarchy and Tier Advisor" as separate features with disabled
+    buttons. Hierarchy Suggestions has since been built (PROG:55), and the demo has a live **Tier Advisor** page
+    (`/ui/advisor/tier`).
+14. **rules-engine.md, Deliberately not planned**, says SNS needs "a messaging connector type OSS lacks". Pro now has
+    Messaging Connectors (`downstream_messaging`), with SNS in the Downstream catalog. The fork lists SNS as not available
+    (`dojo/pro/connectors/downstream.py:71`).
+15. **ai-sensei.md:35 AI Model Settings** gives Pro's route as the fork's. Pro serves it at `/ui/ai/sensei/model-settings`, and
+    Sensei Connections at `/ui/ai/sensei/connections` (the fork uses `ai/model-settings` and `ai/sensei/setup`).
+16. **Ask Sensei and Assistant Gallery** (`/ui/sensei/ask*`, `assistant`) return 404 on 3.5.101. The spec's "Ask
+    Sensei rule node" (ai-sensei.md:1199) is unaffected, but no spec should plan the standalone assistant page.
+
+**Tracking documents**
+
+17. **IG owner-decisions table:** SSO core (IG:214) and the MCP endpoint at /mcp (IG:219) have blank answer cells, though both
+    are built (PROG:47; connectors/ui/urls.py:56-62). Appearance (IG:192) is blank though PROG:169 records the palette
+    decision.
+18. **Branch state:** the fork inventory used for this map was taken at `36aa927d4` and says Migrate Endpoints is not in
+    the nav. On `dev` at `19dbf1f9d` it is back, for superusers only (nav:287; PROG:61).
+19. **Platforms, Lifecycles and Origins:** prioritization.md:672 correctly says the upstream pages exist and only nav items are
+    missing. Its index still files this as "not started" P2 work, but it is a nav-only change.
+20. **Groups and Roles:** upstream 3.5 has released the RBAC tables to Pro (`dojo/db_migrations/0268_release_authorization_to_pro.py`;
+    the comments at `dojo/urls.py:113-142`). OSS has no group, member or role pages left. Groups, Roles, Unowned Content, Access
+    Administration, View As and Global Owners therefore all wait on the one RBAC decision (IG:216).
+
+---
+
+## 4. Implementation plan
+
+Sizes: **S** ≤ 1 day, **M** 2-4 days, **L** 1-2 weeks, **XL** more than 2 weeks, each including tests and the
+verification gates in IMPLEMENTATION_GUIDE.md. Every item follows the fork rules: Pro side tables only, data the user
+may not see never leaks, a metric the fork cannot compute is shown as unavailable rather than defaulted, and outbound
+HTTP happens only in Celery through `dojo/utils_ssrf.py`. "Owner question" points to the numbered list in
+`owner-questions.md`, which has the recommended answers.
+
+Presentation rule for features with no honest data source: follow the Attack Surface precedent (IG:210). The page
+is available and shows real fork data, or Pro's own empty state when there is none, and never invented data. A
+feature that needs a component this fork cannot have (a vendor licence, a vendor-hosted service, a deployed probe)
+stays **locked** in the nav.
+
+### Phase list
+
+| Phase | Theme | Items | Size of phase |
+|---|---|---|---|
+| P1 | Safeguards and nav parity | 1.1-1.5 | 5 × S |
+| P2 | Platform foundations | 2.1-2.6 | M, S, L, M, M, M |
+| P3 | Finding workflow | 3.1-3.9 | M, M, M, L, L, L, M, L, L |
+| P4 | Identity and access | 4.1-4.6 | M, XL, M, M, L, M each |
+| P5 | Workspace and UI defaults | 5.1-5.6 | L, M, L, L, M, M |
+| P6 | Compliance pack | 6.1-6.8 | M, L, M, L, L, L, L, XL |
+| P7 | AI, MCP and supply chain | 7.1-7.8 | M ×3, L, M, M, S, L, XL |
+| P8 | Assets and locations | 8.1-8.6 | M, L, L, L, M, S |
+| P9 | Connectors and import (decision-gated) | 9.1-9.5 | L, XL, S, M, M |
+| — | Keep locked or not applicable | PSIRT, licence pages, Reachability Probe | — |
+
+### P1: Safeguards and nav parity
+
+All P1 items are small, need no new data, and are already settled by specs or fork rules.
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 1.1 | **Restrict Triage Engine emails to DefectDojo users** (`restrict_outbound_email`) | Validate `notify.email` recipients against active `Dojo_User.email` at save (`rules/nodes.py:169-172`) and again at delivery (`rules/egress.py:511-515`). Refuse others with Pro's wording. Add an instance setting to turn the check off (a Pro side table or `settings.dist.py` `Pro:` line), on by default. | S | — | Existing rules that use outside addresses start failing; list them in Diagnostics. | `PermanentError` path in `egress.py:581-596`; Deliveries page | Q16 |
+| 1.2 | **Configuration › Platforms, Lifecycles, Origins** in the nav | 3 `NavItem`s after Environments, linking the OSS pages (`product_attributes/ui/urls.py:7-17`), plus a nav test | S | — | none | prioritization.md:672 build steps | — |
+| 1.3 | **Command palette Locations tab** | Add `location` to `SEARCH_TYPES` (`shell/constants.py:28`), scoped through the attack-surface queries, and hidden while `locations_enabled()` is off | S | — | Query cost on large location tables; reuse the attack-surface statement timeout. | `dojo/pro/attack_surface/queries.py` | — |
+| 1.4 | **Label parity**: "Container Images" → "Images" (nav:274) | One label and its test | S | — | none | — | Q20 |
+| 1.5 | **Update the specs and IG** for §3 items 8-17 | Doc-only commit | S | — | none | — | — |
+
+### P2: Platform foundations
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 2.1 | **Feature Flags page** | `shell/flags.py` registry using Pro's keys, titles and areas. Toggles store into a Pro side table (`pro_shell.FeatureFlagState`). Deployment flags are read-only (`V3_FEATURE_LOCATIONS`, relabel). Pro features with no counterpart are listed as "Unavailable on This Deployment". The Locations card links Migrate Endpoints. Add read-only `GET /api/v2/defectdojo_information/feature_flags/`. Gate the nav through `NavItem.visible`. | M | — | Turning a flag off must hide pages without deleting data, and both nav-conformance tests must stay green. | `nav:96-99` predicate pattern; settings hub | Q18 (IG:189) |
+| 2.2 | **Email settings** | Page with a test email sent from Celery. Editable only if Q22 allows it; the password is encrypted and write-only. | S | — | SMTP credentials; deployment env must win. | `dojo_crypto_encrypt` | Q22 (IG:190) |
+| 2.3 | **Scan Cadence** | New `pro_compliance` app: policies, per-asset status (overdue, never scanned, due, compliant) computed from `Test.created` per asset, an xlsx attestation and a dashboard widget. Nightly beat snapshot. | L | — | Data volume on large instances; use one aggregate per asset set. | dashboards catalog; Celery beat block | none (spec settled) |
+| 2.4 | **Ingestion Health** | Per-source baseline over 30 days of `UpstreamOperation` results and rule schedules. Flag zero-finding streaks and allow acknowledgement with a reason. Computed in a Celery task and stored in a Pro side table; GET never writes (Pro's GET does). Settings › Operations nav item, and a link from Upstream. | M | — | Thin history on new instances: show "no baseline yet". | connectors models, diagnostics `record_event` | — |
+| 2.5 | **Report Schedules and Schedule Exec Pack** | Schedule model, beat tick, `generate_report_task`, email delivery to DefectDojo users. Enable the disabled button (`dashboard.html:40`). | M | 1.1 (recipient rule) | Email volume. | reporting tasks | Q23 (IG:196) |
+| 2.6 | **Calendar Feeds & Exports** | Per-user revocable iCal token, a login-exempt feed URL listing the engagements and tests the user may see. | M | — | Token leakage exposes schedules; use a hashed token and rotation. | OSS `engagement_ics` | Q12 |
+
+### P3: Finding workflow
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 3.1 | **Mitigation Policies** | prioritization.md:614 | M | — | Must not change OSS close semantics; go through `close_finding`. | — | — |
+| 3.2 | **Risk-based SLA, Criticality to SLA, Vulnerability Response Policies** | prioritization.md:430; response-policy matrix (`vulnerability_response`) | M | — | Rewriting `sla_expiration_date` is an OSS-field write. | prioritization bands | IG:205 (open) |
+| 3.3 | **Keyboard Triage** | Pro page `/finding/triage/` that walks the user's authorized findings queue. j/k/]/n/Enter/Esc. Notes and status go through OSS helpers. A "Triage" button on the OSS findings lists through one `Pro:` include. | M | — | The OSS template touch point. | explorer table tools | Q17 |
+| 3.4 | **Custom Fields** | prioritization.md:723 | L | 2.1 (flag with "Cannot Be Disabled") | One-way conversion of DojoMeta. | — | IG:206 (open) |
+| 3.5 | **Dedupe Pools** | prioritization.md:776 | L | Asset Hierarchy (built) | OSS dedup hooks. | — | IG:207 (open) |
+| 3.6 | **Matching Configuration and the global dedup flags** | prioritization.md:846; the three `global_*_dedup` flags | L | 3.5 | Rehash progress on big tables; Celery batches. | — | IG:208 (open) |
+| 3.7 | **Archive** | Archive and unarchive services writing upstream's `archived_at`/`archive_batch`. An Archived page. Pro pages hide archived rows; OSS lists stay unchanged. | M | — | Two list behaviours (Pro pages hide, OSS lists show) until upstream defines one. | hierarchy bulk actions | Q8 |
+| 3.8 | **Inline Editing** on finding and asset views | Pro JS enhancement of OSS view pages through a `Pro:` include. PATCH through `/api/v2/findings/` with permission checks. Offer reload on conflict. | L | — | The OSS template touch point; optimistic locking. | `DDPro` fetch with CSRF | Q17 |
+| 3.9 | **Webhook Receivers and Inbound Webhooks, plus the remaining rule stubs** | rules-engine.md:620 (receivers, `trigger.webhook`, `lookup.finding`); `trigger.scan_absence` after 2.3; `trigger.import_group`; `report.generate` after 2.5; asset nodes (rules-engine.md:905) | L | 2.3, 2.5 | A public URL: rate limits and payload caps. | rules engine runner | Q24 (IG:200), IG:202 |
+
+### P4: Identity and access
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 4.1 | **Service Users** | Pro side table that marks a `Dojo_User` as a service user (no email, unusable password) with one hashed token, shown once. A Pro DRF authentication class (one `Pro:` line in `REST_FRAMEWORK`). Authorization stays OSS `authorized_users`. UI login is refused. | M | — | A token-auth bypass if done wrong; mirror the MFA token view's tests. | identity MFA token view (`dojo/urls.py:231`) | Q6 |
+| 4.2 | **RBAC: Roles and Groups pages** | identity.md:658 | XL | owner decision | Changes permission semantics everywhere. | released `managed=False` RBAC tables | Q7 (IG:216) |
+| 4.3 | **Unowned Content and Group Ownership** | Transfer ownerless rules, report templates, blocks, themes and schedules to a group or the instance | M | 4.2 | — | reporting and rules owner fields | Q7 |
+| 4.4 | **Access Administration** | Effective access per user (Access tab, Permission Audit), computed from OSS authorization | M | none for a read-only version; 4.2 for groups | Must never reveal assets beyond the viewer's own access. | `get_authorized_products` | Q7 |
+| 4.5 | **View As User** | Read-only impersonation capped at 1 hour, audited, superuser only | L | 4.4 | High risk: every write path must refuse. | `dojo/pro/read_only.py` | Q7 |
+| 4.6 | **SAML, LDAP, SCIM providers** | identity.md:595, :759, :797 | M each | — | New dependencies and system libraries. | providers registry | IG:215, :217, :218 |
+
+### P5: Workspace and UI defaults
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 5.1 | **Defaults and Default Profiles** (absorbs Layout Defaults) | Instance Defaults (restrict customization, landing page, default dashboard, page layouts, sidebar presets, table views) and ranked profiles per group or user | L | 4.2 for group profiles (user profiles can come first) | — | dashboards shared defaults | IG:191 (open) |
+| 5.2 | **Default Landing Page** | Per-user and instance landing, `/landing` redirect | M | 5.1 | Must keep `/` working for kiosks. | command_center | — |
+| 5.3 | **Sidebar Presets** | Named sets of hidden nav keys, shared or personal; Profile picker | L | — | Hidden must never mean granted, so nav conformance is unaffected. | shell prefs | — |
+| 5.4 | **Form Configuration** | platform-settings.md:811 | L | — | Wrapping OSS form classes. | — | IG:194 (open) |
+| 5.5 | **Customizable Page Layouts** and **Saved table views** | analytics.md:805 and remediation-explorer.md:738 for table views; page layouts for the finding view | M (views) + L (layouts) | 5.1 | — | — | IG:212 (open) |
+| 5.6 | **What's New panel** and **Appearance colours** | Bundled release notes JSON per fork release; colour editor (platform-settings.md:662) | M | — | — | design tokens in `components/tailwind.css` | Q25, IG:192 |
+
+### P6: Compliance pack (new app `pro_compliance`, shared with Scan Cadence)
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 6.1 | **Regulatory Profile** | Per-asset side table (critical function, CRA class, support period, security contact, disclosure URL); an asset view tab | M | 2.3 | — | — | Q3 |
+| 6.2 | **CRA Article 14 Reports** | Statutory deadline tracking, early-warning suggestions from KEV on CRA-scope assets | L | 6.1 | Legal wording: author from Regulation (EU) 2024/2847, never copy Pro text. | prioritization KEV | Q3 |
+| 6.3 | **Framework Presets** (Cyber Essentials, Essential Eight) | Preview, apply, revert, drift of SLA configs and cadence policies | M | 2.3, 3.2 | Writes OSS SLA configurations; keep a revert log. | — | Q3 |
+| 6.4 | **PCI DSS scope, Targeted Risk Analyses, PCI Scan Evidence** | CDE scope on assets, 6.3.3 patch clock, TRA records, quarterly evidence | L | 6.1, 2.3 | Never claims compliance; records the entity's own determinations only. | — | Q3 |
+| 6.5 | **EU Evidence Packs** (CRA, DORA) | Catalogs authored from public regulation text, assessor overrides, dated pack | L | 6.1, 6.2 | Catalog authoring effort and licensing (no copying of Pro catalogs). | reporting themes | Q3 |
+| 6.6 | **Certification Control Catalogs** (ISO 27001 Annex A, SOC 2, NIS2) | Shared-evidence view | L | 6.5 | ISO 27001 control text is copyrighted: use control IDs and our own summaries. | — | Q3 |
+| 6.7 | **FDA Cyber Device Pack** (524B) | Evidence pack with component inventory and SBOM export | L | 6.5, 7.8 | — | dependencies | Q3 |
+| 6.8 | **Federal Compliance** (FedRAMP POA&M, ConMon Excel and OSCAL, CMMC L2) | — | XL | 6.5 | Official template formats. | — | Q3 |
+
+### P7: AI, MCP and supply chain
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 7.1 | **MCP toolsets: Asset Hierarchy, Reporting, Dashboards** | Three toolsets, each switchable on the MCP Service page. Read tools first, then writes behind the same permission checks as the UI. | M each | 2.1 (flags) | Write tools widen the attack surface; reuse OAuth scopes. | `connectors/mcp.py` `Tool` table; hierarchy, reporting and dashboards services | Q21 |
+| 7.2 | **AI Guardrails and Prompt Activity** | Hook endpoint under `/api/v2/ai_guardrails/claude_code/hook/` (token auth, already allowed on `/api/v2`). Policy engine (regex, secret patterns, shell blocklist; Block, Warn, Log). Activity ledger with retention. | L | — | Prompt contents are sensitive: store a hash and a redacted excerpt. Latency budget, since the hook is in the developer's loop. | rules condition evaluator; diagnostics purge pattern | Q1 |
+| 7.3 | **Agent Shield section and overview** | New nav section (Overview, AI Inventory moved from Attack Surface, Agent Targets, Prompt Activity, AI Guardrails, AI Governance Policies), shown when the `agent_shield` flag is on | M | 7.2, 2.1 | — | — | Q2 |
+| 7.4 | **AI Governance Policies** | Allow/deny rules over AI Inventory components. "Unauthorized" components raise findings through the OSS importer path. | M | 7.3 | Only the AI Package kind has data, so the other kinds show unavailable. | `attack_surface/ai.py` | Q2 |
+| 7.5 | **Agent Targets** | Pro's empty state, no invented targets | S | 7.3 | — | — | Q28 |
+| 7.6 | **Supply Chain Security** | Nightly OSSF malicious-packages sync (Celery and `utils_ssrf`). Critical findings for matching components. Licence policy. Allow/warn/block REST endpoint. | L | — | Feed size; false positives on name collisions (match ecosystem and version). | Dependencies side tables; enrichment sync pattern | Q4 |
+| 7.7 | **Component Support Metadata from SBOMs** | Read supplier and end-of-support data from CycloneDX/SPDX imports through the post-import hook; carry it into an SBOM export | M | — | — | `pro_dependency_support`; hooks | — |
+| 7.8 | **Package Analysis** | Static inspection of npm and PyPI versions | XL | 7.6, Sensei | Sends package names to public registries; heavy compute. | — | Q5 |
+
+### P8: Assets and locations
+
+| # | Item | Scope | Size | Depends on | Risks | Reuse | Owner question |
+|---|---|---|---|---|---|---|---|
+| 8.1 | **Asset Identity** (aliases) | Side table of identities per asset; asset view card | M | — | — | hierarchy asset detail | Q13 |
+| 8.2 | **Imports Follow Renames and Moves** | Resolve imports through 8.1 aliases | L | 8.1 | OSS importer touch point (one `Pro:` call). | `hooks.py` | Q13 |
+| 8.3 | **Location Map** | Asset locations canvas | L | — | Large assets; cap nodes and aggregate by type. | `hierarchy.js` canvas | — |
+| 8.4 | **Deeper Hierarchy Cleanup** | Implement the 13 NotBuilt suggestion and health routes (hierarchy/ui/urls.py:80-92) | L | — | Several need data the fork lacks (telemetry, discovery): keep those 404 with their reason. | hierarchy suggestions engine | — |
+| 8.5 | **Connector Location Inventory** | Feed Cloud Resources from more connectors (Wiz, GitHub, GitLab) | M per connector | — | — | Cloud Resources page | — |
+| 8.6 | **Asset Discovery (devices)** | Page with Pro's empty state until an EDR asset connector exists | S (page) | an EDR connector for data | none | attack_surface list frame | Q10 |
+
+### P9: Connectors and import (gated on existing decisions)
+
+| # | Item | Size | Owner question |
+|---|---|---|---|
+| 9.1 | Smart Upload and Unassigned Findings (connectors-import.md:2036) | L | IG:184 |
+| 9.2 | Universal Parser (connectors-import.md:1703) | XL | IG:182 |
+| 9.3 | External Tools page (connectors-import.md:2317) | S | IG:187 |
+| 9.4 | Messaging connectors beyond OSS channels: SNS, Opsgenie, PagerDuty, and the `notify.sns` node (connectors-import.md:2224) | M | Q14 |
+| 9.5 | Ticket Routing via Jira, Jira push errors, Two-Way Sync (connectors-import.md:1860-1991) | M | IG:183 |
+
+### Keep locked, or not applicable
+
+| Item | Presentation | Reason |
+|---|---|---|
+| PSIRT (10 pages, `mcp_psirt`) | locked, as now (nav:209-225) | A separately licensed Pro engine with outbound advisory feeds; locked on the demo too. Q15. |
+| Reachability Probe and Asset Exposure | Reachability Probe locked; the Exposure card shown unavailable with its reason | It needs a deployed network probe. Showing exposure without one would be invented. Q9. |
+| License Manager, Version Manager, Support portal, airgapped | not shown | Vendor licensing and support services. |
+| Ask Sensei and Assistant Gallery, Classic Rules, Offboarding export | not shown | Retired or legacy in Pro, or with no observable function. |
+| Tier Advisor | disabled button, as now | Q11. |
+| In-App Walkthroughs, Risk Acceptances 2.0 | not built (spec decision) | Q26, Q27. |
+
+---
+
+## 5. Recommended next 3 work items
+
+1. **Restrict Triage Engine emails to DefectDojo users (P1 item 1.1, S).** Today any rule author can send finding data
+   to any address (`rules/egress.py:511-515`). Pro ships this safeguard on by default, and the fix is small and
+   self-contained. Bundle the other P1 items with it (Platforms, Lifecycles and Origins nav; palette Locations tab;
+   "Images" label): each is under an hour and none needs a decision.
+2. **Scan Cadence (P2 item 2.3, L).** The spec is complete with no open decision (platform-settings.md:460). It is the
+   foundation for most of the compliance pack (Framework Presets, PCI evidence, regulatory scope), for the "On a Missing Scan"
+   rule trigger, and for a dashboard widget. Everything it needs comes from fork data (Tests per asset), so nothing is
+   invented.
+3. **Ingestion Health (P2 item 2.4, M).** It builds on the connector work the owner prioritised first (IG:110) and
+   uses only the fork's own `UpstreamOperation` history. It also closes a silent-failure gap: a connector that keeps
+   succeeding with zero findings looks healthy in Diagnostics today.
+
+---
+
+## 6. Not verified
+
+- **Visual parity.** No fork page was opened in a browser in this pass, so "Built (matches Pro)" rests on the
+  code and PROGRESS having no recorded deviation. Most PROGRESS rows already say "Pro side-by-side not verified"
+  (PROG:28-60).
+- **Pro write paths.** No New, Edit, Save or Toggle dialog was opened on the demo, so field sets for Pro's create and
+  edit forms (Report Schedules, Service Users, Guardrail policies, Framework Presets, Scan Cadence policies, Custom
+  Fields, and others) are not captured.
+- **Pro behaviour behind flags with no page.** The global dedup flags, Imports Follow Renames, Restrict Triage
+  Engine Emails, Vulnerability Response Policies, Risk Acceptances 2.0 and Connector Location Inventory are described from flag
+  text and docs only.
+- **Purposes in the Part A capture.** Several one-line purposes there read as inferred rather than observed (for
+  example Calendar Feeds & Exports and Agent Targets), and the AI Model Settings "LOCKED" state was not explained.
+- **Pro API shapes.** Pro's UI calls `/api/vue/*`, which is not in the published OpenAPI schema, so no response
+  contract was checked against the fork.
+- **The fork's translations** of Pro pages, and the exact Pro locale list against OSS `LANGUAGES`.
+- **The 131 unavailable connector catalog entries** were counted from `registry.py` and not compared one by one
+  against the demo's catalog.
+- **`work_assignment`, `reporting`, `ai_recommendations`, `tier_advisor`, `next_generation_priority`, `assistant`.**
+  These keys come from the Part A capture's router reading. They are not among the 67 Feature Flags page entries, so
+  they may be internal keys.
+- **Behaviour under a one-asset user** of the pages this map calls built. This pass checked only that routes, nav
+  items and gating code exist.
+
+## Sources
+
+- Pro capture, Part A (Overview, Sensei + AI, Agent Shield, Connect; flag areas AI and MCP, Connectors and
+  Ingestion, Compliance and Regulatory): `/tmp/gemini-r4/pro-features/part-a.md`, screenshots in `a/`.
+- Pro capture, Part B (Act, Explore, Settings, off-nav routes, cross-cutting UI; the other four flag areas):
+  `/tmp/gemini-r4/pro-features/part-b.md`, screenshots in `b/`, router and flag dumps in `b-scripts/`.
+- Fork inventory: `/tmp/gemini-r4/pro-features/fork-inventory.md` (taken at `36aa927d4`; every status was re-checked
+  against `dev` `19dbf1f9d` for this map).
+- Earlier research: `/tmp/gemini-r4/attack-surface.md`, `/tmp/gemini-r4/asset-hierarchy.md`,
+  `/tmp/gemini-r4/asset-hierarchy-api.md`.
+
+
+## Owner questions for the Pro feature map
+
+Each question gets a recommended answer. Item numbers refer to the plan in `PRO-FEATURE-MAP.md` §4. Where a
+question repeats an open row of the IG owner-decisions table, that row is named.
+
+1. **AI Guardrails and Prompt Activity (7.2): what does the fork store from intercepted prompts and tool calls, and for how long?**
+   Recommended: a hash, the matched policy, the decision and a secret-redacted excerpt of at most 500 characters,
+   never the full prompt. Purge after 30 days by beat. The hook authenticates with the user's API token on
+   `/api/v2/...`, so no login exemption is needed.
+2. **Agent Shield section (7.3, 7.4): move AI Inventory out of Explore › Attack Surface into a new AGENT SHIELD section, as Pro does when `agent_shield` is on?**
+   Recommended: yes, once the Overview and Guardrails exist. Until then, keep it under Attack Surface. Governance
+   Policies covers only AI packages, and the other component kinds stay unavailable.
+3. **Compliance pack (6.x; IG:193): start it, in what order, and how are catalogs written?**
+   Recommended: start after Scan Cadence, in this order: Regulatory Profile → CRA Article 14 → Framework Presets →
+   PCI → EU packs → certification catalogs → FDA → FedRAMP/CMMC. Write every catalog from public regulation text,
+   with our own wording. Never copy Pro's catalogs or ISO control text.
+4. **Supply Chain Security (7.6): approve a nightly OSSF malicious-packages download, and decide where its Critical findings live.**
+   Recommended: yes, from a Celery task through `utils_ssrf`. Findings go through the OSS import path into one
+   "Supply Chain Security" test per asset, under an engagement the task creates. Match on ecosystem, name and
+   version.
+5. **Package Analysis (7.8): it sends package names to npm and PyPI and needs Sensei. Build it?**
+   Recommended: not now. Leave it unbuilt and listed as unavailable on the Feature Flags page (it is off on the
+   demo too).
+6. **Service Users (4.1): build them before RBAC, as a Pro side table and a Pro DRF auth class (one `Pro:` line in `REST_FRAMEWORK`)?**
+   Recommended: yes. Access stays OSS `authorized_users`. UI sign-in is always refused. The token is hashed and shown once.
+7. **RBAC (4.2-4.5; IG:216): rebuild Roles and Groups on the released RBAC tables, and what do Groups, Roles, Unowned Content, Access Administration and View As show meanwhile?**
+   Recommended: treat RBAC as its own programme and decide it separately. Meanwhile, show those nav items as
+   LOCKED rather than as pages: an empty Roles page would claim permissions that OSS 3.5 does not enforce. A read-only
+   Access tab built on OSS authorization can ship before RBAC.
+8. **Archive (3.7): may Pro write upstream's `archived_at`/`archive_batch` and hide archived rows on Pro pages?**
+   Recommended: yes, and add the Archived page. OSS lists stay unchanged until upstream defines archive
+   semantics. Archiving never deletes anything.
+9. **Reachability Probe and Asset Exposure: the fork has no network probe.**
+   Recommended: keep Reachability Probe LOCKED. Show the asset view's Exposure card as unavailable with its reason.
+   Do not infer exposure from URLs.
+10. **Asset Discovery (unmanaged devices, 8.6): there is no EDR connector to feed it.**
+    Recommended: follow the Attack Surface precedent. Make the page available with Pro's empty state, and fill it once an
+    EDR asset connector is built.
+11. **Tier Advisor: build it as an LLM-backed advisor through AI Model Settings, or keep the disabled button?**
+    Recommended: keep it disabled for now. If built later, show "Not configured" without an AI model, and label its
+    output as AI suggestions.
+12. **Calendar Feeds & Exports (2.6): approve a per-user, revocable iCal token and one login-exempt feed path?**
+    Recommended: yes. Store the token hashed, with rotation. The feed lists only engagements and tests the user can see.
+13. **Asset Identity and Imports Follow Renames (8.1, 8.2): approve one `Pro:` call in the importer's asset resolution?**
+    Recommended: yes, a single marked call that consults aliases only when the `import_name_tolerance` flag is on.
+14. **Messaging connectors (9.4): build SNS, Opsgenie and PagerDuty with credentials stored encrypted and write-only, sent from Celery?**
+    Recommended: yes for SNS (it also enables the `notify.sns` node). Opsgenie and PagerDuty come later, on demand.
+15. **PSIRT: keep it locked?**
+    Recommended: yes. It is a separately licensed engine and is locked on the demo as well. Revisit only as its own programme.
+16. **Restrict Triage Engine emails (1.1): on by default, and who may turn it off?**
+    Recommended: on by default, as in Pro. Superusers can turn it off (on the Feature Flags page once it exists). Rules
+    that are already saved with outside addresses fail with a clear Delivery error. They are not silently dropped.
+17. **Keyboard Triage and Inline Editing (3.3, 3.8): approve `Pro:` includes in the OSS findings list and view templates?**
+    Recommended: yes. Add one include each for the Triage button and the inline-edit script. The pages and writes stay
+    in Pro code and go through OSS helpers and the API's permission checks.
+18. **Feature Flags (2.1; IG:189): do Pro apps get their own flags?**
+    Recommended: yes. Use Pro's keys and defaults for the features the fork has. List Pro flags the fork lacks as
+    "Unavailable on This Deployment". Turning a flag off hides pages and keeps the data.
+19. **Dependency and Container Image records per Organization (PROG:58-59): confirm this deviation from Pro's single global record?**
+    Recommended: confirm it. It is what keeps one team's manual entries from changing another team's view.
+20. **Nav label parity (1.4): rename "Container Images" to "Images", and keep the fork-only Jira, GitHub, Notification Webhooks and Estimates nav items?**
+    Recommended: rename. Keep those four, because the fork has no other entry point to their OSS pages.
+21. **MCP toolsets (7.1): read tools only, or Pro's write tools too (create or re-parent assets, change dashboards, generate reports)?**
+    Recommended: ship read tools first. Add writes in a second step, behind the same permission checks as the UI, with a
+    per-toolset switch on the MCP Service page.
+22. **Email settings (2.2; IG:190): editable in the UI?**
+    Recommended: yes, as the demo shows. Keep the password encrypted and write-only, let a deployment `DD_EMAIL_URL`
+    override the stored values, and send the test email from Celery.
+23. **Report Schedules (2.5; IG:196): email delivery, or generation only?**
+    Recommended: email delivery, to DefectDojo users only (the same rule as Q16).
+24. **Webhook Receivers (3.9; IG:200): approve a public token URL and its login exemption?**
+    Recommended: yes. One `LOGIN_EXEMPT_URLS` line, an unguessable token per receiver, an optional HMAC check, and
+    size and rate limits. Off by default (it is off on the demo).
+25. **What's New panel (5.6): where does its content come from?**
+    Recommended: a bundled JSON written per fork release, with no network fetch (the airgapped behaviour).
+26. **In-App Walkthroughs: confirm they stay unbuilt?**
+    Recommended: confirm (as in platform-settings.md, Deliberately not planned).
+27. **Risk Acceptances 2.0 (proposed, under review, approved, assignees): confirm it stays unbuilt?**
+    Recommended: confirm for now. If wanted later, build it as Pro side-table state over OSS `Risk_Acceptance`.
+28. **Agent Targets (7.5): show the page with Pro's empty state, or leave it out?**
+    Recommended: show it with the empty state inside the Agent Shield section. The fork has no agent integrations,
+    so no targets are invented.
