@@ -258,7 +258,8 @@ def _explore() -> NavSection:
         # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Cloud Resources, Container
         # Images (Pro's containerImages flag), AI Inventory (aiInventory), Domains, IP Addresses and Certificates (Asset
         # Discovery's assetDiscovery) and Components. The flagged pages are available here, not locked (owner
-        # decision). The OSS endpoint pages stay reachable by their URLs.
+        # decision). The OSS endpoint pages, Migrate Endpoints among them, stay reachable by their URLs but have no
+        # nav item.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
             NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
                     active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
@@ -284,7 +285,6 @@ def _explore() -> NavSection:
                     visible=_locations, keywords=("tls", "ssl", "x509", "expiry", "asset discovery", "easm")),
             NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("pro_components",),
                     active_for=("components",), dom_id="product_component_view"),
-            NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),
         )),
         NavItem("organizations", _labels("ORG_PLURAL_LABEL"), "fa-bag-shopping", ("product_type",)),
         NavItem("assets", _labels("ASSET_PLURAL_LABEL"), "fa-boxes-stacked", children=(

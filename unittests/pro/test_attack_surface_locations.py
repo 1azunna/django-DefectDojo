@@ -585,7 +585,7 @@ class AttackSurfaceFeatureFlagTest(AttackSurfaceWorld, DojoTestCase):
         self.assertTrue({"attack_surface.locations", "attack_surface.urls", "attack_surface.components"} <= keys)
         self.assertFalse({"attack_surface.endpoints", "attack_surface.hosts"} & keys)
         self.assertNotIn("attack_surface.migrate", keys)
-        self.assertIn("attack_surface.migrate", self.nav_keys(self.admin))
+        self.assertNotIn("attack_surface.migrate", self.nav_keys(self.admin))
 
     def test_pages_and_nav_gated_by_locations_enabled(self):
         location = self.shared.location_id
