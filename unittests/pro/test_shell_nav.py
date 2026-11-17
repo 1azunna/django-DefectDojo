@@ -49,6 +49,16 @@ class ShellNavGatingTests(DojoTestCase):
         ):
             self.assertIn(key, keys)
 
+    def test_migrate_endpoints_is_in_the_attack_surface_group_for_superusers_only(self):
+        # Explore > Attack Surface > Migrate Endpoints links to the OSS page, whose view is superuser only.
+        migrate = reverse("endpoint_migrate")
+        group = next(node for node in _all_nodes(services.build_nav(user=self.admin)) if node["key"] == "attack_surface")
+        items = [(child["label"], child["href"]) for child in group["children"] if child["key"] == "attack_surface.migrate"]
+        self.assertEqual([("Migrate Endpoints", migrate)], items)
+        nodes = list(_all_nodes(services.build_nav(user=self.reader)))
+        self.assertNotIn("attack_surface.migrate", {node["key"] for node in nodes})
+        self.assertFalse([node for node in nodes if node["href"] == migrate or node["label"] == "Migrate Endpoints"])
+
     def test_plain_user_only_sees_what_their_views_allow(self):
         keys = _leaf_keys(services.build_nav(user=self.reader))
         # Configuration and superuser-only pages are hidden (their views would 403).
