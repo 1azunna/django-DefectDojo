@@ -35,6 +35,8 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 ## AI Model Settings
 
 **Pro reference.**
+- Routes (PRO-FEATURE-MAP.md §3 item 15): Pro serves this page at `/ui/ai/sensei/model-settings` and Sensei
+  Connections at `/ui/ai/sensei/connections`. The fork's routes are `ai/model-settings` and `ai/sensei/setup`.
 - Rail: SENSEI + AI > **AI Model Settings** (`fa-sliders`), the last item, after MCP. Locked in the demo (non-link,
   `LOCKED` chip, no page), so there is no captured `/api/vue` contract. From the Pro docs: on-premise only, needs
   a global Maintainer or Owner, instance-wide, and used by Sensei, threat modeling, Advisor, DAST triage, AI rule
@@ -1292,7 +1294,12 @@ this branch.
   Scan Activity tab lists fix and AI runs instead.
 - **Cloud accounts and cloud remediations, AI agent red teaming, and dynamic scanning.** These need Pro's cloud and
   agent integrations. They are shown disabled in `+ Add Accounts` and on the AI Agents card.
-- **Hierarchy and Tier Advisor.** These are separate Pro features. Their buttons are disabled on the Advisor page.
+- **Hierarchy and Tier Advisor.** *Out of date (PRO-FEATURE-MAP.md §3 item 13).* Hierarchy Suggestions is built
+  (Advisor › Hierarchy; Asset Hierarchy phase 4 in PROGRESS.md). Tier Advisor is a live page on the 3.5.101 demo
+  (`/ui/advisor/tier`); in the fork its button stays disabled (owner answer Q11: if built later, it shows "Not
+  configured" without an AI model and labels its output as AI suggestions).
+- **Ask Sensei chat and the Assistant Gallery** (`/ui/sensei/ask*`, `assistant`). They return 404 on 3.5.101, so no
+  spec plans a standalone assistant page (PRO-FEATURE-MAP.md §3 item 16). The Ask Sensei rule node is unaffected.
 
 **Superseded by another feature**
 - **Pro's "Automatically remediate candidates" (PRs without approval).** It conflicts with the human gate in the

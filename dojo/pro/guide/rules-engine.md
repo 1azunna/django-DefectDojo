@@ -1021,6 +1021,10 @@ user, 403 without; create/update need add/change; `test_secret_not_in_detail`, `
   (filter -> trigger scope, schedule -> On a Schedule, actions -> chained nodes); this fork has no classic engine
   (`dojo/rules/` does not exist), so there is nothing to convert. Not built.
 - **`ticket.downstream`, `notify.sns`**: superseded or not feasible. OSS's only downstream issue tracker is Jira
-  (covered by Jira egress); SNS needs AWS credentials and a messaging connector type OSS lacks. Both are absent
+  (covered by Jira egress); SNS needs AWS credentials and a messaging connector type OSS lacks. *Update
+  (PRO-FEATURE-MAP.md §3 item 14):* `ticket.downstream` has since been built over the fork's downstream connectors,
+  and Pro now has Messaging Connectors (`downstream_messaging`) with SNS in the Downstream catalog; the fork lists SNS
+  as not available (`dojo/pro/connectors/downstream.py`). Owner answer Q14 approves building SNS (credentials encrypted
+  and write-only, sent from Celery), which also enables `notify.sns` (plan item 9.4). Both are absent
   from the palette today; Slack and Microsoft Teams egress step 2 lists them greyed in
   `nodes.UNAVAILABLE_CATALOGUE`, as Pro shows them.

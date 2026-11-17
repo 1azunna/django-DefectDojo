@@ -314,7 +314,20 @@ owner-only variant: `dojo/pro/insights/ui/views.py::_my_risk_acceptances` and th
 
 ## Feature Flags (`/settings/feature-flags`)
 
-**Pro reference** (Pro docs; the page was not captured). Route `/ui/settings/feature-flags`. Rail: SETTINGS ›
+**Owner decision (2026-11-18, PRO-FEATURE-MAP.md Q18): excluded.** The fork builds no Feature Flags page and no
+per-feature flags; the Build steps below are not to be done. Where a Pro flag would switch a feature on or off, that
+switch is a superuser-only setting on the feature's own settings page (or, for a feature with no settings page, on
+System Settings in the Pro shell), with the default the owner answer names. The first such setting is Restrict Triage
+Engine Emails to DefectDojo Users, on the Triage Engine Settings page (`pro_rule_settings`).
+
+**Captured on the 3.5.101 demo (2026-11-17, `/tmp/gemini-r4/pro-features/part-b.md`).** The page lists **67 flags in
+7 areas**: Findings and Triage 13, Assets and Locations 14, Compliance and Regulatory 11, Connectors and Ingestion 6,
+AI and MCP 8, Interface and Workspace 8, System and Support 7. 65 are on; the two off are `inbound_webhooks` and
+`supply_chain_package_analysis`. Badges seen: NEW, BETA, Experimental, Potential Data Loss, Cannot Be Disabled, Removes
+a Safeguard When Off. Two panels are embedded in the page: Custom Fields "Convert Existing Metadata" and Locations "Data
+Migrations". The text below predates the capture.
+
+**Pro reference** (Pro docs; written before the page was captured). Route `/ui/settings/feature-flags`. Rail: SETTINGS ›
 **Feature Flags** (`fa-toggle-on`, tag NEW), a top-level leaf directly under All Settings. Settings hub: the first
 tile of the System group, "Turn optional features on or off for this instance." Superusers only; nobody else sees the
 item or the page.
@@ -402,9 +415,11 @@ item or the page.
 
 ## Email settings (`/settings/email`)
 
-**Pro reference** (Pro docs and hub; the page was not captured). Route `/ui/settings/email`. Rail: SETTINGS › System
-› **Email** (`fa-envelope`), after Login Banner. Hub tile (System group): "The SMTP server DefectDojo sends
-notifications and reports through." Pro shows the page only on on-premise instances.
+**Pro reference** (Pro docs and hub; the page was captured on the 3.5.101 demo on 2026-11-17). Route
+`/ui/settings/email`. Rail: SETTINGS › System › **Email** (`fa-envelope`), after Login Banner. Hub tile (System group):
+"The SMTP server DefectDojo sends notifications and reports through." The capture shows an editable "Email Settings"
+form (Host*, User Name, Password, Port*, Use TLS, Use SSL), a history link, and **Submit** and **Test Connection**, on a
+cloud demo; this contradicts the earlier note that Pro shows the page only on on-premise instances.
 
 **Current state.** No page. SMTP is configured by the deployment: `EMAIL_CONFIG = env.email_url("DD_EMAIL_URL", ...)`
 in `dojo/settings/settings.dist.py` sets `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`,
@@ -459,8 +474,10 @@ Settings page; notification mail is sent by `dojo/notifications/helper.py` (`sen
 
 ## Scan Cadence (`/scan-cadence`)
 
-**Pro reference** (Pro docs "Scan Cadence Policies" and the changelog; the page was not captured). Route
-`/ui/scan-cadence`. Rail: SETTINGS › Operations › **Scan Cadence** (`fa-calendar-check`), after Usage Logs. Hub tile
+**Pro reference** (Pro docs "Scan Cadence Policies" and the changelog; the page was captured on the 3.5.101 demo on
+2026-11-17: "Track whether assets are scanned within their required interval.", a Policies table (Policy, Scope,
+Interval (Days), Enabled; New Policy), an Asset Status table (Asset, Status, Last Scan (UTC), Evaluated (UTC); All
+Statuses filter) and Download Attestation (xlsx)). Route `/ui/scan-cadence`. Rail: SETTINGS › Operations › **Scan Cadence** (`fa-calendar-check`), after Usage Logs. Hub tile
 (Operations group): "Scan cadence policies, asset status and dated attestations." Pro gates it behind the "Scan Cadence
 Assurance" (BETA) flag and also offers a dashboard widget.
 - **Access**: a global Maintainer or Owner (and superusers) can create and change policies. Everyone else sees the
@@ -613,7 +630,16 @@ registered (`dojo/location/feature.py:62`); if a database-backed resolver is reg
 
 ## Layout Defaults (`/settings/layout-defaults`)
 
-**Pro reference** (Pro docs and hub; the page was not captured). Route `/ui/settings/layout-defaults`. Rail: SETTINGS
+**Correction (3.5.101 capture, 2026-11-17).** `/ui/settings/layout-defaults` now redirects to **`/ui/settings/defaults`**
+(rail label **Defaults**, `fa-object-group`), which has two tabs. **Instance Defaults**: Restrict Layout Customization
+("When on, only superusers can create or change dashboards, page layouts, sidebar presets, and table views."), Instance
+Landing Page, the default Dashboard, Page Layouts, Sidebar Presets and Table Views ("Configure a Default").
+**Default Profiles** (`/ui/settings/default-profiles` redirects to `?tab=profiles`): profiles ranked by drag handle and
+assigned per group and per user (columns Rank, Name, Groups, Users, Layout Customization, Description). The UI Defaults
+group has three items: Form Configuration, Sidebar Presets, Defaults. The two-tile description below predates the
+capture.
+
+**Pro reference** (Pro docs and hub; written before the page was captured). Route `/ui/settings/layout-defaults`. Rail: SETTINGS
 › **UI Defaults** (group, `fa-table-cells`) › **Layout Defaults** (`fa-object-group`). Hub group "UI Defaults" (2
 tiles), tile copy "Instance-wide defaults for dashboards, page layouts, and table views, and the switch that restricts
 customization to them."
@@ -810,7 +836,9 @@ sent to any authority from DefectDojo.
 
 ## Form Configuration (`/settings/form-configuration`)
 
-**Pro reference** (Pro docs; the page was not captured). Route `/ui/settings/form-configuration`. Rail: SETTINGS › UI
+**Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
+configurations, columns Name, Forms Customized, Updated, with **New Form Configuration**; the demo has one, "Default").
+Route `/ui/settings/form-configuration`. Rail: SETTINGS › UI
 Defaults › **Form Configuration** (`fa-list-check`). Hub tile: "Choose which fields the create and edit forms show,
 require extra fields, and expand Optional Fields by default." Administrators only; instance-wide.
 - Layout: a form selector (the create/edit form to configure, e.g. Finding, Asset); a field list with one row per

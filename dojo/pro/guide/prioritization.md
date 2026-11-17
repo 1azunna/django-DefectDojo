@@ -671,6 +671,9 @@ Maintainer or "Mitigation Policy: Edit"; changes are audit-logged. API `/api/v2/
 
 ## Platforms, Lifecycles and Origins in Settings
 
+**Status.** Built as a nav-only change in P1 of PRO-FEATURE-MAP.md (item 1.2; PROGRESS.md row "Platforms, Lifecycles
+and Origins nav items"). PRO-FEATURE-MAP.md §3 item 19.
+
 **Pro reference.** Settings › Configuration lists, in order: Custom Fields, Environments, **Platforms**
 (`/ui/platform/all`, `fa-layer-group`, "The platform options assets can be tagged with."), **Lifecycles**
 (`/ui/lifecycle/all`, `fa-recycle`, "The lifecycle stages assets can be tagged with."), **Origins**
@@ -926,10 +929,12 @@ offered.
 - **`risk_band_filter()` DISTINCT.** Done: `distinct=False` (`dojo/pro/prioritization/filters.py:25`).
 - **`_product_id_for_test` lru_cache going stale.** Done: uncached in both
   `dojo/pro/prioritization/signals.py:37` and `dojo/pro/remediation/signals.py:23`.
-- **AI Governance Policies (`/ui/settings/ai-governance-policies`).** Not feasible: Pro evaluates policies
-  against its AI Inventory (MCP servers, models, skills and AI packages discovered in onboarded repositories, a
-  beta feature behind a flag); OSS has no inventory to evaluate, so every verdict would be fabricated. Revisit
-  when an AI component inventory exists.
+- **AI Governance Policies (`/ui/settings/ai-governance-policies`).** Not built. Pro evaluates policies against
+  its AI Inventory (MCP servers, models, skills and AI packages discovered in onboarded repositories) and, on
+  3.5.101, groups the page under the AGENT SHIELD section. The fork now has an AI Inventory, but for AI packages only
+  (Attack Surface part 4, PROGRESS.md), so there is still no evaluator for six of Pro's seven component kinds and
+  those verdicts would be fabricated. Restated rationale (PRO-FEATURE-MAP.md §3 item 12, owner answer Q2): a policy
+  page may cover AI packages only, and lists the other component kinds as unavailable.
 - **Dedupe Pools: Reset External Links, the asset-page "Dedupe Pool" panel, "Pool this asset and everything
   under it", Rules "Assign to a Dedupe Pool".** Later: they need asset hierarchy (`remediation-explorer.md`
   "Asset Hierarchy") and rules asset nodes (`rules-engine.md`); the pool page covers membership directly.

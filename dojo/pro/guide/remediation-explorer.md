@@ -909,9 +909,12 @@ its assets stay), which ends Unplaced for them.
 - **Component root cause display casing.** Deliberate: the alphabetically first reported spelling is shown, and
   the identity key is lowercase, so variants collapse to one root cause.
 - **Per-panel pagers on the vulnerability detail page.** Already matches Pro (each panel has its own pager).
-- **Cloud Resources and AI Inventory pages.** Not feasible: OSS has no cloud-resource or AI location types.
+- **Cloud Resources and AI Inventory pages.** *Out of date (PRO-FEATURE-MAP.md §3 item 11): both are built and
+  available, not locked (Attack Surface part 4, PROGRESS.md; Explore › Attack Surface in `navigation.py`).* The
+  original reasoning, kept for history: OSS has no cloud-resource or AI location types.
   - Pro fills Cloud Resources from cloud posture scans or connectors with "Connector Location Inventory".
   - Pro fills AI Inventory from its `ai-inventory` scanner and CycloneDX 1.6 AI classification.
-  - Both appear as LOCKED nav items (Attack Surface: Locations and URLs, step 5).
-- **"New Dependency" and dependency tagging.** Not feasible: there is no dependency record type in OSS (see
-  Attack Surface: Dependencies and Source Code).
+  - Both were to appear as LOCKED nav items (Attack Surface: Locations and URLs, step 5).
+- **"New Dependency" and dependency tagging.** *Out of date (PRO-FEATURE-MAP.md §3 item 11): built as the Pro
+  `Dependency` side table, one record per Organization and package (Attack Surface part 2, PROGRESS.md).* The original
+  reasoning: there is no dependency record type in OSS (see Attack Surface: Dependencies and Source Code).
