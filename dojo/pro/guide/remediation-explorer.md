@@ -270,8 +270,7 @@ These pages were not captured; the spec below is from Pro's documentation.
    Mitigated green, the other three neutral. A toolbar link "Group by Host" goes to OSS `endpoint_host`.
 5. Nav (`_explore()`): replace the Attack Surface children with Locations (`pro_locations`, `active_for` includes
    `pro_location`), URLs (`pro_urls`), Dependencies and Source Code (next feature), "Cloud Resources" and
-   "AI Inventory" as `locked=True` items, and Components (unchanged). Migrate Endpoints has since been removed
-   from the Pro nav; the OSS page (`endpoint_migrate`) stays reachable by its URL.
+   "AI Inventory" as `locked=True` items, Components (unchanged), and Migrate Endpoints (unchanged, superuser).
    Gate the new items with `visible=` a predicate on `locations_enabled()`. While Locations are off, keep the old
    Endpoints/Hosts items, gated on the opposite predicate.
 

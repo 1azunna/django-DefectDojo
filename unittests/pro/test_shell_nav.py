@@ -44,19 +44,10 @@ class ShellNavGatingTests(DojoTestCase):
         for key in (
             "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
             "configuration.note_types", "configuration.insights_estimates", "findings.templates",
-            "notifications.system", "all_settings", "system.appearance",
+            "attack_surface.migrate", "notifications.system", "all_settings", "system.appearance",
             "findings.active", "engagements.active", "assets.all",
         ):
             self.assertIn(key, keys)
-
-    def test_migrate_endpoints_is_not_in_the_nav(self):
-        # The OSS Migrate Endpoints page has no Pro nav item, not even for a superuser; it stays reachable by its URL.
-        migrate = reverse("endpoint_migrate")
-        nodes = list(_all_nodes(services.build_nav(user=self.admin)))
-        self.assertNotIn("attack_surface.migrate", {node["key"] for node in nodes})
-        self.assertFalse([node for node in nodes if node["href"] == migrate or node["label"] == "Migrate Endpoints"])
-        self.client.force_login(self.admin)
-        self.assertEqual(200, self.client.get(migrate).status_code)
 
     def test_plain_user_only_sees_what_their_views_allow(self):
         keys = _leaf_keys(services.build_nav(user=self.reader))
@@ -64,7 +55,7 @@ class ShellNavGatingTests(DojoTestCase):
         for key in (
             "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
             "configuration.tool_configurations", "configuration.note_types", "configuration.cicd",
-            "configuration.insights_estimates", "findings.templates",
+            "configuration.insights_estimates", "findings.templates", "attack_surface.migrate",
             "notifications.system", "notifications.template", "system.announcement", "system.login_banner",
         ):
             self.assertNotIn(key, keys, key)

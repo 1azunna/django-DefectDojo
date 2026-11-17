@@ -481,7 +481,7 @@ class DiscoveryPagesTest(DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
                               "attack_surface.source_code", "attack_surface.cloud_resources",
                               "attack_surface.container_images", "attack_surface.ai_inventory",
                               "attack_surface.domains", "attack_surface.ip_addresses", "attack_surface.certificates",
-                              "attack_surface.components"], list(items))
+                              "attack_surface.components"], [key for key in items if key != "attack_surface.migrate"])
             for key in new:
                 with self.subTest(user=user.username, item=key):
                     self.assertFalse(items[key]["locked"])
