@@ -2,9 +2,11 @@
 {% load i18n static humanize display_tags %}
 {% comment %}
 Advisor > Hierarchy (Pro's /ui/advisor/hierarchy): the two measures, Check Now, the Open / Applied / Dismissed lists
-(most assets affected first), the checks and why some are not available here, and the edge suggestions (unavailable:
-no container image data). Pro's page is behind a flag that is off on the demo, so it is built from Pro's docs and API
-(not checked against a demo). hierarchy-advisor.js sends Check Now, Dismiss, Snooze and Restore to the v2 endpoints.
+(most assets affected first), the checks and why some are not available here, and the edge suggestions (deploys-to
+pairs from the Attack Surface's container images; unavailable while the Locations feature is off). Pro's page is
+behind a flag that is off on the demo, so it is built from Pro's docs and API (not checked against a demo).
+hierarchy-advisor.js sends Check Now, Dismiss, Snooze and Restore to the v2 endpoints, and Accept, Dismiss and Reopen
+of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints.
 {% endcomment %}
 {% block pro_page_key %}advisor-hierarchy{% endblock %}
 {% block pro_icon %}fa-solid fa-sitemap{% endblock %}
@@ -106,10 +108,52 @@ no container image data). Pro's page is behind a flag that is off on the demo, s
     </section>
 
     <section class="dd-card" aria-labelledby="advisor-edges-title" data-advisor-edges>
-        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-edges-title">{% trans "Suggested Hierarchy Edges" %}</h2>{% if not edges_available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% endif %}</div>
-        <div class="dd-card__body flex flex-col gap-2">
-            <p class="m-0 text-sm text-text-muted">{% trans "Each pair is an image built from one asset and seen running in another, with no deploys-to edge between them. Accepting draws that edge, so the deployed asset inherits its host's exposure. Nothing is drawn until the suggestion is accepted." %}</p>
-            {% if not edges_available %}<div class="dd-alert dd-alert--info m-0" role="status" data-advisor-edges-unavailable><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{{ edges_reason }}</span></div>{% endif %}
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-edges-title">{% trans "Suggested Hierarchy Edges" %}</h2>{% if not edges_available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral tabular-nums" data-advisor-edges-total>{{ edge_total|intcomma }}</span>{% endif %}</div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% trans "Each pair is an image built from one asset (its Built From repository, linked on the image's page) and seen running in another (a Trivy, Grype or Anchore scan of that asset reported it), with no deploys-to edge between them. Accepting draws that edge, so the deployed asset inherits its host's exposure. Nothing is drawn until the suggestion is accepted." %}</p>
+            {% if not edges_available %}<div class="dd-alert dd-alert--info m-0" role="status" data-advisor-edges-unavailable><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{{ edges_reason }}</span></div>
+            {% else %}
+                <div class="flex flex-wrap gap-2" role="tablist" aria-label="{% trans 'Edge suggestions' %}">
+                    <a class="dd-chip{% if edge_status == 'suggested' %} is-active{% endif %}" role="tab" aria-selected="{% if edge_status == 'suggested' %}true{% else %}false{% endif %}" href="?{% if request.GET.tab %}tab={{ request.GET.tab|urlencode }}&amp;{% endif %}edges=suggested">{% trans "Suggested" %}</a>
+                    <a class="dd-chip{% if edge_status == 'dismissed' %} is-active{% endif %}" role="tab" aria-selected="{% if edge_status == 'dismissed' %}true{% else %}false{% endif %}" href="?{% if request.GET.tab %}tab={{ request.GET.tab|urlencode }}&amp;{% endif %}edges=dismissed">{% trans "Dismissed" %}</a>
+                </div>
+                {% if edge_rows %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table" data-advisor-edge-table>
+                        <thead><tr><th scope="col">{% trans "Built From" %}</th><th scope="col">{% trans "Relationship" %}</th><th scope="col">{% trans "Runs In" %}</th><th scope="col">{% trans "Organization" %}</th><th scope="col">{% trans "Evidence" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                        <tbody>
+                            {% for edge in edge_rows %}
+                                <tr data-edge-id="{{ edge.id }}">
+                                    <td><a href="{% url 'view_product' edge.source.id %}" style="color: var(--dd-link);">{{ edge.source.name }}</a></td>
+                                    <td class="whitespace-nowrap">{{ edge.relationship_forward }}</td>
+                                    <td><a href="{% url 'view_product' edge.target.id %}" style="color: var(--dd-link);">{{ edge.target.name }}</a></td>
+                                    <td>{{ edge.source.organization_name }}</td>
+                                    <td class="text-sm">
+                                        {% for item in edge.evidence_images %}<div><code>{{ item.repository }}{% if item.tag %}:{{ item.tag }}{% endif %}</code>{% if item.short_digest %} <span class="text-text-muted">{{ item.short_digest }}</span>{% endif %}</div>{% endfor %}
+                                        {% if edge.evidence_count > edge.evidence_images|length %}<div class="text-text-muted">{% blocktrans count n=edge.evidence_count %}{{ n }} image in all{% plural %}{{ n }} images in all{% endblocktrans %}</div>{% endif %}
+                                    </td>
+                                    <td class="whitespace-nowrap text-right">
+                                        {% if edge.can_edit %}
+                                            {% if edge.status == "suggested" %}
+                                                <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" data-advisor-edge="accept" data-edge-id="{{ edge.id }}">{% trans "Accept" %}</button>
+                                                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-advisor-edge="dismiss" data-edge-id="{{ edge.id }}">{% trans "Dismiss" %}</button>
+                                            {% else %}
+                                                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-advisor-edge="reopen" data-edge-id="{{ edge.id }}">{% trans "Reopen" %}</button>
+                                            {% endif %}
+                                        {% else %}<span class="text-sm text-text-muted" title="{% trans 'Deciding needs edit permission on both assets.' %}">{% trans "View only" %}</span>{% endif %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% if edge_total > edge_rows|length %}<p class="m-0 text-sm text-text-muted">{% blocktrans with shown=edge_rows|length total=edge_total %}Showing the {{ shown }} with the most evidence of {{ total }}.{% endblocktrans %}</p>{% endif %}
+                {% elif edge_status == "dismissed" %}
+                    <div class="dd-empty" data-advisor-edges-empty><p class="dd-empty__title">{% trans "No dismissed edge suggestions." %}</p></div>
+                {% else %}
+                    <div class="dd-empty" data-advisor-edges-empty><p class="dd-empty__title">{% trans "No edge suggestions." %}</p><p class="m-0 text-sm text-text-muted">{% trans "Link the repository that built an image on its page, and scans of the assets it runs in will suggest deploys-to edges here." %}</p></div>
+                {% endif %}
+            {% endif %}
         </div>
     </section>
 

@@ -1,7 +1,8 @@
 """
 Attack Surface pages: All Locations, All URLs, the Location detail (with its Referenced By and Affected Open Findings
 tables), New URL / Edit URL, All Dependencies (with New / Edit / Delete Dependency and Set Support Metadata), All
-Source Code and All Components.
+Source Code, All Components, and All Images with the Container Image detail (Findings in This Image, Link Repository,
+Unlink).
 
 Views are thin: they parse and bound the request, then call ``queries`` (reads, scoped to what the user may see)
 or ``services`` (changes, which check the permission on every object). GET handlers never write and run under the
@@ -46,10 +47,11 @@ from dojo.pro.attack_surface.ui.filters import (
     component_columns,
     dependency_columns,
     finding_columns,
+    image_columns,
     location_columns,
     url_columns,
 )
-from dojo.pro.attack_surface.ui.forms import DependencyForm, SupportMetadataForm, URLForm
+from dojo.pro.attack_surface.ui.forms import DependencyForm, LinkRepositoryForm, SupportMetadataForm, URLForm
 from dojo.pro.explorer.filtering import filter_widget_context, parse_columns, query_without
 from dojo.url.models import URL
 from dojo.utils import add_breadcrumb
@@ -57,7 +59,8 @@ from dojo.utils import add_breadcrumb
 # Sort keys Pro sorts ascending on the first click (names and text); every other column sorts descending first.
 ASCENDING_FIRST = {"type", "value", "tags", "protocol", "host", "path", "query", "fragment", "user_info", "asset",
                    "relationship", "finding", "product", "component", "version", "sla", "dependency", "package_type",
-                   "namespace", "name", "supplier", "support_level", "end_of_support", "line"}
+                   "namespace", "name", "supplier", "support_level", "end_of_support", "line", "organization",
+                   "registry", "repository", "tag", "digest", "built_from"}
 
 TIMEOUT_DETAIL = _("The page took too long to load and was stopped. Narrow it with a search or a filter, or sort "
                    "by another column.")
@@ -647,3 +650,147 @@ def code_locations(request):
         "filtered": bool(search or conditions),
         **filter_widget_context(),
     })
+
+
+# --------------------------------------------------------------------------------------------------
+# All Images, Container Image detail, Link Repository / Unlink
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def images(request):
+    user = request.user
+    columns = image_columns()
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _page_size(request)
+    rows, order = queries.image_rows(user, search=search, conditions=conditions, order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_IMAGE_ORDER)
+    page = Paginator(rows, page_size).get_page(request.GET.get("page"))
+    add_breadcrumb(title=_("All Images"), top_level=True, request=request)
+    return render(request, "pro/attack_surface/images.html", {
+        "columns": columns,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        **filter_widget_context(),
+    })
+
+
+def _image_page(request, image, form=None):
+    user = request.user
+    can_edit = image.pk in queries.editable_image_ids(user, [image.pk])
+    built_from = queries.visible_built_from(user, image)
+    add_breadcrumb(title=_("All Images"), url=reverse("pro_container_images"), top_level=True, request=request)
+    add_breadcrumb(title=_("Image"), top_level=False, request=request)
+    return render(request, "pro/attack_surface/image.html", {
+        "image": image,
+        "built_from": built_from,
+        "runs_in": queries.image_runs_in(user, image),
+        "can_edit": can_edit,
+        "repository_options": queries.repository_options(user, image) if can_edit else [],
+        "form": form or LinkRepositoryForm(user=user, image=image),
+        "severity": queries.image_severity_breakdown(user, image),
+        "severities": SEVERITIES,
+        "asset_label": get_labels().ASSET_LABEL,
+        "documentation_url": DOCUMENTATION_URL,
+    }, status=400 if form is not None else 200)
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def image_detail(request, image_id):
+    return _image_page(request, queries.image_or_404(request.user, image_id))
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def image_findings(request, image_id):
+    """Findings in This Image (an HTML fragment the detail page loads into its card)."""
+    user = request.user
+    image = queries.image_or_404(user, image_id)
+    columns = finding_columns(queries.image_finding_asset_options(user, image))
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _page_size(request)
+    findings, order = queries.image_finding_rows(user, image, search=search, conditions=conditions,
+                                                 order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_FINDING_ORDER)
+    page = Paginator(findings, page_size).get_page(request.GET.get("page"))
+    editable = queries.permitted_finding_ids(user, Permissions.Finding_Edit, [f.id for f in page.object_list])
+    return render(request, "pro/attack_surface/_image_findings_panel.html", {
+        "image": image,
+        "base": reverse("pro_container_image_findings", args=[image.id]),
+        "columns": columns,
+        "rows": [{"finding": finding, "label": queries.finding_label(finding), "can_edit": finding.id in editable}
+                 for finding in page.object_list],
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        **filter_widget_context(),
+    })
+
+
+def _link_messages(request, result):
+    if result.drawn:
+        messages.success(request, _("Derived-from links drawn to the repository's asset from: %(names)s.") % {
+            "names": ", ".join(result.drawn)}, extra_tags="alert-success")
+    for name, reason in result.refused:
+        messages.warning(request, _("No derived-from link was drawn from %(name)s: %(reason)s") % {
+            "name": name, "reason": reason}, extra_tags="alert-warning")
+    if result.removed:
+        messages.info(request, ngettext("%(count)s derived-from link to the previous repository was removed.",
+                                        "%(count)s derived-from links to the previous repository were removed.",
+                                        result.removed) % {"count": result.removed}, extra_tags="alert-info")
+
+
+@login_required
+@require_POST
+@locations_feature
+def image_link_repository(request, image_id):
+    """Pro's Link Repository dialog: the image's Built From asset, set by hand."""
+    user = request.user
+    image = queries.image_or_404(user, image_id)
+    if image.pk not in queries.editable_image_ids(user, [image.pk]):
+        raise Http404
+    form = LinkRepositoryForm(request.POST, user=user, image=image)
+    if not form.is_valid():
+        return _image_page(request, image, form)
+    try:
+        result = services.link_repository(user, image, form.cleaned_data["product"], form.cleaned_data["revision"])
+    except services.ImagePermissionError:
+        raise Http404 from None
+    messages.success(request, _("Repository Linked. This image now records the repository that built it."),
+                     extra_tags="alert-success")
+    _link_messages(request, result)
+    return redirect("pro_container_image", image.pk)
+
+
+@login_required
+@require_POST
+@locations_feature
+def image_unlink_repository(request, image_id):
+    """Pro's Unlink: the image records no Built From asset any more."""
+    user = request.user
+    image = queries.image_or_404(user, image_id)
+    try:
+        result = services.unlink_repository(user, image)
+    except services.ImagePermissionError:
+        raise Http404 from None
+    messages.success(request, _("Repository Unlinked."), extra_tags="alert-success")
+    _link_messages(request, result)
+    return redirect("pro_container_image", image.pk)

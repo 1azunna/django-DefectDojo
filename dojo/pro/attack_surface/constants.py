@@ -70,3 +70,11 @@ SUPPORT_LEVEL_TAG = {
 SUPPORT_LEVEL_NOT_SET = "not_set"
 # Dependencies one "Set Support Metadata" submission may name: the largest page of the Dependencies list.
 MAX_BULK_DEPENDENCIES = PAGE_SIZES[-1]
+
+# The scan types whose container image the import hook records (the parsers that report the scanned image as an image
+# location: Trivy's container_image scans, Anchore Grype and Anchore Enterprise). Other parsers that report images
+# (Trivy Operator, Snyk) are left out, as the owner decision names these three scanners.
+IMAGE_SCAN_TYPES = frozenset({"Trivy Scan", "Anchore Grype", "Anchore Grype detailed",
+                              "Anchore Enterprise Policy Check"})
+# Distinct images one capture records (the hook already keeps at most hooks.MAX_IMAGES_PER_IMPORT per import pass).
+MAX_IMAGES_PER_CAPTURE = 50

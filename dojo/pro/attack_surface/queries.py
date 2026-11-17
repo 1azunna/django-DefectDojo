@@ -8,7 +8,8 @@ references directly: counts, statuses and seen dates come from the user's refere
 
 Dependencies and Source Code are read from the user's findings (component name and version; file path and line),
 the Dependencies list merged with the Pro ``Dependency`` records of the user's Organizations (one record per
-Organization and package; see its section below).
+Organization and package; see its section below). Container Images are the Pro ``ContainerImage`` records whose Runs
+In assets the user may view (see their section below).
 
 Every list is paginated by its view and runs a fixed number of queries per page, whatever its length. The pages run
 under the hierarchy statement timeout (``statement_timeout``), which bounds what no cap can: sorting or filtering
@@ -20,8 +21,22 @@ import json
 from django.contrib.postgres.aggregates import StringAgg
 from django.core.exceptions import EmptyResultSet
 from django.db import connection
-from django.db.models import Case, CharField, Count, Exists, F, Max, Min, OuterRef, Q, Value, When
-from django.db.models.functions import TruncMonth
+from django.db.models import (
+    Case,
+    CharField,
+    Count,
+    Exists,
+    F,
+    IntegerField,
+    Max,
+    Min,
+    OuterRef,
+    Q,
+    Subquery,
+    Value,
+    When,
+)
+from django.db.models.functions import Coalesce, Concat, TruncMonth
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 
@@ -39,7 +54,14 @@ from dojo.location.queries import (
 )
 from dojo.models import DojoMeta, Finding, Product, Product_Type
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES, SUPPORT_LEVEL_NOT_SET
-from dojo.pro.attack_surface.models import Dependency, DependencyAsset, DependencyFinding
+from dojo.pro.attack_surface.models import (
+    ContainerImage,
+    ContainerImageAsset,
+    ContainerImageFinding,
+    Dependency,
+    DependencyAsset,
+    DependencyFinding,
+)
 from dojo.pro.attack_surface.purl import GENERIC, finding_component_name
 from dojo.pro.explorer.constants import NUMERICAL_SEVERITY
 from dojo.pro.explorer.filtering import Condition, apply_conditions
@@ -760,3 +782,193 @@ def code_rows(user, *, search="", conditions=(), order=None):
     rows = apply_conditions(rows, conditions, CODE_FIELDS)
     order, expressions = order_expressions(order, CODE_ORDERING, DEFAULT_CODE_ORDER, F("file_path").asc())
     return rows.order_by(*expressions, F("line").asc(nulls_first=True)), order
+
+
+# --------------------------------------------------------------------------------------------------
+# Container Images (the ContainerImage records; Pro's Container Image Locations)
+# --------------------------------------------------------------------------------------------------
+# An image is seen by the users who may view one of its Runs In assets (the assets whose scans reported it), and by
+# superusers. Its facts come from those scans, so an asset that only the Built From link names grants nothing. Every
+# count, name and row on the pages comes from the user's own findings (get_authorized_findings) and assets
+# (get_authorized_products): another asset's ties never add to, hide or name anything.
+
+IMAGE_FIELDS = {
+    "id": "id",
+    "value": "value_text",
+    "organization": "organization__name",
+    "registry": "registry",
+    "repository": "repository",
+    "tag": "tag",
+    "digest": "digest",
+    "digest_known": "digest_known",
+    "built_from": "built_from_name",
+    "overall_status": "overall_status",
+    "active_findings": "active_findings",
+    "total_findings": "total_findings",
+    "mitigated_findings": "mitigated_findings",
+    "active_assets": "active_assets",
+    "total_assets": "total_assets",
+    "created": "created__date",
+    "updated": "updated__date",
+}
+IMAGE_ORDERING = {
+    "id": ("id", False),
+    "value": ("value_text", False),
+    "organization": ("organization__name", False),
+    "registry": ("registry", False),
+    "repository": ("repository", False),
+    "tag": ("tag", False),
+    "digest": ("digest", False),
+    "digest_known": ("digest_known", False),
+    "built_from": ("built_from_name", True),
+    "overall_status": ("overall_status", False),
+    "active_findings": ("active_findings", False),
+    "total_findings": ("total_findings", False),
+    "mitigated_findings": ("mitigated_findings", False),
+    "active_assets": ("active_assets", False),
+    "total_assets": ("total_assets", False),
+    "created": ("created", False),
+    "updated": ("updated", False),
+}
+DEFAULT_IMAGE_ORDER = "-id"
+
+
+def image_products(user, permission=Permissions.Location_View):
+    """The assets whose image ties the user may see (``permission``) as an id subquery."""
+    return get_authorized_products(permission, user).order_by().values("id")
+
+
+def visible_images(user):
+    """Images with a Runs In asset the user may view (every image for a superuser), as an id filter."""
+    if user.is_superuser:
+        return ContainerImage.objects.all()
+    return ContainerImage.objects.filter(
+        pk__in=ContainerImageAsset.objects.filter(product__in=image_products(user)).values("image_id"))
+
+
+def _image_count(ties):
+    """A correlated COUNT over ``ties`` (already filtered on ``image=OuterRef("pk")``), 0 when there are none."""
+    return Coalesce(Subquery(ties.order_by().values("image").annotate(n=Count("pk")).values("n")[:1],
+                             output_field=IntegerField()), 0)
+
+
+def annotate_images(user, images):
+    """
+    The user's counts and names on each image: findings from the user's findings tied to it, assets from the user's
+    Runs In assets (Active: with an active finding in the image), Built From only when the user may view that asset.
+    Correlated subqueries: a fixed number of queries per page, whatever its length.
+    """
+    findings = get_authorized_findings(Permissions.Finding_View, user=user).order_by().values("id")
+    products = image_products(user)
+    viewable = get_authorized_products(Permissions.Product_View, user).order_by().values("id")
+    mine = ContainerImageFinding.objects.filter(image=OuterRef("pk"), finding__in=findings)
+    runs_in = ContainerImageAsset.objects.filter(image=OuterRef("pk"), product__in=products)
+    active_in = runs_in.filter(Exists(ContainerImageFinding.objects.filter(
+        image=OuterRef("image"), finding__in=findings, finding__active=True,
+        finding__test__engagement__product=OuterRef("product"))))
+    return images.annotate(
+        total_findings=_image_count(mine),
+        active_findings=_image_count(mine.filter(finding__active=True)),
+        total_assets=_image_count(runs_in),
+        active_assets=_image_count(active_in),
+        built_from_name=Case(When(built_from_id__in=viewable, then=F("built_from__name")), default=Value(None),
+                             output_field=CharField()),
+        value_text=Case(
+            When(digest_known=True, then=Concat("registry", Value("/"), "repository", Value("@"), "digest")),
+            When(~Q(tag=""), then=Concat("registry", Value("/"), "repository", Value(":"), "tag")),
+            default=Concat("registry", Value("/"), "repository"), output_field=CharField()),
+    ).annotate(
+        mitigated_findings=F("total_findings") - F("active_findings"),
+        overall_status=Case(When(active_findings__gt=0, then=Value("Active")), default=Value("Mitigated"),
+                            output_field=CharField()),
+    )
+
+
+def image_rows(user, *, search="", conditions=(), order=None):
+    """All Images. Returns ``(queryset, effective_order)``."""
+    images = annotate_images(user, visible_images(user).select_related("organization"))
+    if search:
+        images = images.filter(value_text__icontains=search)
+    images = apply_conditions(images, conditions, IMAGE_FIELDS)
+    order, expressions = order_expressions(order, IMAGE_ORDERING, DEFAULT_IMAGE_ORDER, F("id").desc())
+    return images.order_by(*expressions), order
+
+
+def image_or_404(user, image_id):
+    """An image the user sees, with the user's counts; 404 otherwise (never told apart from one that does not exist)."""
+    return get_object_or_404(annotate_images(user, visible_images(user).select_related("organization")), pk=image_id)
+
+
+def editable_image_ids(user, image_ids):
+    """
+    The subset of ``image_ids`` the user may change (Link Repository): Location_Edit on one of its Runs In assets
+    (one query; every image for a superuser).
+    """
+    if not image_ids:
+        return set()
+    images = ContainerImage.objects.filter(id__in=list(image_ids))
+    if not user.is_superuser:
+        images = images.filter(pk__in=ContainerImageAsset.objects.filter(
+            product__in=image_products(user, Permissions.Location_Edit)).values("image_id"))
+    return set(images.values_list("id", flat=True))
+
+
+def image_runs_in(user, image):
+    """Runs In: the image's assets the user may view, by name (at most MAX_FORM_OPTIONS)."""
+    return list(Product.objects.filter(
+        id__in=ContainerImageAsset.objects.filter(image=image, product__in=image_products(user)).values("product_id"))
+        .order_by("name", "id").values("id", "name")[:MAX_FORM_OPTIONS])
+
+
+def visible_built_from(user, image):
+    """The Built From asset as ``{"id", "name"}`` when the user may view it, else None (a hidden one reads as none)."""
+    if image.built_from_id is None:
+        return None
+    return (get_authorized_products(Permissions.Product_View, user).filter(id=image.built_from_id)
+            .values("id", "name").first())
+
+
+def repository_options(user, image):
+    """
+    The Link Repository picker: assets of the image's Organization the user may edit (Product_Edit: the link draws
+    hierarchy links from them), by name, at most MAX_FORM_OPTIONS.
+    """
+    return list(repository_choices(user, image).order_by("name", "id").values_list("id", "name")[:MAX_FORM_OPTIONS])
+
+
+def repository_choices(user, image):
+    """The assets Link Repository accepts (the picker's queryset; a posted id outside it is refused)."""
+    return get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=image.organization_id)
+
+
+IMAGE_FINDING_FIELDS = FINDING_FIELDS
+
+
+def image_findings(user, image):
+    """The user's findings a scan reported in ``image`` (an id filter: one finding, one row)."""
+    return get_authorized_findings(Permissions.Finding_View, user=user).filter(
+        id__in=ContainerImageFinding.objects.filter(image=image).values("finding_id"))
+
+
+def image_finding_rows(user, image, *, search="", conditions=(), order=None):
+    """Findings in This Image (open and closed). Returns ``(queryset, effective_order)``."""
+    findings = image_findings(user, image).select_related("test__engagement__product")
+    if search:
+        findings = findings.filter(title__icontains=search)
+    findings = apply_conditions(findings, conditions, IMAGE_FINDING_FIELDS)
+    order, expressions = order_expressions(order, FINDING_ORDERING, DEFAULT_FINDING_ORDER, F("id").desc())
+    return findings.order_by(*expressions), order
+
+
+def image_finding_asset_options(user, image):
+    """The ASSET filter's choices on Findings in This Image."""
+    return list(Product.objects.filter(id__in=image_findings(user, image).values("test__engagement__product_id"))
+                .order_by("name").values_list("id", "name"))
+
+
+def image_severity_breakdown(user, image):
+    """The user's open findings in ``image`` per severity (one GROUP BY)."""
+    counts = dict(image_findings(user, image).filter(active=True).order_by().values_list("severity")
+                  .annotate(n=Count("id")))
+    rows = [{"severity": severity, "count": counts.get(severity, 0)} for severity in SEVERITIES]
+    return {"total": sum(row["count"] for row in rows), "rows": rows}

@@ -255,8 +255,9 @@ def _act() -> NavSection:
 
 def _explore() -> NavSection:
     return NavSection("explore", _("Explore"), (
-        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code and Components. Cloud
-        # Resources come with a later phase. The OSS endpoint pages stay reachable by their URLs.
+        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Container Images (Pro's
+        # containerImages flag) and Components. Cloud Resources come with a later phase. The OSS endpoint pages stay
+        # reachable by their URLs.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
             NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
                     active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
@@ -267,6 +268,9 @@ def _explore() -> NavSection:
                     keywords=("packages", "purl", "sbom", "supplier")),
             NavItem("attack_surface.source_code", _("Source Code"), "fa-code", ("pro_code_locations",),
                     visible=_locations, keywords=("file path", "code locations")),
+            NavItem("attack_surface.container_images", _("Container Images"), "fa-layer-group",
+                    ("pro_container_images",), active_for=("pro_container_image",), visible=_locations,
+                    keywords=("images", "docker", "oci", "registry", "trivy", "grype")),
             NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("pro_components",),
                     active_for=("components",), dom_id="product_component_view"),
             NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),

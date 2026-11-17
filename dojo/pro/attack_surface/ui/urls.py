@@ -21,4 +21,11 @@ urlpatterns = [
     path("dependency/delete/<int:dependency_id>", views.dependency_delete, name="pro_dependency_delete"),
     path("dependency/support", views.dependency_support, name="pro_dependency_support"),
     path("component/all", views.components, name="pro_components"),
+    path("location/images", views.images, name="pro_container_images"),
+    path("location/images/<int:image_id>", views.image_detail, name="pro_container_image"),
+    path("location/images/<int:image_id>/findings", views.image_findings, name="pro_container_image_findings"),
+    path("location/images/<int:image_id>/link_repository", views.image_link_repository,
+         name="pro_container_image_link"),
+    path("location/images/<int:image_id>/unlink_repository", views.image_unlink_repository,
+         name="pro_container_image_unlink"),
 ]

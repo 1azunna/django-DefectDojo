@@ -138,3 +138,24 @@ def code_columns():
         *_counts()[:6],
         Column("severity", _("Severity"), sort="severity", kind="multi", options=_severities()),
     ]
+
+
+def image_columns():
+    """
+    All Images (Pro's AllLocations over image locations, with the filters Pro's docs name: registry, repository, tag
+    and whether the digest is known), plus ORGANIZATION (an image belongs to one Organization here) and BUILT FROM.
+    """
+    return [
+        Column("id", _("ID"), sort="id", kind="number"),
+        Column("value", _("Image"), sort="value", kind="text", placeholder=_("Image contains"), css="min-w-[18rem]"),
+        Column("organization", get_labels().ORG_LABEL, sort="organization", kind="text",
+               placeholder=_("Search by organization")),
+        Column("registry", _("Registry"), sort="registry", kind="text", placeholder=_("Search by registry")),
+        Column("repository", _("Repository"), sort="repository", kind="text", placeholder=_("Search by repository")),
+        Column("tag", _("Tag"), sort="tag", kind="text", placeholder=_("Search by tag")),
+        Column("digest", _("Digest"), sort="digest", kind="text", placeholder=_("Search by digest"),
+               default_hidden=True),
+        Column("digest_known", _("Digest Known"), sort="digest_known", kind="bool"),
+        Column("built_from", _("Built From"), sort="built_from", kind="text", placeholder=_("Search by name")),
+        *_counts(),
+    ]

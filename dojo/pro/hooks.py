@@ -16,8 +16,9 @@ The module also hosts context-scoped controls:
 - ``strict_api_pull()`` / ``api_pull_is_strict()``: connector syncs raise on partial failures.
 
 ``record_parser_extras`` is the importers' second call site: it keeps what a parser reported beyond the Finding's
-own fields (today ``unsaved_reachability``) on the importer, keyed by finding id, and ``run_post_import`` moves it
-onto the event, so each import pass carries only its own evidence.
+own fields (``unsaved_reachability``, and the container images among ``unsaved_locations``, which OSS drops) on the
+importer, keyed by finding id, and ``run_post_import`` moves it onto the event, so each import pass carries only its
+own evidence.
 """
 import contextlib
 import contextvars
@@ -87,6 +88,10 @@ class ImportEvent:
     # reachability}, for every finding this pass recorded from a parser that reports reachability. A finding
     # missing here was not asserted by this pass, so its earlier verdicts are left alone.
     reachability: dict[int, object] = field(default_factory=dict)
+    # The container images this pass's findings were reported in (``LocationData.image`` data, as the parser gave
+    # it), each with the ids of those findings: ({"image": {...}, "finding_ids": (ids...)}, ...), at most
+    # MAX_IMAGES_PER_IMPORT images.
+    images: tuple[dict, ...] = field(default_factory=tuple)
 
 
 _post_import_handlers: list[Callable[[ImportEvent], None]] = []
@@ -99,6 +104,9 @@ def register_post_import(handler: Callable[[ImportEvent], None]) -> None:
 
 _REACHABILITY = "_pro_reachability"              # {finding_id: raw value or None}, this pass only
 _REACHABILITY_PENDING = "_pro_reachability_pending"  # [(unsaved finding, raw value or None)]
+_IMAGES = "_pro_images"                          # {image key: {"image": data, "finding_ids": set, "pending": list}}
+# Distinct images one import pass keeps (a scan reports the one image it ran on, or a few digests of it).
+MAX_IMAGES_PER_IMPORT = 50
 
 
 def record_parser_extras(importer, finding, parsed) -> None:
@@ -107,10 +115,15 @@ def record_parser_extras(importer, finding, parsed) -> None:
 
     ``parsed`` is the parser's Finding (the same object as ``finding`` on import, the report's copy on reimport).
     A parser that reports reachability sets ``unsaved_reachability`` on every finding, None when the tool said
-    nothing; None is kept as "reported without reachability". Stored by finding id at once, so no Finding object
-    is retained; only findings still unsaved here (an importer that buffers inserts) are kept until the event
-    resolves their ids. Never raises: a parser extra must not break an import.
+    nothing; None is kept as "reported without reachability". A parser that knows the scanned container image adds
+    it to ``unsaved_locations`` as an image location (OSS stores URL locations only and drops it). Stored by finding
+    id at once, so no Finding object is retained; only findings still unsaved here (an importer that buffers inserts)
+    are kept until the event resolves their ids. Never raises: a parser extra must not break an import.
     """
+    try:
+        _record_images(importer, finding, parsed)
+    except Exception:
+        logger.exception("Pro parser image locations could not be recorded")
     try:
         if "unsaved_reachability" not in vars(parsed):
             return  # this parser does not report reachability
@@ -121,6 +134,33 @@ def record_parser_extras(importer, finding, parsed) -> None:
             importer.__dict__.setdefault(_REACHABILITY_PENDING, []).append((finding, value))
     except Exception:
         logger.exception("Pro parser extras could not be recorded")
+
+
+def _record_images(importer, finding, parsed) -> None:
+    for location in vars(parsed).get("unsaved_locations") or ():
+        if getattr(location, "type", None) != "image" or not isinstance(getattr(location, "data", None), dict):
+            continue
+        store = importer.__dict__.setdefault(_IMAGES, {})
+        key = tuple(sorted((str(k), str(v)) for k, v in location.data.items()))
+        entry = store.get(key)
+        if entry is None:
+            if len(store) >= MAX_IMAGES_PER_IMPORT:
+                continue
+            entry = store[key] = {"image": dict(location.data), "finding_ids": set(), "pending": []}
+        if finding.id:
+            entry["finding_ids"].add(finding.id)
+        else:
+            entry["pending"].append(finding)
+
+
+def _take_images(importer) -> tuple[dict, ...]:
+    """Remove this pass's images from the importer and return them with their findings' ids."""
+    store = importer.__dict__.pop(_IMAGES, None) or {}
+    images = []
+    for entry in store.values():
+        ids = set(entry["finding_ids"]) | {finding.id for finding in entry["pending"] if finding.id}
+        images.append({"image": entry["image"], "finding_ids": tuple(sorted(ids))})
+    return tuple(images)
 
 
 def _keep_reachability(store, finding_id, value) -> None:
@@ -145,6 +185,11 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
     except Exception:
         logger.exception("Pro parser extras could not be read")
         reachability = {}
+    try:
+        images = _take_images(importer)
+    except Exception:
+        logger.exception("Pro parser image locations could not be read")
+        images = ()
     if not _post_import_handlers:
         return
     try:
@@ -163,6 +208,7 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
             started_at=getattr(importer, "now", None),
             scan_type=str(getattr(importer, "scan_type", "") or ""),
             reachability=reachability,
+            images=images,
         )
     except Exception:
         logger.exception("Pro post-import event could not be built; handlers skipped")

@@ -1,0 +1,86 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_explorer %}
+{% comment %}
+All Images (Pro's AllLocationImages, the Locations table filtered to container images): the images whose Runs In
+assets the viewer may view, with the counts of the viewer's own findings and assets. Images are scan-managed (Trivy,
+Grype and Anchore imports), so there is no New Image action, as in Pro.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-images{% endblock %}
+{% block pro_icon %}fa-solid fa-layer-group{% endblock %}
+{% block pro_title %}{% trans "All Images" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'All Images' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-image-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-image-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Search by location value' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-images" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% trans "Scan-managed: an image appears here when a Trivy, Grype or Anchore scan of one of your assets reports it." %}</p>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-images-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-images" data-pro-default-hidden="digest created updated">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                    {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for image in page.object_list %}
+                        <tr data-image-id="{{ image.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this location.' %}" title="{% trans 'Click for options on this location.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_container_image' image.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Image" %}</a>
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="id" class="tabular-nums">{{ image.id }}</td>
+                            <td data-col="value" class="max-w-[28rem]"><a class="block truncate" href="{% url 'pro_container_image' image.id %}" style="color: var(--dd-link);" title="{{ image.value_text }}"><code>{{ image.value_text }}</code></a>{% if not image.digest_known %} <span class="dd-tag dd-tag--warn dd-tag--sm" title="{% trans 'Identified by tag: the scanner did not report a digest' %}">{% trans "Digest Unknown" %}</span>{% endif %}</td>
+                            <td data-col="organization" class="max-w-[12rem]"><span class="block truncate" title="{{ image.organization.name }}">{{ image.organization.name }}</span></td>
+                            <td data-col="registry">{{ image.registry }}</td>
+                            <td data-col="repository" class="max-w-[16rem]"><span class="block truncate" title="{{ image.repository }}">{{ image.repository }}</span></td>
+                            <td data-col="tag" class="max-w-[10rem]">{% if image.tag %}<span class="block truncate" title="{{ image.tag }}">{{ image.tag }}</span>{% else %}<span class="text-text-muted">{% trans "none" %}</span>{% endif %}</td>
+                            <td data-col="digest" class="max-w-[12rem]" hidden>{% if image.digest_known %}<code class="block truncate" title="{{ image.digest }}">{{ image.short_digest }}</code>{% else %}<span class="text-text-muted">{% trans "unknown (identified by tag)" %}</span>{% endif %}</td>
+                            <td data-col="digest_known">{% if image.digest_known %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+                            <td data-col="built_from" class="max-w-[12rem]">{% if image.built_from_name %}<span class="block truncate" title="{{ image.built_from_name }}">{{ image.built_from_name }}</span>{% else %}<span class="dd-unavailable" title="{% trans 'No repository you can view is linked to this image.' %}"></span>{% endif %}</td>
+                            <td data-col="overall_status">{% if image.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{{ image.active_findings|intcomma }}</td>
+                            <td data-col="total_findings" class="tabular-nums">{{ image.total_findings|intcomma }}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ image.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ image.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ image.total_assets|intcomma }}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{{ image.created|date:"M. d, Y h:i A" }}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{{ image.updated|date:"M. d, Y h:i A" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}"><div class="dd-empty">
+                            <i class="fa-solid fa-layer-group dd-empty__icon" aria-hidden="true"></i>
+                            <p class="dd-empty__title">{% trans "No Container Images Found" %}</p>
+                            {% if filtered %}
+                                <p class="m-0 text-sm text-text-muted">{% trans "Try adjusting your search or filters to find what you're looking for." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="https://docs.defectdojo.com/asset_modelling/locations/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-images-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

@@ -354,8 +354,8 @@ class EdgeSuggestion(models.Model):
 
     """
     A ``deploys_to`` link the container evidence suggests: an image built from ``source`` seen running in ``target``
-    (same Organization, no such link yet). Accepting draws the link through ``services.add_link``. This build records
-    no container images, so nothing creates these rows (``edges.availability``).
+    (same Organization, no such link yet). Accepting draws the link through ``services.add_link``. ``edges.generate``
+    writes these rows from the Attack Surface's container image records.
     """
 
     source = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")

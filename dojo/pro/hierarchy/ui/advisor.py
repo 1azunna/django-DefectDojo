@@ -78,12 +78,15 @@ def page_config(request, suggestion=None):
     for action in ("dismiss", "snooze", "restore", "preview", "apply", "undo"):
         urls[action] = reverse(f"pro_api_hierarchy_suggestion_{action}", args=[0])
     urls["plan"] = reverse("pro_hierarchy_plan", args=[0])
+    for action in ("accept", "dismiss", "reopen"):
+        urls[f"edge_{action}"] = reverse(f"pro_api_edge_suggestion_{action}", args=[0])
     return {"urls": urls, "suggestion": suggestion.id if suggestion else None,
             "i18n": {"failed": _("The request failed."), "checkQueued": _("The checks are running."),
                      "checkDone": _("The checks finished."), "dismissed": _("Suggestion dismissed."),
                      "snoozed": _("Suggestion snoozed for 30 days."), "restored": _("Suggestion restored."),
                      "applying": _("Applying the reviewed plan."), "undo": _("An undo plan was created for review."),
-                     "required": _("Value is required")}}
+                     "required": _("Value is required"), "edgeAccepted": _("Edge drawn."),
+                     "edgeDismissed": _("Edge suggestion dismissed."), "edgeReopened": _("Edge suggestion reopened.")}}
 
 
 @login_required
@@ -106,6 +109,8 @@ def hierarchy(request):
     organizations = list(suggestions.editable_organizations(user).order_by("name", "id")
                          .values_list("id", "name")[:MAX_PICKER_ORGANIZATIONS + 1])
     available, edge_reason = edges.availability()
+    edge_status = "dismissed" if request.GET.get("edges") == "dismissed" else "suggested"
+    edge_rows, edge_total = edges.page_rows(user, edge_status) if available else ([], 0)
     last_run = health["last_run"]
     add_breadcrumb(title=_("Advisor"), top_level=True, request=request)
     add_breadcrumb(title=_("Hierarchy"), top_level=False, request=request)
@@ -140,6 +145,10 @@ def hierarchy(request):
                    for check in checks.CHECKS],
         "edges_available": available,
         "edges_reason": edge_reason,
+        "edge_status": edge_status,
+        "edge_rows": edge_rows,
+        "edge_total": edge_total,
+        "edge_limit": edges.MAX_PAGE_ROWS,
         "dismiss_reasons": dismiss_reasons(),
         "documentation_url": DOCUMENTATION_URL,
         "advisor_config": page_config(request),

@@ -1,0 +1,128 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_explorer %}
+{% comment %}
+Container Image detail (Pro's ViewContainerImage): the image's registry, repository, tag, digest and Package URL, its
+source and revision labels, Built From (with Pro's Link Repository dialog and Unlink), Runs In (the viewer's assets
+whose scans reported it) and Findings in This Image (a fragment loaded into its card, pro_container_image_findings).
+A Built From asset the viewer cannot view reads as none; nothing about it is shown.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-image{% endblock %}
+{% block pro_icon %}fa-solid fa-layer-group{% endblock %}
+{% block pro_title %}<code class="break-all">{{ image.value }}</code>{% endblock %}
+{% block pro_tag %}{% if not image.digest_known %} <span class="dd-tag dd-tag--warn" data-pro-digest-unknown>{% trans "Digest Unknown" %}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Container Image" %}<span class="mr-1">,</span> {{ image.organization.name }}{% endblock %}
+{% block pro_content %}
+{% trans "none reported" as none_reported %}
+<section class="dd-card" aria-label="{% trans 'Image' %}">
+    <div class="dd-card__body">
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+                <dt class="text-text-muted">{% trans "Registry" %}</dt><dd class="m-0 break-all">{{ image.registry }}</dd>
+                <dt class="text-text-muted">{% trans "Repository" %}</dt><dd class="m-0 break-all">{{ image.repository }}</dd>
+                <dt class="text-text-muted">{% trans "Tag" %}</dt><dd class="m-0 break-all">{% if image.tag %}{{ image.tag }}{% else %}<span class="text-text-muted">{% trans "none" %}</span>{% endif %}</dd>
+                <dt class="text-text-muted">{% trans "Digest" %}</dt><dd class="m-0 break-all">{% if image.digest_known %}<code>{{ image.digest }}</code>{% else %}<span class="text-text-muted">{% trans "unknown (identified by tag)" %}</span>{% endif %}</dd>
+                <dt class="text-text-muted">{% trans "Package URL" %}</dt><dd class="m-0 break-all"><code>{{ image.purl }}</code></dd>
+            </dl>
+            <dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+                <dt class="text-text-muted">{% trans "Source Label" %}</dt><dd class="m-0 break-all">{% if image.oci_source %}{{ image.oci_source }}{% else %}<span class="text-text-muted">{{ none_reported }}</span>{% endif %}</dd>
+                <dt class="text-text-muted">{% trans "Revision Label" %}</dt><dd class="m-0 break-all">{% if image.oci_revision %}<code>{{ image.oci_revision }}</code>{% else %}<span class="text-text-muted">{{ none_reported }}</span>{% endif %}</dd>
+            </dl>
+        </div>
+    </div>
+</section>
+
+<div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+    <section class="dd-card" aria-labelledby="pro-image-built-from" data-testid="image-built-from">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="pro-image-built-from"><i class="fa-solid fa-code-branch mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Built From" %}</h2>
+            {% if can_edit %}
+                <div class="ml-auto flex gap-2">
+                    {% if built_from %}
+                        <form method="post" action="{% url 'pro_container_image_unlink' image.id %}" class="m-0" data-pro-confirm-dialog="{% trans 'Unlink the repository? The image records no Built From asset any more, and the derived-from links this link drew are removed where you may edit both assets.' %}">
+                            {% csrf_token %}
+                            <button type="submit" class="dd-btn dd-btn--text dd-btn--sm" data-testid="image-unlink-repository">{% trans "Unlink" %}</button>
+                        </form>
+                    {% endif %}
+                    <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-bulk-open="pro-link-repository" aria-haspopup="dialog" data-testid="image-link-repository">{% if built_from %}{% trans "Change" %}{% else %}{% trans "Link Repository" %}{% endif %}</button>
+                </div>
+            {% endif %}
+        </div>
+        <div class="dd-card__body flex flex-col gap-2 text-sm">
+            {% if form.errors %}
+                <div class="dd-alert dd-alert--danger m-0" role="alert" data-pro-link-errors>
+                    <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                    <span>{% trans "Repository Not Linked." %} {% for errors in form.errors.values %}{% for error in errors %}{{ error }} {% endfor %}{% endfor %}</span>
+                </div>
+            {% endif %}
+            {% if built_from %}
+                <div>
+                    <a class="font-medium" href="{% url 'view_product' built_from.id %}" style="color: var(--dd-link);">{{ built_from.name }}</a>{% if image.built_from_revision %} <span class="text-text-muted">{% trans "at" %} <code title="{{ image.built_from_revision }}">{{ image.built_from_revision|slice:":12" }}</code></span>{% endif %}
+                </div>
+                <div class="text-text-muted">{% trans "Linked by hand" %}</div>
+            {% else %}
+                <p class="m-0 text-text-muted">{% blocktrans with asset=asset_label|lower %}No {{ asset }} linked yet.{% endblocktrans %}</p>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="pro-image-runs-in" data-testid="image-runs-in">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-image-runs-in"><i class="fa-solid fa-play mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Runs In" %}</h2></div>
+        <div class="dd-card__body text-sm">
+            {% if runs_in %}
+                <ul class="m-0 flex list-none flex-col gap-1 p-0">
+                    {% for asset in runs_in %}<li><a href="{% url 'view_product' asset.id %}" style="color: var(--dd-link);">{{ asset.name }}</a></li>{% endfor %}
+                </ul>
+            {% else %}
+                <p class="m-0 text-text-muted">{% blocktrans with asset=asset_label|lower %}No {{ asset }} has reported running this image.{% endblocktrans %}</p>
+            {% endif %}
+        </div>
+    </section>
+</div>
+
+<section class="dd-card mt-4" aria-labelledby="pro-image-findings">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-image-findings"><i class="fa-solid fa-flag mr-1.5" style="color: var(--dd-accent);" aria-hidden="true"></i>{% trans "Findings in This Image" %}</h2>
+        <div class="ml-auto flex flex-wrap items-center gap-1" aria-label="{% trans 'Open findings by severity' %}" data-testid="image-severity">
+            {% for row in severity.rows %}<span class="dd-chip">{% severity_tag row.severity %} <span class="tabular-nums">{{ row.count|intcomma }}</span></span>{% endfor %}
+        </div>
+    </div>
+    <div class="dd-card__body" data-pro-swap aria-live="polite" hx-get="{% url 'pro_container_image_findings' image.id %}" hx-trigger="load">
+        <div class="dd-skeleton h-24" aria-label="{% trans 'Loading' %}"></div>
+    </div>
+</section>
+
+{% if can_edit %}
+<dialog class="dd-dialog m-auto" id="pro-link-repository" aria-labelledby="pro-link-repository-title" data-testid="link-repository-dialog">
+    <form method="post" action="{% url 'pro_container_image_link' image.id %}" class="m-0" data-testid="link-repository-form">
+        {% csrf_token %}
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-link-repository-title">{% trans "Link Repository" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% blocktrans with asset=asset_label|lower %}Pick the {{ asset }} whose repository built this image. This choice outranks anything the scanners say and is never overwritten.{% endblocktrans %}</p>
+            <p class="m-0 text-sm text-text-muted">{% blocktrans with org=image.organization.name %}Only assets of {{ org }} that you may edit are listed. Linking also draws a derived-from hierarchy link to it from each asset this image runs in that you may edit; deploys-to edges are only suggested, on the hierarchy advisor.{% endblocktrans %}</p>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="link-repository-asset">{{ asset_label }}</label>
+                <select id="link-repository-asset" name="product" class="dd-select w-full" required data-placeholder="{% blocktrans with asset=asset_label %}Select {{ asset }}{% endblocktrans %}">
+                    <option value="" hidden>{% blocktrans with asset=asset_label %}Select {{ asset }}{% endblocktrans %}</option>
+                    {% for pid, name in repository_options %}<option value="{{ pid }}"{% if built_from and built_from.id == pid %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="link-repository-revision">{% trans "Revision" %} <span class="font-normal text-text-muted">({% trans "optional" %})</span></label>
+                <input id="link-repository-revision" type="text" name="revision" maxlength="255" class="dd-input w-full" value="{{ image.built_from_revision }}" placeholder="{% trans 'Commit, tag or branch' %}">
+            </div>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary" data-testid="link-repository-submit">{% trans "Link Repository" %}</button></div>
+    </form>
+</dialog>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Unlink" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Unlink" %}</button></div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/prioritization-risk.js' %}?v={% static_v 'dojo/js/pro/prioritization-risk.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/attack-surface.js' %}?v={% static_v 'dojo/js/pro/attack-surface.js' %}"></script>
+{% endblock %}

@@ -9,7 +9,7 @@ UI's edge suggestion endpoints (``/api/vue/edge_suggestions...``), mounted with 
 * a refused action is Pro's ``{detail, code}`` (400 / 409), a malformed request the v2 field map (400);
 * Pro endpoints this build has no data for (connector placement and discovery, possible duplicate pairs, labels and
   precision, shadow mode, telemetry, Organize with Sensei, Keep It Tidy) answer 404 with the reason;
-* edge suggestions answer Pro's 403 ``feature_disabled`` (``container_images``) while there is no container evidence.
+* edge suggestions answer Pro's 403 ``feature_disabled`` (``container_images``) while no container image is recorded.
 """
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.utils.translation import gettext as _
@@ -486,7 +486,7 @@ class NotBuiltView(HierarchyAPIView):
 
 class EdgeSuggestionAPIView(HierarchyAPIView):
 
-    """Pro's 403 feature_disabled (container_images) while this build has no container evidence (Q7)."""
+    """Pro's 403 feature_disabled (container_images) while container images are not recorded (Locations off)."""
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -520,8 +520,9 @@ class EdgeSuggestionsView(EdgeSuggestionAPIView):
         data = query.validated_data
         rows = edges.visible(request.user, [data["product"]] if data.get("product") else ()).filter(
             status=data["status"]).select_related("source__prod_type", "target__prod_type").order_by("-id")
-        page = rows[data["offset"]:data["offset"] + data["limit"]]
-        return Response({"count": rows.count(), "results": [edges.as_row(s, request.user) for s in page]})
+        page = list(rows[data["offset"]:data["offset"] + data["limit"]])
+        editable = edges.editable_pairs(request.user, page)
+        return Response({"count": rows.count(), "results": [edges.as_row(s, request.user, editable) for s in page]})
 
 
 class EdgeSuggestionsSummaryView(EdgeSuggestionAPIView):

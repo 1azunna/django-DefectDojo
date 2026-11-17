@@ -2,9 +2,12 @@
 Changes made from the attack surface pages. Each one checks the permission on every object it touches. Location
 changes go through the OSS helpers (``LocationFindingReference.set_status``, ``URL.get_or_create_from_object``,
 ``Location.associate_with_product`` / ``associate_with_finding``); nothing here writes an OSS reference row directly.
-Dependency changes write only the Pro side tables (``models``).
+Dependency changes write only the Pro side tables (``models``). Container image changes write the image tables and
+draw or remove hierarchy links only through ``dojo.pro.hierarchy.services`` (same Organization, no loop, Product_Edit
+on both assets, the Organization locks).
 """
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field
 
 from django.db import transaction
 from django.utils import timezone
@@ -13,16 +16,25 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.location.models import Location, LocationFindingReference, LocationProductReference
 from dojo.location.queries import get_authorized_location_finding_reference, locations_shared_outside
 from dojo.location.status import FindingLocationStatus
-from dojo.models import Finding
-from dojo.pro.attack_surface import queries
-from dojo.pro.attack_surface.constants import MAX_BULK_DEPENDENCIES, MAX_BULK_FINDINGS
+from dojo.models import Finding, Product
+from dojo.pro.attack_surface import oci, queries
+from dojo.pro.attack_surface.constants import MAX_BULK_DEPENDENCIES, MAX_BULK_FINDINGS, MAX_IMAGES_PER_CAPTURE
 from dojo.pro.attack_surface.models import (
     IDENTITY_FIELDS,
+    ContainerImage,
+    ContainerImageAsset,
+    ContainerImageFinding,
     Dependency,
     DependencyAsset,
     DependencyFinding,
     identity_hash,
 )
+from dojo.pro.hierarchy import edges
+from dojo.pro.hierarchy import queries as hierarchy_queries
+from dojo.pro.hierarchy import services as hierarchy
+from dojo.pro.hierarchy.models import AssetLink, Origin, Relationship
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -264,3 +276,169 @@ def delete_dependency(user, record):
     """Delete a Dependency record and its ties (the caller has checked ``queries.deletable_dependency_ids``)."""
     with transaction.atomic():
         record.delete()
+
+
+# --------------------------------------------------------------------------------------------------
+# Container images
+# --------------------------------------------------------------------------------------------------
+# Capture (the import hook's task) records what a scan reported and draws nothing: Runs In feeds the hierarchy's
+# deploys_to edges only as suggestions (``edges.generate``), which a person accepts. Link Repository is a person's
+# decision: it sets Built From and draws ``derived_from`` from each Runs In asset the person may edit to the Built
+# From asset, through ``hierarchy.add_link``. Pro: "No edge is ever drawn without a person accepting it".
+
+FINDING_TIE_BATCH = 1000
+
+
+def record_images(product_id, images):
+    """
+    Record the images a scan of ``product_id`` reported (``hooks.ImportEvent.images``): each one, normalised, in the
+    asset's Organization (created on first sight), with the asset as Runs In and the reported findings of that asset
+    tied to it. Idempotent: a reimport of the same report changes nothing but the last-seen time and the tag of a
+    digest image. Then refreshes the Organization's edge suggestions. Returns the ids of the images recorded.
+    """
+    product = Product.objects.filter(pk=product_id).values("id", "prod_type_id").first()
+    if product is None:
+        return []
+    organization = product["prod_type_id"]
+    now = timezone.now()
+    recorded = []
+    with transaction.atomic():
+        for entry in list(images)[:MAX_IMAGES_PER_CAPTURE]:
+            parts = oci.normalise(entry.get("image") if isinstance(entry, dict) else None)
+            if parts is None:
+                continue
+            image = _upsert_image(organization, parts)
+            ContainerImageAsset.objects.bulk_create(
+                [ContainerImageAsset(image=image, product_id=product["id"], last_seen=now)],
+                update_conflicts=True, unique_fields=["image", "product"], update_fields=["last_seen"])
+            finding_ids = [i for i in entry.get("finding_ids") or () if isinstance(i, int)]
+            for start in range(0, len(finding_ids), FINDING_TIE_BATCH):
+                own = Finding.objects.filter(pk__in=finding_ids[start:start + FINDING_TIE_BATCH],
+                                             test__engagement__product_id=product["id"]).values_list("id", flat=True)
+                ContainerImageFinding.objects.bulk_create(
+                    [ContainerImageFinding(image=image, finding_id=fid) for fid in own], ignore_conflicts=True)
+            recorded.append(image.id)
+    if recorded:
+        refresh_edge_suggestions(organization)
+    return recorded
+
+
+def _upsert_image(organization, parts):
+    canonical = oci.value(parts["registry"], parts["repository"], parts["tag"], parts["digest"], parts["digest_known"])
+    image, created = ContainerImage.objects.get_or_create(
+        organization_id=organization, identity_hash=oci.identity_hash(canonical), defaults=parts)
+    if created:
+        return image
+    # A digest image's tag moves (the latest one reported is kept); the labels are kept until a scan reports others.
+    changed = [name for name in ("tag", "oci_source", "oci_revision")
+               if parts[name] and getattr(image, name) != parts[name]]
+    if changed:
+        for name in changed:
+            setattr(image, name, parts[name])
+        image.save(update_fields=[*changed, "updated"])
+    return image
+
+
+def refresh_edge_suggestions(organization_id):
+    """Regenerate the Organization's deploys_to suggestions; never raises (a suggestion must not undo a change)."""
+    try:
+        edges.generate(organization_ids=[organization_id])
+    except edges.EdgeSuggestionsUnavailableError:
+        pass
+    except Exception:
+        logger.exception("Edge suggestions could not be refreshed for organization %s", organization_id)
+
+
+class ImagePermissionError(Exception):
+
+    """The user may not change this image's repository, or may not link that asset."""
+
+
+@dataclass
+class LinkResult:
+    drawn: list = field(default_factory=list)      # names of the assets a derived_from link was drawn from
+    refused: list = field(default_factory=list)    # (asset name, the hierarchy's reason) for links not drawn
+    removed: int = 0                               # derived_from links removed from the previous Built From asset
+
+
+def _runs_in_ids(image):
+    """The image's Runs In assets in its own Organization."""
+    return set(ContainerImageAsset.objects.filter(image=image, product__prod_type_id=image.organization_id)
+               .values_list("product_id", flat=True))
+
+
+def _draw_derived(user, image, result):
+    """derived_from from each Runs In asset the user may edit to the Built From asset (hierarchy.add_link)."""
+    target = image.built_from
+    sources = sorted(hierarchy_queries.editable_ids(user, _runs_in_ids(image) - {target.id}))
+    for source in Product.objects.filter(id__in=sources).order_by("name", "id"):
+        try:
+            hierarchy.add_link(source, target, Relationship.DERIVED_FROM, user=user, origin=Origin.CONTAINER_EVIDENCE)
+        except hierarchy.HierarchyError as error:
+            result.refused.append((source.name, str(error.detail)))
+        else:
+            result.drawn.append(source.name)
+
+
+def _remove_derived(user, image, old_target_id, result):
+    """
+    Remove the derived_from links (container evidence) from the image's Runs In assets to its previous Built From
+    asset, unless another image of the Organization still built from it runs there. Only links whose two assets the
+    user may edit are removed (hierarchy.remove_link checks); the others stay.
+    """
+    runs_in = _runs_in_ids(image)
+    still = set(ContainerImageAsset.objects.filter(
+        image__organization_id=image.organization_id, image__built_from_id=old_target_id, product_id__in=runs_in)
+        .exclude(image=image).values_list("product_id", flat=True))
+    links = AssetLink.objects.filter(relationship=Relationship.DERIVED_FROM, origin=Origin.CONTAINER_EVIDENCE,
+                                     target_id=old_target_id, source_id__in=runs_in - still)
+    editable = hierarchy_queries.editable_ids(user, {old_target_id, *(link.source_id for link in links)})
+    for link in links.select_related("source", "target"):
+        if {link.source_id, link.target_id} <= editable:
+            hierarchy.remove_link(link.source, link.target, Relationship.DERIVED_FROM, user=user)
+            result.removed += 1
+
+
+def link_repository(user, image, product, revision=""):
+    """
+    Pro's Link Repository: ``product`` (an asset of the image's Organization the user may edit) becomes the image's
+    Built From asset, at ``revision``, by hand, and derived_from is drawn from each Runs In asset the user may edit to
+    it. The previous Built From asset's links from this image are removed (``_remove_derived``). Needs Location_Edit
+    on a Runs In asset of the image; a hidden previous Built From asset is replaced like a visible one, so nothing
+    about it is told. ImagePermissionError otherwise.
+    """
+    if (image.pk not in queries.editable_image_ids(user, [image.pk])
+            or not queries.repository_choices(user, image).filter(pk=product.pk).exists()):
+        raise ImagePermissionError
+    result = LinkResult()
+    with transaction.atomic():
+        image = ContainerImage.objects.select_for_update().get(pk=image.pk)
+        previous = image.built_from_id
+        if previous is not None and previous != product.pk:
+            _remove_derived(user, image, previous, result)
+        image.built_from = product
+        image.built_from_revision = (revision or "")[:oci.REVISION_LENGTH]
+        image.built_from_by = user if getattr(user, "pk", None) else None
+        image.built_from_at = timezone.now()
+        image.save()
+        _draw_derived(user, image, result)
+    refresh_edge_suggestions(image.organization_id)
+    return result
+
+
+def unlink_repository(user, image):
+    """Pro's Unlink: clear Built From and remove this image's derived_from links (``_remove_derived``)."""
+    if image.pk not in queries.editable_image_ids(user, [image.pk]):
+        raise ImagePermissionError
+    result = LinkResult()
+    with transaction.atomic():
+        image = ContainerImage.objects.select_for_update().get(pk=image.pk)
+        if image.built_from_id is not None:
+            _remove_derived(user, image, image.built_from_id, result)
+        image.built_from = None
+        image.built_from_revision = ""
+        image.built_from_by = user if getattr(user, "pk", None) else None
+        image.built_from_at = timezone.now()
+        image.save()
+    refresh_edge_suggestions(image.organization_id)
+    return result

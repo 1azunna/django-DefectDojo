@@ -7,6 +7,7 @@ from crum import get_current_user
 from django.contrib.auth.models import Permission
 from django.db import connection
 from django.db.models.signals import pre_save
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -994,9 +995,11 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
 
 class EdgeSuggestionTest(SuggestionMixin, DojoTestCase):
 
+    @override_settings(V3_FEATURE_LOCATIONS=False)
     def test_edge_suggestions_report_unavailable(self):
-        reason = ("No container image data: image locations are not recorded by this build, so no edge can be "
-                  "suggested.")
+        # Container images are recorded only while the Locations feature is on: off, the source is unavailable.
+        reason = ("No container image data: container images are recorded only while the Locations feature is on, "
+                  "so no edge can be suggested.")
         self.assertEqual((False, reason), edges.availability())
         with self.assertRaises(edges.EdgeSuggestionsUnavailableError):
             edges.generate()
@@ -1012,7 +1015,22 @@ class EdgeSuggestionTest(SuggestionMixin, DojoTestCase):
         self.assertFalse(EdgeSuggestion.objects.exists())
         self.assertFalse(AssetLink.objects.filter(relationship="deploys_to").exists())
         page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy"))
-        self.assertContains(page, "No container image data: image locations are not recorded by this build")
+        self.assertContains(page, "No container image data: container images are recorded only while the Locations")
+
+    def test_edge_suggestions_available_with_locations_on(self):
+        # With Locations on the source is the Attack Surface's container images: available, and with no image built
+        # from an asset there is nothing to suggest (an empty list, never the unavailable notice).
+        self.assertEqual((True, ""), edges.availability())
+        self.assertEqual(0, edges.generate())
+        client = self.client_for(self.admin)
+        self.assertEqual({"count": 0, "results": []}, client.get("/api/vue/edge_suggestions").json())
+        self.assertEqual({"suggested": 0}, client.get("/api/vue/edge_suggestions/summary").json())
+        self.assertEqual(404, client.post("/api/vue/edge_suggestions/1/accept", {},
+                                          content_type="application/json").status_code)
+        page = self.client_for(self.editor).get(reverse("pro_advisor_hierarchy"))
+        self.assertNotContains(page, "data-advisor-edges-unavailable")
+        self.assertContains(page, "No edge suggestions.")
+        self.assertFalse(EdgeSuggestion.objects.exists())
 
     def test_accept_dismiss_and_reopen_go_through_the_services(self):
         builder, runner = self.flat_assets["webshop-a"], self.flat_assets["gateway-a"]

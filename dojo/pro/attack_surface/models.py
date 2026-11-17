@@ -1,6 +1,7 @@
 """
 Attack Surface side tables: Pro's Dependency records (hand-entered dependencies, and the supplier and support metadata
-of any dependency), one set per Organization.
+of any dependency) and Container Image records (the images Trivy, Grype and Anchore scans were run on), one set per
+Organization.
 
 The Dependencies list is first derived from findings (each finding's component name and version, as
 ``pkg:generic/<name>@<version>``; nothing is stored for it). A ``Dependency`` row is written only when someone
@@ -17,10 +18,12 @@ Organization's assets (``queries`` documents the rule); superusers see every rec
 """
 import hashlib
 
+import pghistory
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
+from dojo.pro.attack_surface import oci
 from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
 from dojo.pro.attack_surface.purl import GENERIC, purl
 
@@ -109,3 +112,96 @@ class DependencyFinding(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["dependency", "finding"],
                                                name="pro_as_dependency_finding_unique")]
+
+
+# --------------------------------------------------------------------------------------------------
+# Container images (Pro's Container Image Locations)
+# --------------------------------------------------------------------------------------------------
+# An image belongs to the Organization of the asset whose scan reported it first: its identity is (organization,
+# canonical value), its Runs In ties point only at that Organization's assets, and its Built From asset is one of them,
+# so the hierarchy links it feeds (derived_from, deploys_to) never cross Organizations. Pro keeps one global record per
+# image; the per-Organization scope is the same deliberate deviation as Dependency's.
+
+
+# The hand-made Built From decision is audited (as the hierarchy's links are); scan updates (tag, labels) are not.
+@pghistory.track(pghistory.InsertEvent(),
+                 pghistory.UpdateEvent(condition=pghistory.AnyChange("built_from", "built_from_revision")),
+                 pghistory.DeleteEvent())
+class ContainerImage(models.Model):
+
+    """One container image in one Organization: Pro's Image location, with its Built From repository asset."""
+
+    organization = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="+")
+    registry = models.CharField(_("Registry"), max_length=oci.REGISTRY_LENGTH)
+    repository = models.CharField(_("Repository"), max_length=oci.REPOSITORY_LENGTH)
+    tag = models.CharField(_("Tag"), max_length=oci.TAG_LENGTH, blank=True, default="")
+    digest = models.CharField(_("Digest"), max_length=oci.DIGEST_LENGTH, blank=True, default="")
+    digest_known = models.BooleanField(default=False)
+    oci_source = models.CharField(_("Source Label"), max_length=oci.SOURCE_LENGTH, blank=True, default="")
+    oci_revision = models.CharField(_("Revision Label"), max_length=oci.REVISION_LENGTH, blank=True, default="")
+    identity_hash = models.CharField(max_length=64, editable=False)
+    # Built From: the asset whose repository built the image, linked by hand (Link Repository); empty until then.
+    built_from = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    built_from_revision = models.CharField(_("Revision"), max_length=oci.REVISION_LENGTH, blank=True, default="")
+    built_from_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    built_from_at = models.DateTimeField(null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Container Image")
+        verbose_name_plural = _("Container Images")
+        constraints = [models.UniqueConstraint(fields=["organization", "identity_hash"],
+                                               name="pro_as_image_org_identity")]
+        indexes = [models.Index(fields=["organization", "registry", "repository"], name="pro_as_image_org_repo")]
+
+    def __str__(self):
+        return self.value
+
+    def save(self, *args, **kwargs):
+        self.identity_hash = oci.identity_hash(self.value)
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = {*kwargs["update_fields"], "identity_hash"}
+        super().save(*args, **kwargs)
+
+    @property
+    def parts(self):
+        return (self.registry, self.repository, self.tag, self.digest, self.digest_known)
+
+    @property
+    def value(self):
+        return oci.value(*self.parts)
+
+    @property
+    def purl(self):
+        return oci.purl(*self.parts)
+
+    @property
+    def short_digest(self):
+        return oci.short_digest(self.digest)
+
+
+class ContainerImageAsset(models.Model):
+
+    """Runs In: an asset of the image's Organization whose scan reported the image (Pro's used_by_assets)."""
+
+    image = models.ForeignKey(ContainerImage, on_delete=models.CASCADE, related_name="runs_in_ties")
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["image", "product"], name="pro_as_image_asset_unique")]
+
+
+class ContainerImageFinding(models.Model):
+
+    """A finding of the image's Organization that a scan reported in the image (Findings in This Image)."""
+
+    image = models.ForeignKey(ContainerImage, on_delete=models.CASCADE, related_name="finding_ties")
+    finding = models.ForeignKey("dojo.Finding", on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["image", "finding"], name="pro_as_image_finding_unique")]

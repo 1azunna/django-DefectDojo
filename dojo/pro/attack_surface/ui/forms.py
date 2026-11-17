@@ -1,6 +1,7 @@
 """
 Pro's URL form (New URL / Edit URL): Assets, Findings, Protocol, Host, Port, Path, Query, Fragment, User Info, Tags;
-Pro's Dependency form (New Dependency / Edit Dependency) and its bulk "Set Support Metadata" form.
+Pro's Dependency form (New Dependency / Edit Dependency) and its bulk "Set Support Metadata" form; Pro's Link
+Repository dialog on a container image.
 
 The Assets and Findings choices are validated against querysets scoped to the user (an id from elsewhere is an
 invalid choice); the template renders a bounded set of options (``queries.product_options`` /
@@ -15,7 +16,7 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.labels import get_labels
 from dojo.models import Finding, Product, Product_Type
-from dojo.pro.attack_surface import queries
+from dojo.pro.attack_surface import oci, queries
 from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
 from dojo.pro.attack_surface.models import IDENTITY_FIELDS, NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
 from dojo.pro.attack_surface.purl import GENERIC
@@ -214,3 +215,19 @@ class SupportMetadataForm(SupportFieldsMixin):
         if not self.errors and not any(cleaned.get(name) not in {None, ""} for name in SUPPORT_FIELDS):
             raise forms.ValidationError(_("Fill at least one support field."))
         return cleaned
+
+
+class LinkRepositoryForm(forms.Form):
+
+    """
+    Pro's Link Repository dialog: the asset whose repository built the image (an asset of the image's Organization the
+    user may edit; any other id is an invalid choice, told apart from nothing) and, optionally, the revision.
+    """
+
+    product = forms.ModelChoiceField(queryset=Product.objects.none(), error_messages=CHOICE_ERRORS)
+    revision = forms.CharField(required=False, max_length=oci.REVISION_LENGTH, strip=True)
+
+    def __init__(self, *args, user, image, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["product"].queryset = queries.repository_choices(user, image)
+        self.fields["product"].label = get_labels().ASSET_LABEL

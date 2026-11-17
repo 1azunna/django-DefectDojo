@@ -761,7 +761,8 @@ class AttackSurfaceInventoryNavTest(InventoryWorld, DojoTestCase):
     def test_nav_shows_dependencies_and_source_code(self):
         keys = [key for key in self.nav_keys(self.owner) if key.startswith("attack_surface.")]
         self.assertEqual(["attack_surface.locations", "attack_surface.urls", "attack_surface.dependencies",
-                          "attack_surface.source_code", "attack_surface.components"], keys)
+                          "attack_surface.source_code", "attack_surface.container_images",
+                          "attack_surface.components"], keys)
 
     def test_pages_and_nav_gated_by_locations_enabled(self):
         with override_settings(V3_FEATURE_LOCATIONS=False):

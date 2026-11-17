@@ -6,6 +6,8 @@
  *    Undo post to the suggestion's v2 endpoints and reload; a refusal is shown in the banner.
  *  - Review: Preview posts the edits (groups left out, new parents renamed) to preview/ and fills the review with the
  *    draft's revision; Apply posts {draft_id, revision} to apply/; while applying the page reloads every 3 seconds.
+ *  - Edge suggestions: Accept, Dismiss and Reopen post to /api/vue/edge_suggestions/<id>/<action> and reload; a
+ *    refusal (for example a loop the edge would close) is shown in the banner.
  * Every text from the server is set with textContent.
  */
 (function () {
@@ -235,6 +237,23 @@
             }).catch(function () { applyButton.disabled = false; });
         });
     }
+
+    /* ---------------- Edge suggestions: Accept, Dismiss, Reopen ---------------- */
+
+    var EDGE_DONE = { accept: 'edgeAccepted', dismiss: 'edgeDismissed', reopen: 'edgeReopened' };
+    document.addEventListener('click', function (event) {
+        var button = event.target.closest && event.target.closest('[data-advisor-edge]');
+        if (!button) { return; }
+        var action = button.getAttribute('data-advisor-edge');
+        var id = button.getAttribute('data-edge-id');
+        if (!EDGE_DONE[action] || !/^[0-9]+$/.test(id || '')) { return; }
+        var target = cfg.urls['edge_' + action].replace('/edge_suggestions/0/', '/edge_suggestions/' + id + '/');
+        button.disabled = true;
+        post(target, action === 'dismiss' ? { reason: '' } : {}).then(function () {
+            DDPro.toast(cfg.i18n[EDGE_DONE[action]], 'success');
+            reload();
+        }).catch(function () { button.disabled = false; });
+    });
 
     if (document.querySelector('[data-advisor-applying]')) { window.setTimeout(reload, 3000); }
 }());
