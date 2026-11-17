@@ -255,10 +255,10 @@ def _act() -> NavSection:
 
 def _explore() -> NavSection:
     return NavSection("explore", _("Explore"), (
-        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Cloud Resources, Container
-        # Images (Pro's containerImages flag), AI Inventory (aiInventory), Domains, IP Addresses and Certificates (Asset
-        # Discovery's assetDiscovery) and Components. The flagged pages are available here, not locked (owner
-        # decision). The OSS endpoint pages stay reachable by their URLs.
+        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Cloud Resources, Images
+        # (container images, Pro's containerImages flag), AI Inventory (aiInventory), Domains, IP Addresses and
+        # Certificates (Asset Discovery's assetDiscovery) and Components. The flagged pages are available here, not
+        # locked (owner decision). The OSS endpoint pages stay reachable by their URLs.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
             NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
                     active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
@@ -271,9 +271,9 @@ def _explore() -> NavSection:
                     visible=_locations, keywords=("file path", "code locations")),
             NavItem("attack_surface.cloud_resources", _("Cloud Resources"), "fa-cloud", ("pro_cloud_resources",),
                     visible=_locations, keywords=("cloud", "gcp", "google cloud", "projects", "cspm")),
-            NavItem("attack_surface.container_images", _("Container Images"), "fa-layer-group",
+            NavItem("attack_surface.container_images", _("Images"), "fa-layer-group",
                     ("pro_container_images",), active_for=("pro_container_image",), visible=_locations,
-                    keywords=("images", "docker", "oci", "registry", "trivy", "grype")),
+                    keywords=("container images", "docker", "oci", "registry", "trivy", "grype")),
             NavItem("attack_surface.ai_inventory", _("AI Inventory"), "fa-robot", ("pro_ai_inventory",),
                     visible=_locations, keywords=("ai", "aibom", "shadow ai", "llm", "ai packages", "mcp")),
             NavItem("attack_surface.domains", _("Domains"), "fa-globe", ("pro_domains",), visible=_locations,
@@ -355,6 +355,17 @@ def _settings() -> NavSection:
         NavItem("configuration", _("Configuration"), "fa-wrench", dom_id="menu_configuration", children=(
             NavItem("configuration.environments", _("Environments"), "fa-database", ("dev_env",),
                     description=_("The deployment environments engagements and tests are tagged with.")),
+            # Upstream's editable lookup tables (dojo/product_attributes): the lists need only a sign-in, and add/edit
+            # check the configuration permission themselves.
+            NavItem("configuration.platforms", _("Platforms"), "fa-layer-group", ("product_platforms",),
+                    active_for=("add_product_platform", "edit_product_platform"),
+                    description=_("The platform options assets can be tagged with.")),
+            NavItem("configuration.lifecycles", _("Lifecycles"), "fa-recycle", ("product_lifecycles",),
+                    active_for=("add_product_lifecycle", "edit_product_lifecycle"),
+                    description=_("The lifecycle stages assets can be tagged with.")),
+            NavItem("configuration.origins", _("Origins"), "fa-code-branch", ("product_origins",),
+                    active_for=("add_product_origin", "edit_product_origin"),
+                    description=_("The origin options assets can be tagged with.")),
             NavItem("configuration.regulations", _("Regulations"), "fa-gavel", ("regulations",),
                     description=_("Regulatory regimes assets can be marked as subject to.")),
             NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),

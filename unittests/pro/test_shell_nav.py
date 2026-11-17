@@ -59,6 +59,37 @@ class ShellNavGatingTests(DojoTestCase):
         self.assertNotIn("attack_surface.migrate", {node["key"] for node in nodes})
         self.assertFalse([node for node in nodes if node["href"] == migrate or node["label"] == "Migrate Endpoints"])
 
+    def test_configuration_attribute_items(self):
+        # Settings > Configuration lists upstream's Platforms, Lifecycles and Origins right after Environments, in Pro's
+        # order, for every signed-in user: their lists need only a sign-in (add/edit check the configuration permission).
+        expected = [
+            ("configuration.platforms", "Platforms", reverse("product_platforms")),
+            ("configuration.lifecycles", "Lifecycles", reverse("product_lifecycles")),
+            ("configuration.origins", "Origins", reverse("product_origins")),
+        ]
+        for user in (self.admin, self.reader):
+            with self.subTest(user=user.username):
+                group = next(node for node in _all_nodes(services.build_nav(user=user)) if node["key"] == "configuration")
+                items = [(child["key"], child["label"], child["href"]) for child in group["children"]]
+                start = [key for key, _label, _href in items].index("configuration.environments") + 1
+                self.assertEqual(expected, items[start:start + 3])
+                self.client.force_login(user)
+                for _key, _label, href in expected:
+                    self.assertEqual(200, self.client.get(href).status_code, href)
+        for name, key in (("add_product_platform", "configuration.platforms"),
+                          ("add_product_lifecycle", "configuration.lifecycles"),
+                          ("add_product_origin", "configuration.origins")):
+            nav = services.build_nav(_request(reverse(name), self.admin))
+            self.assertEqual([key], [node["key"] for node in _all_nodes(nav) if node["active"]])
+
+    def test_attack_surface_images_label(self):
+        # Pro labels the container images page "Images" (owner answer Q20).
+        group = next(node for node in _all_nodes(services.build_nav(user=self.admin)) if node["key"] == "attack_surface")
+        items = [(child["label"], child["href"]) for child in group["children"]
+                 if child["key"] == "attack_surface.container_images"]
+        self.assertEqual([("Images", reverse("pro_container_images"))], items)
+        self.assertNotIn("Container Images", {node["label"] for node in _all_nodes(services.build_nav(user=self.admin))})
+
     def test_plain_user_only_sees_what_their_views_allow(self):
         keys = _leaf_keys(services.build_nav(user=self.reader))
         # Configuration and superuser-only pages are hidden (their views would 403).
