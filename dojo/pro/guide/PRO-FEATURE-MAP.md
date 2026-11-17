@@ -644,3 +644,15 @@ question repeats an open row of the IG owner-decisions table, that row is named.
 28. **Agent Targets (7.5): show the page with Pro's empty state, or leave it out?**
     Recommended: show it with the empty state inside the Agent Shield section. The fork has no agent integrations,
     so no targets are invented.
+
+## Owner answers (2026-11-18)
+
+The owner accepted every recommended answer above (questions 1-28) except question 18:
+
+- **Q18 Feature Flags: excluded.** The fork builds no Feature Flags page and no per-feature flags (plan item 2.1 is dropped). Every recommended answer that relied on a Pro feature flag uses this replacement instead: the switch is a superuser-only setting on that feature's own settings page (or, where the feature has no settings page, on System Settings in the Pro shell), with the default the answer names. In particular:
+  - Q16 (Restrict Triage Engine emails): on by default; a superuser turns it off on the Triage Engine settings.
+  - Q13 (Imports Follow Renames): an `import_name_tolerance` superuser setting, off by default.
+  - Q24 (Webhook Receivers): off until a superuser enables receivers on their settings page.
+  - Q5 (Package Analysis): not built and not listed anywhere (there is no Feature Flags page to list it on).
+  - Flags in the map with no page of their own are recorded as "Not built (feature flags excluded)" rather than planned.
+- All other answers stand as written, including Q7 (RBAC is its own programme; Groups, Roles, Unowned Content, Access Administration and View As stay LOCKED meanwhile), Q15 (PSIRT stays locked), Q19 (Dependency and Container Image records per Organization, confirmed), Q26 and Q27 (walkthroughs and Risk Acceptances 2.0 stay unbuilt).
