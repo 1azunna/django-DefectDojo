@@ -319,6 +319,60 @@ class ContainerImagePagesTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
         self.assertEqual({"id": self.hidden.id, "name": "AS3 Hidden Secret Runner"}, teammate.context["built_from"])
         self.assertContains(teammate, "c0ffee")
 
+    def test_hidden_built_from_revision_is_never_shown(self):
+        # The teammate links the hidden runner, at a revision naming a hidden branch, as the web image's Built From.
+        as_services.link_repository(self.teammate, self.web, self.hidden, "HiddenBranch-Secret-Rev")
+        for name, args, data in (("pro_container_image", (self.web.id,), {}), ("pro_container_images", (), {}),
+                                 ("pro_container_images", (), {"built_from": "hidden"}),
+                                 ("pro_container_images", (), {"search": "HiddenBranch"}),
+                                 ("pro_container_image_findings", (self.web.id,), {})):
+            with self.subTest(page=name, data=data):
+                response = self.get(self.owner, name, *args, data=data)
+                self.assertEqual(200, response.status_code)
+                content = response.content.decode().lower()
+                self.assert_no_secrets(content)
+                self.assertNotIn("hiddenbranch-secret-rev", content)
+                self.assertNotIn("as3-teammate", content)
+        # No Link Repository, Change or Unlink for a Built From the owner cannot see: the dialog is not rendered.
+        page = self.get(self.owner, "pro_container_image", self.web.id)
+        self.assertFalse(page.context["can_edit"])
+        for marker in ('id="pro-link-repository"', 'data-testid="image-link-repository"',
+                       'data-testid="image-unlink-repository"', f'value="{self.hidden.id}"'):
+            self.assertNotContains(page, marker)
+        # The teammate, who sees the hidden runner, gets the revision and the actions.
+        teammate = self.get(self.teammate, "pro_container_image", self.web.id)
+        self.assertTrue(teammate.context["can_edit"])
+        self.assertContains(teammate, 'value="HiddenBranch-Secret-Rev"')
+
+    def test_hidden_built_from_cannot_be_unlinked_or_replaced(self):
+        as_services.link_repository(self.teammate, self.web, self.hidden, "HiddenBranch-Secret-Rev")
+        events = apps.get_model("pro_attack_surface", "ContainerImageEvent").objects.filter(pgh_obj=self.web)
+        before = (events.count(), self.derived())
+        for name, data in (("pro_container_image_unlink", {}),
+                           ("pro_container_image_link", {"product": self.repo.id, "revision": "mine"}),
+                           ("pro_container_image_link", {"product": "", "revision": ""})):
+            with self.subTest(post=name, data=data):
+                response = self.post(self.owner, name, self.web.id, data=data)
+                self.assertEqual(404, response.status_code)
+                content = response.content.decode().lower()
+                self.assert_no_secrets(content)
+                self.assertNotIn("hiddenbranch-secret-rev", content)
+                for echoed in (f"/product/{self.hidden.id}", f'value="{self.hidden.id}"', f'"{self.hidden.id}"'):
+                    self.assertNotIn(echoed, content)
+                self.assertEqual([], self.messages(response))
+        for call in (lambda: as_services.unlink_repository(self.owner, self.web),
+                     lambda: as_services.link_repository(self.owner, self.web, self.repo)):
+            with self.assertRaises(as_services.ImagePermissionError):
+                call()
+        self.web.refresh_from_db()
+        self.assertEqual((self.hidden.id, "HiddenBranch-Secret-Rev", self.teammate.id),
+                         (self.web.built_from_id, self.web.built_from_revision, self.web.built_from_by_id))
+        self.assertEqual(before, (events.count(), self.derived()))
+        # Whoever sees the current Built From may still change it.
+        self.assertEqual(302, self.post(self.admin, "pro_container_image_unlink", self.web.id).status_code)
+        self.web.refresh_from_db()
+        self.assertIsNone(self.web.built_from_id)
+
     def test_detail_and_posts_404_outside_scope(self):
         for user, target in ((self.owner, self.secret), (self.owner, self.bravo_image), (self.outsider, self.web),
                              (self.bravo_user, self.web)):
@@ -475,9 +529,13 @@ class ContainerImageHierarchyTest(ImageWorld, DojoTestCase):
         self.assertFalse(AssetLink.objects.filter(source=self.hidden).exists())
         self.assertEqual({(self.repo.id, self.runner.id, Origin.CONNECTOR),
                           (self.runner2.id, self.repo.id, Origin.CONTAINER_EVIDENCE)}, self.derived())
-        # The teammate, who may edit only the hidden runner, changes Built From to it: the owner's links stay (the
-        # teammate may not edit them) and no link is drawn (the only asset the teammate may edit is the new target).
-        as_services.link_repository(self.teammate, self.web, self.hidden)
+        # The teammate, who may edit only the hidden runner, cannot see Alpha Repo (the current Built From asset), so
+        # may not replace it: refused, and Built From and the links stay as they are.
+        with self.assertRaises(as_services.ImagePermissionError):
+            as_services.link_repository(self.teammate, self.web, self.hidden)
+        self.web.refresh_from_db()
+        self.assertEqual((self.repo.id, "c0ffee", self.owner.id),
+                         (self.web.built_from_id, self.web.built_from_revision, self.web.built_from_by_id))
         self.assertEqual({(self.repo.id, self.runner.id, Origin.CONNECTOR),
                           (self.runner2.id, self.repo.id, Origin.CONTAINER_EVIDENCE)}, self.derived())
 

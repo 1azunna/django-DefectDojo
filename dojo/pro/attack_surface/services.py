@@ -404,8 +404,9 @@ def link_repository(user, image, product, revision=""):
     Pro's Link Repository: ``product`` (an asset of the image's Organization the user may edit) becomes the image's
     Built From asset, at ``revision``, by hand, and derived_from is drawn from each Runs In asset the user may edit to
     it. The previous Built From asset's links from this image are removed (``_remove_derived``). Needs Location_Edit
-    on a Runs In asset of the image; a hidden previous Built From asset is replaced like a visible one, so nothing
-    about it is told. ImagePermissionError otherwise.
+    on a Runs In asset of the image, and a current Built From asset the user may view: a link to an asset the user
+    cannot see is never replaced (checked again under the row lock). ImagePermissionError otherwise, which the view
+    answers with the same 404 as an image out of scope.
     """
     if (image.pk not in queries.editable_image_ids(user, [image.pk])
             or not queries.repository_choices(user, image).filter(pk=product.pk).exists()):
@@ -413,6 +414,8 @@ def link_repository(user, image, product, revision=""):
     result = LinkResult()
     with transaction.atomic():
         image = ContainerImage.objects.select_for_update().get(pk=image.pk)
+        if queries.built_from_hidden(user, image):
+            raise ImagePermissionError
         previous = image.built_from_id
         if previous is not None and previous != product.pk:
             _remove_derived(user, image, previous, result)
@@ -427,12 +430,17 @@ def link_repository(user, image, product, revision=""):
 
 
 def unlink_repository(user, image):
-    """Pro's Unlink: clear Built From and remove this image's derived_from links (``_remove_derived``)."""
+    """
+    Pro's Unlink: clear Built From and remove this image's derived_from links (``_remove_derived``). Refused, like
+    ``link_repository``, unless the user may change the image and may view its current Built From asset.
+    """
     if image.pk not in queries.editable_image_ids(user, [image.pk]):
         raise ImagePermissionError
     result = LinkResult()
     with transaction.atomic():
         image = ContainerImage.objects.select_for_update().get(pk=image.pk)
+        if queries.built_from_hidden(user, image):
+            raise ImagePermissionError
         if image.built_from_id is not None:
             _remove_derived(user, image, image.built_from_id, result)
         image.built_from = None

@@ -928,6 +928,11 @@ def visible_built_from(user, image):
             .values("id", "name").first())
 
 
+def built_from_hidden(user, image):
+    """Whether the image has a Built From asset the user may not view (then the user may neither see nor change it)."""
+    return image.built_from_id is not None and visible_built_from(user, image) is None
+
+
 def repository_options(user, image):
     """
     The Link Repository picker: assets of the image's Organization the user may edit (Product_Edit: the link draws

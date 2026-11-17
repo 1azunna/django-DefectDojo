@@ -4,7 +4,8 @@
 Container Image detail (Pro's ViewContainerImage): the image's registry, repository, tag, digest and Package URL, its
 source and revision labels, Built From (with Pro's Link Repository dialog and Unlink), Runs In (the viewer's assets
 whose scans reported it) and Findings in This Image (a fragment loaded into its card, pro_container_image_findings).
-A Built From asset the viewer cannot view reads as none; nothing about it is shown.
+A Built From asset the viewer cannot view reads as none; nothing about it (name, revision, who linked it) is shown,
+and the viewer gets no Link Repository, Change or Unlink (the services refuse those changes too).
 {% endcomment %}
 {% block pro_page_key %}attack-surface-image{% endblock %}
 {% block pro_icon %}fa-solid fa-layer-group{% endblock %}
@@ -108,7 +109,7 @@ A Built From asset the viewer cannot view reads as none; nothing about it is sho
             </div>
             <div class="flex flex-col gap-2">
                 <label class="font-medium" for="link-repository-revision">{% trans "Revision" %} <span class="font-normal text-text-muted">({% trans "optional" %})</span></label>
-                <input id="link-repository-revision" type="text" name="revision" maxlength="255" class="dd-input w-full" value="{{ image.built_from_revision }}" placeholder="{% trans 'Commit, tag or branch' %}">
+                <input id="link-repository-revision" type="text" name="revision" maxlength="255" class="dd-input w-full" value="{% if built_from %}{{ image.built_from_revision }}{% endif %}" placeholder="{% trans 'Commit, tag or branch' %}">
             </div>
         </div>
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary" data-testid="link-repository-submit">{% trans "Link Repository" %}</button></div>

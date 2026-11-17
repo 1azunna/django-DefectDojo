@@ -685,8 +685,10 @@ def images(request):
 
 def _image_page(request, image, form=None):
     user = request.user
-    can_edit = image.pk in queries.editable_image_ids(user, [image.pk])
     built_from = queries.visible_built_from(user, image)
+    # A Built From asset the user cannot view is neither shown nor changeable (the services refuse it as well).
+    can_edit = (image.pk in queries.editable_image_ids(user, [image.pk])
+                and (image.built_from_id is None or built_from is not None))
     add_breadcrumb(title=_("All Images"), url=reverse("pro_container_images"), top_level=True, request=request)
     add_breadcrumb(title=_("Image"), top_level=False, request=request)
     return render(request, "pro/attack_surface/image.html", {
@@ -765,7 +767,8 @@ def image_link_repository(request, image_id):
     """Pro's Link Repository dialog: the image's Built From asset, set by hand."""
     user = request.user
     image = queries.image_or_404(user, image_id)
-    if image.pk not in queries.editable_image_ids(user, [image.pk]):
+    # Refused alike, before the form is read: no permission, or a current Built From asset the user cannot view.
+    if image.pk not in queries.editable_image_ids(user, [image.pk]) or queries.built_from_hidden(user, image):
         raise Http404
     form = LinkRepositoryForm(request.POST, user=user, image=image)
     if not form.is_valid():
