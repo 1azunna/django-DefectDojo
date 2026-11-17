@@ -15,6 +15,7 @@ from django.urls import reverse
 
 from dojo.pro.shell import services
 from dojo.pro.shell.constants import THEME_DARK
+from dojo.pro.shell.queries import search_types
 
 logger = logging.getLogger(__name__)
 register = template.Library()
@@ -47,6 +48,7 @@ def shell_state(context):
                     "prefs": nav["prefs"],
                     "prefsUrl": reverse("pro_shell_prefs"),
                     "searchUrl": reverse("pro_shell_search"),
+                    "searchTypes": list(search_types()),
                     "simpleSearchUrl": reverse("simple_search"),
                 },
             })

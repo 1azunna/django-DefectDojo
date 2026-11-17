@@ -25,7 +25,8 @@ TAG_DEPRECATED = "deprecated"
 TAGS = (TAG_NEW, TAG_BETA, TAG_LOCKED, TAG_LEGACY, TAG_DEPRECATED)
 
 # Quick search (command palette, Search mode).
-SEARCH_TYPES = ("finding", "asset", "organization", "engagement", "test")
+# "location" is searched only while the Locations feature is on (queries.search_types).
+SEARCH_TYPES = ("finding", "asset", "organization", "engagement", "test", "location")
 SEARCH_MIN_QUERY = 2
 SEARCH_MAX_QUERY = 200
 SEARCH_DEFAULT_LIMIT = 12

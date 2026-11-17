@@ -9,16 +9,21 @@ follows Pro's quick-search contract:
      meta: {by_type, truncated}, prefetch: {}}
 
 Query budget: per searched type one SELECT, one tag prefetch where the type has
-tags, and one COUNT only when the page of results is full.
+tags, and one COUNT only when the page of results is full. Locations run under the
+attack surface pages' statement timeout: a search that runs past it contributes no
+rows and is named in ``meta.timed_out``.
 """
 from __future__ import annotations
 
-from crum import impersonate
+import logging
+
+from crum import get_current_user, impersonate
 from django.db.models import Case, FloatField, Q, Value, When
 from django.urls import reverse
 
 from dojo.pro.shell.constants import SEARCH_TYPES
 
+logger = logging.getLogger(__name__)
 _SEPARATOR = " \u203a "  # single right-pointing angle quotation mark, as Pro
 _MAX_ID = 2**31 - 1  # Finding.id is a 32-bit AutoField
 
@@ -192,25 +197,64 @@ def _search_tests(q: str, per_type: int):
     } for t in rows], count
 
 
+def _search_locations(q: str, per_type: int):
+    from dojo.pro.attack_surface.constants import LOCATION_TYPE_LABELS  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.attack_surface.queries import statement_timeout, visible_locations  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    qs = (
+        visible_locations(get_current_user())
+        .filter(location_value__icontains=q)
+        .annotate(dd_rank=_rank_annotation("location_value", q))
+        .order_by("-dd_rank", "location_value", "id")
+    )
+    with statement_timeout():
+        rows, count = _page(qs, per_type)
+    return [{
+        "type": "location",
+        "id": loc.id,
+        "title": loc.location_value,
+        "subtitle": str(LOCATION_TYPE_LABELS.get(loc.location_type, loc.location_type)),
+        "severity": None,
+        "tags": [],
+        "meta": {},
+        "updated": _iso(loc.updated or loc.created),
+        "rank": loc.dd_rank,
+        "url": reverse("pro_location", args=[loc.id]),
+    } for loc in rows], count
+
+
 _SEARCHERS = {
     "finding": _search_findings,
     "asset": _search_assets,
     "organization": _search_organizations,
     "engagement": _search_engagements,
     "test": _search_tests,
+    "location": _search_locations,
 }
+
+
+def search_types() -> tuple[str, ...]:
+    """The searchable types: Locations only while the feature is on (its pages 404 otherwise)."""
+    from dojo.location.feature import locations_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return SEARCH_TYPES if locations_enabled() else tuple(kind for kind in SEARCH_TYPES if kind != "location")
 
 
 def quick_search(user, q: str, *, types=SEARCH_TYPES, limit: int, per_type: int) -> dict:
     """Search the types in ``types`` for ``q`` as ``user``; returns Pro's quick-search contract."""
+    from dojo.pro.attack_surface.queries import ReadTimeoutError  # noqa: PLC0415 -- lazy import, avoids circular dependency
     results: list[dict] = []
     by_type: dict[str, int] = {}
+    timed_out: list[str] = []
     # The get_authorized_* helpers read the current user from crum; pin it to ``user``.
     with impersonate(user):
-        for kind in SEARCH_TYPES:
+        for kind in search_types():
             if kind not in types:
                 continue
-            rows, count = _SEARCHERS[kind](q, per_type)
+            try:
+                rows, count = _SEARCHERS[kind](q, per_type)
+            except ReadTimeoutError:
+                logger.info("shell search: %s search ran past the statement timeout", kind)
+                timed_out.append(kind)
+                continue
             by_type[kind] = count
             results.extend(rows)
     results.sort(key=lambda r: -r["rank"])  # stable: keeps type order within a rank
@@ -219,6 +263,6 @@ def quick_search(user, q: str, *, types=SEARCH_TYPES, limit: int, per_type: int)
     return {
         "count": total,
         "results": page,
-        "meta": {"by_type": by_type, "truncated": total > len(page)},
+        "meta": {"by_type": by_type, "truncated": total > len(page), "timed_out": timed_out},
         "prefetch": {},
     }

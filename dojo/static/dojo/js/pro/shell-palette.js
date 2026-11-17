@@ -2,7 +2,8 @@
  * Command palette (Cmd/Ctrl+K or the rail's Search field), like Pro's.
  *
  * Search mode   GET pro_shell_search (authorized findings, assets, organizations,
- *               engagements, tests) plus matching pages; type tabs filter by kind.
+ *               engagements, tests, locations) plus matching pages; type tabs filter by
+ *               kind (cfg.searchTypes: Locations only while that feature is on).
  * Navigate mode client-side fuzzy match over the permission-filtered nav index
  *               (#dd-nav-index, embedded with json_script); tabs are the rail sections.
  * Empty query   "Recent": the last 8 destinations opened from the palette (localStorage,
@@ -37,9 +38,10 @@
     var recentKey = 'dd.palette.recent:' + (cfg.userId || 'anon');
     var TYPE_ICONS = {
         finding: 'fa-solid fa-bug', asset: 'fa-solid fa-boxes-stacked', organization: 'fa-solid fa-bag-shopping',
-        engagement: 'fa-solid fa-inbox', test: 'fa-solid fa-vial-virus', page: 'fa-solid fa-compass'
+        engagement: 'fa-solid fa-inbox', test: 'fa-solid fa-vial-virus', location: 'fa-solid fa-location-dot',
+        page: 'fa-solid fa-compass'
     };
-    var SEARCH_TABS = ['all', 'finding', 'asset', 'organization', 'engagement', 'test'];
+    var SEARCH_TABS = ['all'].concat(cfg.searchTypes || ['finding', 'asset', 'organization', 'engagement', 'test']);
 
     var state = { mode: 'search', tab: 'all', rows: [], active: -1, query: '', controller: null, timer: null, returnFocus: null };
 
@@ -273,7 +275,7 @@
             .catch(function (err) {
                 if (err && err.name === 'AbortError') { return; }
                 setSeeAll(0);
-                renderRows(localPages, i18n.pages, (err && err.status === 429 && err.message) || i18n.error);
+                renderRows(localPages, i18n.pages, (err && (err.status === 429 || err.status === 503) && err.message) || i18n.error);
             });
     }
 
