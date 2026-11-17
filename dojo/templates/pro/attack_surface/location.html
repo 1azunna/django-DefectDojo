@@ -9,7 +9,7 @@ tables are fragments loaded into their cards (pro_location_assets / pro_location
 {% block pro_icon %}fa-solid fa-location-dot{% endblock %}
 {% block pro_title %}<span class="break-all">{{ location.location_value }}</span>{% endblock %}
 {% block pro_tag %} {% if location.overall_status == "Active" %}<span class="dd-tag dd-tag--danger" data-pro-overall-status>{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok" data-pro-overall-status>{% trans "Mitigated" %}</span>{% endif %}{% endblock %}
-{% block pro_subtitle %}<span data-pro-location-type>{{ type_label }}</span>{% if first_seen %}<span class="mr-1">,</span> {% trans "First Seen" %} <span data-testid="location-first-seen">{{ first_seen|date:"M. d, Y h:i A" }}</span>{% endif %}{% if last_seen %}<span class="mr-1">,</span> {% trans "Last Seen" %} <span data-testid="location-last-seen">{{ last_seen|date:"M. d, Y h:i A" }}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "None of your references records when this location was seen" as unseen %}<span data-pro-location-type>{{ type_label }}</span><span class="mr-1">,</span> {% trans "First Seen" %} <span data-testid="location-first-seen">{% if first_seen %}{{ first_seen|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{{ unseen }}"></span>{% endif %}</span><span class="mr-1">,</span> {% trans "Last Seen" %} <span data-testid="location-last-seen">{% if last_seen %}{{ last_seen|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{{ unseen }}"></span>{% endif %}</span>{% endblock %}
 {% block pro_actions %}
     {% if can_edit or can_delete %}
         <details class="relative" data-pro-menu>

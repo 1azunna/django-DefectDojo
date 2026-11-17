@@ -313,6 +313,31 @@ class AttackSurfaceDetailTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestC
         self.assertEqual(3, admin.context["metrics"]["severity"]["total"])
         self.assertIn("AS1 Bravo Secret", self.get(self.admin, "pro_location_assets", location).content.decode())
 
+    def test_seen_dates_come_from_the_users_own_references(self):
+        shared = self.shared.location
+        early, late = timezone.now() - timezone.timedelta(days=4000), timezone.now() + timezone.timedelta(days=4000)
+        # Bravo's references (hidden from the owner) span far wider than Alpha's.
+        LocationProductReference.unfiltered.filter(location=shared, product=self.bravo).update(created=early, updated=late)
+        LocationFindingReference.unfiltered.filter(location=shared, finding=self.fb).update(created=early, updated=late)
+        Location.objects.filter(pk=shared.pk).update(created=early, updated=late)
+        alpha = [*LocationProductReference.unfiltered.filter(location=shared, product=self.alpha),
+                 *LocationFindingReference.unfiltered.filter(location=shared, finding__test=self.alpha_test)]
+        page = self.get(self.owner, "pro_location", shared.id)
+        self.assertEqual((min(r.created for r in alpha), max(r.updated for r in alpha)),
+                         (page.context["first_seen"], page.context["last_seen"]))
+        admin = self.get(self.admin, "pro_location", shared.id)
+        self.assertEqual((early, late), (admin.context["first_seen"], admin.context["last_seen"]))
+        # A location no one references has no seen dates of anyone's: unavailable, never the row's own timestamps.
+        orphan = URL.get_or_create_from_values(host="orphan.example.com").location
+        Location.objects.filter(pk=orphan.pk).update(created=early, updated=late)
+        page = self.get(self.admin, "pro_location", orphan.id)
+        self.assertEqual((None, None), (page.context["first_seen"], page.context["last_seen"]))
+        content = page.content.decode()
+        first = content[content.index('data-testid="location-first-seen"'):]
+        self.assertIn('class="dd-unavailable"', first[:first.index("</span></span>") + 14])
+        self.assertNotIn(early.strftime("%b. %d, %Y"), content)
+        self.assertNotIn(late.strftime("%b. %d, %Y"), content)
+
     def test_findings_table_sorts_and_filters(self):
         location = self.shared.location_id
 

@@ -145,10 +145,16 @@ def location_or_404(user, location_id, permission=Permissions.Location_View):
 
 
 def seen_dates(user, location):
-    """First and last seen: the earliest and latest of the user's asset references, else the row's own dates."""
-    dates = authorized_product_references(user).filter(location=location).aggregate(first=Min("created"),
-                                                                                    last=Max("updated"))
-    return dates["first"] or location.created, dates["last"] or location.updated
+    """
+    First and last seen: the earliest creation and latest update among the user's own asset and finding references
+    to ``location`` (two aggregates). ``None`` when the user has none: the row's own timestamps are global (another
+    asset may have recorded it), so they are never shown in their place.
+    """
+    spans = [references.filter(location=location).aggregate(first=Min("created"), last=Max("updated"))
+             for references in (authorized_product_references(user), authorized_finding_references(user))]
+    firsts = [span["first"] for span in spans if span["first"]]
+    lasts = [span["last"] for span in spans if span["last"]]
+    return (min(firsts) if firsts else None), (max(lasts) if lasts else None)
 
 
 # Assets table ("Referenced By").
