@@ -1,0 +1,134 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+AI Inventory (Pro's AllAiInventory): the summary tiles, the authorization pills with Shadow AI Only, and the inventory
+table with its decision panel. This edition has no AI inventory scanner and no AI governance policies, so the one kind
+it can show is the AI Package (a finding whose component is a package of dojo/pro/attack_surface/ai.py's catalog), every
+other kind's tile is unavailable, and every component is undecided (Needs Review), as Pro treats a component no policy
+has evaluated. AI Governance Policies is locked.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-ai-inventory{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{% trans "AI Inventory" %}{% endblock %}
+{% block pro_actions %}
+    <span class="dd-btn dd-btn--secondary opacity-60 cursor-not-allowed" aria-disabled="true" title="{% trans 'Not available in this edition' %}"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> {% trans "AI Governance Policies" %} <span class="dd-tag dd-tag--sm dd-tag--locked"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Locked" %}</span></span>
+    <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{{ request.get_full_path }}" title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'AI Inventory' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0">{% trans "The AI in the code and on developer machines: coding assistants and their rules files, MCP servers, models, AI packages, AI service endpoints, agent skills and agent extensions, with the decision the policies make about each one." %}</p>
+        <p class="m-0 text-sm text-text-muted">{% trans "This edition has no AI inventory scanner: it lists the AI packages that scanners reported findings on (a finding's component is a known AI SDK, agent framework or ML library). The other kinds cannot be detected, and with no AI governance policy every package still needs review." %}</p>
+        <div class="dd-grid dd-grid--kpis" data-ai-tiles>
+            {% for tile in tiles %}
+                {% if tile.value is None %}
+                    <div class="dd-kpi" data-ai-tile="{{ tile.key }}">
+                        <span class="dd-kpi__label flex items-start justify-between gap-2">{{ tile.label }} <i class="{{ tile.icon }}" aria-hidden="true"></i></span>
+                        <span class="dd-kpi__value"><span class="dd-unavailable" title="{% trans 'Not detected in this edition: it has no AI inventory scanner.' %}"></span></span>
+                    </div>
+                {% else %}
+                    <a class="dd-kpi{% if tile.active %} dd-kpi--ok{% endif %}" href="{{ tile.href }}" data-ai-tile="{{ tile.key }}" title="{% if tile.active %}{% blocktrans with kind=tile.label %}Clear the {{ kind }} filter{% endblocktrans %}{% else %}{% blocktrans with kind=tile.label %}Show only {{ kind }}{% endblocktrans %}{% endif %}">
+                        <span class="dd-kpi__label flex items-start justify-between gap-2">{{ tile.label }} <i class="{{ tile.icon }}" aria-hidden="true"></i></span>
+                        <span class="dd-kpi__value">{{ tile.value|intcomma }}</span>
+                    </a>
+                {% endif %}
+            {% endfor %}
+            {% if ai_keys %}
+                <a class="dd-kpi dd-kpi--danger" href="{% url 'open_findings' %}?tags={{ ai_secret_tag|urlencode }}" data-ai-tile="ai_keys" title="{% trans 'Open the active Findings tagged ai-secret' %}">
+                    <span class="dd-kpi__label flex items-start justify-between gap-2">{% trans "AI Provider Keys" %} <i class="fa-solid fa-key" aria-hidden="true"></i></span>
+                    <span class="dd-kpi__value">{{ ai_keys|intcomma }}</span>
+                </a>
+            {% else %}
+                <div class="dd-kpi" data-ai-tile="ai_keys" title="{% trans 'Your active findings tagged ai-secret' %}">
+                    <span class="dd-kpi__label flex items-start justify-between gap-2">{% trans "AI Provider Keys" %} <i class="fa-solid fa-key" aria-hidden="true"></i></span>
+                    <span class="dd-kpi__value">0</span>
+                </div>
+            {% endif %}
+        </div>
+        <div class="flex flex-wrap items-center gap-2" data-ai-pills>
+            {% for pill in pills %}
+                <a class="dd-tag {{ pill.tag }}{% if pill.active %} ring-2 ring-current{% endif %}" href="{{ pill.href }}" data-ai-pill="{{ pill.key }}"{% if pill.key != "needs_review" %} title="{% trans 'No AI governance policy exists in this edition, so no component is decided.' %}"{% else %} title="{% trans 'Not evaluated yet. It is treated as needing review until a policy decides it.' %}"{% endif %}>{{ pill.label }}: {{ pill.value|intcomma }}</a>
+            {% endfor %}
+            <span class="flex-1"></span>
+            <a class="dd-btn dd-btn--text dd-btn--sm" href="{{ shadow_href }}" role="switch" aria-checked="{{ shadow|yesno:'true,false' }}" data-ai-shadow><i class="fa-regular {% if shadow %}fa-square-check{% else %}fa-square{% endif %}" aria-hidden="true"></i> {% trans "Shadow AI Only" %}</a>
+            <i class="fa-solid fa-circle-question text-text-muted" tabindex="0" title="{% trans 'Shadow AI is every component no policy has authorized: unauthorized ones and ones still needing review.' %}" aria-label="{% trans 'Shadow AI is every component no policy has authorized: unauthorized ones and ones still needing review.' %}"></i>
+        </div>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-label="{% trans 'AI components' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-ai-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-ai-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-ai-inventory" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-ai-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-ai-inventory" data-pro-default-hidden="organization versions active_findings findings purl">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col" class="w-8"><span class="sr-only">{% trans "Reason" %}</span></th>
+                    {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                </tr></thead>
+                <tbody>
+                    {% for row in page.object_list %}
+                        <tr data-ai-row="{{ row.ai_name }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Why this decision' %}" title="{% trans 'Why this decision' %}"><i class="fa-solid fa-circle-info" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-[24rem] max-w-[80vw] p-3 flex flex-col gap-2 whitespace-normal" data-ai-why>
+                                        <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                                            <dt class="font-semibold">{% trans "Decision" %}</dt><dd class="m-0"><span class="dd-tag dd-tag--sm {{ row.authorization_tag }}">{{ row.authorization_label }}</span></dd>
+                                            <dt class="font-semibold">{% trans "Policy" %}</dt><dd class="m-0">{% trans "Not evaluated yet. It is treated as needing review until a policy decides it." %}</dd>
+                                            <dt class="font-semibold">{% trans "Match" %}</dt><dd class="m-0">{% trans "Component name" %}: <code>{{ row.ai_name }}</code></dd>
+                                        </dl>
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="name" class="max-w-[16rem]"><span class="flex items-center gap-2"><i class="fa-solid fa-cubes text-text-muted" aria-hidden="true"></i><span class="truncate" title="{{ row.name }}">{{ row.name }}</span></span></td>
+                            <td data-col="kind">{{ row.kind_label }}</td>
+                            <td data-col="category">{{ row.category_label }}</td>
+                            <td data-col="provider">{{ row.provider }}</td>
+                            <td data-col="authorization"><span class="dd-tag dd-tag--sm {{ row.authorization_tag }}">{{ row.authorization_label }}</span></td>
+                            <td data-col="evidence" class="min-w-[12rem] max-w-[18rem]"><a href="{% url 'all_findings' %}?component_name={{ row.name|urlencode }}&amp;test__engagement__product={{ row.test__engagement__product_id }}" style="color: var(--dd-link);">{% blocktrans count counter=row.findings %}Reported by {{ counter }} finding{% plural %}Reported by {{ counter }} findings{% endblocktrans %}</a>{% if row.versions %} <span class="text-text-muted">({{ row.versions }})</span>{% endif %}</td>
+                            <td data-col="asset" class="max-w-[14rem]"><a class="block truncate" href="{% url 'view_product' row.test__engagement__product_id %}" style="color: var(--dd-link);" title="{{ row.test__engagement__product__name }}">{{ row.test__engagement__product__name }}</a></td>
+                            <td data-col="organization" class="max-w-[12rem]" hidden><span class="block truncate" title="{{ row.test__engagement__product__prod_type__name }}">{{ row.test__engagement__product__prod_type__name }}</span></td>
+                            <td data-col="versions" hidden>{{ row.versions }}</td>
+                            <td data-col="active_findings" class="tabular-nums" hidden>{{ row.active_findings|intcomma }}</td>
+                            <td data-col="findings" class="tabular-nums" hidden>{{ row.findings|intcomma }}</td>
+                            <td data-col="last_seen" class="whitespace-nowrap">{% if row.last_seen %}{{ row.last_seen|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{% trans 'The findings carry no date.' %}"></span>{% endif %}</td>
+                            <td data-col="source_ref" class="max-w-[12rem]">{% if row.source_ref %}<code class="block truncate" title="{{ row.source_ref }}">{{ row.source_ref }}</code>{% else %}<span class="dd-unavailable" title="{% trans 'No test or engagement of these findings records a branch or commit.' %}"></span>{% endif %}</td>
+                            <td data-col="purl" class="max-w-[16rem]" hidden><code class="block truncate" title="{{ row.purl }}">{{ row.purl }}</code></td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}"><div class="dd-empty">
+                            <i class="fa-solid fa-robot dd-empty__icon" aria-hidden="true"></i>
+                            {% if filtered %}
+                                <p class="dd-empty__title">{% trans "No AI components match these filters." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <p class="dd-empty__title">{% trans "No AI Inventory Yet" %}</p>
+                                <p class="m-0 max-w-[28rem] whitespace-normal text-center text-sm text-text-muted">{% trans "AI packages appear here when a scan reports a finding whose component is a known AI SDK, agent framework or ML library on one of your assets." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-ai-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

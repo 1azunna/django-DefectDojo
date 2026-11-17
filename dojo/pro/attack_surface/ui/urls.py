@@ -28,4 +28,9 @@ urlpatterns = [
          name="pro_container_image_link"),
     path("location/images/<int:image_id>/unlink_repository", views.image_unlink_repository,
          name="pro_container_image_unlink"),
+    path("location/cloud", views.cloud_resources, name="pro_cloud_resources"),
+    path("location/ai-inventory", views.ai_inventory, name="pro_ai_inventory"),
+    path("location/domains", views.domains, name="pro_domains"),
+    path("location/ips", views.ip_addresses, name="pro_ip_addresses"),
+    path("location/certificates", views.certificates, name="pro_certificates"),
 ]

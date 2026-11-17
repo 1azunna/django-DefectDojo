@@ -1,0 +1,67 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+All Domains and All IP Addresses (Pro's AllLocationDomains / AllLocationIps, the Locations table filtered to domain or ip
+locations): OSS has neither location type, so each row is a host of the URLs the viewer can see, a domain or an IP
+address, with the counts of the viewer's own references to those URLs.
+{% endcomment %}
+{% block pro_page_key %}{{ page_key }}{% endblock %}
+{% block pro_icon %}{{ icon }}{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-host-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-host-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table=page_key %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% if kind == "ip" %}{% trans "Derived from URLs: one row per IP address that a URL you can see points at. Hosts that are names are on All Domains." %}{% else %}{% trans "Derived from URLs: one row per host name of the URLs you can see. Hosts that are IP addresses are on All IP Addresses." %}{% endif %}</p>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-hosts-top" %}
+        <div class="dd-table-wrap" data-pro-table="{{ page_key }}">
+            <table class="dd-table">
+                <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for row in page.object_list %}
+                        <tr>
+                            <td data-col="type">{{ type_label }}</td>
+                            <td data-col="value" class="max-w-[28rem]"><span class="block truncate" title="{{ row.host }}">{{ row.host }}</span></td>
+                            <td data-col="urls" class="tabular-nums">{{ row.urls|intcomma }}</td>
+                            <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{{ row.active_findings|intcomma }}</td>
+                            <td data-col="total_findings" class="tabular-nums">{{ row.total_findings|intcomma }}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                            <i class="fa-solid fa-location-dot dd-empty__icon" aria-hidden="true"></i>
+                            {% if filtered %}
+                                <p class="dd-empty__title">{% trans "No locations match these filters." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <p class="dd-empty__title">{% trans "No locations found." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-hosts-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

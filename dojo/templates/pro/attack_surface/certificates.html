@@ -1,0 +1,77 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+All Certificates (Pro's AllLocationCertificates, the Locations table filtered to certificate locations, one row per
+SHA-256 fingerprint): the Certificate records whose Seen On assets the viewer may view, with the counts of the viewer's
+own findings and assets. Nothing in this edition writes the records yet (dojo/pro/attack_surface/models.py says what
+would), so the page shows Pro's empty state until something does.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-certificates{% endblock %}
+{% block pro_icon %}fa-solid fa-certificate{% endblock %}
+{% block pro_title %}{% trans "All Certificates" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'All Certificates' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-cert-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-cert-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-certificates" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% trans "No scanner or connector in this edition reports certificates as records yet: they appear here once one does, one row per SHA-256 fingerprint on the assets you can see." %}</p>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-certificates-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-certificates" data-pro-default-hidden="subject subject_alt_names serial_number not_before created updated">
+            <table class="dd-table">
+                <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for certificate in page.object_list %}
+                        <tr data-certificate-id="{{ certificate.id }}">
+                            <td data-col="id" class="tabular-nums">{{ certificate.id }}</td>
+                            <td data-col="value" class="max-w-[22rem]"><span class="block truncate" title="{{ certificate.value_text }}">{{ certificate.value_text }}</span></td>
+                            <td data-col="organization" class="max-w-[12rem]"><span class="block truncate" title="{{ certificate.organization.name }}">{{ certificate.organization.name }}</span></td>
+                            <td data-col="subject" class="max-w-[20rem]" hidden><span class="block truncate" title="{{ certificate.subject }}">{{ certificate.subject }}</span></td>
+                            <td data-col="subject_alt_names" class="max-w-[20rem]" hidden><span class="block truncate" title="{{ certificate.subject_alt_names|join:', ' }}">{{ certificate.subject_alt_names|join:", " }}</span></td>
+                            <td data-col="issuer" class="max-w-[20rem]">{% if certificate.issuer %}<span class="block truncate" title="{{ certificate.issuer }}">{{ certificate.issuer }}</span>{% else %}<span class="dd-unavailable" title="{% trans 'The scan did not report the issuer.' %}"></span>{% endif %}</td>
+                            <td data-col="fingerprint" class="max-w-[14rem]"><code class="block truncate" title="{{ certificate.sha256_fingerprint }}">{{ certificate.sha256_fingerprint }}</code></td>
+                            <td data-col="serial_number" hidden><code>{{ certificate.serial_number }}</code></td>
+                            <td data-col="not_before" class="whitespace-nowrap" hidden>{% if certificate.not_before %}{{ certificate.not_before|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{% trans 'The scan did not report the validity period.' %}"></span>{% endif %}</td>
+                            <td data-col="not_after" class="whitespace-nowrap">{% if certificate.not_after %}{{ certificate.not_after|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{% trans 'The scan did not report the validity period.' %}"></span>{% endif %}</td>
+                            <td data-col="overall_status">{% if certificate.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{{ certificate.active_findings|intcomma }}</td>
+                            <td data-col="total_findings" class="tabular-nums">{{ certificate.total_findings|intcomma }}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ certificate.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ certificate.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ certificate.total_assets|intcomma }}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{{ certificate.created|date:"M. d, Y h:i A" }}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{{ certificate.updated|date:"M. d, Y h:i A" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                            <i class="fa-solid fa-location-dot dd-empty__icon" aria-hidden="true"></i>
+                            {% if filtered %}
+                                <p class="dd-empty__title">{% trans "No locations match these filters." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <p class="dd-empty__title">{% trans "No locations found." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-certificates-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

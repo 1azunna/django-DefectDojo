@@ -9,7 +9,10 @@ references directly: counts, statuses and seen dates come from the user's refere
 Dependencies and Source Code are read from the user's findings (component name and version; file path and line),
 the Dependencies list merged with the Pro ``Dependency`` records of the user's Organizations (one record per
 Organization and package; see its section below). Container Images are the Pro ``ContainerImage`` records whose Runs
-In assets the user may view (see their section below).
+In assets the user may view (see their section below), and Certificates the ``Certificate`` records the same way.
+Domains and IP Addresses are the hosts of the user's URL locations, Cloud Resources the Google Cloud projects the
+Google connectors mapped to the user's assets, and the AI Inventory the user's findings on a catalog AI package (each
+in its section below).
 
 Every list is paginated by its view and runs a fixed number of queries per page, whatever its length. The pages run
 under the hierarchy statement timeout (``statement_timeout``), which bounds what no cap can: sorting or filtering
@@ -18,7 +21,7 @@ finding.
 """
 import json
 
-from django.contrib.postgres.aggregates import StringAgg
+from django.contrib.postgres.aggregates import ArrayAgg, StringAgg
 from django.core.exceptions import EmptyResultSet
 from django.db import connection
 from django.db.models import (
@@ -27,6 +30,7 @@ from django.db.models import (
     Count,
     Exists,
     F,
+    Func,
     IntegerField,
     Max,
     Min,
@@ -36,7 +40,8 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Coalesce, Concat, TruncMonth
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim, TruncMonth
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 
@@ -52,9 +57,14 @@ from dojo.location.queries import (
     mark_tags_readable,
     readable_tag_match,
 )
+from dojo.location.status import FindingLocationStatus, ProductLocationStatus
 from dojo.models import DojoMeta, Finding, Product, Product_Type
+from dojo.pro.attack_surface import ai
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES, SUPPORT_LEVEL_NOT_SET
 from dojo.pro.attack_surface.models import (
+    Certificate,
+    CertificateAsset,
+    CertificateFinding,
     ContainerImage,
     ContainerImageAsset,
     ContainerImageFinding,
@@ -63,6 +73,8 @@ from dojo.pro.attack_surface.models import (
     DependencyFinding,
 )
 from dojo.pro.attack_surface.purl import GENERIC, finding_component_name
+from dojo.pro.connectors.constants import RecordKind, RecordState
+from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest
 from dojo.pro.explorer.constants import NUMERICAL_SEVERITY
 from dojo.pro.explorer.filtering import Condition, apply_conditions
 from dojo.pro.explorer.queries import order_expressions
@@ -977,3 +989,311 @@ def image_severity_breakdown(user, image):
                   .annotate(n=Count("id")))
     rows = [{"severity": severity, "count": counts.get(severity, 0)} for severity in SEVERITIES]
     return {"total": sum(row["count"] for row in rows), "rows": rows}
+
+
+def _tie_count(ties, field):
+    """A correlated COUNT over ``ties`` (already filtered on ``<field>=OuterRef("pk")``), 0 when there are none."""
+    return Coalesce(Subquery(ties.order_by().values(field).annotate(n=Count("pk")).values("n")[:1],
+                             output_field=IntegerField()), 0)
+
+
+def _status(active_findings="active_findings", active_assets="active_assets"):
+    """Overall Status: Active while any of the user's findings or asset references is active."""
+    return Case(When(Q(**{f"{active_findings}__gt": 0}) | Q(**{f"{active_assets}__gt": 0}), then=Value("Active")),
+                default=Value("Mitigated"), output_field=CharField())
+
+
+def _count_of(queryset, condition=None):
+    """
+    COUNT(*) of ``queryset`` as a scalar subquery (``condition``: count only the rows it matches). The queryset may be
+    correlated to the outer query; one row comes back whatever its size.
+    """
+    counted = Case(When(condition, then=Value(1))) if condition is not None else Value(1)
+    return Coalesce(Subquery(queryset.order_by().annotate(n=Func(counted, function="COUNT")).values("n")[:1],
+                             output_field=IntegerField()), 0)
+
+
+# --------------------------------------------------------------------------------------------------
+# Domains and IP Addresses (derived from the hosts of the user's URL locations)
+# --------------------------------------------------------------------------------------------------
+# One row per host of the URL locations the user may view (the All URLs rows): an IP address when the host is one,
+# a domain otherwise, so every visible host is on exactly one of the two pages. OSS stores an IP host in its compressed
+# form (URL.clean_host) and a name that failed IDNA validation lower-cased with host_validation_failure set, so the
+# address patterns below only have to match canonical text. Counts come from the user's references to those URLs
+# (authorized_finding_references / authorized_product_references), distinct across the host's URLs.
+
+IPV4_RE = r"^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$"
+IPV6_RE = r"^[0-9a-f.]*:[0-9a-f:.]*(%.+)?$"
+DOMAIN, IP = "domain", "ip"
+IS_IP = Q(host_validation_failure=False) & (Q(host__regex=IPV4_RE) | Q(host__regex=IPV6_RE))
+
+HOST_FIELDS = {
+    "value": "host",
+    "urls": "urls",
+    "overall_status": "overall_status",
+    "active_findings": "active_findings",
+    "total_findings": "total_findings",
+    "mitigated_findings": "mitigated_findings",
+    "active_assets": "active_assets",
+    "total_assets": "total_assets",
+}
+HOST_ORDERING = {key: (field, False) for key, field in HOST_FIELDS.items()}
+DEFAULT_HOST_ORDER = "value"
+
+
+def host_urls(user, kind):
+    """The user's URL locations whose host is a domain (``kind`` DOMAIN) or an IP address (``kind`` IP)."""
+    urls = URL.objects.filter(location_id__in=visible_locations(user).values("pk")).exclude(host="").order_by()
+    return urls.filter(IS_IP) if kind == IP else urls.exclude(IS_IP)
+
+
+def host_rows(user, kind, *, search="", conditions=(), order=None):
+    """
+    All Domains (``kind`` DOMAIN) or All IP Addresses (``kind`` IP): one row per host with its URL count and the
+    user's finding and asset counts (one GROUP BY with correlated counts). Returns ``(values queryset, order)``.
+    """
+    visible = visible_locations(user).values("pk")
+    findings = authorized_finding_references(user).filter(location_id__in=visible, location__url__host=OuterRef("host"))
+    assets = authorized_product_references(user).filter(location_id__in=visible, location__url__host=OuterRef("host"))
+    active_finding, active_asset = Q(status=FindingLocationStatus.Active), Q(status=ProductLocationStatus.Active)
+    rows = host_urls(user, kind)
+    if search:
+        rows = rows.filter(host__icontains=search)
+    rows = (rows.values("host")
+            .annotate(urls=Count("id"),
+                      total_findings=_distinct_count(findings, "finding_id"),
+                      active_findings=_distinct_count(findings.filter(active_finding), "finding_id"),
+                      total_assets=_distinct_count(assets, "product_id"),
+                      active_assets=_distinct_count(assets.filter(active_asset), "product_id"))
+            .annotate(mitigated_findings=F("total_findings") - F("active_findings"), overall_status=_status()))
+    rows = apply_conditions(rows, conditions, HOST_FIELDS)
+    order, expressions = order_expressions(order, HOST_ORDERING, DEFAULT_HOST_ORDER, F("host").asc())
+    return rows.order_by(*expressions), order
+
+
+def _distinct_count(queryset, field):
+    """COUNT(DISTINCT ``field``) over ``queryset`` (correlated to the outer row) as a scalar subquery."""
+    return Coalesce(Subquery(queryset.order_by().annotate(n=Func(F(field), function="COUNT",
+                                                                  template="%(function)s(DISTINCT %(expressions)s)"))
+                             .values("n")[:1], output_field=IntegerField()), 0)
+
+
+# --------------------------------------------------------------------------------------------------
+# Cloud Resources (the Google Cloud projects the Google connectors found, on the user's assets)
+# --------------------------------------------------------------------------------------------------
+# Pro's cloud locations are "the cloud accounts and services findings were reported against". The fork's connectors
+# know one such resource: the Google Cloud project. Google Cloud maps each project to an asset, and Google Cloud SCC
+# and Artifact Analysis import each project's findings into an asset. A row is one project (its PROJECT_ID attribute)
+# on the user's assets: only records mapped to an asset the user may view count, so a project mapped only to hidden
+# assets has no row, and its sources, seen dates, assets and findings come from the user's records only. Findings are
+# the user's findings in the tests those records imported; an asset reference is active while discovery still finds
+# the project there (the record is not Missing). Unmapped records are connector triage, not attack surface.
+
+CLOUD_CONNECTORS = ("google-cloud", "google-scc", "gcp-artifact-analysis")
+CLOUD_RECORD_KINDS = (RecordKind.PROJECT, RecordKind.ASSET)
+CLOUD_PROVIDER = "Google Cloud"
+
+CLOUD_FIELDS = {
+    "value": "project",
+    "assets": "asset_names",
+    "overall_status": "overall_status",
+    "active_findings": "active_findings",
+    "total_findings": "total_findings",
+    "mitigated_findings": "mitigated_findings",
+    "active_assets": "active_assets",
+    "total_assets": "total_assets",
+    "first_seen": "first_seen__date",
+    "last_seen": "last_seen__date",
+}
+CLOUD_ORDERING = {**{key: (field, False) for key, field in CLOUD_FIELDS.items() if key not in {"first_seen", "last_seen"}},
+                  "first_seen": ("first_seen", False), "last_seen": ("last_seen", True)}
+DEFAULT_CLOUD_ORDER = "value"
+
+
+def _project(prefix=""):
+    """A record's Google Cloud project id: its PROJECT_ID attribute, else its vendor name."""
+    return Coalesce(NullIf(KeyTextTransform("PROJECT_ID", f"{prefix}attributes"), Value("")),
+                    F(f"{prefix}vendor_name"), output_field=CharField())
+
+
+def cloud_records(user):
+    """The Google connector records of a project mapped to an asset the user may view."""
+    return (UpstreamRecord.objects.order_by()
+            .filter(connector__connector_key__in=CLOUD_CONNECTORS, kind__in=CLOUD_RECORD_KINDS,
+                    product__in=get_authorized_products(Permissions.Location_View, user).order_by().values("id"))
+            .annotate(project=_project()).exclude(project=""))
+
+
+def cloud_rows(user, *, search="", conditions=(), order=None):
+    """All Cloud Resources. Returns ``(values queryset, effective_order)``."""
+    tests = (UpstreamRecordTest.objects.order_by()
+             .filter(test__isnull=False, record__connector__connector_key__in=CLOUD_CONNECTORS,
+                     record__kind__in=CLOUD_RECORD_KINDS,
+                     record__product__in=get_authorized_products(Permissions.Location_View, user).order_by().values("id"))
+             .annotate(project=_project("record__")).filter(project=OuterRef(OuterRef("project"))).values("test_id"))
+    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(test_id__in=tests)
+    rows = cloud_records(user)
+    if search:
+        rows = rows.filter(project__icontains=search)
+    rows = (rows.values("project")
+            .annotate(sources=StringAgg("connector__connector_key", delimiter=",", distinct=True, default=Value("")),
+                      asset_names=StringAgg("product__name", delimiter=", ", distinct=True, default=Value("")),
+                      total_assets=Count("product_id", distinct=True),
+                      active_assets=Count("product_id", distinct=True, filter=~Q(state=RecordState.MISSING)),
+                      first_seen=Min("first_seen"),
+                      last_seen=Max("last_seen"),
+                      total_findings=_count_of(findings),
+                      active_findings=_count_of(findings, Q(active=True)))
+            .annotate(mitigated_findings=F("total_findings") - F("active_findings"), overall_status=_status()))
+    rows = apply_conditions(rows, conditions, CLOUD_FIELDS)
+    order, expressions = order_expressions(order, CLOUD_ORDERING, DEFAULT_CLOUD_ORDER, F("project").asc())
+    return rows.order_by(*expressions), order
+
+
+# --------------------------------------------------------------------------------------------------
+# Certificates (the Certificate records; nothing writes them yet, see models)
+# --------------------------------------------------------------------------------------------------
+# Visibility and counts follow Container Images: a certificate is seen by the users who may view one of its Seen On
+# assets (every certificate for a superuser), and every count comes from the user's own findings and assets.
+
+CERTIFICATE_FIELDS = {
+    "id": "id",
+    "value": "value_text",
+    "organization": "organization__name",
+    "common_name": "common_name",
+    "subject": "subject",
+    "issuer": "issuer",
+    "fingerprint": "sha256_fingerprint",
+    "serial_number": "serial_number",
+    "not_before": "not_before__date",
+    "not_after": "not_after__date",
+    "overall_status": "overall_status",
+    "active_findings": "active_findings",
+    "total_findings": "total_findings",
+    "mitigated_findings": "mitigated_findings",
+    "active_assets": "active_assets",
+    "total_assets": "total_assets",
+    "created": "created__date",
+    "updated": "updated__date",
+}
+CERTIFICATE_ORDERING = {**{key: (field, False) for key, field in CERTIFICATE_FIELDS.items()},
+                        "not_before": ("not_before", True), "not_after": ("not_after", True),
+                        "created": ("created", False), "updated": ("updated", False)}
+DEFAULT_CERTIFICATE_ORDER = "-id"
+
+
+def visible_certificates(user):
+    """Certificates with a Seen On asset the user may view (every certificate for a superuser), as an id filter."""
+    if user.is_superuser:
+        return Certificate.objects.all()
+    return Certificate.objects.filter(
+        pk__in=CertificateAsset.objects.filter(product__in=image_products(user)).values("certificate_id"))
+
+
+def certificate_rows(user, *, search="", conditions=(), order=None):
+    """All Certificates. Returns ``(queryset, effective_order)``."""
+    findings = get_authorized_findings(Permissions.Finding_View, user=user).order_by().values("id")
+    mine = CertificateFinding.objects.filter(certificate=OuterRef("pk"), finding__in=findings)
+    seen_on = CertificateAsset.objects.filter(certificate=OuterRef("pk"), product__in=image_products(user))
+    active_on = seen_on.filter(Exists(CertificateFinding.objects.filter(
+        certificate=OuterRef("certificate"), finding__in=findings, finding__active=True,
+        finding__test__engagement__product=OuterRef("product"))))
+    certificates = visible_certificates(user).select_related("organization").annotate(
+        total_findings=_tie_count(mine, "certificate"),
+        active_findings=_tie_count(mine.filter(finding__active=True), "certificate"),
+        total_assets=_tie_count(seen_on, "certificate"),
+        active_assets=_tie_count(active_on, "certificate"),
+        value_text=Coalesce(NullIf("common_name", Value("")), "sha256_fingerprint", output_field=CharField()),
+    ).annotate(mitigated_findings=F("total_findings") - F("active_findings"),
+               overall_status=Case(When(active_findings__gt=0, then=Value("Active")), default=Value("Mitigated"),
+                                   output_field=CharField()))
+    if search:
+        certificates = certificates.filter(Q(value_text__icontains=search) | Q(sha256_fingerprint__icontains=search)
+                                           | Q(subject__icontains=search))
+    certificates = apply_conditions(certificates, conditions, CERTIFICATE_FIELDS)
+    order, expressions = order_expressions(order, CERTIFICATE_ORDERING, DEFAULT_CERTIFICATE_ORDER, F("id").desc())
+    return certificates.order_by(*expressions), order
+
+
+# --------------------------------------------------------------------------------------------------
+# AI Inventory (the user's findings whose component is a package of the AI catalog)
+# --------------------------------------------------------------------------------------------------
+# One row per (asset, catalog package): the user's findings on that asset whose component name, normalized as
+# ai.normalize does, is a catalog key. Kind is always AI Package (the only kind this edition can detect) and the
+# authorization always Needs Review (there are no AI governance policies to decide it; Pro treats a component no
+# policy has evaluated the same way). Source Ref is the branch or commit of the newest such finding's test (else its
+# engagement's) that has one.
+
+AI_FIELDS = {
+    "name": "name",
+    "kind": "kind",
+    "category": "category",
+    "provider": "provider",
+    "authorization": "authorization",
+    "asset": "test__engagement__product__name",
+    "organization": "test__engagement__product__prod_type__name",
+    "versions": "versions",
+    "findings": "findings",
+    "active_findings": "active_findings",
+    "last_seen": "last_seen",
+    "source_ref": "source_ref",
+}
+AI_ORDERING = {**{key: (field, False) for key, field in AI_FIELDS.items()},
+               "name": ("ai_name", False), "last_seen": ("last_seen", True), "source_ref": ("source_ref", True)}
+DEFAULT_AI_ORDER = "name"
+
+
+def _catalog_case(index):
+    """CASE over the normalized name: the catalog's provider (``index`` 0) or category (``index`` 1)."""
+    return Case(*[When(ai_name=name, then=Value(entry[index])) for name, entry in ai.CATALOG.items()],
+                default=Value(""), output_field=CharField())
+
+
+def ai_findings(user):
+    """The user's findings whose normalized component name is a catalog package."""
+    normalized = Lower(Func(Trim("component_name"), Value(ai.SEPARATORS_SQL), Value("-"), Value("g"),
+                            function="regexp_replace", output_field=CharField()))
+    return (get_authorized_findings(Permissions.Finding_View, user=user).order_by()
+            .annotate(ai_name=normalized).filter(ai_name__in=list(ai.CATALOG)))
+
+
+def ai_rows(user, *, search="", conditions=(), order=None, shadow=False):
+    """The AI Inventory table. Returns ``(values queryset, effective_order)``."""
+    source_ref = Coalesce(NullIf("test__commit_hash", Value("")), NullIf("test__branch_tag", Value("")),
+                          NullIf("test__engagement__commit_hash", Value("")),
+                          NullIf("test__engagement__branch_tag", Value("")), output_field=CharField())
+    rows = (ai_findings(user)
+            .annotate(kind=Value(ai.AI_PACKAGE), authorization=Value(ai.NEEDS_REVIEW),
+                      provider=_catalog_case(0), category=_catalog_case(1), ref=source_ref)
+            .values("ai_name", "kind", "authorization", "provider", "category", "test__engagement__product_id",
+                    "test__engagement__product__name", "test__engagement__product__prod_type__name")
+            .annotate(name=Min("component_name"),
+                      versions=StringAgg("component_version", delimiter=", ", distinct=True, default=Value("")),
+                      findings=Count("id"),
+                      active_findings=Count("id", filter=Q(active=True)),
+                      last_seen=Max("date"),
+                      source_ref=Func(ArrayAgg("ref", filter=Q(ref__isnull=False), order_by=("-id",)),
+                                      template="(%(expressions)s)[1]", output_field=CharField())))
+    if search:
+        rows = rows.filter(Q(ai_name__icontains=search) | Q(provider__icontains=search))
+    if shadow:
+        rows = rows.filter(authorization__in=ai.SHADOW)
+    rows = apply_conditions(rows, conditions, AI_FIELDS)
+    order, expressions = order_expressions(order, AI_ORDERING, DEFAULT_AI_ORDER, F("ai_name").asc())
+    return rows.order_by(*expressions, F("test__engagement__product__name").asc(),
+                         F("test__engagement__product_id").asc()), order
+
+
+def ai_summary(user):
+    """
+    The summary tiles: the user's AI packages per authorization, and the AI Provider Keys (the user's active findings
+    tagged ai-secret). Kinds this edition cannot detect are not counted here: the page shows them unavailable.
+    """
+    packages = ai_rows(user)[0].count()
+    keys = (get_authorized_findings(Permissions.Finding_View, user=user)
+            .filter(active=True, tags__name=ai.AI_SECRET_TAG).count())
+    return {
+        "packages": packages,
+        "authorization": {ai.AUTHORIZED: 0, ai.UNAUTHORIZED: 0, ai.NEEDS_REVIEW: packages},
+        "ai_keys": keys,
+    }

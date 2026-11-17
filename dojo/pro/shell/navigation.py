@@ -255,9 +255,10 @@ def _act() -> NavSection:
 
 def _explore() -> NavSection:
     return NavSection("explore", _("Explore"), (
-        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Container Images (Pro's
-        # containerImages flag) and Components. Cloud Resources come with a later phase. The OSS endpoint pages stay
-        # reachable by their URLs.
+        # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Cloud Resources, Container
+        # Images (Pro's containerImages flag), AI Inventory (aiInventory), Domains, IP Addresses and Certificates (Asset
+        # Discovery's assetDiscovery) and Components. The flagged pages are available here, not locked (owner
+        # decision). The OSS endpoint pages stay reachable by their URLs.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
             NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
                     active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
@@ -268,9 +269,19 @@ def _explore() -> NavSection:
                     keywords=("packages", "purl", "sbom", "supplier")),
             NavItem("attack_surface.source_code", _("Source Code"), "fa-code", ("pro_code_locations",),
                     visible=_locations, keywords=("file path", "code locations")),
+            NavItem("attack_surface.cloud_resources", _("Cloud Resources"), "fa-cloud", ("pro_cloud_resources",),
+                    visible=_locations, keywords=("cloud", "gcp", "google cloud", "projects", "cspm")),
             NavItem("attack_surface.container_images", _("Container Images"), "fa-layer-group",
                     ("pro_container_images",), active_for=("pro_container_image",), visible=_locations,
                     keywords=("images", "docker", "oci", "registry", "trivy", "grype")),
+            NavItem("attack_surface.ai_inventory", _("AI Inventory"), "fa-robot", ("pro_ai_inventory",),
+                    visible=_locations, keywords=("ai", "aibom", "shadow ai", "llm", "ai packages", "mcp")),
+            NavItem("attack_surface.domains", _("Domains"), "fa-globe", ("pro_domains",), visible=_locations,
+                    keywords=("dns", "hosts", "subdomains", "asset discovery", "easm")),
+            NavItem("attack_surface.ip_addresses", _("IP Addresses"), "fa-network-wired", ("pro_ip_addresses",),
+                    visible=_locations, keywords=("ips", "hosts", "network", "asset discovery", "easm")),
+            NavItem("attack_surface.certificates", _("Certificates"), "fa-certificate", ("pro_certificates",),
+                    visible=_locations, keywords=("tls", "ssl", "x509", "expiry", "asset discovery", "easm")),
             NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("pro_components",),
                     active_for=("components",), dom_id="product_component_view"),
             NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),

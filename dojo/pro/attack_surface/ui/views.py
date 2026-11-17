@@ -1,8 +1,8 @@
 """
 Attack Surface pages: All Locations, All URLs, the Location detail (with its Referenced By and Affected Open Findings
 tables), New URL / Edit URL, All Dependencies (with New / Edit / Delete Dependency and Set Support Metadata), All
-Source Code, All Components, and All Images with the Container Image detail (Findings in This Image, Link Repository,
-Unlink).
+Source Code, All Components, All Images with the Container Image detail (Findings in This Image, Link Repository,
+Unlink), All Cloud Resources, the AI Inventory and Asset Discovery's All Domains, All IP Addresses and All Certificates.
 
 Views are thin: they parse and bound the request, then call ``queries`` (reads, scoped to what the user may see)
 or ``services`` (changes, which check the permission on every object). GET handlers never write and run under the
@@ -10,7 +10,8 @@ hierarchy statement timeout (a 503 page when it runs out); changes are POST-only
 404s while the Locations feature is off (``dojo.location.feature.locations_enabled``).
 """
 import json
-from functools import wraps
+from functools import partial, wraps
+from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -27,7 +28,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.labels import get_labels
 from dojo.location.feature import locations_enabled
 from dojo.location.status import FindingLocationStatus
-from dojo.pro.attack_surface import queries, services
+from dojo.pro.attack_surface import ai, queries, services
 from dojo.pro.attack_surface.constants import (
     CLOSED_REFERENCE_STATUSES,
     DOCUMENTATION_URL,
@@ -41,12 +42,17 @@ from dojo.pro.attack_surface.constants import (
     SUPPORT_LEVELS,
 )
 from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
+from dojo.pro.attack_surface.purl import component_purl
 from dojo.pro.attack_surface.ui.filters import (
+    ai_columns,
     asset_columns,
+    certificate_columns,
+    cloud_columns,
     code_columns,
     component_columns,
     dependency_columns,
     finding_columns,
+    host_columns,
     image_columns,
     location_columns,
     url_columns,
@@ -60,7 +66,9 @@ from dojo.utils import add_breadcrumb
 ASCENDING_FIRST = {"type", "value", "tags", "protocol", "host", "path", "query", "fragment", "user_info", "asset",
                    "relationship", "finding", "product", "component", "version", "sla", "dependency", "package_type",
                    "namespace", "name", "supplier", "support_level", "end_of_support", "line", "organization",
-                   "registry", "repository", "tag", "digest", "built_from"}
+                   "registry", "repository", "tag", "digest", "built_from", "assets", "subject", "issuer",
+                   "fingerprint", "serial_number", "kind", "category", "provider", "authorization", "versions",
+                   "source_ref"}
 
 TIMEOUT_DETAIL = _("The page took too long to load and was stopped. Narrow it with a search or a filter, or sort "
                    "by another column.")
@@ -797,3 +805,133 @@ def image_unlink_repository(request, image_id):
     messages.success(request, _("Repository Unlinked."), extra_tags="alert-success")
     _link_messages(request, result)
     return redirect("pro_container_image", image.pk)
+
+
+# --------------------------------------------------------------------------------------------------
+# All Cloud Resources, AI Inventory, All Domains / All IP Addresses / All Certificates
+# --------------------------------------------------------------------------------------------------
+
+def _list_context(request, columns, rows_query, default_order, title, **options):
+    """Parse the list's search, filters, sort and page, run ``rows_query`` and return the template context."""
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _page_size(request)
+    rows, order = rows_query(request.user, search=search, conditions=conditions, order=request.GET.get("o"),
+                             **options)
+    _sort_links(columns, order, default_order)
+    page = Paginator(rows, page_size).get_page(request.GET.get("page"))
+    add_breadcrumb(title=title, top_level=True, request=request)
+    return {
+        "title": title,
+        "columns": columns,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        "documentation_url": DOCUMENTATION_URL,
+        **filter_widget_context(),
+    }
+
+
+def _host_list(request, kind):
+    if kind == queries.IP:
+        title, type_label, icon, placeholder = (_("All IP Addresses"), _("IP Address"), "fa-solid fa-network-wired",
+                                                _("Address contains"))
+    else:
+        title, type_label, icon, placeholder = _("All Domains"), _("Domain"), "fa-solid fa-globe", _("Domain contains")
+    context = _list_context(request, host_columns(placeholder), partial(queries.host_rows, kind=kind),
+                            queries.DEFAULT_HOST_ORDER, title)
+    return render(request, "pro/attack_surface/hosts.html", {
+        **context, "kind": kind, "type_label": type_label, "icon": icon,
+        "page_key": "attack-surface-ips" if kind == queries.IP else "attack-surface-domains",
+    })
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def domains(request):
+    return _host_list(request, queries.DOMAIN)
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def ip_addresses(request):
+    return _host_list(request, queries.IP)
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def cloud_resources(request):
+    context = _list_context(request, cloud_columns(), queries.cloud_rows, queries.DEFAULT_CLOUD_ORDER,
+                            _("All Cloud Resources"))
+    for row in context["page"].object_list:
+        row["source_labels"] = [CLOUD_SOURCE_LABELS.get(key, key) for key in row["sources"].split(",") if key]
+    return render(request, "pro/attack_surface/cloud_resources.html", {
+        **context, "provider": queries.CLOUD_PROVIDER,
+    })
+
+
+# The Google connectors' names, as the Upstream page shows them.
+CLOUD_SOURCE_LABELS = {"google-cloud": "Google Cloud", "google-scc": "Google Cloud SCC",
+                       "gcp-artifact-analysis": "GCP Artifact Analysis"}
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def certificates(request):
+    context = _list_context(request, certificate_columns(), queries.certificate_rows,
+                            queries.DEFAULT_CERTIFICATE_ORDER, _("All Certificates"))
+    return render(request, "pro/attack_surface/certificates.html", context)
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def ai_inventory(request):
+    shadow = request.GET.get("shadow") == "true"
+    context = _list_context(request, ai_columns(), queries.ai_rows, queries.DEFAULT_AI_ORDER, _("AI Inventory"),
+                            shadow=shadow)
+    for row in context["page"].object_list:
+        row["kind_label"] = ai.KIND_LABELS.get(row["kind"], row["kind"])
+        row["category_label"] = ai.CATEGORY_LABELS.get(row["category"], row["category"])
+        row["authorization_label"] = ai.AUTHORIZATION_LABELS.get(row["authorization"], row["authorization"])
+        row["authorization_tag"] = ai.AUTHORIZATION_TAG.get(row["authorization"], "dd-tag--neutral")
+        row["purl"] = component_purl(row["name"], "")
+    summary = queries.ai_summary(request.user)
+    columns = {column.key: column for column in context["columns"]}
+    kinds, decisions = columns["kind"].state.get("values", []), columns["authorization"].state.get("values", [])
+    tiles = [{"key": key, "label": label, "icon": icon, "active": kinds == [key],
+              "value": summary["packages"] if key == ai.AI_PACKAGE else None,
+              "href": _toggle(request, "kind", key, kinds == [key])}
+             for key, label, icon in ai.KIND_TILES]
+    pills = [{"key": key, "label": label, "tag": ai.AUTHORIZATION_TAG[key], "value": summary["authorization"][key],
+              "active": decisions == [key], "href": _toggle(request, "authorization", key, decisions == [key])}
+             for key, label in ai.AUTHORIZATIONS]
+    return render(request, "pro/attack_surface/ai_inventory.html", {
+        **context,
+        "filtered": context["filtered"] or shadow,
+        "shadow": shadow,
+        "shadow_href": _toggle(request, "shadow", "true", shadow),
+        "tiles": tiles,
+        "pills": pills,
+        "ai_keys": summary["ai_keys"],
+        "ai_secret_tag": ai.AI_SECRET_TAG,
+    })
+
+
+def _toggle(request, key, value, active):
+    """The current query with ``key`` cleared (``active``) or set to ``value`` alone, from the first page."""
+    pairs = query_without(request.GET, key, f"{key}_mode")
+    return "?" + urlencode(pairs if active else [*pairs, (key, value)])

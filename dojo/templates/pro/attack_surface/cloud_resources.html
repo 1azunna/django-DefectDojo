@@ -1,0 +1,72 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% comment %}
+All Cloud Resources (Pro's AllLocationCloud, the Locations table filtered to cloud locations): OSS has no cloud location
+type, so each row is a Google Cloud project that the Google connectors found and mapped to an asset the viewer can see,
+with the viewer's findings in the tests those connectors imported for it.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-cloud{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud{% endblock %}
+{% block pro_title %}{% trans "All Cloud Resources" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'All Cloud Resources' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-cloud-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-cloud-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-cloud" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% trans "Connector-managed: a Google Cloud project appears here when the Google Cloud, Google Cloud SCC or GCP Artifact Analysis connector maps it to one of your assets. Findings are the ones those connectors imported for the project." %}</p>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-cloud-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-cloud" data-pro-default-hidden="assets first_seen">
+            <table class="dd-table">
+                <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for row in page.object_list %}
+                        <tr>
+                            <td data-col="type">{% trans "Cloud Resource" %}</td>
+                            <td data-col="value" class="max-w-[24rem]"><code class="block truncate" title="{{ row.project }}">{{ row.project }}</code></td>
+                            <td data-col="provider">{{ provider }}</td>
+                            <td data-col="resource_type">{% trans "Project" %}</td>
+                            <td data-col="sources"><span class="flex flex-wrap gap-1">{% for label in row.source_labels %}<span class="dd-tag dd-tag--sm">{{ label }}</span>{% endfor %}</span></td>
+                            <td data-col="assets" class="max-w-[16rem]" hidden><span class="block truncate" title="{{ row.asset_names }}">{{ row.asset_names }}</span></td>
+                            <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{{ row.active_findings|intcomma }}</td>
+                            <td data-col="total_findings" class="tabular-nums">{{ row.total_findings|intcomma }}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
+                            <td data-col="first_seen" class="whitespace-nowrap" hidden>{{ row.first_seen|date:"M. d, Y h:i A" }}</td>
+                            <td data-col="last_seen" class="whitespace-nowrap">{% if row.last_seen %}{{ row.last_seen|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'No discovery has found this project yet.' %}"></span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                            <i class="fa-solid fa-location-dot dd-empty__icon" aria-hidden="true"></i>
+                            {% if filtered %}
+                                <p class="dd-empty__title">{% trans "No locations match these filters." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <p class="dd-empty__title">{% trans "No locations found." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-cloud-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

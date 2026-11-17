@@ -1,7 +1,7 @@
 """
 Attack Surface side tables: Pro's Dependency records (hand-entered dependencies, and the supplier and support metadata
-of any dependency) and Container Image records (the images Trivy, Grype and Anchore scans were run on), one set per
-Organization.
+of any dependency), Container Image records (the images Trivy, Grype and Anchore scans were run on) and Certificate
+records (TLS certificates by SHA-256 fingerprint; nothing writes them yet), one set per Organization.
 
 The Dependencies list is first derived from findings (each finding's component name and version, as
 ``pkg:generic/<name>@<version>``; nothing is stored for it). A ``Dependency`` row is written only when someone
@@ -205,3 +205,73 @@ class ContainerImageFinding(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["image", "finding"], name="pro_as_image_finding_unique")]
+
+
+# --------------------------------------------------------------------------------------------------
+# Certificates (Pro's Certificate Locations, one per SHA-256 fingerprint)
+# --------------------------------------------------------------------------------------------------
+# Nothing in this edition writes these tables yet: OSS scanners report a certificate only as finding text, and this
+# edition has no discovery collector. A writer (an import hook reading a TLS scanner's report, or a discovery
+# connector) records a certificate in the Organization of the asset it was seen on, ties it to that asset (Seen On) and
+# to the findings the scan raised about it, exactly as the container image hook does; the All Certificates page shows
+# what they write. Scoping and visibility are ContainerImage's: one record per (Organization, fingerprint), seen by
+# the users who may view one of its Seen On assets.
+
+FINGERPRINT_LENGTH = 64  # SHA-256, lower-case hex
+DN_LENGTH = 1024
+
+
+class Certificate(models.Model):
+
+    """One TLS certificate in one Organization, identified by its SHA-256 fingerprint."""
+
+    organization = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="+")
+    sha256_fingerprint = models.CharField(_("SHA-256 Fingerprint"), max_length=FINGERPRINT_LENGTH)
+    subject = models.CharField(_("Subject"), max_length=DN_LENGTH, blank=True, default="")
+    common_name = models.CharField(_("Common Name"), max_length=255, blank=True, default="")
+    subject_alt_names = ArrayField(models.CharField(max_length=255), default=list, blank=True,
+                                   verbose_name=_("Subject Alternative Names"))
+    issuer = models.CharField(_("Issuer"), max_length=DN_LENGTH, blank=True, default="")
+    serial_number = models.CharField(_("Serial Number"), max_length=128, blank=True, default="")
+    not_before = models.DateTimeField(_("Valid From"), null=True, blank=True)
+    not_after = models.DateTimeField(_("Expires"), null=True, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Certificate")
+        verbose_name_plural = _("Certificates")
+        constraints = [models.UniqueConstraint(fields=["organization", "sha256_fingerprint"],
+                                               name="pro_as_certificate_org_fingerprint")]
+
+    def __str__(self):
+        return self.common_name or self.sha256_fingerprint
+
+
+class CertificateAsset(models.Model):
+
+    """Seen On: an asset of the certificate's Organization that served it (at ``host``:``port`` when known)."""
+
+    certificate = models.ForeignKey(Certificate, on_delete=models.CASCADE, related_name="seen_on_ties")
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    host = models.CharField(_("Host"), max_length=256, blank=True, default="")
+    port = models.PositiveIntegerField(_("Port"), null=True, blank=True)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["certificate", "product"],
+                                               name="pro_as_certificate_asset_unique")]
+
+
+class CertificateFinding(models.Model):
+
+    """A finding of the certificate's Organization that a scan raised about it (an expired or weak certificate)."""
+
+    certificate = models.ForeignKey(Certificate, on_delete=models.CASCADE, related_name="finding_ties")
+    finding = models.ForeignKey("dojo.Finding", on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["certificate", "finding"],
+                                               name="pro_as_certificate_finding_unique")]

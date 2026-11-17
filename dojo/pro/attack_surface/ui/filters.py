@@ -2,6 +2,7 @@
 from django.utils.translation import gettext_lazy as _
 
 from dojo.labels import get_labels
+from dojo.pro.attack_surface import ai
 from dojo.pro.attack_surface.constants import (
     LOCATION_TYPES,
     OVERALL_STATUSES,
@@ -158,4 +159,75 @@ def image_columns():
         Column("digest_known", _("Digest Known"), sort="digest_known", kind="bool"),
         Column("built_from", _("Built From"), sort="built_from", kind="text", placeholder=_("Search by name")),
         *_counts(),
+    ]
+
+
+def host_columns(placeholder):
+    """All Domains / All IP Addresses: Pro's Locations table over the hosts of the viewer's URLs, plus URLS."""
+    return [
+        Column("type", _("Type")),
+        Column("value", _("Value"), sort="value", kind="text", placeholder=placeholder, css="min-w-[16rem]"),
+        Column("urls", _("URLs"), sort="urls", kind="number"),
+        *_counts()[:6],
+    ]
+
+
+def cloud_columns():
+    """All Cloud Resources: Pro's Locations table over the Google Cloud projects on the viewer's assets."""
+    return [
+        Column("type", _("Type")),
+        Column("value", _("Value"), sort="value", kind="text", placeholder=_("Project contains"), css="min-w-[14rem]"),
+        Column("provider", _("Provider")),
+        Column("resource_type", _("Resource Type")),
+        Column("sources", _("Sources")),
+        Column("assets", get_labels().ASSET_PLURAL_LABEL, sort="assets", kind="text",
+               placeholder=_("Search by name"), default_hidden=True),
+        *_counts()[:6],
+        Column("first_seen", _("First Seen"), sort="first_seen", kind="date", default_hidden=True),
+        Column("last_seen", _("Last Seen"), sort="last_seen", kind="date"),
+    ]
+
+
+def certificate_columns():
+    """All Certificates (one row per SHA-256 fingerprint), plus ORGANIZATION, as on All Images."""
+    return [
+        Column("id", _("ID"), sort="id", kind="number"),
+        Column("value", _("Certificate"), sort="value", kind="text", placeholder=_("Certificate contains"),
+               css="min-w-[14rem]"),
+        Column("organization", get_labels().ORG_LABEL, sort="organization", kind="text",
+               placeholder=_("Search by organization")),
+        Column("subject", _("Subject"), sort="subject", kind="text", placeholder=_("Search by subject"),
+               default_hidden=True),
+        Column("subject_alt_names", _("Subject Alternative Names"), default_hidden=True),
+        Column("issuer", _("Issuer"), sort="issuer", kind="text", placeholder=_("Search by issuer")),
+        Column("fingerprint", _("SHA-256 Fingerprint"), sort="fingerprint", kind="text",
+               placeholder=_("Search by fingerprint")),
+        Column("serial_number", _("Serial Number"), sort="serial_number", kind="text", default_hidden=True),
+        Column("not_before", _("Valid From"), sort="not_before", kind="date", default_hidden=True),
+        Column("not_after", _("Expires"), sort="not_after", kind="date"),
+        *_counts(),
+    ]
+
+
+def ai_columns():
+    """The AI Inventory table (Pro's AllAiInventory columns), plus ORGANIZATION, VERSIONS and the finding counts."""
+    return [
+        Column("name", _("Name"), sort="name", kind="text", placeholder=_("Search by name"), css="min-w-[12rem]"),
+        Column("kind", _("Kind"), sort="kind", kind="multi", options=ai.KINDS),
+        Column("category", _("Category"), sort="category", kind="multi", options=ai.CATEGORIES),
+        Column("provider", _("Provider"), sort="provider", kind="multi",
+               options=tuple((provider, provider) for provider in ai.PROVIDERS)),
+        Column("authorization", _("Authorization"), sort="authorization", kind="multi", options=ai.AUTHORIZATIONS),
+        Column("evidence", _("Evidence")),
+        Column("asset", get_labels().ASSET_LABEL, sort="asset", kind="text", placeholder=_("Search by name")),
+        Column("organization", get_labels().ORG_LABEL, sort="organization", kind="text",
+               placeholder=_("Search by organization"), default_hidden=True),
+        Column("versions", _("Versions"), sort="versions", kind="text", placeholder=_("Search by version"),
+               default_hidden=True),
+        Column("active_findings", _("Active Findings"), sort="active_findings", kind="number", default_hidden=True),
+        Column("findings", _("Total Findings"), sort="findings", kind="number", default_hidden=True),
+        Column("last_seen", _("Last Seen"), sort="last_seen", kind="date"),
+        Column("source_ref", _("Source Ref"), sort="source_ref", kind="text",
+               placeholder=_("Search by branch or commit")),
+        Column("purl", _("Package URL"), default_hidden=True),
     ]
