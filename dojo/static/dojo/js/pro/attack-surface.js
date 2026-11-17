@@ -1,12 +1,18 @@
 /*
- * Location detail page (Attack Surface): progressive enhancements over the server-rendered page.
+ * Attack Surface pages: progressive enhancements over the server-rendered pages.
  *
+ * Location detail page:
  *  - Open Findings Severity Breakdown (doughnut, "Total: N" in the centre) and Open Findings Monthly (one line per
  *    severity), drawn with DDPro.chart from the page's #pro-as-metrics json_script.
  *  - Affected Open Findings: row selection ("N Selected" bar), select-all on the page, and the Bulk Edit
  *    "Reference Status" form, which refuses to submit without a status.
  *  - A table loaded into a card that ran past the statement timeout answers 503 with a message: it is swapped in
  *    (htmx leaves error responses out by default).
+ *
+ * All Dependencies:
+ *  - Row selection ("N Selected" bar) and select-all over the rows the viewer may change.
+ *  - "Set Support Metadata" opens #pro-dep-support-template's form in the right drawer (DDPro.drawer), carrying the
+ *    selected rows as hidden "dependency" inputs. Without this file the list still works; only the bulk action needs it.
  * DOM text is set with textContent only.
  */
 (function () {
@@ -140,6 +146,61 @@
             detail.shouldSwap = true;
             detail.isError = false;
         }
+    });
+
+    /* ---------- All Dependencies: selection and the Set Support Metadata drawer ---------- */
+
+    function depRoot(node) { return node && node.closest ? node.closest("[data-pro-dependencies]") : null; }
+
+    function depChosen(root) {
+        return Array.prototype.slice.call(root.querySelectorAll("[data-pro-dep-row]")).filter(function (box) { return box.checked; });
+    }
+
+    function depRefresh(root) {
+        if (!root) { return; }
+        var rows = root.querySelectorAll("[data-pro-dep-row]");
+        var chosen = depChosen(root).length;
+        var bar = root.querySelector("[data-pro-dep-selbar]");
+        var count = root.querySelector("[data-pro-dep-selcount]");
+        var all = root.querySelector("[data-pro-dep-all]");
+        if (bar) { bar.hidden = chosen === 0; }
+        if (count) { count.textContent = (count.getAttribute("data-label") || "%(count)s Selected").replace("%(count)s", String(chosen)); }
+        if (all) {
+            all.checked = rows.length > 0 && chosen === rows.length;
+            all.indeterminate = chosen > 0 && chosen < rows.length;
+        }
+    }
+
+    document.addEventListener("change", function (e) {
+        var t = e.target;
+        if (!t || !t.matches) { return; }
+        if (t.matches("[data-pro-dep-all]")) {
+            var root = depRoot(t);
+            root.querySelectorAll("[data-pro-dep-row]").forEach(function (box) { box.checked = t.checked; });
+            depRefresh(root);
+        } else if (t.matches("[data-pro-dep-row]")) {
+            depRefresh(depRoot(t));
+        }
+    });
+
+    document.addEventListener("click", function (e) {
+        var open = e.target.closest && e.target.closest("[data-pro-dep-support-open]");
+        if (!open) { return; }
+        var root = depRoot(open);
+        var template = document.getElementById("pro-dep-support-template");
+        var chosen = root ? depChosen(root) : [];
+        if (!template || !chosen.length || !window.DDPro || !DDPro.drawer) { return; }
+        var form = template.content.firstElementChild.cloneNode(true);
+        chosen.forEach(function (box) {
+            var input = document.createElement("input");
+            input.type = "hidden";
+            input.name = "dependency";
+            input.value = box.value;
+            form.appendChild(input);
+        });
+        var count = form.querySelector("[data-pro-dep-support-count]");
+        if (count) { count.textContent = (count.getAttribute("data-label") || "").replace("%(count)s", String(chosen.length)); }
+        DDPro.drawer.open(form, { title: open.getAttribute("data-title") || "", width: "28rem" });
     });
 
     if (document.readyState === "loading") {

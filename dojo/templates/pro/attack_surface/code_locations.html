@@ -1,0 +1,67 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_explorer %}
+{% comment %}
+All Source Code (Pro's AllLocationCode, the Locations table filtered to code): OSS has no code location type, so each
+row is a file path and line that the viewer's findings report, with the counts of those findings.
+{% endcomment %}
+{% block pro_page_key %}attack-surface-source-code{% endblock %}
+{% block pro_icon %}fa-solid fa-code{% endblock %}
+{% block pro_title %}{% trans "All Source Code" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'All Source Code' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-code-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-code-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-source-code" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% trans "Derived from findings: only code locations that a scanner reported a finding on appear here." %}</p>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-code-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-source-code" data-pro-default-hidden="line">
+            <table class="dd-table">
+                <thead><tr>{% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for row in page.object_list %}
+                        <tr>
+                            <td data-col="type">{% trans "Code" %}</td>
+                            <td data-col="value" class="max-w-[28rem]"><a class="block truncate" href="{% url 'all_findings' %}?file_path={{ row.file_path|urlencode }}" style="color: var(--dd-link);" title="{{ row.file_path }}{% if row.line is not None %}:{{ row.line }}{% endif %}">{{ row.file_path }}{% if row.line is not None %}:{{ row.line }}{% endif %}</a></td>
+                            <td data-col="line" class="tabular-nums" hidden>{{ row.line|default_if_none:"" }}</td>
+                            <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if row.active_findings %}<a href="{% url 'open_findings' %}?file_path={{ row.file_path|urlencode }}">{{ row.active_findings|intcomma }}</a>{% else %}0{% endif %}</td>
+                            <td data-col="total_findings" class="tabular-nums"><a href="{% url 'all_findings' %}?file_path={{ row.file_path|urlencode }}">{{ row.total_findings|intcomma }}</a></td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
+                            <td data-col="severity">{% if row.worst %}{% severity_tag row.worst %}{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                            <i class="fa-solid fa-code dd-empty__icon" aria-hidden="true"></i>
+                            {% if filtered %}
+                                <p class="dd-empty__title">{% trans "No code locations match these filters." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                            {% else %}
+                                <p class="dd-empty__title">{% trans "No locations found." %}</p>
+                                <a class="dd-btn dd-btn--secondary dd-btn--sm" href="https://docs.defectdojo.com/asset_modelling/locations/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                            {% endif %}
+                        </div></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-code-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,147 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags pro_explorer %}
+{% comment %}
+All Dependencies (Pro's DependenciesTable): derived from the viewer's findings (pkg:generic/<component>@<version>)
+merged with hand-entered Dependency records. Rows the viewer may change can be selected for "Set Support Metadata",
+which opens in the right drawer (attack-surface.js clones #pro-dep-support-template).
+{% endcomment %}
+{% block pro_page_key %}attack-surface-dependencies{% endblock %}
+{% block pro_icon %}fa-solid fa-cubes{% endblock %}
+{% block pro_title %}{% trans "All Dependencies" %}{% endblock %}
+{% block pro_content %}
+{% trans "None recorded that you can see. Supplier and support are entered by hand." as not_set %}
+<section class="dd-card" aria-label="{% trans 'All Dependencies' %}">
+    <div class="dd-card__body flex flex-col gap-3" data-pro-dependencies>
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_dependency_new' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Dependency" %}</a>{% endif %}
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                {% for key, value in search_hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <label class="sr-only" for="pro-as-dep-search">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-as-dep-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="as-dependencies" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        <p class="m-0 text-sm text-text-muted">{% trans "Derived from findings: a dependency appears here when a scanner reported a finding on it, or when it was entered by hand." %}</p>
+
+        <div class="flex flex-col gap-2 rounded-md p-3" style="background: var(--dd-panel-2);" data-pro-dep-selbar hidden>
+            <p class="m-0 text-sm font-semibold" data-pro-dep-selcount data-label="{% trans '%(count)s Selected' %}" aria-live="polite"></p>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="dd-btn dd-btn--outlined" data-pro-dep-support-open data-title="{% trans 'Set Support Metadata' %}"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> {% trans "Set Support Metadata" %}</button>
+            </div>
+        </div>
+
+        {% include "pro/explorer/_pager.html" with pager_id="as-dep-top" %}
+        <div class="dd-table-wrap" data-pro-table="as-dependencies" data-pro-default-hidden="severity created updated">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-10">{% if selectable %}<input type="checkbox" class="dd-checkbox" data-pro-dep-all aria-label="{% trans 'Select every dependency on this page you can change' %}">{% endif %}</th>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr data-dependency-key="{{ row.purl }}">
+                            <td class="w-10">{% if row.can_set_support %}<input type="checkbox" class="dd-checkbox" data-pro-dep-row value="{{ row.token }}" aria-label="{% blocktrans with purl=row.purl %}Select {{ purl }}{% endblocktrans %}">{% endif %}</td>
+                            <td class="w-8">
+                                {% if row.can_edit or row.can_delete or row.generic and row.total_findings %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this dependency.' %}" title="{% trans 'Click for options on this dependency.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if row.generic and row.total_findings %}<a class="dd-menu__item" href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}"><i class="fa-solid fa-bug fa-fw" aria-hidden="true"></i> {% trans "View Findings" %}</a>{% endif %}
+                                        {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'pro_dependency_edit' row.dependency_id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit Dependency" %}</a>{% endif %}
+                                        {% if row.can_delete %}
+                                            <form method="post" action="{% url 'pro_dependency_delete' row.dependency_id %}" class="m-0" data-pro-confirm-dialog="{% blocktrans with purl=row.purl %}Delete the dependency {{ purl }}? Its supplier and support metadata and its asset and finding ties are removed; findings that report it keep listing it.{% endblocktrans %}">
+                                                {% csrf_token %}
+                                                <button type="submit" class="dd-menu__item dd-menu__item--danger w-full text-left"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% trans "Delete Dependency" %}</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td data-col="id" class="tabular-nums">{% if row.dependency_id %}{{ row.dependency_id }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>
+                            <td data-col="dependency" class="max-w-[22rem]">{% if row.generic and row.total_findings %}<a class="block truncate" href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}" style="color: var(--dd-link);" title="{{ row.purl }}">{{ row.purl }}</a>{% else %}<span class="block truncate" title="{{ row.purl }}">{{ row.purl }}</span>{% endif %}</td>
+                            <td data-col="tags">{% if row.tags %}{% for tag in row.tags %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{{ tag }}</span> {% endfor %}{% endif %}</td>
+                            <td data-col="package_type">{{ row.p_type }}</td>
+                            <td data-col="namespace" class="max-w-[10rem]"><span class="block truncate" title="{{ row.p_ns }}">{{ row.p_ns }}</span></td>
+                            <td data-col="name" class="max-w-[14rem]"><span class="block truncate" title="{{ row.p_name }}">{{ row.p_name }}</span></td>
+                            <td data-col="version" class="max-w-[10rem]"><span class="block truncate" title="{{ row.p_version }}">{{ row.p_version }}</span></td>
+                            <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if row.active_findings and row.generic %}<a href="{% url 'open_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.active_findings|intcomma }}</a>{% else %}{{ row.active_findings|intcomma }}{% endif %}</td>
+                            <td data-col="total_findings" class="tabular-nums">{% if row.total_findings and row.generic %}<a href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.total_findings|intcomma }}</a>{% else %}{{ row.total_findings|intcomma }}{% endif %}</td>
+                            <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
+                            <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
+                            <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
+                            <td data-col="supplier" class="max-w-[12rem]">{% if row.supplier_name %}{% if row.supplier_url %}<a class="block truncate" href="{{ row.supplier_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--dd-link);" title="{{ row.supplier_url }}">{{ row.supplier_name }}</a>{% else %}<span class="block truncate" title="{{ row.supplier_name }}">{{ row.supplier_name }}</span>{% endif %}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="support_level">{% if row.support_label %}<span class="dd-tag {{ row.support_tag }} dd-tag--sm">{{ row.support_label }}</span>{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="end_of_support" class="whitespace-nowrap">{% if row.end_of_support_date %}{{ row.end_of_support_date|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="severity" hidden>{% if row.worst %}{% severity_tag row.worst %}{% endif %}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{% if row.created %}{{ row.created|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'No dependency record that you can see.' %}"></span>{% endif %}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{% if row.updated %}{{ row.updated|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'No dependency record that you can see.' %}"></span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="{{ columns|length|add:2 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-cubes dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% trans "No dependencies match these filters." %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                                {% else %}
+                                    <p class="dd-empty__title">{% trans "No dependencies found." %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="https://docs.defectdojo.com/asset_modelling/locations/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="as-dep-bottom" %}
+    </div>
+</section>
+{% for column in columns %}{% if column.kind %}{% include "pro/explorer/_column_filter.html" %}{% endif %}{% endfor %}
+{% if selectable %}
+<template id="pro-dep-support-template">
+    <form method="post" action="{% url 'pro_dependency_support' %}" class="flex flex-col gap-4" data-pro-dep-support-form>
+        {% csrf_token %}
+        <input type="hidden" name="return_query" value="{{ request.GET.urlencode }}">
+        <p class="m-0 text-sm text-text-muted" data-pro-dep-support-count data-label="{% trans 'Applies to %(count)s selected dependencies. A field left empty is left unchanged.' %}"></p>
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="pro-dep-bulk-supplier">{% trans "Supplier" %}</label>
+            <input id="pro-dep-bulk-supplier" type="text" name="supplier_name" maxlength="255" class="dd-input w-full" placeholder="{% trans 'Leave Unchanged' %}">
+        </div>
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="pro-dep-bulk-supplier-url">{% trans "Supplier URL" %}</label>
+            <input id="pro-dep-bulk-supplier-url" type="url" name="supplier_url" maxlength="1024" class="dd-input w-full" placeholder="{% trans 'Leave Unchanged' %}">
+        </div>
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="pro-dep-bulk-level">{% trans "Support Level" %}</label>
+            <select id="pro-dep-bulk-level" name="support_level" class="dd-select w-full" data-placeholder="{% trans 'Leave Unchanged' %}">
+                <option value="">{% trans "Leave Unchanged" %}</option>
+                {% for value, label in support_levels %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+        </div>
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="pro-dep-bulk-eos">{% trans "End of Support" %}</label>
+            <input id="pro-dep-bulk-eos" type="date" name="end_of_support_date" class="dd-input w-full">
+        </div>
+        <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
+    </form>
+</template>
+{% endif %}
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Delete Dependency" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Delete" %}</button></div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/attack-surface.js' %}?v={% static_v 'dojo/js/pro/attack-surface.js' %}"></script>
+{% endblock %}

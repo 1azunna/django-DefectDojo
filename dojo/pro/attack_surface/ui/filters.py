@@ -2,7 +2,14 @@
 from django.utils.translation import gettext_lazy as _
 
 from dojo.labels import get_labels
-from dojo.pro.attack_surface.constants import LOCATION_TYPES, OVERALL_STATUSES, RELATIONSHIPS, SEVERITIES
+from dojo.pro.attack_surface.constants import (
+    LOCATION_TYPES,
+    OVERALL_STATUSES,
+    RELATIONSHIPS,
+    SEVERITIES,
+    SUPPORT_LEVEL_NOT_SET,
+    SUPPORT_LEVELS,
+)
 from dojo.pro.explorer.filtering import Column
 from dojo.pro.prioritization.constants import RiskBand
 
@@ -87,4 +94,42 @@ def component_columns():
         Column("active", _("Active Findings"), sort="active", kind="number"),
         Column("duplicate", _("Duplicate Findings"), sort="duplicate", kind="number"),
         Column("total", _("Total Findings"), sort="total", kind="number"),
+    ]
+
+
+def _severities():
+    return tuple((s, _(s)) for s in SEVERITIES)
+
+
+def dependency_columns():
+    """All Dependencies (Pro's DependenciesTable). SEVERITY (worst open severity) is the spec's, hidden by default."""
+    return [
+        Column("id", _("ID"), sort="id", kind="number"),
+        Column("dependency", _("Dependency"), sort="dependency", kind="text", placeholder=_("Search by dependency"),
+               css="min-w-[16rem]"),
+        Column("tags", _("Tags"), kind="text", placeholder=_("Tag contains")),
+        Column("package_type", _("Package Type"), sort="package_type", kind="text",
+               placeholder=_("Search by package type")),
+        Column("namespace", _("Namespace"), sort="namespace", kind="text", placeholder=_("Search by namespace")),
+        Column("name", _("Name"), sort="name", kind="text", placeholder=_("Search by name")),
+        Column("version", _("Version"), sort="version", kind="text", placeholder=_("Search by version")),
+        *_counts()[:6],
+        Column("supplier", _("Supplier"), sort="supplier", kind="text", placeholder=_("Search by supplier")),
+        Column("support_level", _("Support Level"), sort="support_level", kind="multi",
+               options=((SUPPORT_LEVEL_NOT_SET, _("Not Set")), *SUPPORT_LEVELS)),
+        Column("end_of_support", _("End of Support"), sort="end_of_support", kind="date"),
+        Column("severity", _("Severity"), sort="severity", kind="multi", options=_severities(), default_hidden=True),
+        Column("created", _("Created"), sort="created", kind="date", default_hidden=True),
+        Column("updated", _("Updated"), sort="updated", kind="date", default_hidden=True),
+    ]
+
+
+def code_columns():
+    """All Source Code: Pro's Locations table over the user's findings grouped by file path and line."""
+    return [
+        Column("type", _("Type")),
+        Column("value", _("Value"), sort="value", kind="text", placeholder=_("Path contains"), css="min-w-[18rem]"),
+        Column("line", _("Line"), sort="line", kind="number", default_hidden=True),
+        *_counts()[:6],
+        Column("severity", _("Severity"), sort="severity", kind="multi", options=_severities()),
     ]

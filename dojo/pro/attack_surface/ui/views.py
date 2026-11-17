@@ -1,19 +1,21 @@
 """
 Attack Surface pages: All Locations, All URLs, the Location detail (with its Referenced By and Affected Open Findings
-tables), New URL / Edit URL and All Components.
+tables), New URL / Edit URL, All Dependencies (with New / Edit / Delete Dependency and Set Support Metadata), All
+Source Code and All Components.
 
 Views are thin: they parse and bound the request, then call ``queries`` (reads, scoped to what the user may see)
 or ``services`` (changes, which check the permission on every object). GET handlers never write and run under the
 hierarchy statement timeout (a 503 page when it runs out); changes are POST-only and CSRF-protected. Every page
 404s while the Locations feature is off (``dojo.location.feature.locations_enabled``).
 """
+import json
 from functools import wraps
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.paginator import Paginator
-from django.http import Http404
+from django.http import Http404, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -32,22 +34,29 @@ from dojo.pro.attack_surface.constants import (
     PAGE_SIZES,
     REFERENCE_STATUSES,
     SEVERITIES,
+    SUPPORT_LEVEL_LABELS,
+    SUPPORT_LEVEL_TAG,
+    SUPPORT_LEVELS,
 )
+from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
 from dojo.pro.attack_surface.ui.filters import (
     asset_columns,
+    code_columns,
     component_columns,
+    dependency_columns,
     finding_columns,
     location_columns,
     url_columns,
 )
-from dojo.pro.attack_surface.ui.forms import URLForm
+from dojo.pro.attack_surface.ui.forms import DependencyForm, SupportMetadataForm, URLForm
 from dojo.pro.explorer.filtering import filter_widget_context, parse_columns, query_without
 from dojo.url.models import URL
 from dojo.utils import add_breadcrumb
 
 # Sort keys Pro sorts ascending on the first click (names and text); every other column sorts descending first.
 ASCENDING_FIRST = {"type", "value", "tags", "protocol", "host", "path", "query", "fragment", "user_info", "asset",
-                   "relationship", "finding", "product", "component", "version", "sla"}
+                   "relationship", "finding", "product", "component", "version", "sla", "dependency", "package_type",
+                   "namespace", "name", "supplier", "support_level", "end_of_support", "line"}
 
 TIMEOUT_DETAIL = _("The page took too long to load and was stopped. Narrow it with a search or a filter, or sort "
                    "by another column.")
@@ -397,6 +406,220 @@ def components(request):
     page = Paginator(rows, page_size).get_page(request.GET.get("page"))
     add_breadcrumb(title=_("All Components"), top_level=True, request=request)
     return render(request, "pro/attack_surface/components.html", {
+        "columns": columns,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        **filter_widget_context(),
+    })
+
+
+# --------------------------------------------------------------------------------------------------
+# All Dependencies, New / Edit / Delete Dependency, Set Support Metadata
+# --------------------------------------------------------------------------------------------------
+
+TOKEN_LIMITS = (PART_LENGTH, PART_LENGTH, NAME_LENGTH, VERSION_LENGTH, PART_LENGTH, PART_LENGTH)
+
+
+def _dependency_token(raw):
+    """A posted row selection (the JSON list of six pURL parts the list renders), or None when it is not one."""
+    if not raw or len(raw) > 4096:
+        return None
+    try:
+        parts = json.loads(raw)
+    except ValueError:
+        return None
+    if (not isinstance(parts, list) or len(parts) != len(TOKEN_LIMITS) or not all(isinstance(p, str) for p in parts)
+            or not parts[0] or not parts[2]):
+        return None
+    if any(len(part) > limit or "\x00" in part or queries.KEY_SEPARATOR in part
+           for part, limit in zip(parts, TOKEN_LIMITS, strict=True)):
+        return None
+    return tuple(parts)
+
+
+def _decorate_dependencies(user, rows):
+    """Per row: the row actions the user may take (four queries for the page, whatever its length)."""
+    permitted = queries.permitted_dependency_keys(user, Permissions.Location_Edit, rows)
+    deletable = queries.deletable_dependency_ids(user, rows)
+    for row in rows:
+        row["can_edit"] = bool(row["dependency_id"]) and row["key"] in permitted
+        row["can_set_support"] = row["owned"] and row["key"] in permitted
+        row["can_delete"] = row["dependency_id"] in deletable
+        row["support_label"] = SUPPORT_LEVEL_LABELS.get(row["support_level"] or "")
+        row["support_tag"] = SUPPORT_LEVEL_TAG.get(row["support_level"] or "", "dd-tag--neutral")
+    return rows
+
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def dependencies(request):
+    user = request.user
+    columns = dependency_columns()
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _page_size(request)
+    rows, order = queries.dependency_rows(user, search=search, conditions=conditions, order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_DEPENDENCY_ORDER)
+    page = Paginator(rows, page_size).get_page(request.GET.get("page"))
+    decorated = _decorate_dependencies(user, list(page.object_list))
+    add_breadcrumb(title=_("All Dependencies"), top_level=True, request=request)
+    return render(request, "pro/attack_surface/dependencies.html", {
+        "columns": columns,
+        "rows": decorated,
+        "page": page,
+        "total": page.paginator.count,
+        "page_size": page_size,
+        "page_sizes": PAGE_SIZES,
+        "search": search,
+        "search_hidden": query_without(request.GET, "search"),
+        "filtered": bool(search or conditions),
+        "can_add": user.is_superuser or queries.can_add_locations(user),
+        "selectable": any(row["can_set_support"] for row in decorated),
+        "support_form": SupportMetadataForm(),
+        "support_levels": SUPPORT_LEVELS,
+        **filter_widget_context(),
+    })
+
+
+def _dependency_form_page(request, form, *, title, heading):
+    # Chosen ids come from the request on a postback: only those in the fields' user-scoped querysets are rendered.
+    selected_products = [int(v) for v in form["products"].value() or [] if str(v).isdigit()]
+    selected_findings = [int(v) for v in form["findings"].value() or [] if str(v).isdigit()]
+    product_options, kept_products = queries.product_options(request.user, form.fields["products"].queryset,
+                                                             selected_products)
+    finding_options, kept_findings = queries.finding_options(request.user, form.fields["findings"].queryset,
+                                                             selected_findings)
+    return render(request, "pro/attack_surface/dependency_form.html", {
+        "form": form,
+        "title": title,
+        "heading": heading,
+        "product_options": product_options,
+        "finding_options": finding_options,
+        "selected_products": {str(pid) for pid in kept_products},
+        "selected_findings": {str(fid) for fid in kept_findings},
+        "tags": (form["tags"].value() or []) if form.owned else [],
+        "support_levels": SUPPORT_LEVELS,
+    })
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@locations_feature
+def dependency_new(request):
+    user = request.user
+    if not (user.is_superuser or queries.can_add_locations(user)):
+        raise Http404
+    form = DependencyForm(request.POST or None, user=user)
+    if request.method == "POST" and form.is_valid():
+        services.create_dependency(user, form.identity(), products=form.cleaned_data["products"],
+                                   findings=form.cleaned_data["findings"], tags=form.cleaned_data["tags"],
+                                   support=form.support())
+        messages.success(request, _("New Dependency Created"), extra_tags="alert-success")
+        return redirect("pro_dependencies")
+    add_breadcrumb(title=_("All Dependencies"), url=reverse("pro_dependencies"), top_level=True, request=request)
+    add_breadcrumb(title=_("New Dependency"), top_level=False, request=request)
+    return _dependency_form_page(request, form, title=_("New Dependency"), heading=_("New Dependency"))
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@locations_feature
+def dependency_edit(request, dependency_id):
+    user = request.user
+    record, row = queries.dependency_or_404(user, dependency_id)
+    current_products, current_findings = queries.current_dependency_ties(user, record)
+    form = DependencyForm(request.POST or None, user=user, record=record, owned=row["owned"],
+                          current_products=current_products, current_findings=current_findings)
+    if request.method == "POST" and form.is_valid():
+        try:
+            services.update_dependency(user, record, owned=row["owned"], identity=form.identity(),
+                                       products=form.cleaned_data["products"], findings=form.cleaned_data["findings"],
+                                       tags=form.cleaned_data["tags"], support=form.support())
+        except services.DependencyExistsError:
+            form.add_error(None, _("That dependency already exists."))
+        else:
+            messages.success(request, _("Dependency Updated Successfully"), extra_tags="alert-success")
+            return redirect("pro_dependencies")
+    add_breadcrumb(title=_("All Dependencies"), url=reverse("pro_dependencies"), top_level=True, request=request)
+    add_breadcrumb(title=_("Edit %(name)s") % {"name": record.name}, top_level=False, request=request)
+    return _dependency_form_page(request, form, title=_("Edit %(name)s") % {"name": record.name},
+                                 heading=_('Edit Dependency "%(name)s"') % {"name": record.name})
+
+
+@login_required
+@require_POST
+@locations_feature
+def dependency_delete(request, dependency_id):
+    user = request.user
+    record, row = queries.dependency_or_404(user, dependency_id, Permissions.Location_Delete)
+    if record.pk not in queries.deletable_dependency_ids(user, [row]):
+        raise Http404
+    services.delete_dependency(user, record)
+    messages.success(request, _("The selected dependency was deleted successfully."), extra_tags="alert-success")
+    return redirect("pro_dependencies")
+
+
+def _list_return(request, name):
+    """The list page to go back to, with the query string the drawer posted (re-encoded, never a URL)."""
+    query = QueryDict(request.POST.get("return_query") or "").urlencode()
+    return reverse(name) + (f"?{query}" if query else "")
+
+
+@login_required
+@require_POST
+@locations_feature
+def dependency_support(request):
+    """Pro's "Set Support Metadata" bulk action on the selected rows of the Dependencies list."""
+    target = _list_return(request, "pro_dependencies")
+    tokens = request.POST.getlist("dependency")
+    identities = [identity for identity in (_dependency_token(raw) for raw in tokens) if identity]
+    form = SupportMetadataForm(request.POST)
+    if not tokens:
+        messages.error(request, _("Choose at least one dependency."), extra_tags="alert-danger")
+        return redirect(target)
+    if not form.is_valid():
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error, extra_tags="alert-danger")
+        return redirect(target)
+    result = services.set_support_metadata(request.user, identities, form.support())
+    skipped = result.skipped + (len(set(tokens)) - len(set(identities)))
+    if result.updated:
+        messages.success(request, ngettext("Support metadata set on %(count)s component.",
+                                           "Support metadata set on %(count)s components.",
+                                           result.updated) % {"count": result.updated}, extra_tags="alert-success")
+    if skipped:
+        messages.warning(request, ngettext("%(count)s selected dependency was skipped: you cannot change it here.",
+                                           "%(count)s selected dependencies were skipped: you cannot change them here.",
+                                           skipped) % {"count": skipped}, extra_tags="alert-warning")
+    return redirect(target)
+
+
+# --------------------------------------------------------------------------------------------------
+# All Source Code
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_GET
+@locations_feature
+@bounded
+def code_locations(request):
+    columns = code_columns()
+    conditions = parse_columns(columns, request.GET)
+    search = _search(request)
+    page_size = _page_size(request)
+    rows, order = queries.code_rows(request.user, search=search, conditions=conditions, order=request.GET.get("o"))
+    _sort_links(columns, order, queries.DEFAULT_CODE_ORDER)
+    page = Paginator(rows, page_size).get_page(request.GET.get("page"))
+    add_breadcrumb(title=_("All Source Code"), top_level=True, request=request)
+    return render(request, "pro/attack_surface/code_locations.html", {
         "columns": columns,
         "page": page,
         "total": page.paginator.count,

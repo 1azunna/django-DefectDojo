@@ -3,9 +3,10 @@ from django.urls import path
 from dojo.pro.attack_surface.ui import views
 
 urlpatterns = [
-    # Pro's /ui/location/..., /ui/url/... and /ui/component/... pages, without the /ui prefix. Literal paths that
-    # no OSS route uses (OSS keeps endpoint/..., endpoints/... and components).
+    # Pro's /ui/location/..., /ui/url/..., /ui/dependency/... and /ui/component/... pages, without the /ui prefix.
+    # Literal paths that no OSS route uses (OSS keeps endpoint/..., endpoints/... and components).
     path("location/all", views.locations, name="pro_locations"),
+    path("location/code", views.code_locations, name="pro_code_locations"),
     path("location/view/<int:location_id>", views.location_detail, name="pro_location"),
     path("location/view/<int:location_id>/assets", views.location_assets, name="pro_location_assets"),
     path("location/view/<int:location_id>/findings", views.location_findings, name="pro_location_findings"),
@@ -14,5 +15,10 @@ urlpatterns = [
     path("url/all", views.urls, name="pro_urls"),
     path("url/new", views.url_new, name="pro_url_new"),
     path("url/edit/<int:url_id>", views.url_edit, name="pro_url_edit"),
+    path("dependency/all", views.dependencies, name="pro_dependencies"),
+    path("dependency/new", views.dependency_new, name="pro_dependency_new"),
+    path("dependency/edit/<int:dependency_id>", views.dependency_edit, name="pro_dependency_edit"),
+    path("dependency/delete/<int:dependency_id>", views.dependency_delete, name="pro_dependency_delete"),
+    path("dependency/support", views.dependency_support, name="pro_dependency_support"),
     path("component/all", views.components, name="pro_components"),
 ]

@@ -29,6 +29,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.location.models import LocationFindingReference
 from dojo.models import Development_Environment, Dojo_User, Finding, Test, Test_Type
+from dojo.pro.attack_surface.purl import GENERIC, component_purl
 from dojo.pro.explorer.constants import (
     BREAKDOWN_CAP,
     ID_URL_TEMPLATES,
@@ -258,7 +259,8 @@ def dependencies_breakdown(findings, cap=BREAKDOWN_CAP):
     Affected packages (component name + version), capped like Pro.
 
     OSS findings carry no PURL, so it is synthesised as ``pkg:generic/<name>@<version>`` exactly as Pro does
-    when the scanner gave none. Returns ``(rows, truncated)``.
+    when the scanner gave none (``attack_surface.purl``, shared with the Dependencies list). Returns
+    ``(rows, truncated)``.
     """
     rows = list(
         findings.exclude(component_name__isnull=True).exclude(component_name="")
@@ -270,9 +272,8 @@ def dependencies_breakdown(findings, cap=BREAKDOWN_CAP):
     )
     truncated = len(rows) > cap
     for row in rows:
-        version = row["component_version"] or ""
-        row["purl"] = f"pkg:generic/{row['component_name']}" + (f"@{version}" if version else "")
-        row["purl_type"] = "generic"
+        row["purl"] = component_purl(row["component_name"], row["component_version"])
+        row["purl_type"] = GENERIC
     return rows[:cap], truncated
 
 

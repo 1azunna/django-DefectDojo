@@ -46,3 +46,27 @@ MAX_FORM_OPTIONS = 500
 MAX_MONTHS = 36
 
 DOCUMENTATION_URL = "https://docs.defectdojo.com/asset_modelling/locations/"
+
+# Pro's dependency support levels (DependencyForm), in Pro's order, with the tag tone Pro gives each. A dependency
+# whose level was never set has none: it is shown as unavailable, never as Unknown.
+SUPPORT_LEVELS = (
+    ("unknown", _("Unknown")),
+    ("actively_maintained", _("Actively Maintained")),
+    ("security_fixes_only", _("Security Fixes Only")),
+    ("community_only", _("Community Supported")),
+    ("unsupported", _("Unsupported")),
+    ("end_of_life", _("End of Life")),
+)
+SUPPORT_LEVEL_LABELS = dict(SUPPORT_LEVELS)
+SUPPORT_LEVEL_TAG = {
+    "unknown": "dd-tag--neutral",
+    "actively_maintained": "dd-tag--ok",
+    "security_fixes_only": "dd-tag--low",
+    "community_only": "dd-tag--warn",
+    "unsupported": "dd-tag--danger",
+    "end_of_life": "dd-tag--danger",
+}
+# The SUPPORT LEVEL filter's choice for dependencies whose level was never set.
+SUPPORT_LEVEL_NOT_SET = "not_set"
+# Dependencies one "Set Support Metadata" submission may name: the largest page of the Dependencies list.
+MAX_BULK_DEPENDENCIES = PAGE_SIZES[-1]

@@ -1,17 +1,24 @@
 """
-Pro's URL form (New URL / Edit URL): Assets, Findings, Protocol, Host, Port, Path, Query, Fragment, User Info, Tags.
+Pro's URL form (New URL / Edit URL): Assets, Findings, Protocol, Host, Port, Path, Query, Fragment, User Info, Tags;
+Pro's Dependency form (New Dependency / Edit Dependency) and its bulk "Set Support Metadata" form.
 
 The Assets and Findings choices are validated against querysets scoped to the user (an id from elsewhere is an
 invalid choice); the template renders a bounded set of options (``queries.product_options`` /
 ``finding_options``), never the whole queryset. The URL parts are validated and normalised by the OSS model
 (``URL.clean`` and the field validators), as the OSS endpoint form does.
 """
+import re
+
 from django import forms
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
 from dojo.models import Finding, Product
 from dojo.pro.attack_surface import queries
+from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
+from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
+from dojo.pro.attack_surface.purl import GENERIC
+from dojo.pro.attack_surface.services import SUPPORT_FIELDS
 from dojo.url.models import URL
 from dojo.validators import tag_validator
 
@@ -99,3 +106,106 @@ class URLForm(forms.ModelForm):
     def renamed(self):
         """Whether the edited parts give the URL a new value (``URL.clean`` has recomputed the identity hash)."""
         return self.editing and self.instance.identity_hash != self.original_hash
+
+
+SUPPORT_CHOICE_ERRORS = {"invalid_choice": _("Choose only from the listed options.")}
+PURL_TYPE = re.compile(r"^[a-z][a-z0-9.+-]*$")
+
+
+class SupportFieldsMixin(forms.Form):
+
+    """Pro's "Supplier and support" fields (DependencyForm and DependencyBulkSupportForm)."""
+
+    supplier_name = forms.CharField(label=_("Supplier"), max_length=255, required=False)
+    supplier_url = forms.URLField(label=_("Supplier URL"), max_length=1024, required=False, assume_scheme="https")
+    support_level = forms.ChoiceField(label=_("Support Level"), choices=(("", ""), *SUPPORT_LEVELS), required=False,
+                                      error_messages=SUPPORT_CHOICE_ERRORS)
+    end_of_support_date = forms.DateField(label=_("End of Support"), required=False,
+                                          widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+
+    def support(self):
+        return {name: self.cleaned_data.get(name) for name in SUPPORT_FIELDS}
+
+
+class DependencyForm(SupportFieldsMixin):
+
+    """
+    Pro's New Dependency / Edit Dependency: Assets, Findings, Name, Package Type, Namespace, Version, Qualifiers,
+    Subpath, Tags, then Supplier and support. With ``owned`` false (something the user cannot see records this
+    dependency), the identity is shown read-only and the tags and support fields are shown empty and disabled: only
+    the user's own ties can change.
+    """
+
+    products = forms.ModelMultipleChoiceField(queryset=Product.objects.none(), required=False, label=_("Assets"),
+                                              error_messages=CHOICE_ERRORS)
+    findings = forms.ModelMultipleChoiceField(queryset=Finding.objects.none(), required=False, label=_("Findings"),
+                                              error_messages=CHOICE_ERRORS)
+    name = forms.CharField(label=_("Name"), max_length=NAME_LENGTH)
+    purl_type = forms.CharField(label=_("Package Type"), max_length=PART_LENGTH, required=False)
+    namespace = forms.CharField(label=_("Namespace"), max_length=PART_LENGTH, required=False)
+    version = forms.CharField(label=_("Version"), max_length=VERSION_LENGTH, required=False)
+    qualifiers = forms.CharField(label=_("Qualifiers"), max_length=PART_LENGTH, required=False)
+    subpath = forms.CharField(label=_("Subpath"), max_length=PART_LENGTH, required=False)
+    tags = TagListField(required=False, label=_("Tags"))
+
+    IDENTITY_FIELDS = ("purl_type", "namespace", "name", "version", "qualifiers", "subpath")
+    OWN_FIELDS = ("tags", *SUPPORT_FIELDS)
+    PLACEHOLDERS = {"purl_type": _("npm, pypi, maven, etc."), "qualifiers": "arch=x86_64&distro=ubuntu-22.04"}
+
+    def __init__(self, *args, user, record=None, owned=True, current_products=(), current_findings=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        self.record = record
+        self.owned = owned
+        products = Q(pk__in=queries.addable_products(user).values("pk"))
+        if current_products:
+            # An existing tie stays choosable while the user may edit it, even without Add on the asset.
+            products |= Q(pk__in=queries.editable_products(user).filter(pk__in=current_products).values("pk"))
+        self.fields["products"].queryset = Product.objects.filter(products)
+        self.fields["findings"].queryset = queries.editable_findings(user)
+        for name in (*self.IDENTITY_FIELDS, "supplier_name", "supplier_url", "end_of_support_date"):
+            self.fields[name].widget.attrs.update({"class": "dd-input w-full",
+                                                   "placeholder": self.PLACEHOLDERS.get(name, "")})
+        if record is not None:
+            for name in self.IDENTITY_FIELDS:
+                self.initial.setdefault(name, getattr(record, name))
+            self.initial.setdefault("products", list(current_products))
+            self.initial.setdefault("findings", list(current_findings))
+            if owned:
+                self.initial.setdefault("tags", list(record.tags))
+                for name in SUPPORT_FIELDS:
+                    self.initial.setdefault(name, getattr(record, name))
+        if not owned:
+            for name in (*self.IDENTITY_FIELDS, *self.OWN_FIELDS):
+                self.fields[name].disabled = True
+                self.fields[name].required = False
+            for name in self.OWN_FIELDS:
+                self.initial[name] = None
+
+    def clean_purl_type(self):
+        value = (self.cleaned_data.get("purl_type") or GENERIC).lower()
+        if not PURL_TYPE.match(value):
+            raise forms.ValidationError(_("Use lowercase letters, digits, '.', '+' or '-', starting with a letter."))
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        if (self.record is None and not self.user.is_superuser and not cleaned.get("products")
+                and not cleaned.get("findings") and not self.errors):
+            raise forms.ValidationError(_("Choose an asset or a finding for this dependency: a dependency tied to "
+                                          "neither can only be seen by superusers."))
+        return cleaned
+
+    def identity(self):
+        return tuple(self.cleaned_data.get(name) or "" for name in self.IDENTITY_FIELDS)
+
+
+class SupportMetadataForm(SupportFieldsMixin):
+
+    """Pro's "Set Support Metadata" (DependencyBulkSupportForm): a field left empty is left unchanged."""
+
+    def clean(self):
+        cleaned = super().clean()
+        if not self.errors and not any(cleaned.get(name) not in {None, ""} for name in SUPPORT_FIELDS):
+            raise forms.ValidationError(_("Fill at least one support field."))
+        return cleaned

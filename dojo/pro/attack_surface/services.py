@@ -1,7 +1,8 @@
 """
-Changes made from the attack surface pages. Each one checks the permission on every object it touches and goes
-through the OSS helpers (``LocationFindingReference.set_status``, ``URL.get_or_create_from_object``,
-``Location.associate_with_product`` / ``associate_with_finding``); nothing here writes a reference row directly.
+Changes made from the attack surface pages. Each one checks the permission on every object it touches. Location
+changes go through the OSS helpers (``LocationFindingReference.set_status``, ``URL.get_or_create_from_object``,
+``Location.associate_with_product`` / ``associate_with_finding``); nothing here writes an OSS reference row directly.
+Dependency changes write only the Pro side tables (``models``).
 """
 from dataclasses import dataclass
 
@@ -14,7 +15,8 @@ from dojo.location.queries import get_authorized_location_finding_reference, loc
 from dojo.location.status import FindingLocationStatus
 from dojo.models import Finding
 from dojo.pro.attack_surface import queries
-from dojo.pro.attack_surface.constants import MAX_BULK_FINDINGS
+from dojo.pro.attack_surface.constants import MAX_BULK_DEPENDENCIES, MAX_BULK_FINDINGS
+from dojo.pro.attack_surface.models import Dependency, DependencyAsset, DependencyFinding, identity_hash
 
 
 @dataclass(frozen=True)
@@ -112,3 +114,134 @@ def update_url(user, url, *, renamed, products, findings, tags):
         else:
             location.tags.set(tags)
     return url
+
+
+# --------------------------------------------------------------------------------------------------
+# Dependencies
+# --------------------------------------------------------------------------------------------------
+
+SUPPORT_FIELDS = ("supplier_name", "supplier_url", "support_level", "end_of_support_date")
+
+
+@dataclass(frozen=True)
+class SupportResult:
+    updated: int  # dependencies whose support metadata was set
+    skipped: int  # dependencies refused: not seen, not the user's to change, or past the cap
+
+
+def _record(identity):
+    """The Dependency row of ``identity``, created when there is none (locked for the rest of the transaction)."""
+    fields = dict(zip(("purl_type", "namespace", "name", "version", "qualifiers", "subpath"), identity, strict=True))
+    record, _created = Dependency.objects.select_for_update().get_or_create(identity_hash=identity_hash(*identity),
+                                                                            defaults=fields)
+    return record
+
+
+def _set_support(record, user, support, now):
+    for name in SUPPORT_FIELDS:
+        value = support.get(name)
+        if value not in {None, ""}:
+            setattr(record, name, value)
+    record.support_updated_at = now
+    record.support_updated_by = user
+
+
+def set_support_metadata(user, identities, support):
+    """
+    Pro's "Set Support Metadata" bulk action: the non-empty fields of ``support`` on each dependency of
+    ``identities`` (six pURL parts each) that the user sees, whose fields are the user's (``owned``) and that the user
+    holds Location_Edit on (``queries.permitted_dependency_keys``). A derived dependency gets its Dependency row here.
+    Every other identity is skipped, and a skipped one is never told apart from one that does not exist. At most
+    MAX_BULK_DEPENDENCIES identities.
+    """
+    named = list(dict.fromkeys(tuple(identity) for identity in identities))
+    rows = queries.dependency_rows_for(user, named[:MAX_BULK_DEPENDENCIES])
+    permitted = queries.permitted_dependency_keys(user, Permissions.Location_Edit,
+                                                  [row for row in rows.values() if row["owned"]])
+    now = timezone.now()
+    updated = 0
+    with transaction.atomic():
+        for key in sorted(permitted):
+            record = _record(rows[key]["identity"])
+            _set_support(record, user, support, now)
+            record.save()
+            updated += 1
+    return SupportResult(updated=updated, skipped=len(named) - updated)
+
+
+def _tie(record, products, findings):
+    """Tie ``record`` to ``products`` and ``findings``; a finding's asset is tied too (as OSS associate_with_finding)."""
+    product_ids = {product.pk for product in products} | {finding.test.engagement.product_id for finding in findings}
+    for product_id in product_ids:
+        DependencyAsset.objects.get_or_create(dependency=record, product_id=product_id)
+    for finding in findings:
+        DependencyFinding.objects.get_or_create(dependency=record, finding=finding)
+
+
+def create_dependency(user, identity, *, products=(), findings=(), tags=(), support=None):
+    """
+    Pro's New Dependency: record ``identity`` and tie it to ``products`` and ``findings``, which the caller has
+    resolved through ``queries.addable_products`` / ``queries.editable_findings``. An existing row with the same
+    identity is reused (one row per package, as Pro's locations). Its tags and support fields are written only when
+    they are the user's once the ties are made (nothing hidden records it); otherwise only the ties are added.
+    """
+    support = support or {}
+    with transaction.atomic():
+        record = _record(identity)
+        _tie(record, products, findings)
+        row = queries.dependency_rows_for(user, [record.identity]).get(queries.identity_key(record.identity))
+        if row is not None and row["owned"]:
+            record.tags = list(dict.fromkeys([*record.tags, *tags]))
+            if any(support.get(name) not in {None, ""} for name in SUPPORT_FIELDS):
+                _set_support(record, user, support, timezone.now())
+            record.save()
+    return record
+
+
+class DependencyExistsError(Exception):
+
+    """The edited identity is already another Dependency row's."""
+
+
+def update_dependency(user, record, *, owned, identity, products, findings, tags, support):
+    """
+    Pro's Edit Dependency. The ties within the user's reach (assets the user may edit, findings the user may edit)
+    are set to ``products`` / ``findings``; ties to anything else are left as they are. The identity, tags and support
+    fields change only when they are the user's (``owned``); a new identity that is already another row's raises
+    DependencyExistsError.
+    """
+    with transaction.atomic():
+        record = Dependency.objects.select_for_update().get(pk=record.pk)
+        if owned:
+            if tuple(identity) != record.identity:
+                if Dependency.objects.filter(identity_hash=identity_hash(*identity)).exclude(pk=record.pk).exists():
+                    raise DependencyExistsError
+                (record.purl_type, record.namespace, record.name, record.version, record.qualifiers,
+                 record.subpath) = identity
+            record.tags = list(tags)
+            wanted = {name: support.get(name) or (None if name == "end_of_support_date" else "")
+                      for name in SUPPORT_FIELDS}
+            if any(getattr(record, name) != value for name, value in wanted.items()):
+                for name, value in wanted.items():
+                    setattr(record, name, value)
+                record.support_updated_at = timezone.now()
+                record.support_updated_by = user
+            record.save()
+        editable_products = queries.editable_products(user)
+        wanted_products = {product.pk for product in products} | {f.test.engagement.product_id for f in findings}
+        current_products = set(DependencyAsset.objects.filter(dependency=record, product__in=editable_products)
+                               .values_list("product_id", flat=True))
+        DependencyAsset.objects.filter(dependency=record, product_id__in=current_products - wanted_products).delete()
+        editable_findings = queries.editable_findings(user)
+        wanted_findings = {finding.pk for finding in findings}
+        current_findings = set(DependencyFinding.objects.filter(dependency=record, finding__in=editable_findings)
+                               .values_list("finding_id", flat=True))
+        DependencyFinding.objects.filter(dependency=record, finding_id__in=current_findings - wanted_findings).delete()
+        _tie(record, products, findings)
+    return record
+
+
+def delete_dependency(user, record):
+    """Delete a Dependency row and its ties (the caller has checked ``queries.deletable_dependency_ids``)."""
+    with transaction.atomic():
+        record.delete()
