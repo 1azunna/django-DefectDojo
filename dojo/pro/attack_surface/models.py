@@ -1,17 +1,19 @@
 """
 Attack Surface side tables: Pro's Dependency records (hand-entered dependencies, and the supplier and support metadata
-of any dependency).
+of any dependency), one set per Organization.
 
 The Dependencies list is first derived from findings (each finding's component name and version, as
 ``pkg:generic/<name>@<version>``; nothing is stored for it). A ``Dependency`` row is written only when someone
-enters a dependency by hand or sets its supplier and support metadata; a row whose identity equals a derived one is
-the same list row, never a second one. OSS tables gain no column: ties to assets and findings live here.
+enters a dependency by hand or sets its supplier and support metadata, and it belongs to one Organization
+(Product_Type): its identity is (organization, pURL parts), and its ties point only at that Organization's assets and
+findings. A derived row joins the record of its finding's own Organization, never another one. OSS tables gain no
+column: ties to assets and findings live here.
 
-Visibility (Pro's, through its locations): a row is seen through its ties. A user sees a dependency tied to an asset
-they may view (Location_View) or to a finding they may view, or reported by one of their findings; a dependency tied
-to nothing is seen by superusers only. Tying a finding ties its asset too, as OSS ``associate_with_finding`` does.
-The row's own fields (tags, supplier, support) are shown and changed only when nothing the user cannot see records
-that dependency (``queries`` documents the rule).
+Pro keeps one global record per pURL; scoping records per Organization is a deliberate deviation, so that one
+Organization's records, ties or findings never show in, change or hide another Organization's view.
+
+Visibility: a record is seen, read and changed by the users of its Organization, under the OSS permissions on that
+Organization's assets (``queries`` documents the rule); superusers see every record.
 """
 import hashlib
 
@@ -26,6 +28,7 @@ NAME_LENGTH = 500  # Finding.component_name
 VERSION_LENGTH = 255  # holds Finding.component_version (100)
 PART_LENGTH = 255  # package type, namespace, qualifiers, subpath
 TAG_LENGTH = 100
+IDENTITY_FIELDS = ("purl_type", "namespace", "name", "version", "qualifiers", "subpath")
 
 
 def identity_hash(purl_type, namespace, name, version, qualifiers, subpath):
@@ -36,15 +39,16 @@ def identity_hash(purl_type, namespace, name, version, qualifiers, subpath):
 
 class Dependency(models.Model):
 
-    """One package identity (Pro's Dependency location) with its supplier and support metadata."""
+    """One package identity in one Organization (Pro's Dependency location) with its supplier and support metadata."""
 
+    organization = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="+")
     purl_type = models.CharField(_("Package Type"), max_length=PART_LENGTH, default=GENERIC)
     namespace = models.CharField(_("Namespace"), max_length=PART_LENGTH, blank=True, default="")
     name = models.CharField(_("Name"), max_length=NAME_LENGTH)
     version = models.CharField(_("Version"), max_length=VERSION_LENGTH, blank=True, default="")
     qualifiers = models.CharField(_("Qualifiers"), max_length=PART_LENGTH, blank=True, default="")
     subpath = models.CharField(_("Subpath"), max_length=PART_LENGTH, blank=True, default="")
-    identity_hash = models.CharField(max_length=64, unique=True, editable=False)
+    identity_hash = models.CharField(max_length=64, editable=False)
     tags = ArrayField(models.CharField(max_length=TAG_LENGTH), default=list, blank=True)
     supplier_name = models.CharField(_("Supplier"), max_length=255, blank=True, default="")
     supplier_url = models.URLField(_("Supplier URL"), max_length=1024, blank=True, default="")
@@ -60,7 +64,9 @@ class Dependency(models.Model):
     class Meta:
         verbose_name = _("Dependency")
         verbose_name_plural = _("Dependencies")
-        indexes = [models.Index(fields=["name", "version"], name="pro_as_dependency_name_ver")]
+        constraints = [models.UniqueConstraint(fields=["organization", "identity_hash"],
+                                               name="pro_as_dependency_org_identity")]
+        indexes = [models.Index(fields=["organization", "name", "version"], name="pro_as_dependency_org_name_ver")]
 
     def __str__(self):
         return self.purl
@@ -73,7 +79,7 @@ class Dependency(models.Model):
 
     @property
     def identity(self):
-        return (self.purl_type, self.namespace, self.name, self.version, self.qualifiers, self.subpath)
+        return tuple(getattr(self, name) for name in IDENTITY_FIELDS)
 
     @property
     def purl(self):
@@ -82,7 +88,7 @@ class Dependency(models.Model):
 
 class DependencyAsset(models.Model):
 
-    """A dependency used by an asset (Pro's location-to-asset reference)."""
+    """A dependency used by an asset of the dependency's Organization (Pro's location-to-asset reference)."""
 
     dependency = models.ForeignKey(Dependency, on_delete=models.CASCADE, related_name="asset_ties")
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
@@ -94,7 +100,7 @@ class DependencyAsset(models.Model):
 
 class DependencyFinding(models.Model):
 
-    """A finding tied to a dependency by hand (Pro's location-to-finding reference)."""
+    """A finding of the dependency's Organization tied to it (Pro's location-to-finding reference)."""
 
     dependency = models.ForeignKey(Dependency, on_delete=models.CASCADE, related_name="finding_ties")
     finding = models.ForeignKey("dojo.Finding", on_delete=models.CASCADE, related_name="+")

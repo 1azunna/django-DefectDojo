@@ -13,10 +13,11 @@ from django import forms
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
-from dojo.models import Finding, Product
+from dojo.labels import get_labels
+from dojo.models import Finding, Product, Product_Type
 from dojo.pro.attack_surface import queries
 from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
-from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
+from dojo.pro.attack_surface.models import IDENTITY_FIELDS, NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
 from dojo.pro.attack_surface.purl import GENERIC
 from dojo.pro.attack_surface.services import SUPPORT_FIELDS
 from dojo.url.models import URL
@@ -130,12 +131,12 @@ class SupportFieldsMixin(forms.Form):
 class DependencyForm(SupportFieldsMixin):
 
     """
-    Pro's New Dependency / Edit Dependency: Assets, Findings, Name, Package Type, Namespace, Version, Qualifiers,
-    Subpath, Tags, then Supplier and support. With ``owned`` false (something the user cannot see records this
-    dependency), the identity is shown read-only and the tags and support fields are shown empty and disabled: only
-    the user's own ties can change.
+    Pro's New Dependency / Edit Dependency: Organization (new only: a record belongs to one Organization), Assets,
+    Findings, Name, Package Type, Namespace, Version, Qualifiers, Subpath, Tags, then Supplier and support. The chosen
+    assets and findings must belong to the record's Organization.
     """
 
+    organization = forms.ModelChoiceField(queryset=Product_Type.objects.none(), error_messages=CHOICE_ERRORS)
     products = forms.ModelMultipleChoiceField(queryset=Product.objects.none(), required=False, label=_("Assets"),
                                               error_messages=CHOICE_ERRORS)
     findings = forms.ModelMultipleChoiceField(queryset=Finding.objects.none(), required=False, label=_("Findings"),
@@ -148,39 +149,33 @@ class DependencyForm(SupportFieldsMixin):
     subpath = forms.CharField(label=_("Subpath"), max_length=PART_LENGTH, required=False)
     tags = TagListField(required=False, label=_("Tags"))
 
-    IDENTITY_FIELDS = ("purl_type", "namespace", "name", "version", "qualifiers", "subpath")
-    OWN_FIELDS = ("tags", *SUPPORT_FIELDS)
+    IDENTITY_FIELDS = IDENTITY_FIELDS
     PLACEHOLDERS = {"purl_type": _("npm, pypi, maven, etc."), "qualifiers": "arch=x86_64&distro=ubuntu-22.04"}
+    OUTSIDE_ORGANIZATION = _("Choose only from the selected organization.")
 
-    def __init__(self, *args, user, record=None, owned=True, current_products=(), current_findings=(), **kwargs):
+    def __init__(self, *args, user, record=None, current_products=(), current_findings=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
         self.record = record
-        self.owned = owned
         products = Q(pk__in=queries.addable_products(user).values("pk"))
         if current_products:
             # An existing tie stays choosable while the user may edit it, even without Add on the asset.
             products |= Q(pk__in=queries.editable_products(user).filter(pk__in=current_products).values("pk"))
         self.fields["products"].queryset = Product.objects.filter(products)
         self.fields["findings"].queryset = queries.editable_findings(user)
+        self.fields["organization"].label = get_labels().ORG_LABEL
         for name in (*self.IDENTITY_FIELDS, "supplier_name", "supplier_url", "end_of_support_date"):
             self.fields[name].widget.attrs.update({"class": "dd-input w-full",
                                                    "placeholder": self.PLACEHOLDERS.get(name, "")})
-        if record is not None:
-            for name in self.IDENTITY_FIELDS:
+        if record is None:
+            self.fields["organization"].queryset = queries.dependency_organizations(user)
+        else:
+            del self.fields["organization"]
+            for name in (*self.IDENTITY_FIELDS, *SUPPORT_FIELDS):
                 self.initial.setdefault(name, getattr(record, name))
+            self.initial.setdefault("tags", list(record.tags))
             self.initial.setdefault("products", list(current_products))
             self.initial.setdefault("findings", list(current_findings))
-            if owned:
-                self.initial.setdefault("tags", list(record.tags))
-                for name in SUPPORT_FIELDS:
-                    self.initial.setdefault(name, getattr(record, name))
-        if not owned:
-            for name in (*self.IDENTITY_FIELDS, *self.OWN_FIELDS):
-                self.fields[name].disabled = True
-                self.fields[name].required = False
-            for name in self.OWN_FIELDS:
-                self.initial[name] = None
 
     def clean_purl_type(self):
         value = (self.cleaned_data.get("purl_type") or GENERIC).lower()
@@ -190,11 +185,21 @@ class DependencyForm(SupportFieldsMixin):
 
     def clean(self):
         cleaned = super().clean()
-        if (self.record is None and not self.user.is_superuser and not cleaned.get("products")
-                and not cleaned.get("findings") and not self.errors):
-            raise forms.ValidationError(_("Choose an asset or a finding for this dependency: a dependency tied to "
-                                          "neither can only be seen by superusers."))
+        organization = self.organization_id()
+        if organization is not None:
+            if any(product.prod_type_id != organization for product in cleaned.get("products") or ()):
+                self.add_error("products", self.OUTSIDE_ORGANIZATION)
+            findings = [finding.pk for finding in cleaned.get("findings") or ()]
+            if findings and (Finding.objects.filter(pk__in=findings)
+                             .exclude(test__engagement__product__prod_type_id=organization).exists()):
+                self.add_error("findings", self.OUTSIDE_ORGANIZATION)
         return cleaned
+
+    def organization_id(self):
+        if self.record is not None:
+            return self.record.organization_id
+        organization = self.cleaned_data.get("organization")
+        return organization.pk if organization is not None else None
 
     def identity(self):
         return tuple(self.cleaned_data.get(name) or "" for name in self.IDENTITY_FIELDS)

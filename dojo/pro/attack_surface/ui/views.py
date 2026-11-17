@@ -31,6 +31,7 @@ from dojo.pro.attack_surface.constants import (
     CLOSED_REFERENCE_STATUSES,
     DOCUMENTATION_URL,
     LOCATION_TYPE_LABELS,
+    MAX_FORM_OPTIONS,
     PAGE_SIZES,
     REFERENCE_STATUSES,
     SEVERITIES,
@@ -425,30 +426,37 @@ def components(request):
 TOKEN_LIMITS = (PART_LENGTH, PART_LENGTH, NAME_LENGTH, VERSION_LENGTH, PART_LENGTH, PART_LENGTH)
 
 
-def _dependency_token(raw):
-    """A posted row selection (the JSON list of six pURL parts the list renders), or None when it is not one."""
+def _dependency_key(raw):
+    """
+    A posted row selection (the JSON list the list renders: Organization id, then the six pURL parts) as a
+    ``queries.row_key``, or None when it is not one.
+    """
     if not raw or len(raw) > 4096:
         return None
     try:
-        parts = json.loads(raw)
+        token = json.loads(raw)
     except ValueError:
         return None
-    if (not isinstance(parts, list) or len(parts) != len(TOKEN_LIMITS) or not all(isinstance(p, str) for p in parts)
-            or not parts[0] or not parts[2]):
+    if not isinstance(token, list) or len(token) != len(TOKEN_LIMITS) + 1:
+        return None
+    organization, parts = token[0], token[1:]
+    if (isinstance(organization, bool) or not isinstance(organization, int) or organization < 1
+            or not all(isinstance(p, str) for p in parts) or not parts[0] or not parts[2]):
         return None
     if any(len(part) > limit or "\x00" in part or queries.KEY_SEPARATOR in part
            for part, limit in zip(parts, TOKEN_LIMITS, strict=True)):
         return None
-    return tuple(parts)
+    return queries.row_key(organization, parts)
 
 
 def _decorate_dependencies(user, rows):
-    """Per row: the row actions the user may take (four queries for the page, whatever its length)."""
+    """Per row: the row actions the user may take (three queries for the page, whatever its length)."""
     permitted = queries.permitted_dependency_keys(user, Permissions.Location_Edit, rows)
-    deletable = queries.deletable_dependency_ids(user, rows)
+    deletable = queries.deletable_dependency_ids(user, [(row["dependency_id"], row["p_org"]) for row in rows
+                                                        if row["dependency_id"]])
     for row in rows:
         row["can_edit"] = bool(row["dependency_id"]) and row["key"] in permitted
-        row["can_set_support"] = row["owned"] and row["key"] in permitted
+        row["can_set_support"] = row["key"] in permitted
         row["can_delete"] = row["dependency_id"] in deletable
         row["support_label"] = SUPPORT_LEVEL_LABELS.get(row["support_level"] or "")
         row["support_tag"] = SUPPORT_LEVEL_TAG.get(row["support_level"] or "", "dd-tag--neutral")
@@ -504,7 +512,12 @@ def _dependency_form_page(request, form, *, title, heading):
         "finding_options": finding_options,
         "selected_products": {str(pid) for pid in kept_products},
         "selected_findings": {str(fid) for fid in kept_findings},
-        "tags": (form["tags"].value() or []) if form.owned else [],
+        "tags": form["tags"].value() or [],
+        "organization_options": (list(form.fields["organization"].queryset.values_list("id", "name")[:MAX_FORM_OPTIONS])
+                                 if "organization" in form.fields else []),
+        "selected_organization": str(form["organization"].value() or "") if "organization" in form.fields else "",
+        "organization_label": get_labels().ORG_LABEL,
+        "record_organization": form.record.organization.name if form.record is not None else "",
         "support_levels": SUPPORT_LEVELS,
     })
 
@@ -518,11 +531,15 @@ def dependency_new(request):
         raise Http404
     form = DependencyForm(request.POST or None, user=user)
     if request.method == "POST" and form.is_valid():
-        services.create_dependency(user, form.identity(), products=form.cleaned_data["products"],
-                                   findings=form.cleaned_data["findings"], tags=form.cleaned_data["tags"],
-                                   support=form.support())
-        messages.success(request, _("New Dependency Created"), extra_tags="alert-success")
-        return redirect("pro_dependencies")
+        try:
+            services.create_dependency(user, form.cleaned_data["organization"], form.identity(),
+                                       products=form.cleaned_data["products"], findings=form.cleaned_data["findings"],
+                                       tags=form.cleaned_data["tags"], support=form.support())
+        except services.DependencyExistsError:
+            form.add_error(None, _("That dependency already exists."))
+        else:
+            messages.success(request, _("New Dependency Created"), extra_tags="alert-success")
+            return redirect("pro_dependencies")
     add_breadcrumb(title=_("All Dependencies"), url=reverse("pro_dependencies"), top_level=True, request=request)
     add_breadcrumb(title=_("New Dependency"), top_level=False, request=request)
     return _dependency_form_page(request, form, title=_("New Dependency"), heading=_("New Dependency"))
@@ -533,13 +550,13 @@ def dependency_new(request):
 @locations_feature
 def dependency_edit(request, dependency_id):
     user = request.user
-    record, row = queries.dependency_or_404(user, dependency_id)
+    record = queries.dependency_or_404(user, dependency_id)
     current_products, current_findings = queries.current_dependency_ties(user, record)
-    form = DependencyForm(request.POST or None, user=user, record=record, owned=row["owned"],
-                          current_products=current_products, current_findings=current_findings)
+    form = DependencyForm(request.POST or None, user=user, record=record, current_products=current_products,
+                          current_findings=current_findings)
     if request.method == "POST" and form.is_valid():
         try:
-            services.update_dependency(user, record, owned=row["owned"], identity=form.identity(),
+            services.update_dependency(user, record, identity=form.identity(),
                                        products=form.cleaned_data["products"], findings=form.cleaned_data["findings"],
                                        tags=form.cleaned_data["tags"], support=form.support())
         except services.DependencyExistsError:
@@ -558,8 +575,8 @@ def dependency_edit(request, dependency_id):
 @locations_feature
 def dependency_delete(request, dependency_id):
     user = request.user
-    record, row = queries.dependency_or_404(user, dependency_id, Permissions.Location_Delete)
-    if record.pk not in queries.deletable_dependency_ids(user, [row]):
+    record = queries.dependency_or_404(user, dependency_id, Permissions.Location_Delete)
+    if record.pk not in queries.deletable_dependency_ids(user, [(record.pk, record.organization_id)]):
         raise Http404
     services.delete_dependency(user, record)
     messages.success(request, _("The selected dependency was deleted successfully."), extra_tags="alert-success")
@@ -579,7 +596,7 @@ def dependency_support(request):
     """Pro's "Set Support Metadata" bulk action on the selected rows of the Dependencies list."""
     target = _list_return(request, "pro_dependencies")
     tokens = request.POST.getlist("dependency")
-    identities = [identity for identity in (_dependency_token(raw) for raw in tokens) if identity]
+    keys = [key for key in (_dependency_key(raw) for raw in tokens) if key]
     form = SupportMetadataForm(request.POST)
     if not tokens:
         messages.error(request, _("Choose at least one dependency."), extra_tags="alert-danger")
@@ -589,8 +606,8 @@ def dependency_support(request):
             for error in errors:
                 messages.error(request, error, extra_tags="alert-danger")
         return redirect(target)
-    result = services.set_support_metadata(request.user, identities, form.support())
-    skipped = result.skipped + (len(set(tokens)) - len(set(identities)))
+    result = services.set_support_metadata(request.user, keys, form.support())
+    skipped = result.skipped + (len(set(tokens)) - len(set(keys)))
     if result.updated:
         messages.success(request, ngettext("Support metadata set on %(count)s component.",
                                            "Support metadata set on %(count)s components.",

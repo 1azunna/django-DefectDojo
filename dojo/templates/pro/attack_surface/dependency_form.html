@@ -1,10 +1,8 @@
 {% extends "pro/base_pro.html" %}
 {% load i18n static display_tags %}
 {% comment %}
-New Dependency / Edit Dependency (Pro's DependencyForm): Assets, Findings, Name, Package Type, Namespace, Version,
-Qualifiers, Subpath, Tags, then Supplier and support. When something the viewer cannot see also records the
-dependency (form.owned false), only its assets and findings can change: the other fields are disabled, and the tags
-and support fields are left empty.
+New Dependency / Edit Dependency (Pro's DependencyForm): Organization (new only; a record belongs to one Organization),
+Assets, Findings, Name, Package Type, Namespace, Version, Qualifiers, Subpath, Tags, then Supplier and support.
 {% endcomment %}
 {% block pro_page_key %}attack-surface-dependency-form{% endblock %}
 {% block pro_icon %}fa-solid fa-cubes{% endblock %}
@@ -15,11 +13,23 @@ and support fields are left empty.
     <div class="dd-card__body">
         <form method="post" class="flex flex-col gap-4" novalidate>
             {% csrf_token %}
-            {% if not form.owned %}
-                <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div><p class="m-0">{% trans "This dependency is also recorded by an asset or finding you cannot see, so only its assets and findings can be changed here." %}</p></div></div>
-            {% endif %}
             {% if form.non_field_errors %}
                 <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% if "organization" in form.fields %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="id_organization">{{ organization_label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                <select id="id_organization" name="organization" class="dd-select w-full" data-placeholder="{% trans 'Select an Organization' %}">
+                    <option value="">{% trans "Select an Organization" %}</option>
+                    {% for value, label in organization_options %}<option value="{{ value }}"{% if value|stringformat:"s" == selected_organization %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                {% for error in form.organization.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% else %}
+            <div class="flex flex-col gap-2">
+                <span class="font-medium">{{ organization_label }}</span>
+                <span>{{ record_organization }}</span>
+            </div>
             {% endif %}
             <div class="flex flex-col gap-2">
                 <label class="font-medium" for="id_products">{% trans "Assets" %}</label>
@@ -37,14 +47,14 @@ and support fields are left empty.
             </div>
             {% for field in form %}{% if field.name in form.IDENTITY_FIELDS %}
                 <div class="flex flex-col gap-2">
-                    <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}{% if field.name == "name" and form.owned %} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span>{% endif %}</label>
+                    <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}{% if field.name == "name" %} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span>{% endif %}</label>
                     {{ field }}
                     {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
                 </div>
             {% endif %}{% endfor %}
             <div class="flex flex-col gap-2">
                 <label class="font-medium" for="id_tags">{% trans "Tags" %}</label>
-                <select id="id_tags" name="tags" multiple class="dd-select w-full" data-dd-creatable data-dd-search="true" data-placeholder="{% trans 'Press Enter or comma to add a tag' %}"{% if not form.owned %} disabled{% endif %}>
+                <select id="id_tags" name="tags" multiple class="dd-select w-full" data-dd-creatable data-dd-search="true" data-placeholder="{% trans 'Press Enter or comma to add a tag' %}">
                     {% for tag in tags %}<option value="{{ tag }}" selected>{{ tag }}</option>{% endfor %}
                 </select>
                 {% for error in form.tags.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
@@ -64,9 +74,9 @@ and support fields are left empty.
                 </div>
                 <div class="flex flex-col gap-2">
                     <label class="font-medium" for="id_support_level">{% trans "Support Level" %}</label>
-                    <select id="id_support_level" name="support_level" class="dd-select w-full" data-placeholder="{% trans 'Select a Support Level' %}"{% if not form.owned %} disabled{% endif %}>
+                    <select id="id_support_level" name="support_level" class="dd-select w-full" data-placeholder="{% trans 'Select a Support Level' %}">
                         <option value="">{% trans "Not Set" %}</option>
-                        {% for value, label in support_levels %}<option value="{{ value }}"{% if form.owned and value == form.support_level.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        {% for value, label in support_levels %}<option value="{{ value }}"{% if value == form.support_level.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
                     </select>
                     {% for error in form.support_level.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
                 </div>

@@ -1041,7 +1041,7 @@ INSTALLED_APPS = (
     "oauth2_provider",  # Pro: MCP OAuth 2.1 authorization server (django-oauth-toolkit)
     "dojo.pro.mcp_oauth",  # Pro: MCP OAuth
     "dojo.pro.hierarchy",  # Pro: Asset Hierarchy
-    "dojo.pro.attack_surface",  # Pro: Attack Surface (no models)
+    "dojo.pro.attack_surface",  # Pro: Attack Surface (Dependency side tables)
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",

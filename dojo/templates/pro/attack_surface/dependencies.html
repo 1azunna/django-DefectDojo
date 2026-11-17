@@ -2,14 +2,14 @@
 {% load i18n static humanize display_tags pro_explorer %}
 {% comment %}
 All Dependencies (Pro's DependenciesTable): derived from the viewer's findings (pkg:generic/<component>@<version>)
-merged with hand-entered Dependency records. Rows the viewer may change can be selected for "Set Support Metadata",
+merged with the Dependency records of the viewer's Organizations, one row per Organization and package. Rows the viewer may change can be selected for "Set Support Metadata",
 which opens in the right drawer (attack-surface.js clones #pro-dep-support-template).
 {% endcomment %}
 {% block pro_page_key %}attack-surface-dependencies{% endblock %}
 {% block pro_icon %}fa-solid fa-cubes{% endblock %}
 {% block pro_title %}{% trans "All Dependencies" %}{% endblock %}
 {% block pro_content %}
-{% trans "None recorded that you can see. Supplier and support are entered by hand." as not_set %}
+{% trans "Not set. Supplier and support are entered by hand, per organization." as not_set %}
 <section class="dd-card" aria-label="{% trans 'All Dependencies' %}">
     <div class="dd-card__body flex flex-col gap-3" data-pro-dependencies>
         <div class="dd-toolbar flex flex-wrap items-center gap-2">
@@ -46,14 +46,14 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
                 </thead>
                 <tbody>
                     {% for row in rows %}
-                        <tr data-dependency-key="{{ row.purl }}">
+                        <tr data-dependency-key="{{ row.purl }}" data-organization="{{ row.p_org }}">
                             <td class="w-10">{% if row.can_set_support %}<input type="checkbox" class="dd-checkbox" data-pro-dep-row value="{{ row.token }}" aria-label="{% blocktrans with purl=row.purl %}Select {{ purl }}{% endblocktrans %}">{% endif %}</td>
                             <td class="w-8">
-                                {% if row.can_edit or row.can_delete or row.generic and row.total_findings %}
+                                {% if row.can_edit or row.can_delete or row.total_findings %}
                                 <details class="relative" data-pro-menu>
                                     <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this dependency.' %}" title="{% trans 'Click for options on this dependency.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
                                     <div class="dd-menu absolute left-0 mt-1 w-max">
-                                        {% if row.generic and row.total_findings %}<a class="dd-menu__item" href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}"><i class="fa-solid fa-bug fa-fw" aria-hidden="true"></i> {% trans "View Findings" %}</a>{% endif %}
+                                        {% if row.total_findings %}<a class="dd-menu__item" href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}"><i class="fa-solid fa-bug fa-fw" aria-hidden="true"></i> {% trans "View Findings" %}</a>{% endif %}
                                         {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'pro_dependency_edit' row.dependency_id %}"><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit Dependency" %}</a>{% endif %}
                                         {% if row.can_delete %}
                                             <form method="post" action="{% url 'pro_dependency_delete' row.dependency_id %}" class="m-0" data-pro-confirm-dialog="{% blocktrans with purl=row.purl %}Delete the dependency {{ purl }}? Its supplier and support metadata and its asset and finding ties are removed; findings that report it keep listing it.{% endblocktrans %}">
@@ -66,15 +66,16 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
                                 {% endif %}
                             </td>
                             <td data-col="id" class="tabular-nums">{% if row.dependency_id %}{{ row.dependency_id }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>
-                            <td data-col="dependency" class="max-w-[22rem]">{% if row.generic and row.total_findings %}<a class="block truncate" href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}" style="color: var(--dd-link);" title="{{ row.purl }}">{{ row.purl }}</a>{% else %}<span class="block truncate" title="{{ row.purl }}">{{ row.purl }}</span>{% endif %}</td>
+                            <td data-col="dependency" class="max-w-[22rem]">{% if row.total_findings %}<a class="block truncate" href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}" style="color: var(--dd-link);" title="{{ row.purl }}">{{ row.purl }}</a>{% else %}<span class="block truncate" title="{{ row.purl }}">{{ row.purl }}</span>{% endif %}</td>
                             <td data-col="tags">{% if row.tags %}{% for tag in row.tags %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{{ tag }}</span> {% endfor %}{% endif %}</td>
+                            <td data-col="organization" class="max-w-[12rem]"><span class="block truncate" title="{{ row.organization_name }}">{{ row.organization_name }}</span></td>
                             <td data-col="package_type">{{ row.p_type }}</td>
                             <td data-col="namespace" class="max-w-[10rem]"><span class="block truncate" title="{{ row.p_ns }}">{{ row.p_ns }}</span></td>
                             <td data-col="name" class="max-w-[14rem]"><span class="block truncate" title="{{ row.p_name }}">{{ row.p_name }}</span></td>
                             <td data-col="version" class="max-w-[10rem]"><span class="block truncate" title="{{ row.p_version }}">{{ row.p_version }}</span></td>
                             <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
-                            <td data-col="active_findings" class="tabular-nums">{% if row.active_findings and row.generic %}<a href="{% url 'open_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.active_findings|intcomma }}</a>{% else %}{{ row.active_findings|intcomma }}{% endif %}</td>
-                            <td data-col="total_findings" class="tabular-nums">{% if row.total_findings and row.generic %}<a href="{% url 'all_findings' %}?component_name={{ row.p_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.total_findings|intcomma }}</a>{% else %}{{ row.total_findings|intcomma }}{% endif %}</td>
+                            <td data-col="active_findings" class="tabular-nums">{% if row.active_findings %}<a href="{% url 'open_findings' %}?component_name={{ row.component_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.active_findings|intcomma }}</a>{% else %}{{ row.active_findings|intcomma }}{% endif %}</td>
+                            <td data-col="total_findings" class="tabular-nums">{% if row.total_findings %}<a href="{% url 'all_findings' %}?component_name={{ row.component_name|urlencode }}{% if row.p_version %}&amp;component_version={{ row.p_version|urlencode }}{% endif %}">{{ row.total_findings|intcomma }}</a>{% else %}{{ row.total_findings|intcomma }}{% endif %}</td>
                             <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
                             <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
                             <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
@@ -82,8 +83,8 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
                             <td data-col="support_level">{% if row.support_label %}<span class="dd-tag {{ row.support_tag }} dd-tag--sm">{{ row.support_label }}</span>{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
                             <td data-col="end_of_support" class="whitespace-nowrap">{% if row.end_of_support_date %}{{ row.end_of_support_date|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
                             <td data-col="severity" hidden>{% if row.worst %}{% severity_tag row.worst %}{% endif %}</td>
-                            <td data-col="created" class="whitespace-nowrap" hidden>{% if row.created %}{{ row.created|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'No dependency record that you can see.' %}"></span>{% endif %}</td>
-                            <td data-col="updated" class="whitespace-nowrap" hidden>{% if row.updated %}{{ row.updated|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'No dependency record that you can see.' %}"></span>{% endif %}</td>
+                            <td data-col="created" class="whitespace-nowrap" hidden>{% if row.created %}{{ row.created|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{% if row.updated %}{{ row.updated|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>
                         </tr>
                     {% empty %}
                         <tr><td colspan="{{ columns|length|add:2 }}">

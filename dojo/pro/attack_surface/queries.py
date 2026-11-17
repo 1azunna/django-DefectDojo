@@ -7,8 +7,8 @@ references directly: counts, statuses and seen dates come from the user's refere
 (``readable_tag_match`` / ``mark_tags_readable``), and custom fields only from assets the user can see.
 
 Dependencies and Source Code are read from the user's findings (component name and version; file path and line),
-the Dependencies list merged with the Pro ``Dependency`` side table (see its section below for who reads a
-record's fields).
+the Dependencies list merged with the Pro ``Dependency`` records of the user's Organizations (one record per
+Organization and package; see its section below).
 
 Every list is paginated by its view and runs a fixed number of queries per page, whatever its length. The pages run
 under the hierarchy statement timeout (``statement_timeout``), which bounds what no cap can: sorting or filtering
@@ -37,10 +37,10 @@ from dojo.location.queries import (
     mark_tags_readable,
     readable_tag_match,
 )
-from dojo.models import DojoMeta, Finding, Product
+from dojo.models import DojoMeta, Finding, Product, Product_Type
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES, SUPPORT_LEVEL_NOT_SET
 from dojo.pro.attack_surface.models import Dependency, DependencyAsset, DependencyFinding
-from dojo.pro.attack_surface.purl import GENERIC
+from dojo.pro.attack_surface.purl import GENERIC, finding_component_name
 from dojo.pro.explorer.constants import NUMERICAL_SEVERITY
 from dojo.pro.explorer.filtering import Condition, apply_conditions
 from dojo.pro.explorer.queries import order_expressions
@@ -404,20 +404,18 @@ def component_rows(user, *, search="", conditions=(), order=None):
 
 
 # --------------------------------------------------------------------------------------------------
-# Dependencies (hybrid: derived from findings, merged with the Dependency side table)
+# Dependencies (hybrid: derived from findings, merged with the Organization's Dependency records)
 # --------------------------------------------------------------------------------------------------
-# One row per package identity (type, namespace, name, version, qualifiers, subpath), from three sources:
-#   - the user's findings with a component: pkg:generic/<component_name>@<component_version> (nothing is stored);
-#   - Dependency rows tied to the user's findings (DependencyFinding) or to assets the user may view (DependencyAsset);
-#   - for superusers, every Dependency row, tied or not.
-# A Dependency row with a derived identity is that derived row, never a second one. Every count comes from the
-# user's findings and assets only (get_authorized_findings / get_authorized_products), so a hidden finding or asset
-# never adds to a count, a version list or a severity.
-#
-# A row's own fields (ID aside: tags, supplier, support, created/updated) are the user's to read and change only when
-# nothing the user cannot see records that dependency: no tie to an asset or finding outside the user's view, and,
-# for a generic identity, no hidden finding reporting that component. Otherwise they read as unavailable and filter
-# as unset, so another team's notes on a package never show through a package the user also uses.
+# One row per (Organization, package identity), the identity being the six pURL parts, from four sources:
+#   - the user's findings with a component: pkg:generic/<component_name>@<component_version> in the finding's own
+#     Organization (nothing is stored for it);
+#   - Dependency records' ties to the user's findings and to assets the user may view, in the record's Organization;
+#   - every Dependency record of an Organization the user reaches (an asset there the user may view), tied or not;
+#     superusers reach every record.
+# A record with a derived identity in the same Organization is that row, never a second one; the same package in two
+# Organizations is two rows. Every count comes from the user's findings and assets only (get_authorized_findings /
+# get_authorized_products), and a record is only ever joined within its own Organization, so another Organization's
+# findings, records or ties never add to, hide or change a row (Pro keeps one global record per pURL: see models).
 #
 # The aggregate runs in the database (one GROUP BY over a UNION ALL); filters, sort and pagination apply to its
 # output, so a page costs a count and a page query whatever the number of findings, under the statement timeout.
@@ -425,25 +423,25 @@ def component_rows(user, *, search="", conditions=(), order=None):
 DEPENDENCIES = Dependency._meta.db_table
 ASSET_TIES = DependencyAsset._meta.db_table
 FINDING_TIES = DependencyFinding._meta.db_table
-FINDINGS = Finding._meta.db_table
-FOUND_NONE = ("SELECT NULL::integer, NULL::boolean, NULL::varchar, NULL::integer, NULL::varchar, NULL::varchar "
-              "WHERE false")
-VISIBLE_NONE = "SELECT NULL::integer WHERE false"
+ORGANIZATIONS = Product_Type._meta.db_table
+FOUND_NONE = ("SELECT NULL::integer, NULL::boolean, NULL::varchar, NULL::integer, NULL::integer, NULL::varchar, "
+              "NULL::varchar WHERE false")
+VISIBLE_NONE = "SELECT NULL::integer, NULL::integer WHERE false"
 KEY_SEPARATOR = "\x1f"
-GENERIC_SQL = (f"(g.p_type = '{GENERIC}' AND g.p_ns = '' AND g.p_qualifiers = '' AND g.p_subpath = '')")
 SEVERITY_SQL = ("CASE worst " + " ".join(f"WHEN '{code}' THEN '{name}'" for name, code in NUMERICAL_SEVERITY.items())
                 + " END")
 PURL_SQL = ("'pkg:' || p_type || '/' || CASE WHEN p_ns <> '' THEN p_ns || '/' ELSE '' END || p_name"
             " || CASE WHEN p_version <> '' THEN '@' || p_version ELSE '' END"
             " || CASE WHEN p_qualifiers <> '' THEN '?' || p_qualifiers ELSE '' END"
             " || CASE WHEN p_subpath <> '' THEN '#' || p_subpath ELSE '' END")
-IDENTITY_KEY_SQL = ("p_type || chr(31) || p_ns || chr(31) || p_name || chr(31) || p_version || chr(31) || p_qualifiers"
-                    " || chr(31) || p_subpath")
+ROW_KEY_SQL = ("p_org::text || chr(31) || p_type || chr(31) || p_ns || chr(31) || p_name || chr(31) || p_version"
+               " || chr(31) || p_qualifiers || chr(31) || p_subpath")
 
 # Public column key -> SQL over the merged rows. Only these can be filtered or sorted.
 DEPENDENCY_FIELDS = {
     "id": "dependency_id",
     "dependency": "purl",
+    "organization": "organization_name",
     "package_type": "p_type",
     "namespace": "p_ns",
     "name": "p_name",
@@ -465,7 +463,8 @@ DEPENDENCY_ORDERING = {**{key: sql for key, sql in DEPENDENCY_FIELDS.items() if 
                        "support_level": "support_level", "severity": "worst", "created": "created",
                        "updated": "updated"}
 DEFAULT_DEPENDENCY_ORDER = "name"
-DEPENDENCY_TIEBREAK = "p_name ASC, p_version ASC, p_type ASC, p_ns ASC, p_qualifiers ASC, p_subpath ASC"
+DEPENDENCY_TIEBREAK = ("p_name ASC, p_version ASC, p_type ASC, p_ns ASC, p_qualifiers ASC, p_subpath ASC, "
+                       "organization_name ASC, p_org ASC")
 SQL_OPERATORS = {"eq": "=", "on": "=", "is": "=", "gt": ">", "after": ">", "gte": ">=", "lt": "<", "before": "<",
                  "lte": "<="}
 
@@ -492,12 +491,16 @@ def _condition_sql(expression, condition):
         return f"{expression} = ANY(%s)", [list(value)]
     if op == "not_in":
         return f"({expression} IS NULL OR NOT ({expression} = ANY(%s)))", [list(value)]
-    return f"{expression} {SQL_OPERATORS[op]} %s", [value]
+    operator = SQL_OPERATORS.get(op)
+    if operator is None:
+        msg = f"Unsupported filter operator: {op!r}"
+        raise ValueError(msg)
+    return f"{expression} {operator} %s", [value]
 
 
-def identity_key(identity):
-    """A dependency identity (six pURL parts) as the one string the list's row selection posts back."""
-    return KEY_SEPARATOR.join(identity)
+def row_key(organization_id, identity):
+    """A merged row's key: its Organization and six pURL parts, as the one string the row selection posts back."""
+    return KEY_SEPARATOR.join((str(organization_id), *identity))
 
 
 class DependencyRows:
@@ -511,73 +514,64 @@ class DependencyRows:
         self.user = user
         found_sql, found_params = _sql(
             get_authorized_findings(Permissions.Finding_View, user=user).order_by().values_list(
-                "id", "active", "numerical_severity", "test__engagement__product_id", "component_name",
-                "component_version"),
+                "id", "active", "numerical_severity", "test__engagement__product_id",
+                "test__engagement__product__prod_type_id", "component_name", "component_version"),
             FOUND_NONE)
         visible_sql, visible_params = _sql(
-            get_authorized_products(Permissions.Location_View, user).order_by().values("id"), VISIBLE_NONE)
-        everything = (f"UNION ALL SELECT d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, NULL, "
-                      f"NULL, NULL, NULL FROM {DEPENDENCIES} d" if user.is_superuser else "")
-        owned = "TRUE" if user.is_superuser else f"""(
-                NOT EXISTS (SELECT 1 FROM {ASSET_TIES} t WHERE t.dependency_id = d.id
-                            AND t.product_id NOT IN (SELECT id FROM visible))
-                AND NOT EXISTS (SELECT 1 FROM {FINDING_TIES} t WHERE t.dependency_id = d.id
-                                AND t.finding_id NOT IN (SELECT fid FROM found))
-                AND NOT ({GENERIC_SQL} AND EXISTS (
-                    SELECT 1 FROM {FINDINGS} x WHERE x.component_name = g.p_name
-                    AND COALESCE(x.component_version, '') = g.p_version AND x.id NOT IN (SELECT fid FROM found))))"""
-        readable = f"(d.id IS NOT NULL AND {owned})"
+            get_authorized_products(Permissions.Location_View, user).order_by().values_list("id", "prod_type_id"),
+            VISIBLE_NONE)
+        reached = "TRUE" if user.is_superuser else "d.organization_id IN (SELECT org FROM visible)"
         self.base = f"""
-            WITH found(fid, active, severity, pid, cname, cversion) AS ({found_sql}),
-            visible(id) AS ({visible_sql}),
+            WITH found(fid, active, severity, pid, org, cname, cversion) AS ({found_sql}),
+            visible(id, org) AS ({visible_sql}),
             pairs AS (
-                SELECT '{GENERIC}'::varchar AS p_type, ''::varchar AS p_ns, f.cname::varchar AS p_name,
-                       COALESCE(f.cversion, '')::varchar AS p_version, ''::varchar AS p_qualifiers,
-                       ''::varchar AS p_subpath, f.fid AS p_finding, f.active AS p_active, f.severity AS p_severity,
-                       f.pid AS p_product
+                SELECT f.org AS p_org, '{GENERIC}'::varchar AS p_type, ''::varchar AS p_ns,
+                       f.cname::varchar AS p_name, COALESCE(f.cversion, '')::varchar AS p_version,
+                       ''::varchar AS p_qualifiers, ''::varchar AS p_subpath, f.fid AS p_finding, f.active AS p_active,
+                       f.severity AS p_severity, f.pid AS p_product
                 FROM found f WHERE f.cname IS NOT NULL AND f.cname <> ''
                 UNION ALL
-                SELECT d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, f.fid, f.active,
-                       f.severity, f.pid
-                FROM {FINDING_TIES} t JOIN {DEPENDENCIES} d ON d.id = t.dependency_id JOIN found f ON f.fid = t.finding_id
+                SELECT d.organization_id, d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, f.fid,
+                       f.active, f.severity, f.pid
+                FROM {FINDING_TIES} t JOIN {DEPENDENCIES} d ON d.id = t.dependency_id
+                JOIN found f ON f.fid = t.finding_id AND f.org = d.organization_id
                 UNION ALL
-                SELECT d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, NULL, NULL, NULL,
-                       t.product_id
+                SELECT d.organization_id, d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, NULL,
+                       NULL, NULL, t.product_id
                 FROM {ASSET_TIES} t JOIN {DEPENDENCIES} d ON d.id = t.dependency_id
-                WHERE t.product_id IN (SELECT id FROM visible)
-                {everything}
+                JOIN visible v ON v.id = t.product_id AND v.org = d.organization_id
+                UNION ALL
+                SELECT d.organization_id, d.purl_type, d.namespace, d.name, d.version, d.qualifiers, d.subpath, NULL,
+                       NULL, NULL, NULL
+                FROM {DEPENDENCIES} d WHERE {reached}
             ),
             grouped AS (
-                SELECT p_type, p_ns, p_name, p_version, p_qualifiers, p_subpath,
+                SELECT p_org, p_type, p_ns, p_name, p_version, p_qualifiers, p_subpath,
                        COUNT(DISTINCT p_finding) AS total_findings,
                        COUNT(DISTINCT p_finding) FILTER (WHERE p_active) AS active_findings,
                        COUNT(DISTINCT p_product) AS total_assets,
                        COUNT(DISTINCT p_product) FILTER (WHERE p_active OR p_finding IS NULL) AS active_assets,
                        MIN(p_severity) FILTER (WHERE p_active) AS worst
-                FROM pairs GROUP BY p_type, p_ns, p_name, p_version, p_qualifiers, p_subpath
+                FROM pairs GROUP BY p_org, p_type, p_ns, p_name, p_version, p_qualifiers, p_subpath
             ),
             merged AS (
                 SELECT g.*, g.total_findings - g.active_findings AS mitigated_findings,
                        CASE WHEN g.active_findings > 0 OR g.active_assets > 0 THEN 'Active' ELSE 'Mitigated' END
                            AS overall_status,
-                       d.id AS dependency_id, {owned} AS owned,
-                       CASE WHEN {readable} THEN d.tags END AS tags,
-                       CASE WHEN {readable} THEN d.supplier_name END AS supplier_name,
-                       CASE WHEN {readable} THEN d.supplier_url END AS supplier_url,
-                       CASE WHEN {readable} THEN d.support_level END AS support_level,
-                       CASE WHEN {readable} THEN d.end_of_support_date END AS end_of_support_date,
-                       CASE WHEN {readable} THEN d.created END AS created,
-                       CASE WHEN {readable} THEN d.updated END AS updated
-                FROM grouped g LEFT JOIN {DEPENDENCIES} d
-                    ON d.purl_type = g.p_type AND d.namespace = g.p_ns AND d.name = g.p_name
-                    AND d.version = g.p_version AND d.qualifiers = g.p_qualifiers AND d.subpath = g.p_subpath
+                       o.name AS organization_name, d.id AS dependency_id, d.tags, d.supplier_name, d.supplier_url,
+                       d.support_level, d.end_of_support_date, d.created, d.updated
+                FROM grouped g JOIN {ORGANIZATIONS} o ON o.id = g.p_org
+                LEFT JOIN {DEPENDENCIES} d
+                    ON d.organization_id = g.p_org AND d.purl_type = g.p_type AND d.namespace = g.p_ns
+                    AND d.name = g.p_name AND d.version = g.p_version AND d.qualifiers = g.p_qualifiers
+                    AND d.subpath = g.p_subpath
             ),
             rows AS (SELECT merged.*, {PURL_SQL} AS purl FROM merged)
         """
         self.params = [*found_params, *visible_params]
         where, where_params = [], []
         if keys is not None:
-            where.append(f"({IDENTITY_KEY_SQL}) = ANY(%s)")
+            where.append(f"({ROW_KEY_SQL}) = ANY(%s)")
             where_params.append(list(keys))
         if search:
             where.append("purl ILIKE %s")
@@ -621,9 +615,10 @@ class DependencyRows:
         for row in rows:
             row["identity"] = (row["p_type"], row["p_ns"], row["p_name"], row["p_version"], row["p_qualifiers"],
                                row["p_subpath"])
-            row["key"] = identity_key(row["identity"])
-            row["token"] = json.dumps(list(row["identity"]))
+            row["key"] = row_key(row["p_org"], row["identity"])
+            row["token"] = json.dumps([row["p_org"], *row["identity"]])
             row["generic"] = row["identity"][:2] == (GENERIC, "") and row["identity"][4:] == ("", "")
+            row["component_name"] = finding_component_name(row["p_type"], row["p_ns"], row["p_name"])
         return rows
 
 
@@ -633,72 +628,59 @@ def dependency_rows(user, *, search="", conditions=(), order=None):
     return rows, rows.order
 
 
-def dependency_rows_for(user, identities):
-    """The user's merged rows of ``identities`` (at most a page of them): those the user sees, by identity key."""
-    keys = [identity_key(identity) for identity in identities]
+def dependency_rows_for(user, keys):
+    """The user's merged rows for ``keys`` (``row_key`` strings, at most a page of them), by key."""
+    keys = list(keys)
     if not keys:
         return {}
     return {row["key"]: row for row in DependencyRows(user, keys=keys)[:len(keys)]}
 
 
+def permitted_organization_ids(user, permission, organization_ids):
+    """The subset of ``organization_ids`` where the user holds ``permission`` on at least one asset (one query)."""
+    organization_ids = set(organization_ids)
+    if not organization_ids or user.is_superuser:
+        return organization_ids
+    return set(get_authorized_products(permission, user).filter(prod_type_id__in=organization_ids).order_by()
+               .values_list("prod_type_id", flat=True).distinct())
+
+
 def permitted_dependency_keys(user, permission, rows):
-    """
-    The keys of ``rows`` (merged rows) the user holds ``permission`` on: through an asset the dependency is tied to,
-    the asset of a finding tied to it, or, for a generic identity, the asset of one of the user's findings reporting
-    that component (two queries; none for superusers).
-    """
-    if not rows:
-        return set()
-    if user.is_superuser:
-        return {row["key"] for row in rows}
-    products = get_authorized_products(permission, user)
-    record_ids = [row["dependency_id"] for row in rows if row["dependency_id"]]
-    tied = set()
-    if record_ids:
-        tied = set(Dependency.objects.filter(id__in=record_ids).filter(
-            Exists(DependencyAsset.objects.filter(dependency=OuterRef("pk"), product__in=products))
-            | Exists(DependencyFinding.objects.filter(dependency=OuterRef("pk"),
-                                                      finding__test__engagement__product__in=products)),
-        ).values_list("id", flat=True))
-    generic = [row for row in rows if row["generic"]]
-    reported = set()
-    if generic:
-        reported = {(name, version or "") for name, version in
-                    get_authorized_findings(Permissions.Finding_View, user=user)
-                    .filter(test__engagement__product__in=products,
-                            component_name__in={row["p_name"] for row in generic})
-                    .order_by().values_list("component_name", "component_version").distinct()}
-    return {row["key"] for row in rows
-            if row["dependency_id"] in tied or (row["generic"] and (row["p_name"], row["p_version"]) in reported)}
+    """The keys of ``rows`` (merged rows) in an Organization where the user holds ``permission`` on an asset."""
+    organizations = permitted_organization_ids(user, permission, {row["p_org"] for row in rows})
+    return {row["key"] for row in rows if row["p_org"] in organizations}
 
 
-def deletable_dependency_ids(user, rows):
+def deletable_dependency_ids(user, records):
     """
-    Record ids of ``rows`` the user may delete: rows whose fields are the user's, reached through Location_Delete, and
-    whose every tie is to an asset (or a finding of an asset) the user holds Location_Delete on.
+    Ids of ``records`` (``(id, organization id)`` pairs) the user may delete: in an Organization where the user holds
+    Location_Delete on an asset, with every tie on an asset (or a finding of an asset) the user holds it on.
     """
-    candidates = [row for row in rows if row["dependency_id"] and row["owned"]]
-    permitted = permitted_dependency_keys(user, Permissions.Location_Delete, candidates)
-    ids = [row["dependency_id"] for row in candidates if row["key"] in permitted]
+    organizations = permitted_organization_ids(user, Permissions.Location_Delete, {org for _id, org in records})
+    ids = {record_id for record_id, org in records if org in organizations}
     if not ids or user.is_superuser:
-        return set(ids)
+        return ids
     products = get_authorized_products(Permissions.Location_Delete, user)
     blocked = set(Dependency.objects.filter(id__in=ids).filter(
         Exists(DependencyAsset.objects.filter(dependency=OuterRef("pk")).exclude(product__in=products))
         | Exists(DependencyFinding.objects.filter(dependency=OuterRef("pk"))
                  .exclude(finding__test__engagement__product__in=products)),
     ).values_list("id", flat=True))
-    return set(ids) - blocked
+    return ids - blocked
 
 
 def dependency_or_404(user, dependency_id, permission=Permissions.Location_Edit):
-    """A Dependency record the user sees and holds ``permission`` on, with its merged row; 404 otherwise."""
-    record = get_object_or_404(Dependency, pk=dependency_id)
-    row = dependency_rows_for(user, [record.identity]).get(identity_key(record.identity))
-    if row is None or row["dependency_id"] != record.pk or row["key"] not in permitted_dependency_keys(user, permission,
-                                                                                                         [row]):
+    """A Dependency record in an Organization where the user holds ``permission`` on an asset; 404 otherwise."""
+    record = Dependency.objects.select_related("organization").filter(pk=dependency_id).first()
+    if record is None or not permitted_organization_ids(user, permission, {record.organization_id}):
         raise Http404
-    return record, row
+    return record
+
+
+def dependency_organizations(user, permission=Permissions.Location_Add):
+    """The Organizations the New Dependency form offers: where the user holds ``permission`` on an asset."""
+    return Product_Type.objects.filter(
+        id__in=get_authorized_products(permission, user).order_by().values("prod_type_id")).order_by("name", "id")
 
 
 def current_dependency_ties(user, record):
@@ -710,6 +692,18 @@ def current_dependency_ties(user, record):
         dependency=record, finding__in=get_authorized_findings(Permissions.Finding_View, user=user))
         .order_by("-finding_id").values_list("finding_id", flat=True))
     return product_ids, finding_ids
+
+
+def reporting_findings(user, organization_id, identity):
+    """The user's findings in the Organization that report a generic identity's component (for derived rows)."""
+    purl_type, namespace, name, version, qualifiers, subpath = identity
+    if (purl_type, namespace, qualifiers, subpath) != (GENERIC, "", "", ""):
+        return Finding.objects.none()
+    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(
+        test__engagement__product__prod_type_id=organization_id, component_name=name)
+    if version:
+        return findings.filter(component_version=version)
+    return findings.filter(Q(component_version__isnull=True) | Q(component_version=""))
 
 
 # --------------------------------------------------------------------------------------------------

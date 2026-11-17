@@ -102,12 +102,17 @@ def _severities():
 
 
 def dependency_columns():
-    """All Dependencies (Pro's DependenciesTable). SEVERITY (worst open severity) is the spec's, hidden by default."""
+    """
+    All Dependencies (Pro's DependenciesTable), plus ORGANIZATION (a record belongs to one Organization here) and the
+    spec's SEVERITY (worst open severity), hidden by default.
+    """
     return [
         Column("id", _("ID"), sort="id", kind="number"),
         Column("dependency", _("Dependency"), sort="dependency", kind="text", placeholder=_("Search by dependency"),
                css="min-w-[16rem]"),
         Column("tags", _("Tags"), kind="text", placeholder=_("Tag contains")),
+        Column("organization", get_labels().ORG_LABEL, sort="organization", kind="text",
+               placeholder=_("Search by organization")),
         Column("package_type", _("Package Type"), sort="package_type", kind="text",
                placeholder=_("Search by package type")),
         Column("namespace", _("Namespace"), sort="namespace", kind="text", placeholder=_("Search by namespace")),
