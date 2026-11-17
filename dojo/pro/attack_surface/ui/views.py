@@ -279,7 +279,6 @@ def location_findings(request, location_id):
         "filtered": bool(search or conditions),
         "selectable": bool(editable),
         "reference_statuses": REFERENCE_STATUSES,
-        "return_query": request.GET.urlencode(),
         **filter_widget_context(),
     })
 
@@ -313,16 +312,21 @@ def location_reference_status(request, location_id):
 # --------------------------------------------------------------------------------------------------
 
 def _url_form_page(request, form, *, title, heading):
+    # Chosen ids come from the request on a postback: only those in the fields' user-scoped querysets are rendered.
     selected_products = [int(v) for v in form["products"].value() or [] if str(v).isdigit()]
     selected_findings = [int(v) for v in form["findings"].value() or [] if str(v).isdigit()]
+    product_options, kept_products = queries.product_options(request.user, form.fields["products"].queryset,
+                                                             selected_products)
+    finding_options, kept_findings = queries.finding_options(request.user, form.fields["findings"].queryset,
+                                                             selected_findings)
     return render(request, "pro/attack_surface/url_form.html", {
         "form": form,
         "title": title,
         "heading": heading,
-        "product_options": queries.product_options(request.user, selected_products),
-        "finding_options": queries.finding_options(request.user, selected_findings),
-        "selected_products": {str(pid) for pid in selected_products},
-        "selected_findings": {str(fid) for fid in selected_findings},
+        "product_options": product_options,
+        "finding_options": finding_options,
+        "selected_products": {str(pid) for pid in kept_products},
+        "selected_findings": {str(fid) for fid in kept_findings},
         "tags": form["tags"].value() or [],
     })
 

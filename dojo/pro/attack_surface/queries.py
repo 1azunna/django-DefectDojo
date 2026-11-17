@@ -27,7 +27,7 @@ from dojo.location.queries import (
     mark_tags_readable,
     readable_tag_match,
 )
-from dojo.models import DojoMeta, Finding, Product
+from dojo.models import DojoMeta, Product
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES
 from dojo.pro.explorer.filtering import apply_conditions
 from dojo.pro.explorer.queries import order_expressions
@@ -296,26 +296,35 @@ def finding_label(finding):
     return f"{prefix} | {finding.title}" if prefix else finding.title
 
 
-def product_options(user, selected=()):
-    """The Assets multi-select: up to MAX_FORM_OPTIONS assets the user may add to, plus the chosen ones."""
-    products = addable_products(user)
-    options = list(products.order_by("name", "id").values_list("id", "name")[:MAX_FORM_OPTIONS])
+def product_options(user, choosable, selected=()):
+    """
+    The Assets multi-select: up to MAX_FORM_OPTIONS assets the user may add to, plus the chosen ones that are in
+    ``choosable`` (the form field's queryset, scoped to the user). A chosen id outside it, such as one posted back
+    from another asset, is dropped: rendered nowhere. Returns ``(options, selected ids kept)``.
+    """
+    options = list(addable_products(user).order_by("name", "id").values_list("id", "name")[:MAX_FORM_OPTIONS])
     known = {pid for pid, _name in options}
     missing = [pid for pid in selected if pid not in known]
     if missing:
-        options += list(Product.objects.filter(id__in=missing).order_by("name").values_list("id", "name"))
-    return options
+        options += list(choosable.filter(id__in=missing).order_by("name").values_list("id", "name"))
+    kept = {pid for pid, _name in options} & set(selected)
+    return options, kept
 
 
-def finding_options(user, selected=()):
-    """The Findings multi-select: the MAX_FORM_OPTIONS newest findings the user may edit, plus the chosen ones."""
+def finding_options(user, choosable, selected=()):
+    """
+    The Findings multi-select: the MAX_FORM_OPTIONS newest findings the user may edit, plus the chosen ones that are
+    in ``choosable`` (the form field's queryset, scoped to the user); any other chosen id is dropped. Returns
+    ``(options, selected ids kept)``.
+    """
     fields = ("id", "title", "cve", "vuln_id_from_tool")
     findings = list(editable_findings(user).order_by("-id").only(*fields)[:MAX_FORM_OPTIONS])
     known = {finding.id for finding in findings}
     missing = [fid for fid in selected if fid not in known]
     if missing:
-        findings += list(Finding.objects.filter(id__in=missing).order_by("-id").only(*fields))
-    return [(finding.id, finding_label(finding)) for finding in findings]
+        findings += list(choosable.filter(id__in=missing).order_by("-id").only(*fields))
+    kept = {finding.id for finding in findings} & set(selected)
+    return [(finding.id, finding_label(finding)) for finding in findings], kept
 
 
 def url_or_404(user, url_id, permission=Permissions.Location_Edit):

@@ -286,7 +286,7 @@ class AttackSurfaceDetailTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestC
         findings = self.get(self.owner, "pro_location_findings", location)
         content = page.content.decode() + assets + findings.content.decode()
         for secret in ("AS1 Bravo Secret", "AS1 bravo secret finding", "shared-secret-tag"):
-            self.assertNotIn(secret, content)
+            self.assertNotIn(secret.lower(), content.lower())  # Finding.save title-cases titles
         metrics = page.context["metrics"]
         self.assertEqual({"Critical": 1, "High": 1, "Medium": 0, "Low": 0, "Info": 0},
                          {row["severity"]: row["count"] for row in metrics["severity"]["rows"]})
@@ -429,8 +429,6 @@ class AttackSurfaceURLFormTest(AttackSurfaceWorld, DojoTestCase):
                 self.assertEqual(200, response.status_code)
                 self.assertTrue(response.context["form"].errors)
         self.assertEqual(before, URL.objects.count())
-        self.assertNotContains(self.get(self.owner, "pro_url_new"), "AS1 Bravo Secret")
-        self.assertNotContains(self.get(self.owner, "pro_url_new"), "AS1 bravo secret finding")
         # Superusers may record a URL tied to nothing (they see every location).
         self.post(self.admin, "pro_url_new", data=self.form(host="admin-only.example.com"))
         self.assertTrue(URL.objects.filter(host="admin-only.example.com").exists())
@@ -440,6 +438,33 @@ class AttackSurfaceURLFormTest(AttackSurfaceWorld, DojoTestCase):
         self.assertEqual(404, self.post(self.reader, "pro_url_new",
                                         data=self.form(products=[self.alpha.id])).status_code)
         self.assertEqual(404, self.get(self.reader, "pro_url_edit", self.own.id).status_code)
+
+    def assert_postback_hides(self, response):
+        """The re-rendered form names neither the hidden asset nor the hidden finding, nor carries their ids."""
+        self.assertEqual(200, response.status_code)
+        self.assertTrue(response.context["form"].errors)
+        content = response.content.decode()
+        for secret in ("AS1 Bravo Secret", "AS1 bravo secret finding", "CVE-2099-0001"):
+            self.assertNotIn(secret.lower(), content.lower())  # Finding.save title-cases titles
+        products = content[content.index('id="id_products"'):]
+        findings = content[content.index('id="id_findings"'):]
+        self.assertNotIn(f'value="{self.bravo.id}"', products[:products.index("</select>")])
+        self.assertNotIn(f'value="{self.fb.id}"', findings[:findings.index("</select>")])
+        errors = response.context["form"].errors.as_text()
+        self.assertNotIn(str(self.bravo.id), errors)
+        self.assertNotIn(str(self.fb.id), errors)
+
+    def test_invalid_postback_never_renders_hidden_choices(self):
+        Finding.objects.filter(pk=self.fb.pk).update(cve="CVE-2099-0001")
+        hidden = {"products": [self.alpha.id, self.bravo.id], "findings": [self.fa_high.id, self.fb.id]}
+        self.assert_postback_hides(self.post(self.owner, "pro_url_new", data=self.form(host="", **hidden)))
+        self.assert_postback_hides(self.post(self.owner, "pro_url_edit", self.own.id,
+                                             data=self.form(host="", **hidden)))
+        # The user's own choices survive the postback.
+        response = self.post(self.owner, "pro_url_new", data=self.form(host="", **hidden))
+        self.assertEqual(({str(self.alpha.id)}, {str(self.fa_high.id)}),
+                         (response.context["selected_products"], response.context["selected_findings"]))
+        self.assertEqual(0, URL.objects.filter(host="").count())
 
     def test_edit_renames_a_url_the_user_holds_alone(self):
         response = self.post(self.owner, "pro_url_edit", self.own.id, data=self.form(

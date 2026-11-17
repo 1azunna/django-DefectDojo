@@ -17,6 +17,10 @@ from dojo.validators import tag_validator
 
 MAX_TAGS = 50
 MAX_TAG_LENGTH = 100
+CHOICE_ERRORS = {
+    "invalid_choice": _("Choose only from the listed options."),
+    "invalid_pk_value": _("Choose only from the listed options."),
+}
 
 
 class TagListField(forms.Field):
@@ -47,10 +51,11 @@ class TagListField(forms.Field):
 
 
 class URLForm(forms.ModelForm):
-    products = forms.ModelMultipleChoiceField(queryset=Product.objects.none(), required=False,
-                                              label=_("Assets"))
-    findings = forms.ModelMultipleChoiceField(queryset=Finding.objects.none(), required=False,
-                                              label=_("Findings"))
+    # Django's default messages repeat the posted value; a posted id from elsewhere must not come back in the page.
+    products = forms.ModelMultipleChoiceField(queryset=Product.objects.none(), required=False, label=_("Assets"),
+                                              error_messages=CHOICE_ERRORS)
+    findings = forms.ModelMultipleChoiceField(queryset=Finding.objects.none(), required=False, label=_("Findings"),
+                                              error_messages=CHOICE_ERRORS)
     tags = TagListField(required=False, label=_("Tags"))
 
     class Meta:
