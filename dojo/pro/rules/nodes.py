@@ -169,7 +169,8 @@ NODE_TYPES = {n["type"]: n for n in (
     _node("notify.email", _("Send an Email"), "Egress",
           _("Sends one email per run through the mail settings of this instance."), config=[
               {"key": "recipients", "label": _("Recipients"), "type": "chip_list", "default": [],
-               "help": _("Email addresses. Leave empty to email the rule owner.")},
+               "help": _("Email addresses of active DefectDojo users, unless a superuser turned that restriction "
+                         "off under Triage Engine Settings. Leave empty to email the rule owner.")},
               {"key": "subject", "label": _("Subject"), "type": "template", "default": "Triage Engine: {{ ctx.rule_name }}"},
               {"key": "body", "label": _("Body"), "type": "template",
                "default": "{{ ctx.count }} finding(s) matched the rule {{ ctx.rule_name }}."},

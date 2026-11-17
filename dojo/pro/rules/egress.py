@@ -34,7 +34,7 @@ from dojo.jira import services as jira_services
 from dojo.models import Dojo_User, Finding_Group, System_Settings
 from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
 from dojo.notifications.models import Notification_Webhooks
-from dojo.pro.rules import conditions
+from dojo.pro.rules import conditions, recipients
 from dojo.pro.rules.conditions import render_template, token_values
 from dojo.pro.rules.constants import (
     CHANNEL_FOR_NODE,
@@ -585,6 +585,14 @@ def _send_email(delivery, system_settings):
     if not addresses:
         raise PermanentError(_("No email address to send to."), skip=True)
     payload = delivery.payload or {}
+    if recipients.restricted():
+        finding_ids = [e["id"] for e in payload.get("findings") or [] if isinstance(e, dict) and e.get("id")]
+        if refused := recipients.refused_addresses(addresses, finding_ids):
+            # Dead, not Skipped: the rule names someone it may not email, and nothing was sent to anyone.
+            raise PermanentError(_("Not sent: Triage Engine emails go only to active DefectDojo users who can see "
+                                   "every finding the email lists, and %(a)s is not one. Change the rule's "
+                                   "recipients, or ask a superuser to turn off this restriction under Triage Engine "
+                                   "Settings.") % {"a": ", ".join(refused)})
     manager = EmailNotificationManger(system_settings=system_settings)
     body = manager._create_notification_message(
         "other", None, "mail", {"title": payload.get("subject"), "description": payload.get("body", ""),

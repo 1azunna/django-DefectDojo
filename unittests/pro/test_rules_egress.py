@@ -134,6 +134,8 @@ class EgressTest(RulesWorldMixin, DojoTestCase):
                                                      "url": "/rules-engine-v2/runs"})
         tasks.dispatch_delivery(alert.id)
         self.assertEqual(["Triage Engine: R"], list(Alerts.objects.filter(user_id=self.reader).values_list("title", flat=True)))
+        self.reader.email = "sec@example.com"  # Triage Engine emails go only to DefectDojo users (on by default)
+        self.reader.save()
         email = RuleDelivery.objects.create(channel=Channel.EMAIL, mode=Mode.LIVE, status=DeliveryStatus.PENDING,
                                             destination={"recipients": ["sec@example.com"]},
                                             payload={"subject": "Weekly", "body": "3 finding(s)", "url": None})

@@ -1,0 +1,62 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}rule-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% trans "Triage Engine Settings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Instance-wide safeguards for what Triage Engine rules may send. Only superusers can change them." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-rule-settings-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rule-settings-title">{% trans "Email" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% with field=form.restrict_email_to_users %}
+                <div>
+                    <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                        <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-rule-settings-email-help">
+                        <span class="font-semibold">{{ field.label }}</span>
+                    </label>
+                    <p class="text-sm text-text-muted mt-1 mb-0" id="pro-rule-settings-email-help">{{ field.help_text }}</p>
+                </div>
+            {% endwith %}
+            <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Turning this off lets a rule email any address, including people outside DefectDojo." %}</p></div>
+            {% if saved and saved.updated_by %}
+                <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+            {% endif %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+            </div>
+        </form>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-rule-settings-outside">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rule-settings-outside">{% trans "Rules That Email Other Addresses" %}</h2>
+        <p class="dd-card__subtitle">{% trans "Send an Email recipients that are not the address of an active DefectDojo user. While the restriction is on, these emails are not sent, and each attempt is recorded as a Delivery error." %}</p>
+    </div>
+    <div class="dd-card__body">
+        {% if outside %}
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Rule" %}</th><th scope="col">{% trans "Enabled" %}</th><th scope="col">{% trans "Addresses" %}</th></tr></thead>
+                    <tbody>
+                        {% for rule, addresses in outside %}
+                            <tr>
+                                <td><a href="{% url 'pro_rule' rule.id %}">{{ rule.name }}</a></td>
+                                <td>{% if rule.enabled %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+                                <td class="break-all">{{ addresses|join:", " }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-text-muted m-0">{% trans "No rule emails an address outside DefectDojo." %}</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

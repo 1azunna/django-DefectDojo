@@ -125,6 +125,8 @@ class SaveRuleTest(RulesWorldMixin, DojoTestCase):
         return settings
 
     def test_switched_off_channel_blocks_enabling_not_drafting(self):
+        self.admin.email = "sec@example.com"  # Triage Engine emails go only to DefectDojo users (on by default)
+        self.admin.save()
         graph = chain(manual(), ("notify.email", {"recipients": ["sec@example.com"], "subject": "s", "body": "b"}))
         rule = services.save_rule(user=self.admin, name="Mail", graph=graph, enabled=False)
         with self.assertRaises(services.RuleValidationError) as ctx:

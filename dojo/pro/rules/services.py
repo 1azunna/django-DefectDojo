@@ -21,7 +21,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
-from dojo.pro.rules import egress, nodes
+from dojo.pro.rules import egress, nodes, recipients
 from dojo.pro.rules.constants import (
     PREVIEW_DEFAULT_LIMIT,
     PREVIEW_MAX_LIMIT,
@@ -35,7 +35,7 @@ from dojo.pro.rules.constants import (
 )
 from dojo.pro.rules.engine import Executor, RunError
 from dojo.pro.rules.graph import scoped_product_ids, trigger_node, validate_graph
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion, TriageEngineSettings
 from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
@@ -147,7 +147,7 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
     # template arrives disabled with its "Required Setup" still to do).
     clean, graph_errors = validate_graph(graph, unavailable=nodes.unavailable_nodes() if will_be_enabled else None)
     errors.extend(graph_errors)
-    errors.extend(_check_references(clean, secrets, rule))
+    errors.extend(_check_references(clean, secrets, rule, user))
     if errors:
         raise RuleValidationError(errors)
     check_scope_permission(user, clean)
@@ -184,8 +184,8 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
     return rule
 
 
-def _check_references(graph, secrets, rule):
-    """Referenced users, webhook endpoints and URLs must exist / be acceptable."""
+def _check_references(graph, secrets, rule, user):
+    """Referenced users, webhook endpoints, URLs and email recipients must exist / be acceptable."""
     from dojo.models import Dojo_User  # noqa: PLC0415 -- app registry
     from dojo.notifications.models import Notification_Webhooks  # noqa: PLC0415
 
@@ -208,6 +208,12 @@ def _check_references(graph, secrets, rule):
             bad = [a for a in config.get("recipients") or [] if "@" not in a]
             if bad:
                 errors.append(f"{label}: {_('not an email address: %(a)s') % {'a': ', '.join(bad)}}")
+            elif recipients.restricted() and (outside := recipients.unknown_addresses(config.get("recipients") or [], user)):
+                # The same words whether or not someone the author cannot see has the address.
+                errors.append(f"{label}: " + _("Triage Engine emails go only to DefectDojo users, and %(a)s is not "
+                                               "the email address of an active user you can see. A superuser can "
+                                               "turn this restriction off under Triage Engine Settings.")
+                              % {"a": ", ".join(outside)})
     return errors
 
 
@@ -230,6 +236,16 @@ def url_problem(url):
         return "" if parsed.hostname.lower() not in {"localhost", "localhost.localdomain"} else \
             _("internal destinations are not allowed.")
     return "" if address.is_global else _("internal destinations are not allowed.")
+
+
+def update_settings(*, restrict_email_to_users, user):
+    """Save the Triage Engine Settings singleton (pk=1). Superusers only: the caller checks, pghistory audits."""
+    with transaction.atomic():
+        row = TriageEngineSettings.objects.select_for_update().filter(pk=1).first() or TriageEngineSettings(pk=1)
+        row.restrict_email_to_users = bool(restrict_email_to_users)
+        row.updated_by = user
+        row.save()
+    return row
 
 
 def set_enabled(rule, enabled):

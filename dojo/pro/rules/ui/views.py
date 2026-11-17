@@ -1,10 +1,11 @@
 """
-Triage Engine pages: Rules, the rule builder, Rule History, Runs, Deliveries, and the OpenVEX export.
+Triage Engine pages: Rules, the rule builder, Rule History, Runs, Deliveries, Settings and the OpenVEX export.
 
 Rules are instance configuration: every page needs the ``pro_rules.*_rule`` configuration permission
 (superuser / staff in OSS legacy authorization), and a rule scoped to assets also needs edit access to each
 of them (``services.check_scope_permission``); switching a rule on or off, running it and deleting it need the
-same reach (``services.check_control_permission``). GET handlers never write; every change is a CSRF-protected POST.
+same reach (``services.check_control_permission``). Triage Engine Settings are for superusers only. GET handlers
+never write; every change is a CSRF-protected POST.
 """
 import json
 import logging
@@ -29,7 +30,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.models import Notification_Webhooks
-from dojo.pro.rules import nodes, services, vex
+from dojo.pro.rules import nodes, recipients, services, vex
 from dojo.pro.rules.constants import (
     MANUAL_TRIGGER,
     PREVIEW_DEFAULT_LIMIT,
@@ -41,9 +42,10 @@ from dojo.pro.rules.constants import (
     RunStatus,
 )
 from dojo.pro.rules.graph import GraphError, is_linear, validate_graph
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion, TriageEngineSettings
 from dojo.pro.rules.tasks import run_rule_task
 from dojo.pro.rules.templates_library import BY_SLUG, gallery
+from dojo.pro.rules.ui.forms import TriageEngineSettingsForm
 from dojo.product.queries import get_authorized_products
 from dojo.utils import add_breadcrumb
 
@@ -506,6 +508,28 @@ def delivery_replay(request, delivery_id):
 # --------------------------------------------------------------------------------------------------
 # OpenVEX
 # --------------------------------------------------------------------------------------------------
+
+# --------------------------------------------------------------------------------------------------
+# Triage Engine Settings (superusers only)
+# --------------------------------------------------------------------------------------------------
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def triage_settings(request):
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    form = TriageEngineSettingsForm(request.POST if request.method == "POST" else None, instance=TriageEngineSettings.load())
+    if request.method == "POST" and form.is_valid():
+        services.update_settings(restrict_email_to_users=form.cleaned_data["restrict_email_to_users"], user=request.user)
+        messages.success(request, _("Triage Engine Settings saved."))
+        return redirect("pro_rule_settings")
+    add_breadcrumb(title=_("Rules"), top_level=True, request=request, url=reverse("pro_rules"))
+    add_breadcrumb(title=_("Triage Engine Settings"), top_level=False, request=request)
+    return render(request, "pro/rules/settings.html", {
+        "form": form, "saved": TriageEngineSettings.objects.filter(pk=1).select_related("updated_by").first(),
+        "outside": recipients.rules_with_outside_addresses(),
+    })
+
 
 @login_required
 @require_GET

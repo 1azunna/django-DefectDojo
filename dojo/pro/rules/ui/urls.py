@@ -11,6 +11,7 @@ urlpatterns = [
             name="pro_rule_delivery_replay"),
     re_path(r"^rules-engine-v2/preview$", views.rule_preview, name="pro_rule_preview"),
     re_path(r"^rules-engine-v2/validate$", views.rule_validate, name="pro_rule_validate"),
+    re_path(r"^rules-engine-v2/settings$", views.triage_settings, name="pro_rule_settings"),
     re_path(r"^rules-engine-v2/templates/(?P<slug>[a-z0-9-]+)/use$", views.rule_from_template,
             name="pro_rule_from_template"),
     re_path(r"^rules-engine-v2/edit/(?P<rule_id>\d+)$", views.rule_edit_alias, name="pro_rule_edit_alias"),

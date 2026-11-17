@@ -9,6 +9,7 @@ the RuleDelivery ledger before it is sent.
 """
 from datetime import timedelta
 
+import pghistory
 from django.db import models
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -271,6 +272,36 @@ class PendingFindingEventGate(models.Model):
 
     def __str__(self):
         return f"PendingGate {self.kind} actor={self.actor_id}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class TriageEngineSettings(models.Model):
+
+    """Triage Engine instance settings: a singleton (pk=1), changed by superusers only. With no row, the defaults apply."""
+
+    restrict_email_to_users = models.BooleanField(
+        default=True, verbose_name=_("Restrict Triage Engine Emails to DefectDojo Users"),
+        help_text=_("Send Triage Engine emails only to active DefectDojo users, and each email only to the recipients "
+                    "who can see every finding it lists. Off, a rule emails any address in its Recipients."))
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Triage Engine Settings")
+        verbose_name_plural = _("Triage Engine Settings")
+
+    def __str__(self):
+        return "Triage Engine Settings"
+
+    @classmethod
+    def load(cls):
+        """The saved row, or an unsaved instance with the defaults (GET handlers must not write)."""
+        return cls.objects.filter(pk=1).first() or cls()
 
 
 @receiver(post_delete, sender=Rule)

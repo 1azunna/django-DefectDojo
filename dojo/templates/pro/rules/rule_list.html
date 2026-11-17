@@ -27,6 +27,9 @@
                 </span>
             </form>
             <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_rules' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+            {% if request.user.is_superuser %}
+                <a class="dd-btn dd-btn--outlined" href="{% url 'pro_rule_settings' %}"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Settings" %}</a>
+            {% endif %}
         </div>
         {% include "pro/rules/_pager.html" with pager_id="top" %}
         <div class="dd-table-wrap">
