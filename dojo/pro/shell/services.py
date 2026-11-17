@@ -226,7 +226,7 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
     """
     ctx = NavContext(request=request, user=user)
     if prefs is None:
-        prefs = get_shell_prefs(ctx.user)
+        prefs = _stored_prefs(ctx.user)
     sections = []
     for section in registry():
         section_label = _text(section.label)
@@ -267,7 +267,8 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
         "sections": sections,
         "pinned": pinned,
         "pinned_collapsed": PINNED_SECTION_KEY in prefs["collapsed_sections"],
-        "prefs": prefs,
+        # Pins that no longer resolve to a visible leaf never reach the client, which echoes its pins back.
+        "prefs": _prune_pins(prefs, set(leaves_by_pin)),
     }
 
 
@@ -363,15 +364,44 @@ def _normalize_stored(raw) -> dict:
     return prefs
 
 
-def get_shell_prefs(user) -> dict:
-    if user is None or not getattr(user, "is_authenticated", False) or not getattr(user, "pk", None):
+def _authenticated(user) -> bool:
+    return user is not None and getattr(user, "is_authenticated", False) and bool(getattr(user, "pk", None))
+
+
+def _stored_prefs(user) -> dict:
+    """The stored preferences as saved, including pins whose page has since left the user's navigation."""
+    if not _authenticated(user):
         return default_prefs()
     from dojo.models import UserContactInfo  # noqa: PLC0415 -- lazy import, avoids circular dependency
     state = UserContactInfo.objects.filter(user_id=user.pk).values_list("user_state_details", flat=True).first()
     return _normalize_stored((state or {}).get(PREFS_KEY) if isinstance(state, dict) else None)
 
 
-def _validate_pin(pin, allowed: dict[str, dict]) -> dict:
+def _allowed_pin_keys(user) -> set[str]:
+    """Pin keys of every nav leaf ``user`` may see (independent of the current page and their preferences)."""
+    nav = build_nav(user=user, prefs=default_prefs())
+    return {node["pin_key"] for _section, node in iter_leaves(nav)}
+
+
+def _prune_pins(prefs: dict, allowed: set[str]) -> dict:
+    """``prefs`` without the pins that no longer resolve to a nav leaf in ``allowed``."""
+    return {**prefs, "pins": [pin for pin in prefs["pins"] if pin_key(pin["to"], pin["query"]) in allowed]}
+
+
+def get_shell_prefs(user) -> dict:
+    """The user's preferences as the client may see them: stale pins are left out."""
+    prefs = _stored_prefs(user)
+    if not prefs["pins"]:
+        return prefs
+    return _prune_pins(prefs, _allowed_pin_keys(user))
+
+
+def _validate_pin(pin, allowed: set[str], stale: set[str]) -> dict | None:
+    """
+    A clean pin, or None for one of the user's stored pins whose page has left their navigation
+    (dropped silently, so a client echoing its pins back is not locked out). Any other pin that is
+    not an allowed nav page raises.
+    """
     if not isinstance(pin, dict):
         raise ShellPrefsError(_("Each pin must be an object with 'to' and 'query'."))
     to = pin.get("to")
@@ -388,19 +418,25 @@ def _validate_pin(pin, allowed: dict[str, dict]) -> dict:
         if not isinstance(key, str) or not isinstance(value, str | int) or len(key) > MAX_PIN_VALUE_LENGTH or len(str(value)) > MAX_PIN_VALUE_LENGTH:
             raise ShellPrefsError(_("A pin's query values must be short strings."))
         clean_query[key] = str(value)
+    key = pin_key(to, clean_query)
+    if key not in allowed and key in stale:
+        return None
     prefix = get_script_prefix()
     route = to[len(prefix) - 1:] if prefix != "/" and to.startswith(prefix) else to
     try:
         resolve(route)
     except Resolver404:
         raise ShellPrefsError(_("A pin points at a page that does not exist.")) from None
-    if pin_key(to, clean_query) not in allowed:
+    if key not in allowed:
         raise ShellPrefsError(_("Only pages in the navigation can be pinned."))
     return {"to": to, "query": clean_query}
 
 
-def validate_prefs_patch(user, patch) -> dict:
-    """Validate a partial preferences object. Unknown keys are dropped; bad values raise ShellPrefsError."""
+def validate_prefs_patch(user, patch, *, allowed: set[str] | None = None) -> dict:
+    """
+    Validate a partial preferences object. Unknown keys are dropped; bad values raise ShellPrefsError.
+    ``allowed`` is the user's allowed pin keys when the caller has already computed them.
+    """
     if not isinstance(patch, dict):
         raise ShellPrefsError(_("Preferences must be a JSON object."))
     clean: dict = {}
@@ -408,18 +444,24 @@ def validate_prefs_patch(user, patch) -> dict:
         pins = patch["pins"]
         if not isinstance(pins, list):
             raise ShellPrefsError(_("'pins' must be a list."))
-        if len(pins) > MAX_PINS:
+        if allowed is None:
+            allowed = _allowed_pin_keys(user)
+        stale = {pin_key(p["to"], p["query"]) for p in _stored_prefs(user)["pins"]} - allowed
+        # Stale pins the client echoes back do not count towards the cap; they are dropped below.
+        if len(pins) > MAX_PINS + len(stale):
             raise ShellPrefsError(_("You can pin at most %(max)d pages.") % {"max": MAX_PINS})
-        nav = build_nav(user=user, prefs=default_prefs())
-        allowed = {node["pin_key"]: node for _section, node in iter_leaves(nav)}
         seen = set()
         clean["pins"] = []
         for pin in pins:
-            valid = _validate_pin(pin, allowed)
+            valid = _validate_pin(pin, allowed, stale)
+            if valid is None:
+                continue
             key = pin_key(valid["to"], valid["query"])
             if key not in seen:
                 seen.add(key)
                 clean["pins"].append(valid)
+        if len(clean["pins"]) > MAX_PINS:
+            raise ShellPrefsError(_("You can pin at most %(max)d pages.") % {"max": MAX_PINS})
     if "collapsed_sections" in patch:
         sections = patch["collapsed_sections"]
         if not isinstance(sections, list) or any(not isinstance(s, str) for s in sections):
@@ -441,7 +483,8 @@ def validate_prefs_patch(user, patch) -> dict:
 
 def update_shell_prefs(user, patch) -> dict:
     """Validate ``patch`` and merge it into the user's stored shell preferences. Returns the result."""
-    clean = validate_prefs_patch(user, patch)
+    allowed = _allowed_pin_keys(user)
+    clean = validate_prefs_patch(user, patch, allowed=allowed)
     from dojo.models import UserContactInfo  # noqa: PLC0415 -- lazy import, avoids circular dependency
     # user_state_details is shared by other per-user flags: read-modify-write under a
     # row lock so a concurrent write to another key is not lost (same as OSS banners).
@@ -451,6 +494,8 @@ def update_shell_prefs(user, patch) -> dict:
         state = contact.user_state_details if isinstance(contact.user_state_details, dict) else {}
         prefs = _normalize_stored(state.get(PREFS_KEY))
         prefs.update(clean)
+        # Pins whose page has left the user's navigation are dropped on every save.
+        prefs = _prune_pins(prefs, allowed)
         state[PREFS_KEY] = prefs
         contact.user_state_details = state
         contact.save(update_fields=["user_state_details"])

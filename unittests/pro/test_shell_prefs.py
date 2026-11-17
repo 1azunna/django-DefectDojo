@@ -84,6 +84,38 @@ class ShellPrefsEndpointTests(DojoTestCase):
         response = self._post({"pins": [{"to": reverse("system_settings"), "query": {}}]}, user=self.admin)
         self.assertEqual(200, response.status_code)
 
+    def test_stale_stored_pin_does_not_lock_the_user_out(self):
+        # The reader once pinned System Settings; it has since left their nav (not permitted).
+        stale = {"to": reverse("system_settings"), "query": {}}
+        UserContactInfo.objects.update_or_create(user=self.reader, defaults={"user_state_details": {PREFS_KEY: {"pins": [stale]}}})
+        self.client.force_login(self.reader)
+        self.assertEqual([], self.client.get(self.url).json()["prefs"]["pins"])
+        content = self.client.get(reverse("dashboard")).content.decode()
+        self.assertNotIn(reverse("system_settings"), content.split("data-dd-pinned-list", 1)[1].split("</ul>", 1)[0])
+        # The client echoes back what it holds plus the new pin, then the new list without it.
+        pin = {"to": reverse("open_findings"), "query": {}}
+        response = self._post({"pins": [stale, pin]}, user=self.reader)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual([pin], response.json()["prefs"]["pins"])
+        self.assertEqual([pin], self._stored(self.reader)["pins"])
+        UserContactInfo.objects.filter(user=self.reader).update(user_state_details={PREFS_KEY: {"pins": [stale, pin]}})
+        response = self._post({"pins": [stale]}, user=self.reader)
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual([], self._stored(self.reader)["pins"])
+        # Any other save also drops it.
+        UserContactInfo.objects.filter(user=self.reader).update(user_state_details={PREFS_KEY: {"pins": [stale, pin]}})
+        self.assertEqual(200, self._post({"theme": "dark"}, user=self.reader).status_code)
+        self.assertEqual([pin], self._stored(self.reader)["pins"])
+
+    def test_new_pin_outside_the_nav_is_still_refused_alongside_a_stale_one(self):
+        stale = {"to": reverse("system_settings"), "query": {}}
+        UserContactInfo.objects.update_or_create(user=self.reader, defaults={"user_state_details": {PREFS_KEY: {"pins": [stale]}}})
+        for new in ({"to": reverse("view_profile"), "query": {}}, {"to": reverse("system_settings"), "query": {"x": "1"}}):
+            response = self._post({"pins": [stale, new]}, user=self.reader)
+            self.assertEqual(400, response.status_code, new)
+            self.assertEqual("Only pages in the navigation can be pinned.", response.json()["error"])
+        self.assertEqual([stale], self._stored(self.reader)["pins"])
+
     def test_duplicate_pins_are_collapsed(self):
         pin = {"to": reverse("open_findings"), "query": {}}
         prefs = self._post({"pins": [pin, pin]}).json()["prefs"]
