@@ -265,6 +265,30 @@ class IngestionDetectionTest(IngestionWorld, DojoTestCase):
         wrapped.__cause__ = http_error  # what ``raise ... from http_error`` sets
         self.assertTrue(connector_services.refused_credential(wrapped))
         self.assertFalse(connector_services.refused_credential(RateLimited("quota", status=403)))
+        self.assertTrue(connector_services.refused_credential(FetchError("unauthorized", status=401)))
+
+    def test_rate_limited_raised_from_a_403_is_not_a_refused_credential(self):
+        # A fetcher maps a quota 403 to RateLimited with ``raise RateLimited(...) from http_error``.
+        http_error = requests.HTTPError("403 Client Error")
+        http_error.response = requests.Response()
+        http_error.response.status_code = 403
+        quota = RateLimited("quota exhausted")
+        quota.__cause__ = http_error
+        self.assertFalse(connector_services.refused_credential(quota))
+        quota_fetch = RateLimited("quota exhausted")
+        quota_fetch.__cause__ = FetchError("forbidden", status=403)
+        self.assertFalse(connector_services.refused_credential(quota_fetch))
+        # A wrapper whose cause is the RateLimited is no refusal either.
+        wrapped = RuntimeError("sync failed")
+        wrapped.__cause__ = RateLimited("quota", status=403)
+        self.assertFalse(connector_services.refused_credential(wrapped))
+        deeper = RuntimeError("outer")
+        deeper.__cause__ = quota  # RateLimited two links down, itself raised from the 403
+        self.assertFalse(connector_services.refused_credential(deeper))
+        # Plain 401/403 still are.
+        self.assertTrue(connector_services.refused_credential(FetchError("forbidden", status=403)))
+        self.assertTrue(connector_services.refused_credential(FetchError("unauthorized", status=401)))
+        self.assertTrue(connector_services.refused_credential(http_error))
         self.assertFalse(connector_services.refused_credential(FetchError("server", status=500)))
 
         # A real discovery the tool answers with 401 marks its operation, and the check opens Auth Failed.

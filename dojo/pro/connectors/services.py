@@ -1501,9 +1501,18 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
 
 
 def refused_credential(exc: BaseException) -> bool:
-    """The tool refused the credential: an AuthError, or an error (or its cause) carrying HTTP 401 or 403."""
+    """
+    The tool refused the credential: an AuthError, or an error (or its cause) carrying HTTP 401 or 403. Not when the
+    error or its cause is a RateLimited: an exhausted quota answers 403 too, so the 403 it was raised from is no refusal.
+    """
+    cause, seen = exc, set()
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, RateLimited):
+            return False
+        seen.add(id(cause))
+        cause = cause.__cause__
     for error in (exc, exc.__cause__):
-        if error is None or isinstance(error, RateLimited):  # an exhausted quota answers 403 too
+        if error is None:
             continue
         if isinstance(error, AuthError):
             return True
