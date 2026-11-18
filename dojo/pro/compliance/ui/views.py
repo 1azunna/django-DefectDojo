@@ -231,18 +231,24 @@ def attestation(request):
     return response
 
 
+def _capped_options(queryset, selected):
+    """
+    Up to MAX_FORM_OPTIONS (id, name) pairs of a form's user-scoped queryset, plus the selected one past the cap so an
+    edit always shows it. The selected id is looked up in that queryset, so one the user may not see is never rendered.
+    """
+    ordered = queryset.order_by("name")
+    options = list(ordered.values_list("id", "name")[:MAX_FORM_OPTIONS])
+    if selected.isdigit() and int(selected) not in {option_id for option_id, _name in options}:
+        options += list(ordered.filter(id=int(selected)).values_list("id", "name"))
+    return options
+
+
 def _form_page(request, form, *, policy=None):
     in_dialog = request.headers.get("HX-Request") == "true"
     labels = get_labels()
     selected = {name: str(form[name].value() or "") for name in ("scope_type", "product_type", "regulation",
                                                                   "business_criticality", "product")}
     selected_types = {str(value) for value in form["required_test_types"].value() or []}
-    product_ids = [value for value in [selected["product"]] if value.isdigit()]
-    # Options come from the form's user-scoped querysets; a posted id outside them is never rendered.
-    products = form.fields["product"].queryset.order_by("name")
-    product_options = list(products.values_list("id", "name")[:MAX_FORM_OPTIONS])
-    if product_ids and int(product_ids[0]) not in {pid for pid, _name in product_options}:
-        product_options += list(products.filter(id=int(product_ids[0])).values_list("id", "name"))
     return render(request, "pro/compliance/_policy_form.html" if in_dialog else "pro/compliance/policy_form.html", {
         "form": form,
         "policy": policy,
@@ -255,11 +261,10 @@ def _form_page(request, form, *, policy=None):
                           (Scope.ASSET, labels.ASSET_LABEL)],
         "selected": selected,
         "selected_types": selected_types,
-        "organization_options": list(form.fields["product_type"].queryset.order_by("name")
-                                     .values_list("id", "name")[:MAX_FORM_OPTIONS]),
+        "organization_options": _capped_options(form.fields["product_type"].queryset, selected["product_type"]),
         "regulation_options": list(form.fields["regulation"].queryset.values_list("id", "name")),
         "criticality_options": Product.BUSINESS_CRITICALITY_CHOICES,
-        "product_options": product_options,
+        "product_options": _capped_options(form.fields["product"].queryset, selected["product"]),
         "test_type_options": list(form.fields["required_test_types"].queryset.values_list("id", "name")),
         "organization_label": labels.ORG_LABEL,
         "asset_label": labels.ASSET_LABEL,

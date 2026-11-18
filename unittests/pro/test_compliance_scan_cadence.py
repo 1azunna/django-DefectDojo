@@ -19,6 +19,7 @@ from dojo.pro import hooks
 from dojo.pro.compliance import queries, services, signals, tasks
 from dojo.pro.compliance.constants import CadenceStatus, Scope
 from dojo.pro.compliance.models import ScanCadencePolicy, ScanCadenceStatus
+from dojo.pro.compliance.ui import views
 from dojo.pro.compliance.ui.forms import ScanCadencePolicyForm
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.hooks import ImportEvent
@@ -533,6 +534,22 @@ class ScanCadenceViewsTest(ScanCadenceWorld, DojoTestCase):
         response = self.client.post(reverse("pro_scan_cadence_policy_delete", args=[policy.id]))
         self.assertRedirects(response, reverse("pro_scan_cadence"), fetch_redirect_response=False)
         self.assertFalse(ScanCadenceStatus.objects.filter(policy_id=policy.id).exists())
+
+    def test_policy_form_offers_the_selected_organization_past_the_cap(self):
+        edit = reverse("pro_scan_cadence_policy_edit", args=[self.hidden_org_policy.id])
+        self.client.force_login(self.admin)
+        with patch("dojo.pro.compliance.ui.views.MAX_FORM_OPTIONS", 0):
+            response = self.client.get(edit, HTTP_HX_REQUEST="true")
+        self.assertEqual([(self.hidden_org.id, self.hidden_org.name)], response.context["organization_options"])
+        self.assertContains(response, f'<option value="{self.hidden_org.id}" selected>{self.hidden_org.name}</option>',
+                            html=True)
+        # The fallback looks in the user's organizations: one the user may not see is never offered.
+        member = Dojo_User.objects.create(username="sc-org-reader")
+        self.org.authorized_users.add(member)
+        organizations = queries.viewable_product_types(member)
+        with patch("dojo.pro.compliance.ui.views.MAX_FORM_OPTIONS", 0):
+            self.assertEqual([], views._capped_options(organizations, str(self.hidden_org.id)))
+            self.assertEqual([(self.org.id, self.org.name)], views._capped_options(organizations, str(self.org.id)))
 
     def test_nav_item_after_usage_logs_for_every_user(self):
         def operations(user):
