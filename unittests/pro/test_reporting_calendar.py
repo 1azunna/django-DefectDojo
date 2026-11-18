@@ -429,6 +429,15 @@ class CalendarPagesTest(CalendarWorldMixin, DojoTestCase):
         for name in ("pro_calendar_exports", "pro_calendar_export_download", "pro_calendar_feed_add"):
             self.assertEqual(self.client.get(reverse(name)).status_code, 404, name)
 
+    def test_calendar_disabled_refuses_rotate_and_revoke(self):
+        feed, _token = self.feed_for(self.reader)
+        System_Settings.objects.update(enable_calendar=False)
+        reset_l1_cache()
+        self.client.force_login(self.reader)
+        for name in ("pro_calendar_feed_rotate", "pro_calendar_feed_revoke"):
+            self.assertEqual(self.client.post(reverse(name, args=[feed.id])).status_code, 404, name)
+        self.assertEqual(CalendarFeed.objects.get(pk=feed.pk).token_hash, feed.token_hash)
+
     def test_lead_choices_are_users_the_editor_can_see(self):
         self.client.force_login(self.outsider)
         page = self.client.get(reverse("pro_calendar_feed_add")).content.decode()

@@ -859,6 +859,7 @@ def calendar_feed_rotate(request, feed_id):
 @login_required
 @require_POST
 def calendar_feed_revoke(request, feed_id):
+    _calendar_on()
     feed = _own_feed(request, feed_id)
     name = feed.name
     feed.delete()
