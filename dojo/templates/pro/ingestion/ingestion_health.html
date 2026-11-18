@@ -24,7 +24,7 @@ ingestion.js opens the dialog); without JavaScript they are plain links to their
             {% for key, value in keep %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
             <div class="flex flex-col gap-2">
                 <label class="font-medium" for="pro-ih-q">{% trans "Keyword Search" %}</label>
-                <div class="dd-input-icon w-full"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="pro-ih-q" type="search" name="q" value="{{ filters.search }}" maxlength="200" class="dd-input w-full" placeholder="{% trans 'Keyword Search' %}"></div>
+                <div class="dd-input-icon" style="width: 100%;"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="pro-ih-q" type="search" name="q" value="{{ filters.search }}" maxlength="200" class="dd-input w-full" placeholder="{% trans 'Keyword Search' %}"></div>
             </div>
             <div class="flex flex-col gap-2">
                 <label class="font-medium" for="pro-ih-kind">{% trans "Kind" %}</label>
@@ -85,7 +85,7 @@ ingestion.js opens the dialog); without JavaScript they are plain links to their
                             <div class="dd-empty">
                                 <i class="fa-solid fa-heart-pulse dd-empty__icon" aria-hidden="true"></i>
                                 <p class="dd-empty__title">{% trans "No ingestion sources to display." %}</p>
-                                {% if filtered %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>{% else %}<p class="m-0 text-sm text-text-muted">{% trans "Connectors, enabled scheduled rules and scan types imported through the API appear here after the next hourly check." %}</p>{% endif %}
+                                {% if filtered %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>{% else %}<p class="m-0 text-sm text-text-muted">{% trans "Sources appear after the next hourly check." %}</p>{% endif %}
                             </div>
                         </td></tr>
                     {% endfor %}
