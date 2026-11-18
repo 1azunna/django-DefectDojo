@@ -108,6 +108,13 @@ class ImageWorld(AttackSurfaceWorld):
         for secret in SECRETS:
             self.assertNotIn(secret.lower(), content.lower())
 
+    def assert_asset_id_not_echoed(self, content, asset_id):
+        """Every place a page names an asset by id: its link, a form or picker value, and a JSON payload key."""
+        echoes = (rf"/product/{asset_id}(?!\d)", rf'value="{asset_id}"', rf'data-value="{asset_id}"',
+                  rf'"(?:id|pk|product|product_id|asset|asset_id|built_from|built_from_id)"\s*:\s*"?{asset_id}(?!\d)')
+        for echo in echoes:
+            self.assertIsNone(re.search(echo, content), echo)
+
     def rows(self, user, **params):
         response = self.get(user, "pro_container_images", data=params)
         self.assertEqual(200, response.status_code)
@@ -348,6 +355,8 @@ class ContainerImagePagesTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
         as_services.link_repository(self.teammate, self.web, self.hidden, "HiddenBranch-Secret-Rev")
         events = apps.get_model("pro_attack_surface", "ContainerImageEvent").objects.filter(pgh_obj=self.web)
         before = (events.count(), self.derived())
+        # The signed-in user's id on <body> is not an asset id, even when the two are equal.
+        self.assert_asset_id_not_echoed(f'<body data-user-id="{self.hidden.id}">', self.hidden.id)
         for name, data in (("pro_container_image_unlink", {}),
                            ("pro_container_image_link", {"product": self.repo.id, "revision": "mine"}),
                            ("pro_container_image_link", {"product": "", "revision": ""})):
@@ -357,8 +366,7 @@ class ContainerImagePagesTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
                 content = response.content.decode().lower()
                 self.assert_no_secrets(content)
                 self.assertNotIn("hiddenbranch-secret-rev", content)
-                for echoed in (f"/product/{self.hidden.id}", f'value="{self.hidden.id}"', f'"{self.hidden.id}"'):
-                    self.assertNotIn(echoed, content)
+                self.assert_asset_id_not_echoed(content, self.hidden.id)
                 self.assertEqual([], self.messages(response))
         for call in (lambda: as_services.unlink_repository(self.owner, self.web),
                      lambda: as_services.link_repository(self.owner, self.web, self.repo)):
