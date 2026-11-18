@@ -15,7 +15,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from dojo.caching import reset_l1_cache
-from dojo.models import System_Settings
+from dojo.models import Product_Type, System_Settings
 from dojo.pro.reporting import schedules, services, tasks
 from dojo.pro.reporting.constants import Delivery, OutputFormat, ReportStatus, RunStatus, Variable
 from dojo.pro.reporting.models import GeneratedReport, ReportSchedule, ReportScheduleRun
@@ -79,6 +79,11 @@ class ScheduleWorldMixin(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixi
                                       "ordering": "severity", "direction": "asc"},
                                      filters=[{"field": "active", "op": "is_true", "value": ""}], header="Open")
         cls.global_template = cls.make_template("Global Template", [cls.global_table])
+        cls.org_table = cls.block("Organization findings", "tabular",
+                                  {"model": "finding", "fields": ["id", "title"], "ordering": "id", "direction": "asc"},
+                                  variables=["organization"], header="Organization")
+        cls.org_template = cls.make_template("Organization Template", [cls.org_table])
+        cls.empty_org = Product_Type.objects.create(name="RS Empty Org")
 
     def setUp(self):
         super().setUp()
@@ -87,10 +92,13 @@ class ScheduleWorldMixin(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixi
         self.enterContext(email_url(None))
         self.enterContext(pro_backend(LOCMEM))
 
-    def schedule(self, owner, *, template=None, asset=None, recipients=(), expression="0 6 * * *", tz="UTC",
-                 file_format=OutputFormat.CSV, due=True):
+    def schedule(self, owner, *, template=None, asset=None, organization=None, recipients=(), expression="0 6 * * *",
+                 tz="UTC", file_format=OutputFormat.CSV, due=True):
         template = template or self.global_template
-        scope = services.resolve_scope(owner, Variable.ASSET, asset.id) if asset else services.Scope()
+        if organization:
+            scope = services.resolve_scope(owner, Variable.ORGANIZATION, organization.id)
+        else:
+            scope = services.resolve_scope(owner, Variable.ASSET, asset.id) if asset else services.Scope()
         schedule = schedules.save_schedule(
             editor=owner, template=template, scope=scope, name="", file_format=file_format,
             trigger_expression=expression, tz_name=tz, recipients=list(recipients), enabled=True)
@@ -248,6 +256,37 @@ class ScheduleRunTest(ScheduleWorldMixin, DojoTestCase):
         self.assertEqual([], django_mail.outbox)
         self.assertEqual(ReportStatus.COMPLETED, run.report.status)
         self.assertIn("and rs-reader@example.com is not one. Nothing was sent to anyone.", run.error_message)
+
+    def test_organization_report_requires_recipients_to_view_the_organization_even_without_assets(self):
+        hidden = self.schedule(self.admin, template=self.org_template, organization=self.empty_org,
+                               recipients=["rs-reader@example.com"])
+        outside = self.schedule(self.admin, template=self.org_template, organization=self.empty_org,
+                                recipients=["nobody@elsewhere.example"])
+        self.tick()
+        runs = {s.pk: s.runs.get() for s in (hidden, outside)}
+        self.assertEqual({RunStatus.FAILED}, {run.status for run in runs.values()})
+        self.assertEqual(runs[hidden.pk].error_message.replace("rs-reader@example.com", "X"),
+                         runs[outside.pk].error_message.replace("nobody@elsewhere.example", "X"))
+        self.assertIn("is not one. Nothing was sent to anyone.", runs[hidden.pk].error_message)
+        self.assertEqual([], django_mail.outbox)
+        coverage = runs[hidden.pk].coverage
+        self.assertEqual(([], [self.empty_org.id]), (coverage["assets"], coverage["organizations"]))
+        older = {**coverage, "organizations": []}  # a snapshot recorded before the organization was listed
+        self.assertFalse(schedules.can_see_coverage(self.reader, older))
+        self.empty_org.authorized_users.add(self.reader)
+        self.assertTrue(schedules.can_see_coverage(self.reader, coverage))
+        self.assertTrue(schedules.can_see_coverage(self.reader, older))
+
+    def test_organization_report_fails_when_the_owner_cannot_view_the_organization(self):
+        self.empty_org.authorized_users.add(self.reader)
+        schedule = self.schedule(self.reader, template=self.org_template, organization=self.empty_org)
+        self.empty_org.authorized_users.remove(self.reader)
+        self.tick()
+        run = schedule.runs.get()
+        self.assertEqual(RunStatus.FAILED, run.status)
+        self.assertEqual("Not generated: the schedule's owner can no longer view the object this report is about.",
+                         run.error_message)
+        self.assertEqual(0, GeneratedReport.objects.count())
 
     def test_refusal_reads_the_same_for_an_outside_address_and_a_user_without_access(self):
         without_access = self.schedule(self.admin, recipients=["rs-reader@example.com"])

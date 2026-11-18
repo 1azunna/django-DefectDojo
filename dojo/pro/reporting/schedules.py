@@ -219,8 +219,9 @@ def unknown_recipients(addresses, editor):
 def coverage(owner, scope_type, scope_id):
     """
     What a report generated now as ``owner`` for the scope can show: the asset ids, and the organizations that hold
-    none of those assets (an asset's organization comes with the asset, as everywhere in DefectDojo). The findings
-    are those of the assets in the scope, so they are derived, not listed.
+    none of those assets (an asset's organization comes with the asset, as everywhere in DefectDojo). A report about
+    an organization always lists that organization, so its recipients must be able to view it even when it has no
+    assets. The findings are those of the assets in the scope, so they are derived, not listed.
     """
     from dojo.models import Product  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- lazy import
@@ -235,9 +236,19 @@ def coverage(owner, scope_type, scope_id):
                 **{ASSET_SCOPE[scope_type]: scope_id}).values("prod_type_id"))
         asset_ids = sorted(set(assets.values_list("id", flat=True)))
         with_assets = set(Product.objects.filter(id__in=asset_ids).values_list("prod_type_id", flat=True))
-        return {"assets": asset_ids,
-                "organizations": sorted(set(organizations.values_list("id", flat=True)) - with_assets),
-                "scope_type": scope_type or "", "scope_id": scope_id}
+        snapshot = {"assets": asset_ids,
+                    "organizations": sorted(set(organizations.values_list("id", flat=True)) - with_assets),
+                    "scope_type": scope_type or "", "scope_id": scope_id}
+    snapshot["organizations"] = sorted(required_organizations(snapshot))
+    return snapshot
+
+
+def required_organizations(snapshot):
+    """The organizations a coverage ``snapshot`` requires: those it lists, and the one an organization report is about."""
+    organizations = {int(i) for i in snapshot.get("organizations") or []}
+    if snapshot.get("scope_type") == Variable.ORGANIZATION and snapshot.get("scope_id") is not None:
+        organizations.add(int(snapshot["scope_id"]))
+    return organizations
 
 
 def _covered_findings(snapshot):
@@ -257,7 +268,7 @@ def can_see_coverage(user, snapshot, covered_findings=None):
     if user is None or not user.is_active:
         return False
     assets = snapshot.get("assets") or []
-    organizations = snapshot.get("organizations") or []
+    organizations = required_organizations(snapshot)  # also older snapshots that lack the scoped organization
     with impersonate(user):
         if get_authorized_products(Permissions.Product_View, user=user).filter(id__in=assets).count() != len(assets):
             return False
