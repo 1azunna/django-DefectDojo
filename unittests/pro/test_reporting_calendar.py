@@ -408,6 +408,20 @@ class CalendarPagesTest(CalendarWorldMixin, DojoTestCase):
             "include_tests": "on", "start_date": "2024-01-01", "end_date": "2026-05-01"})
         self.assertContains(too_long, "Export at most 731 days at a time.", status_code=400)
 
+    def test_pages_with_forms_keep_a_referrer_policy_that_sends_an_origin(self):
+        """Under Referrer-Policy: no-referrer, Chromium posts these forms with "Origin: null" and CSRF refuses them."""
+        feed, _ = self.feed_for(self.reader)
+        self.client.force_login(self.reader)
+        pages = {"page": self.client.get(reverse("pro_calendar_exports")),
+                 "form": self.client.get(reverse("pro_calendar_feed_add")),
+                 "token": self.client.post(reverse("pro_calendar_feed_rotate", args=[feed.id]))}
+        for name, page in pages.items():
+            self.assertEqual(page.status_code, 200, name)
+            self.assertNotEqual(page.get("Referrer-Policy"), "no-referrer", name)
+            self.assertEqual(page["Cache-Control"], "private, no-store, max-age=0", name)
+        self.assertEqual(self.fetch(TOKEN_IN_PAGE.search(pages["token"].content.decode())[0])["Referrer-Policy"],
+                         "no-referrer")
+
     def test_calendar_disabled_hides_the_pages(self):
         System_Settings.objects.update(enable_calendar=False)
         reset_l1_cache()

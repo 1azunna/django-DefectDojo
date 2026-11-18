@@ -758,9 +758,14 @@ def _no_store(response):
     """Neither a shared proxy nor the browser keeps a copy (a feed body and a shown token are private)."""
     response["Cache-Control"] = NO_STORE
     response["Pragma"] = "no-cache"
+    return response
+
+
+def _calendar_file(response):
+    """A calendar body: not cached, never sniffed, and a link opened from it carries no referrer."""
     response["X-Content-Type-Options"] = "nosniff"
     response["Referrer-Policy"] = "no-referrer"
-    return response
+    return _no_store(response)
 
 
 def _calendar_on():
@@ -811,7 +816,7 @@ def calendar_export_download(request):
     response["Content-Disposition"] = f'attachment; filename="ics-export-{timezone.localdate():%Y-%m-%d}.ics"'
     if truncated:
         response["X-Calendar-Truncated"] = str(MAX_CALENDAR_EVENTS)
-    return _no_store(response)
+    return _calendar_file(response)
 
 
 def _own_feed(request, feed_id):
@@ -863,7 +868,7 @@ def calendar_feed_revoke(request, feed_id):
 
 def _feed_not_found():
     """One answer for a malformed, unknown, rotated or revoked token, an inactive user and a disabled calendar."""
-    return _no_store(HttpResponse(_("Not found."), status=404, content_type="text/plain; charset=utf-8"))
+    return _calendar_file(HttpResponse(_("Not found."), status=404, content_type="text/plain; charset=utf-8"))
 
 
 @require_safe
@@ -885,7 +890,7 @@ def calendar_feed(request):
         response = HttpResponse(_("Too many requests for this feed. Try again later."), status=429,
                                 content_type="text/plain; charset=utf-8")
         response["Retry-After"] = "3600"
-        return _no_store(response)
+        return _calendar_file(response)
     try:
         with statement_timeout():
             feed = calendar_feeds.resolve_feed(token)
@@ -897,7 +902,7 @@ def calendar_feed(request):
         response = HttpResponse(_("The feed took too long to build. Try again later."), status=503,
                                 content_type="text/plain; charset=utf-8")
         response["Retry-After"] = "900"
-        return _no_store(response)
+        return _calendar_file(response)
     calendar_feeds.record_use(feed)
     response = HttpResponse(calendar_feeds.render_ics(events, name=feed.name, refresh_hours=FEED_REFRESH_HOURS),
                             content_type="text/calendar; charset=utf-8")
@@ -905,4 +910,4 @@ def calendar_feed(request):
     response["X-Robots-Tag"] = "noindex"
     if truncated:
         response["X-Calendar-Truncated"] = str(MAX_CALENDAR_EVENTS)
-    return _no_store(response)
+    return _calendar_file(response)

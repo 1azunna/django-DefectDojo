@@ -547,9 +547,9 @@ class ReportScheduleForm(GenerateReportForm):
 
 # ---------- Calendar Feeds & Exports ----------
 
-def _multi(label):
+def _multi(label, placeholder):
     return forms.MultipleChoiceField(label=label, required=False, widget=forms.SelectMultiple(
-        attrs={"class": "dd-select", "style": "width: 100%"}))
+        attrs={"class": "dd-select", "style": "width: 100%", "data-placeholder": placeholder}))
 
 
 class CalendarFilterForm(forms.Form):
@@ -560,10 +560,10 @@ class CalendarFilterForm(forms.Form):
                                              widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
     include_tests = forms.BooleanField(label=_("Tests"), required=False, initial=True,
                                        widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
-    engagement_statuses = _multi(_("Engagement Status"))
-    leads = _multi(_("Engagement/Test Lead"))
-    engagement_types = _multi(_("Engagement Type"))
-    test_types = _multi(_("Test Type"))
+    engagement_statuses = _multi(_("Engagement Status"), _("Any Engagement Status"))
+    leads = _multi(_("Engagement/Test Lead"), _("Any Lead"))
+    engagement_types = _multi(_("Engagement Type"), _("Any Engagement Type"))
+    test_types = _multi(_("Test Type"), _("Any Test Type"))
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
