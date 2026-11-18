@@ -113,7 +113,10 @@ class FindingInlineEditView(APIView):
                             status=status.HTTP_400_BAD_REQUEST)
         try:
             with transaction.atomic(), pghistory.context(source="pro_inline_edit", fields=sorted(changes)):
-                locked = Finding.objects.select_for_update().get(pk=finding.pk)
+                # Deleted after the permission check: the same 404 as a finding that was never there.
+                locked = Finding.objects.filter(pk=finding.pk).select_for_update().first()
+                if locked is None:
+                    raise NotFound
                 if not constant_time_compare(inline.version_token(locked), version):
                     raise _StaleEdit(locked)
                 serializer = FindingSerializer(locked, data=changes, partial=True,

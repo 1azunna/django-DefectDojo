@@ -162,3 +162,19 @@ class InlineEditTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
             refused = self.patch(reader, response.json()["version"], {"severity": "Critical"})
         self.assertEqual((400, ["JIRA refused the issue."]), (refused.status_code, refused.json()))
         self.assertEqual("High", Finding.objects.get(id=self.finding.id).severity)
+
+    def test_a_finding_deleted_after_the_permission_check_is_not_found(self):
+        reader = self.client_for(self.reader)
+        reader.raise_request_exception = False
+        version = self.page_config(reader)["version"]
+        finding_id = self.finding.id
+
+        def deleted_after_check(user, obj, permission):
+            allowed = REAL_USER_HAS_PERMISSION(user, obj, permission)
+            Finding.objects.filter(id=finding_id).delete()
+            return allowed
+
+        with patch("dojo.authorization.api_permissions.user_has_permission", side_effect=deleted_after_check):
+            response = self.patch(reader, version, {"title": "Gone meanwhile"})
+        self.assertEqual(404, response.status_code)
+        self.assertFalse(Finding.objects.filter(id=finding_id).exists())
