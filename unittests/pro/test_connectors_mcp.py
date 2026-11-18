@@ -540,8 +540,9 @@ class McpRemediationToolsTest(PinnedMfaClockMixin, McpToolsMixin, RemediationWor
         self.assertEqual(mcp.ACTION_FINDINGS_LIMIT, len(detail["findings"]))
         self.assertTrue(detail["findings_truncated"])
         # The database returns at most one row more than the cap, however many members the action has
+        # The action lookup also names both tables (live_actions' EXISTS on its members): only reads from dojo_finding
         member_queries = [q["sql"] for q in ctx.captured_queries if "pro_remediation_remediationactionfinding" in q["sql"]
-                          and "dojo_finding" in q["sql"]]
+                          and 'FROM "dojo_finding"' in q["sql"]]
         self.assertEqual(1, len(member_queries), member_queries)
         self.assertIn(f"LIMIT {mcp.ACTION_FINDINGS_LIMIT + 1}", member_queries[0])
 
