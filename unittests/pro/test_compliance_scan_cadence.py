@@ -188,6 +188,40 @@ class ScanCadenceEvaluationTest(ScanCadenceWorld, DojoTestCase):
         notify.assert_not_called()
         self.assertEqual(CadenceStatus.OVERDUE, self.status_of(policy, self.asset_a).status)
 
+    def test_concurrent_evaluations_alert_an_overdue_row_once(self):
+        now = timezone.now()
+        self.scan(self.asset_a, now - timedelta(days=30))
+        policy = self.policy(scope_type=Scope.ASSET, product=self.asset_a)
+        calls = []
+
+        def notify(**kwargs):
+            # A second evaluation (another worker) runs while the first is still dispatching its alert.
+            calls.append(kwargs["product"])
+            if len(calls) == 1:
+                services.evaluate_policy(policy, now)
+
+        with patch(NOTIFY, side_effect=notify), CaptureQueriesContext(connection) as ctx:
+            services.evaluate_policy(policy, now)
+            services.send_overdue_alerts(policy, ScanCadenceStatus.objects.filter(policy=policy), now)
+        self.assertEqual([self.asset_a], calls)
+        self.assertEqual(now, self.status_of(policy, self.asset_a).alerted_at)
+        claims = [q["sql"] for q in ctx.captured_queries if "FOR UPDATE" in q["sql"]]
+        self.assertTrue(claims)
+        self.assertTrue(all("SKIP LOCKED" in sql for sql in claims), claims)
+
+    def test_failed_alert_is_released_and_retried(self):
+        now = timezone.now()
+        self.scan(self.asset_a, now - timedelta(days=30))
+        policy = self.policy(scope_type=Scope.ASSET, product=self.asset_a)
+        with patch(NOTIFY, side_effect=RuntimeError("smtp down")):
+            services.evaluate_policy(policy, now)
+        self.assertIsNone(self.status_of(policy, self.asset_a).alerted_at)
+        later = now + timedelta(hours=1)
+        with patch(NOTIFY) as notify:
+            services.evaluate_policy(policy, later)
+        self.assertEqual(1, notify.call_count)
+        self.assertEqual(later, self.status_of(policy, self.asset_a).alerted_at)
+
     def test_disabled_policy_and_out_of_scope_rows_are_removed(self):
         now = timezone.now()
         policy = self.policy(scope_type=Scope.ORGANIZATION, product_type=self.org)

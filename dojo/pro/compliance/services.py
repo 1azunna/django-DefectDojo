@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlencode
 
 from django.core.exceptions import ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import F, Window
 from django.db.models.functions import Lag
 from django.urls import reverse
@@ -44,7 +44,8 @@ from dojo.pro.compliance.models import ScanCadencePolicy, ScanCadenceStatus
 
 logger = logging.getLogger(__name__)
 
-_STATUS_FIELDS = ("status", "last_test_at", "last_test_type", "overdue_since", "alerted_at")
+# ``alerted_at`` is not rewritten from the rows read above: a concurrent evaluation may have claimed the row since.
+_STATUS_FIELDS = ("status", "last_test_at", "last_test_type", "overdue_since")
 
 
 def classify(last_scan_at, interval_days, grace_days, now):
@@ -95,14 +96,14 @@ def evaluate_policy(policy, now=None, *, product_ids=None, budget=None) -> Count
                                              computed_at=now))
             continue
         values = {"status": status, "last_test_at": last_at, "last_test_type_id": type_id,
-                  "overdue_since": (row.overdue_since or now) if overdue else None,
-                  "alerted_at": row.alerted_at if overdue else None}
+                  "overdue_since": (row.overdue_since or now) if overdue else None}
         if any(getattr(row, name) != value for name, value in values.items()):
             for name, value in values.items():
                 setattr(row, name, value)
             updates.append(row)
     ScanCadenceStatus.objects.bulk_create(creates, batch_size=BULK_BATCH, ignore_conflicts=True)
     ScanCadenceStatus.objects.bulk_update(updates, _STATUS_FIELDS, batch_size=BULK_BATCH)
+    statuses.exclude(status=CadenceStatus.OVERDUE).filter(alerted_at__isnull=False).update(alerted_at=None)
     statuses.update(computed_at=now)
     counts["removed"] += statuses.exclude(product_id__in=scope.values("id")).delete()[1].get(
         ScanCadenceStatus._meta.label, 0)
@@ -112,6 +113,21 @@ def evaluate_policy(policy, now=None, *, product_ids=None, budget=None) -> Count
     return counts
 
 
+def claim_overdue_alerts(statuses, now, limit) -> list:
+    """
+    Stamp ``alerted_at`` on up to ``limit`` unalerted overdue rows and return them, so each is alerted at most once.
+
+    Evaluations run concurrently (hourly, per policy, per import): the rows are locked with ``skip_locked``, so a second
+    evaluation passes over rows another one is claiming, and once that commits it finds them stamped.
+    """
+    with transaction.atomic():
+        ids = list(statuses.filter(status=CadenceStatus.OVERDUE, alerted_at__isnull=True)
+                   .select_for_update(skip_locked=True, of=("self",)).order_by("overdue_since", "id")
+                   .values_list("id", flat=True)[:limit])
+        ScanCadenceStatus.objects.filter(id__in=ids).update(alerted_at=now)
+    return list(ScanCadenceStatus.objects.filter(id__in=ids).select_related("product").order_by("overdue_since", "id"))
+
+
 def send_overdue_alerts(policy, statuses, now, budget=None) -> int:
     """One asset-scoped alert per overdue episode (``alerted_at`` empty), through OSS ``create_notification``."""
     from dojo.notifications.helper import create_notification  # noqa: PLC0415 -- heavy import, only here
@@ -119,10 +135,9 @@ def send_overdue_alerts(policy, statuses, now, budget=None) -> int:
     budget = budget if budget is not None else {"left": MAX_ALERTS_PER_RUN}
     if budget["left"] <= 0:
         return 0
-    pending = list(statuses.filter(status=CadenceStatus.OVERDUE, alerted_at__isnull=True)
-                   .select_related("product").order_by("overdue_since", "id")[:budget["left"]])
-    sent = []
-    for row in pending:
+    failed = []
+    claimed = claim_overdue_alerts(statuses, now, budget["left"])
+    for row in claimed:
         product = row.product
         url = reverse("pro_scan_cadence") + "?" + urlencode({"status": CadenceStatus.OVERDUE, "policy": policy.id,
                                                              "asset": product.id})
@@ -135,12 +150,12 @@ def send_overdue_alerts(policy, statuses, now, budget=None) -> int:
             create_notification(event="other", title=title, description=description, url=url, product=product)
         except Exception:
             logger.exception("Scan cadence alert for asset %s and policy %s could not be sent", product.id, policy.id)
-            continue
-        sent.append(row.id)
-    if sent:
-        ScanCadenceStatus.objects.filter(id__in=sent).update(alerted_at=now)
-    budget["left"] -= len(sent)
-    return len(sent)
+            failed.append(row.id)
+    if failed:  # released, so the next evaluation retries them
+        ScanCadenceStatus.objects.filter(id__in=failed, alerted_at=now).update(alerted_at=None)
+    sent = len(claimed) - len(failed)
+    budget["left"] -= sent
+    return sent
 
 
 def _enabled_policies():
