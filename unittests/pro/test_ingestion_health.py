@@ -145,6 +145,26 @@ class IngestionDetectionTest(IngestionWorld, DojoTestCase):
         self.assertEqual((AnomalyStatus.RESOLVED, self.now), (anomaly.status, anomaly.resolved_at))
         self.assertEqual((SourceStatus.HEALTHY, 0), (stream.status, stream.open_anomalies))
 
+    def test_api_stream_zero_result_resolves_on_findings_after_the_baseline_aged_out(self):
+        self.daily_runs(self.asset_a, [10, 12, 11, 0], last=timedelta(days=26))
+        self.check(self.now - timedelta(days=25))
+        stream = self.stream()
+        anomaly = stream.anomalies.get()
+        self.assertEqual((AnomalyKind.ZERO_RESULT, AnomalyStatus.OPEN), (anomaly.kind, anomaly.status))
+        # The baseline runs leave the window; one settled run with findings, and fewer than 3 settled runs before it.
+        later = self.now + timedelta(days=4)
+        self.api_import(self.asset_a, later - timedelta(hours=2), 7)
+        self.check(later)
+        stream.refresh_from_db()
+        anomaly.refresh_from_db()
+        self.assertLess(stream.baseline_sample_size, 3)
+        self.assertIsNone(stream.baseline_median)
+        self.assertEqual((AnomalyStatus.RESOLVED, later), (anomaly.status, anomaly.resolved_at))
+        # Raising still needs a baseline: a later zero run without one opens nothing.
+        self.api_import(self.asset_a, later + timedelta(hours=1), 0)
+        self.check(later + timedelta(hours=2))
+        self.assertEqual(set(), self.unresolved(stream))
+
     def test_api_stream_volume_drop_threshold_and_settling(self):
         self.daily_runs(self.asset_a, [100, 100, 100, 60])  # 60% of the median: not a drop at the 50% default
         self.check()
