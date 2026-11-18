@@ -1,0 +1,108 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}calendar-exports{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar{% endblock %}
+{% block pro_title %}{% trans "Calendar Feeds & Exports" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Download your engagements and tests as an ICS file, or subscribe to them from Google Calendar, Outlook or Apple Calendar. Both list only what you can see." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'engagement_calendar' %}"><i class="fa-solid fa-calendar" aria-hidden="true"></i> {% trans "Calendar" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-cal-export-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cal-export-title">{% trans "Export as ICS" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="get" action="{% url 'pro_calendar_export_download' %}" class="flex flex-col gap-4" data-pro-calendar-export>
+            {% if export_form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert">{{ export_form.non_field_errors|join:" " }}</div>{% endif %}
+            <div class="flex flex-col md:flex-row gap-4">
+                <fieldset class="flex flex-col gap-2 shrink-0 md:pt-6">
+                    <legend class="sr-only">{% trans "Include" %}</legend>
+                    <label class="inline-flex items-center gap-2 text-sm"><span>{{ export_form.include_engagements }}</span><i class="fa-solid fa-circle text-xs text-[color:var(--dd-sev-low)]" aria-hidden="true"></i> {{ export_form.include_engagements.label }}</label>
+                    <label class="inline-flex items-center gap-2 text-sm"><span>{{ export_form.include_tests }}</span><i class="fa-solid fa-circle text-xs text-[color:var(--dd-sev-high)]" aria-hidden="true"></i> {{ export_form.include_tests.label }}</label>
+                </fieldset>
+                <div class="dd-grid dd-grid--3 flex-1">
+                    {% include "pro/reporting/_field.html" with field=export_form.start_date %}
+                    {% include "pro/reporting/_field.html" with field=export_form.engagement_statuses %}
+                    {% include "pro/reporting/_field.html" with field=export_form.engagement_types %}
+                    {% include "pro/reporting/_field.html" with field=export_form.end_date %}
+                    {% include "pro/reporting/_field.html" with field=export_form.leads %}
+                    {% include "pro/reporting/_field.html" with field=export_form.test_types %}
+                </div>
+            </div>
+            <p class="text-xs text-text-muted m-0">{% blocktrans with n=max_events %}Engagements are all-day events; tests keep their start and end times. An export holds at most {{ n }} events, the earliest first.{% endblocktrans %}</p>
+            <div class="dd-grid dd-grid--2">
+                <a class="dd-btn dd-btn--secondary justify-center" href="{% url 'pro_calendar_exports' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                <button type="submit" class="dd-btn dd-btn--primary justify-center"><i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i> {% trans "Export as ICS" %}</button>
+            </div>
+        </form>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-cal-feeds-title" data-pro-calendar-feeds>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cal-feeds-title">{% trans "Calendar Feeds" %}</h2>
+        {% if not at_cap %}<a class="dd-btn dd-btn--primary dd-btn--sm" href="{% url 'pro_calendar_feed_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Calendar Feed" %}</a>{% endif %}
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% blocktrans with n=feed_cap %}A feed is a private subscription URL. Your calendar app fetches it about once an hour and shows the engagements and tests you can see at that moment. Anyone who has the URL can read those events, so treat it like a password: rotate it if it may have leaked, and revoke it when you stop using it. A feed stops working when your account is deactivated. You can have up to {{ n }} feeds.{% endblocktrans %}</p>
+        {% if at_cap %}<div class="dd-alert dd-alert--info">{% blocktrans with n=feed_cap %}You have {{ n }} calendar feeds, the most one user may have. Revoke one to add another.{% endblocktrans %}</div>{% endif %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Feed Actions" %}</span></th>
+                        <th scope="col">{% trans "Name" %}</th>
+                        <th scope="col">{% trans "Includes" %}</th>
+                        <th scope="col">{% trans "Window" %}</th>
+                        <th scope="col">{% trans "Created" %}</th>
+                        <th scope="col">{% trans "Last Used" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for feed in feeds %}
+                        <tr data-feed-id="{{ feed.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=feed.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <form method="post" action="{% url 'pro_calendar_feed_rotate' feed.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Rotate this feed URL? The current URL stops working at once, and calendars subscribed to it must be given the new one.' %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item"><i class="fa-solid fa-rotate fa-fw" aria-hidden="true"></i> {% trans "Rotate URL" %}</button>
+                                        </form>
+                                        <form method="post" action="{% url 'pro_calendar_feed_revoke' feed.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Revoke this feed? Its URL stops working at once.' %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-ban fa-fw" aria-hidden="true"></i> {% trans "Revoke Feed" %}</button>
+                                        </form>
+                                    </div>
+                                </details>
+                            </td>
+                            <td style="min-width: 180px">{{ feed.name }}</td>
+                            <td>
+                                {% if feed.include_engagements %}<span class="dd-tag dd-tag--low">{% trans "Engagements" %}</span>{% endif %}
+                                {% if feed.include_tests %}<span class="dd-tag dd-tag--high">{% trans "Tests" %}</span>{% endif %}
+                                {% if feed.engagement_statuses or feed.engagement_types or feed.leads or feed.test_types %}<div class="text-xs text-text-muted mt-1">{% trans "Filtered" %}</div>{% endif %}
+                            </td>
+                            <td class="whitespace-nowrap">{% blocktrans with b=feed.days_before a=feed.days_after %}{{ b }} days back, {{ a }} ahead{% endblocktrans %}</td>
+                            <td class="whitespace-nowrap">{{ feed.created|date:"M. d, Y h:i A" }}{% if feed.rotated %}<div class="text-xs text-text-muted">{% trans "Rotated" %} {{ feed.rotated|date:"M. d, Y" }}</div>{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ feed.last_used|date:"M. d, Y h:i A"|default:_("Never") }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="6">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-calendar-plus" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No calendar feeds yet." %}</p>
+                                <p class="dd-empty__text">{% trans "Create a feed to see your engagements and tests in your calendar app." %}</p>
+                                <a class="dd-btn dd-btn--primary" href="{% url 'pro_calendar_feed_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Calendar Feed" %}</a>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

@@ -8,14 +8,23 @@ from django.core.validators import validate_email
 from django.utils.timezone import now as tz_now
 from django.utils.translation import gettext_lazy as _
 
+from dojo.authorization.roles_permissions import Permissions
+from dojo.engagement.models import ENGAGEMENT_STATUS_CHOICES
+from dojo.models import Test_Type
 from dojo.pro.reporting import charts, registry
 from dojo.pro.reporting.constants import (
     DATE_RANGES,
+    DEFAULT_FEED_DAYS,
+    ENGAGEMENT_TYPES,
+    MAX_EXPORT_DAYS,
+    MAX_FEED_DAYS_AFTER,
+    MAX_FEED_DAYS_BEFORE,
     MAX_FILTERS,
     MAX_IMAGE_BYTES,
     MAX_SCHEDULE_RECIPIENTS,
     MAX_TEMPLATE_BLOCKS,
     REPORT_WIDGET_TYPES,
+    UNASSIGNED_LEAD,
     WEEKDAYS,
     BlockType,
     Cadence,
@@ -24,6 +33,7 @@ from dojo.pro.reporting.constants import (
     Variable,
 )
 from dojo.pro.reporting.models import ReportBlock, ReportTemplate, ReportTheme
+from dojo.user.queries import get_authorized_users
 
 IMAGE_FORMATS = {"PNG", "JPEG", "GIF", "WEBP"}
 COLOR_FIELDS = ("primary_color", "secondary_color", "accent_color", "text_color", "background_color")
@@ -533,3 +543,86 @@ class ReportScheduleForm(GenerateReportForm):
             raise ValidationError(_("Scheduled report emails go only to DefectDojo users, and %(a)s is not the email "
                                     "address of an active user you can see.") % {"a": ", ".join(outside)})
         return addresses
+
+
+# ---------- Calendar Feeds & Exports ----------
+
+def _multi(label):
+    return forms.MultipleChoiceField(label=label, required=False, widget=forms.SelectMultiple(
+        attrs={"class": "dd-select", "style": "width: 100%"}))
+
+
+class CalendarFilterForm(forms.Form):
+
+    """Pro's calendar filters (Engagements, Tests, Engagement Status, Engagement/Test Lead, Engagement Type, Test Type)."""
+
+    include_engagements = forms.BooleanField(label=_("Engagements"), required=False, initial=True,
+                                             widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
+    include_tests = forms.BooleanField(label=_("Tests"), required=False, initial=True,
+                                       widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
+    engagement_statuses = _multi(_("Engagement Status"))
+    leads = _multi(_("Engagement/Test Lead"))
+    engagement_types = _multi(_("Engagement Type"))
+    test_types = _multi(_("Test Type"))
+
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["engagement_statuses"].choices = list(ENGAGEMENT_STATUS_CHOICES)
+        self.fields["engagement_types"].choices = [(t, t) for t in ENGAGEMENT_TYPES]
+        leads = get_authorized_users(Permissions.Product_View, user=user).values_list("id", "username")[:500]
+        self.fields["leads"].choices = [(UNASSIGNED_LEAD, _("Unassigned")), *((str(i), n) for i, n in leads)]
+        self.fields["test_types"].choices = [(str(i), n) for i, n in
+                                             Test_Type.objects.order_by("name").values_list("id", "name")[:1000]]
+
+    def clean(self):
+        cleaned = super().clean()
+        if not cleaned.get("include_engagements") and not cleaned.get("include_tests"):
+            raise ValidationError(_("Choose Engagements, Tests or both."))
+        return cleaned
+
+    def filter_values(self):
+        data = self.cleaned_data
+        return {"include_engagements": data["include_engagements"], "include_tests": data["include_tests"],
+                "engagement_statuses": list(data["engagement_statuses"]),
+                "engagement_types": list(data["engagement_types"]), "leads": list(data["leads"]),
+                "test_types": list(data["test_types"])}
+
+
+class CalendarExportForm(CalendarFilterForm):
+
+    """A one-off export: Pro's required Start Date and End Date."""
+
+    start_date = forms.DateField(label=_("Start Date"), widget=forms.DateInput(
+        attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"))
+    end_date = forms.DateField(label=_("End Date"), widget=forms.DateInput(
+        attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"))
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get("start_date"), cleaned.get("end_date")
+        if start and end:
+            if end < start:
+                self.add_error("end_date", _("End Date must be on or after Start Date."))
+            elif (end - start).days > MAX_EXPORT_DAYS:
+                self.add_error("end_date", _("Export at most %(days)s days at a time.") % {"days": MAX_EXPORT_DAYS})
+        return cleaned
+
+
+class CalendarFeedForm(CalendarFilterForm):
+
+    """A subscription feed: a name and a window that moves with today."""
+
+    name = forms.CharField(label=_("Name"), max_length=100, widget=forms.TextInput(
+        attrs={"class": "dd-input", "style": "width: 100%", "autocomplete": "off"}),
+        help_text=_("Shown as the calendar's name in your calendar app."))
+    days_before = forms.IntegerField(label=_("Days Before Today"), min_value=0, max_value=MAX_FEED_DAYS_BEFORE,
+                                     initial=DEFAULT_FEED_DAYS,
+                                     widget=forms.NumberInput(attrs={"class": "dd-input"}),
+                                     help_text=_("Events that ended up to this many days ago (at most 365)."))
+    days_after = forms.IntegerField(label=_("Days After Today"), min_value=1, max_value=MAX_FEED_DAYS_AFTER,
+                                    initial=DEFAULT_FEED_DAYS,
+                                    widget=forms.NumberInput(attrs={"class": "dd-input"}),
+                                    help_text=_("Events that start up to this many days ahead (at most 730)."))
+
+    field_order = ("name", "include_engagements", "include_tests", "engagement_statuses", "leads",
+                   "engagement_types", "test_types", "days_before", "days_after")

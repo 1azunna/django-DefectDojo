@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from dojo.pro.reporting.models import (
+    CalendarFeed,
     GeneratedReport,
     ReportBlock,
     ReportSchedule,
@@ -53,3 +54,10 @@ class ReportScheduleRunAdmin(admin.ModelAdmin):
     list_display = ("id", "schedule", "trigger", "slot", "status", "attempts", "delivery", "finished_at")
     list_filter = ("status", "trigger")
     readonly_fields = ("report", "coverage", "error_message", "created", "claimed_at", "sent_at", "finished_at")
+
+
+@admin.register(CalendarFeed)
+class CalendarFeedAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "user", "created", "last_used")
+    exclude = ("token_hash",)  # the token is shown once to its user; the admin never shows or sets its hash
+    readonly_fields = ("lookup", "created", "rotated", "last_used")

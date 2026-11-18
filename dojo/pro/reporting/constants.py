@@ -261,3 +261,18 @@ LOST_DISPATCH_MINUTES = 10  # a Pending run not picked up by then is dispatched 
 STALLED_RUN_MINUTES = GENERATION_TIME_LIMIT // 60 + 10
 RUN_RETENTION_DAYS = 90
 RUN_PRUNE_BATCH = 500
+
+# Calendar Feeds & Exports (P2 2.6, owner answer Q12)
+CALENDAR_FEED_PREFIX = "ddcal"  # every feed token starts "ddcal_<lookup>_<secret>"
+CALENDAR_LOOKUP_LENGTH = 12  # characters of the public lookup part, stored in clear
+CALENDAR_SECRET_BYTES = 32  # 256 random bits, so a fast hash (SHA-256) of the token is safe to store
+MAX_CALENDAR_FEEDS_PER_USER = 10
+MAX_CALENDAR_EVENTS = 1000  # engagements and tests together, per feed response or export
+MAX_FEED_DAYS_BEFORE = 365
+MAX_FEED_DAYS_AFTER = 730
+DEFAULT_FEED_DAYS = 90  # Pro's calendar opens on today -90 .. +90 days
+MAX_EXPORT_DAYS = 731  # longest Start Date .. End Date range of a one-off export
+CALENDAR_FEED_RATE = "60/h"  # requests per feed token
+LAST_USED_RESOLUTION_SECONDS = 300  # Last Used is written at most once per 5 minutes per feed
+ENGAGEMENT_TYPES = ("Interactive", "CI/CD")
+UNASSIGNED_LEAD = "null"  # Pro's value for "no lead" in the leads filter

@@ -156,6 +156,9 @@ def _overview() -> NavSection:
         )),
         NavItem("calendar", _("Calendar"), "fa-calendar", ("engagement_calendar",), active_for=("calendar",),
                 visible=_setting("enable_calendar")),
+        NavItem("calendar_feeds", _("Calendar Feeds"), "fa-calendar-plus", ("pro_calendar_exports",),
+                active_for=("pro_calendar_export_download", "pro_calendar_feed_add", "pro_calendar_feed_rotate"),
+                visible=_setting("enable_calendar")),
     ))
 
 

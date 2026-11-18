@@ -8,13 +8,18 @@ Who can do what:
   ``pro_reporting.<action>_<model>`` configuration permission (superusers and staff in this edition).
 * Generated reports are private to their requester (superusers see all). Downloads re-check that the
   requester may still view the report's object.
+* Calendar Feeds & Exports (shown while the calendar is enabled): any signed-in user exports their own events and
+  manages their own iCal feeds; another user's feed answers 404 like a missing one. The feed URL itself is
+  login-exempt and authenticated only by its token (see ``calendar_feeds.py``).
 * Report schedules: any signed-in user schedules reports that run as themselves. A schedule is seen and managed by
   its owner and by superusers; anyone else gets the same 404 as for a missing one. A run's file is also served to
   its recipients, re-checked as they download it (see ``schedules.can_download_run``).
 """
+from datetime import timedelta
 from functools import reduce
 from operator import or_
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -23,15 +28,22 @@ from django.db.models import Count, Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.translation import gettext as _
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST, require_safe
+from django_ratelimit import ALL
+from django_ratelimit.core import is_ratelimited
 
 from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
-from dojo.pro.reporting import charts, registry, schedules, services, writers
+from dojo.pro.reporting import calendar_feeds, charts, registry, schedules, services, writers
 from dojo.pro.reporting.constants import (
+    CALENDAR_FEED_RATE,
+    DEFAULT_FEED_DAYS,
     FORMAT_FILE,
+    MAX_CALENDAR_EVENTS,
+    MAX_CALENDAR_FEEDS_PER_USER,
     MAX_SCHEDULES_PER_OWNER,
     PAGE_SIZES,
     PDF_HELP,
@@ -43,6 +55,7 @@ from dojo.pro.reporting.constants import (
     Variable,
 )
 from dojo.pro.reporting.models import (
+    CalendarFeed,
     GeneratedReport,
     ReportBlock,
     ReportSchedule,
@@ -52,13 +65,15 @@ from dojo.pro.reporting.models import (
 )
 from dojo.pro.reporting.ui.forms import (
     COLOR_FIELDS,
+    CalendarExportForm,
+    CalendarFeedForm,
     GenerateReportForm,
     ReportBlockForm,
     ReportScheduleForm,
     ReportTemplateForm,
     ReportThemeForm,
 )
-from dojo.utils import add_breadcrumb
+from dojo.utils import add_breadcrumb, get_system_setting
 
 # Reports are standalone documents: no script, no remote loads; images are inlined.
 REPORT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
@@ -731,3 +746,163 @@ def schedule_run_download(request, run_id):
     response["X-Content-Type-Options"] = "nosniff"
     response["Content-Security-Policy"] = REPORT_CSP
     return response
+
+
+# ---------- Calendar Feeds & Exports ----------
+
+FEED_REFRESH_HOURS = 1
+NO_STORE = "private, no-store, max-age=0"
+
+
+def _no_store(response):
+    """Neither a shared proxy nor the browser keeps a copy (a feed body and a shown token are private)."""
+    response["Cache-Control"] = NO_STORE
+    response["Pragma"] = "no-cache"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _calendar_on():
+    if not get_system_setting("enable_calendar"):
+        raise Http404
+
+
+def _export_initial():
+    today = timezone.localdate()
+    return {"include_engagements": True, "include_tests": True, "engagement_types": ["Interactive"],
+            "start_date": today - timedelta(days=DEFAULT_FEED_DAYS), "end_date": today + timedelta(days=DEFAULT_FEED_DAYS)}
+
+
+def _calendar_page(request, export_form, *, status=200):
+    feeds = list(CalendarFeed.objects.filter(user=request.user).order_by("-id")[:MAX_CALENDAR_FEEDS_PER_USER])
+    _crumbs(request, _("Calendar Feeds & Exports"), "pro_calendar_exports")
+    return _no_store(render(request, "pro/reporting/calendar_exports.html", {
+        "export_form": export_form, "feeds": feeds, "feed_cap": MAX_CALENDAR_FEEDS_PER_USER,
+        "at_cap": len(feeds) >= MAX_CALENDAR_FEEDS_PER_USER, "max_events": MAX_CALENDAR_EVENTS,
+        "feed_path": reverse("pro_calendar_feed")}, status=status))
+
+
+@login_required
+@require_GET
+def calendar_exports(request):
+    _calendar_on()
+    return _calendar_page(request, CalendarExportForm(initial=_export_initial(), user=request.user))
+
+
+@login_required
+@require_GET
+def calendar_export_download(request):
+    """Pro's Export as ICS: the signed-in user's events between Start Date and End Date, as a file."""
+    _calendar_on()
+    form = CalendarExportForm(request.GET, user=request.user)
+    if not form.is_valid():
+        return _calendar_page(request, form, status=400)
+    data = form.cleaned_data
+    try:
+        with statement_timeout():
+            events, truncated = calendar_feeds.collect_events(request.user, calendar_feeds.CalendarFilter(**form.filter_values()),
+                                                        data["start_date"], data["end_date"])
+    except ReadTimeoutError:
+        messages.error(request, _("The export took too long. Choose a shorter date range or narrow the filters."))
+        return _calendar_page(request, form, status=503)
+    body = calendar_feeds.render_ics(events, name=_("DefectDojo Calendar"))
+    response = HttpResponse(body, content_type="text/calendar; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="ics-export-{timezone.localdate():%Y-%m-%d}.ics"'
+    if truncated:
+        response["X-Calendar-Truncated"] = str(MAX_CALENDAR_EVENTS)
+    return _no_store(response)
+
+
+def _own_feed(request, feed_id):
+    """The user's own feed; 404 for anyone else's and for a missing one alike."""
+    return get_object_or_404(CalendarFeed, pk=feed_id, user=request.user)
+
+
+def _token_page(request, feed, token, *, rotated):
+    _crumbs(request, _("Calendar Feeds & Exports"), "pro_calendar_exports", feed.name)
+    return _no_store(render(request, "pro/reporting/calendar_feed_token.html", {
+        "feed": feed, "feed_url": calendar_feeds.feed_url(token), "rotated": rotated}))
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def calendar_feed_add(request):
+    _calendar_on()
+    form = CalendarFeedForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        if CalendarFeed.objects.filter(user=request.user).count() >= MAX_CALENDAR_FEEDS_PER_USER:
+            form.add_error(None, _("You have %(n)s calendar feeds, the most one user may have. Revoke one first.")
+                           % {"n": MAX_CALENDAR_FEEDS_PER_USER})
+        else:
+            data = form.cleaned_data
+            feed, token = calendar_feeds.issue_feed(request.user, name=data["name"], days_before=data["days_before"],
+                                              days_after=data["days_after"], **form.filter_values())
+            return _token_page(request, feed, token, rotated=False)
+    _crumbs(request, _("Calendar Feeds & Exports"), "pro_calendar_exports", _("New Calendar Feed"))
+    return _no_store(render(request, "pro/reporting/calendar_feed_form.html", {"form": form}))
+
+
+@login_required
+@require_POST
+def calendar_feed_rotate(request, feed_id):
+    _calendar_on()
+    feed = _own_feed(request, feed_id)
+    return _token_page(request, feed, calendar_feeds.rotate_feed(feed), rotated=True)
+
+
+@login_required
+@require_POST
+def calendar_feed_revoke(request, feed_id):
+    feed = _own_feed(request, feed_id)
+    name = feed.name
+    feed.delete()
+    messages.success(request, _("Calendar feed %(name)s was revoked. Its URL no longer works.") % {"name": name})
+    return redirect("pro_calendar_exports")
+
+
+def _feed_not_found():
+    """One answer for a malformed, unknown, rotated or revoked token, an inactive user and a disabled calendar."""
+    return _no_store(HttpResponse(_("Not found."), status=404, content_type="text/plain; charset=utf-8"))
+
+
+@require_safe
+def calendar_feed(request):
+    """
+    The iCal subscription (login-exempt, no session or CSRF): the token in ``?token=`` is the only credential.
+
+    The token is in the query string, never the path: Django's request logger records only ``request.path``, and nothing
+    here logs the token. Requests are rate-limited per token lookup before the database is read, so an unknown token
+    costs the same as a known one. A missing ``enable_calendar`` answers the same 404.
+    """
+    token = request.GET.get("token", "")
+    lookup = calendar_feeds.lookup_of(token)
+    if lookup is None or not get_system_setting("enable_calendar"):
+        return _feed_not_found()
+    if is_ratelimited(request=request, group="pro_calendar_feed", key=lambda _group, _request: lookup,
+                      rate=getattr(settings, "PRO_CALENDAR_FEED_RATE", CALENDAR_FEED_RATE), method=ALL,
+                      increment=True):
+        response = HttpResponse(_("Too many requests for this feed. Try again later."), status=429,
+                                content_type="text/plain; charset=utf-8")
+        response["Retry-After"] = "3600"
+        return _no_store(response)
+    try:
+        with statement_timeout():
+            feed = calendar_feeds.resolve_feed(token)
+            if feed is None:
+                return _feed_not_found()
+            start, end = calendar_feeds.feed_window(feed)
+            events, truncated = calendar_feeds.collect_events(feed.user, calendar_feeds.CalendarFilter.of_feed(feed), start, end)
+    except ReadTimeoutError:
+        response = HttpResponse(_("The feed took too long to build. Try again later."), status=503,
+                                content_type="text/plain; charset=utf-8")
+        response["Retry-After"] = "900"
+        return _no_store(response)
+    calendar_feeds.record_use(feed)
+    response = HttpResponse(calendar_feeds.render_ics(events, name=feed.name, refresh_hours=FEED_REFRESH_HOURS),
+                            content_type="text/calendar; charset=utf-8")
+    response["Content-Disposition"] = 'inline; filename="defectdojo.ics"'
+    response["X-Robots-Tag"] = "noindex"
+    if truncated:
+        response["X-Calendar-Truncated"] = str(MAX_CALENDAR_EVENTS)
+    return _no_store(response)

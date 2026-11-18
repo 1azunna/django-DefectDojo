@@ -10,6 +10,7 @@
  *    the chosen model, the filter rows and the selected column order.
  *  - Theme editor: colour pickers mirror the hex inputs.
  *  - Schedule form: shows the cadence builder fields of the chosen cadence.
+ *  - Calendar feed URL: [data-pro-copy] copies the text of the element it names and confirms with a toast.
  * All data is written with textContent / value / setAttribute, never as HTML.
  */
 (function () {
@@ -390,6 +391,20 @@
         cadence.addEventListener("change", applyCadence);
         applyCadence();
     }
+
+    /* ---------- copy buttons (calendar feed URL) ---------- */
+
+    $all("[data-pro-copy]").forEach(function (button) {
+        button.addEventListener("click", function () {
+            var source = document.getElementById(button.getAttribute("data-pro-copy"));
+            if (!source || !navigator.clipboard || !navigator.clipboard.writeText) { return; }
+            navigator.clipboard.writeText(source.textContent.trim()).then(function () {
+                if (window.DDPro && window.DDPro.toast) { window.DDPro.toast(button.getAttribute("data-copied") || "Copied", "success"); }
+            }).catch(function () {
+                if (window.DDPro && window.DDPro.toast) { window.DDPro.toast("Copy failed: select the URL and copy it.", "error"); }
+            });
+        });
+    });
 
     /* ---------- theme editor ---------- */
 

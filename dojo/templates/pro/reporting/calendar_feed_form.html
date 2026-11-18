@@ -1,0 +1,41 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}calendar-feed-form{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-plus{% endblock %}
+{% block pro_title %}{% trans "New Calendar Feed" %}{% endblock %}
+{% block pro_subtitle %}{% trans "A private subscription URL for your calendar app. It lists the engagements and tests you can see each time your app fetches it." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_calendar_exports' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Calendar Feeds & Exports" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-card max-w-3xl">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cal-feed-form-title">{% trans "New Calendar Feed" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" aria-labelledby="pro-cal-feed-form-title" data-pro-calendar-feed-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+            {% include "pro/reporting/_field.html" with field=form.name %}
+            <fieldset class="flex flex-wrap gap-4">
+                <legend class="block text-sm font-semibold mb-1">{% trans "Include" %}</legend>
+                <label class="inline-flex items-center gap-2 text-sm"><span>{{ form.include_engagements }}</span><i class="fa-solid fa-circle text-xs text-[color:var(--dd-sev-low)]" aria-hidden="true"></i> {{ form.include_engagements.label }}</label>
+                <label class="inline-flex items-center gap-2 text-sm"><span>{{ form.include_tests }}</span><i class="fa-solid fa-circle text-xs text-[color:var(--dd-sev-high)]" aria-hidden="true"></i> {{ form.include_tests.label }}</label>
+            </fieldset>
+            <div class="dd-grid dd-grid--2">
+                {% include "pro/reporting/_field.html" with field=form.engagement_statuses %}
+                {% include "pro/reporting/_field.html" with field=form.engagement_types %}
+                {% include "pro/reporting/_field.html" with field=form.leads %}
+                {% include "pro/reporting/_field.html" with field=form.test_types %}
+                {% include "pro/reporting/_field.html" with field=form.days_before %}
+                {% include "pro/reporting/_field.html" with field=form.days_after %}
+            </div>
+            <p class="text-xs text-text-muted m-0">{% trans "Engagement Status and Engagement Type narrow engagements; Test Type narrows tests; a lead narrows both. Leave a filter empty to include everything." %}</p>
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center"><i class="fa-solid fa-link" aria-hidden="true"></i> {% trans "Create Feed URL" %}</button>
+        </form>
+    </div>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

@@ -9,6 +9,7 @@ Reporting models (Pro's "Universal Reports").
 ``GeneratedReport``      one asynchronous generation request and its output file.
 ``ReportSchedule``       a template generated on a cron cadence as its owner, and emailed to DefectDojo users.
 ``ReportScheduleRun``    one run of a schedule: its slot, status, error, generated report and delivery.
+``CalendarFeed``         a user's iCal subscription: its filters and the SHA-256 of its token (never the token).
 
 Uploaded images and generated files are stored under MEDIA_ROOT with random names. They are never linked
 directly (``/media/`` only serves OSS ``FileUpload`` rows): images are inlined into the report and generated
@@ -236,3 +237,37 @@ class ReportScheduleRun(models.Model):
 
     def __str__(self):
         return f"{self.schedule_id}:{self.slot:%Y-%m-%d %H:%M}:{self.status}"
+
+
+class CalendarFeed(models.Model):
+
+    """
+    An iCal subscription URL of one user. The feed lists the engagements and tests ``user`` may view when a calendar
+    client fetches it, narrowed by the filters below, in a window that moves with today. Only ``lookup`` (the public
+    part of the token) and the SHA-256 of the whole token are stored; the token is shown once, when it is issued.
+    """
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=100, verbose_name=_("Name"))
+    lookup = models.CharField(max_length=16, unique=True)
+    token_hash = models.CharField(max_length=64)
+    include_engagements = models.BooleanField(default=True, verbose_name=_("Engagements"))
+    include_tests = models.BooleanField(default=True, verbose_name=_("Tests"))
+    engagement_statuses = models.JSONField(default=list, blank=True)
+    engagement_types = models.JSONField(default=list, blank=True)
+    test_types = models.JSONField(default=list, blank=True)
+    leads = models.JSONField(default=list, blank=True)  # user ids, and "null" for no lead (Pro's values)
+    days_before = models.PositiveSmallIntegerField(default=90, validators=[MaxValueValidator(365)],
+                                                   verbose_name=_("Days Before Today"))
+    days_after = models.PositiveSmallIntegerField(default=90, validators=[MinValueValidator(1),
+                                                                         MaxValueValidator(730)],
+                                                  verbose_name=_("Days After Today"))
+    created = models.DateTimeField(auto_now_add=True)
+    rotated = models.DateTimeField(null=True, blank=True)
+    last_used = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-id",)
+
+    def __str__(self):
+        return self.name

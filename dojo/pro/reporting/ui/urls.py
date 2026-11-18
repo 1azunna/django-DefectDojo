@@ -47,4 +47,13 @@ urlpatterns = [
     re_path(r"^reporting/themes/add$", views.theme_add, name="pro_reporting_theme_add"),
     re_path(r"^reporting/themes/(?P<theme_id>\d+)/edit$", views.theme_edit, name="pro_reporting_theme_edit"),
     re_path(r"^reporting/themes/(?P<theme_id>\d+)/delete$", views.theme_delete, name="pro_reporting_theme_delete"),
+    re_path(r"^calendar-exports$", views.calendar_exports, name="pro_calendar_exports"),
+    re_path(r"^calendar-exports/download$", views.calendar_export_download, name="pro_calendar_export_download"),
+    re_path(r"^calendar-exports/feeds/add$", views.calendar_feed_add, name="pro_calendar_feed_add"),
+    re_path(r"^calendar-exports/feeds/(?P<feed_id>\d+)/rotate$", views.calendar_feed_rotate,
+            name="pro_calendar_feed_rotate"),
+    re_path(r"^calendar-exports/feeds/(?P<feed_id>\d+)/revoke$", views.calendar_feed_revoke,
+            name="pro_calendar_feed_revoke"),
+    # Login-exempt (settings.dist.py, "Pro: Calendar Feeds"): the token in the query string is the only credential
+    re_path(r"^calendar/feed\.ics$", views.calendar_feed, name="pro_calendar_feed"),
 ]

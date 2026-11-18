@@ -1,0 +1,31 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}calendar-feed-token{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-plus{% endblock %}
+{% block pro_title %}{% if rotated %}{% trans "Feed URL Rotated" %}{% else %}{% trans "Calendar Feed Created" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{{ feed.name }}{% endblock %}
+{% block pro_content %}
+<div class="dd-card max-w-3xl">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cal-token-title">{% trans "Your Feed URL" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-alert dd-alert--warn" role="status">{% if rotated %}{% trans "The previous URL no longer works. " %}{% endif %}{% trans "Copy this URL now: it is shown only once. Anyone who has it can read the events this feed lists." %}</div>
+        <div class="flex flex-wrap items-center gap-2">
+            <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-cal-feed-url" data-pro-calendar-feed-url>{{ feed_url }}</code>
+            <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-cal-feed-url" data-copied="{% trans 'Feed URL copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy URL" %}</button>
+        </div>
+        <h3 class="font-semibold text-base m-0 mt-2">{% trans "Subscribe" %}</h3>
+        <ul class="m-0 pl-5 list-disc text-sm flex flex-col gap-1">
+            <li>{% trans "Google Calendar: Other calendars, +, From URL, then paste the URL." %}</li>
+            <li>{% trans "Outlook: Add calendar, Subscribe from web, then paste the URL." %}</li>
+            <li>{% trans "Apple Calendar: File, New Calendar Subscription, then paste the URL." %}</li>
+        </ul>
+        <p class="text-xs text-text-muted m-0">{% trans "Calendar apps decide how often they fetch a feed; some take several hours to show a change." %}</p>
+        <div><a class="dd-btn dd-btn--primary" href="{% url 'pro_calendar_exports' %}"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Done" %}</a></div>
+    </div>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}
