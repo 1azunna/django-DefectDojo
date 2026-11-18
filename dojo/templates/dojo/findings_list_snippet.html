@@ -15,6 +15,7 @@
                         <i class="fa-solid fa-bug dd-card-icon" aria-hidden="true"></i>{% blocktrans %}{{ filter_name }} Findings{% endblocktrans %}
                         <div class="dropdown pull-right">
                             &nbsp;
+                            {% load pro_workflow %}{% findings_triage_button %}{# Pro: Keyboard Triage #}
                             <button class="btn btn-primary dropdown-toggle"
                                     type="button"
                                     id="downloadMenu"

@@ -1,0 +1,2 @@
+{% load i18n static display_tags %}{% if show %}<a class="btn btn-primary dd-triage-link" href="{{ href }}" data-pro-triage-link aria-keyshortcuts="t" title="{% trans 'Walk this list one finding at a time' %}"><i class="fa-solid fa-list-check" aria-hidden="true"></i> {% trans "Triage" %} <kbd class="dd-kbd dd-triage-link__kbd" aria-hidden="true">t</kbd></a>
+<script src="{% static "dojo/js/pro/triage-launch.js" %}?v={% static_v "dojo/js/pro/triage-launch.js" %}" defer></script>{% endif %}

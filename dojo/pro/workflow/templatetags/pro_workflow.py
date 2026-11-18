@@ -1,4 +1,7 @@
+from urllib.parse import urlencode
+
 from django import template
+from django.urls import reverse
 
 register = template.Library()
 
@@ -20,3 +23,24 @@ def finding_mitigation_policy(context, finding):
     choices = list(MitigationPolicy.objects.order_by("title").values("id", "title")[:MAX_CHOICES]) if can_edit else []
     return {"request": request, "finding": finding, "policy": row.policy if row else None, "can_edit": can_edit,
             "choices": choices}
+
+
+@register.inclusion_tag("pro/workflow/_findings_triage_button.html", takes_context=True)
+def findings_triage_button(context):
+    """
+    The Triage button on an OSS findings list: it opens Keyboard Triage on this list, its filters and its sort.
+
+    Shown on the lists Triage can walk, to the users the list offers Bulk Edit to (on an asset's or engagement's list,
+    those who may edit that asset).
+    """
+    from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415
+    from dojo.pro.workflow.triage import LIST_FILTERS  # noqa: PLC0415
+
+    request = context.get("request")
+    match = getattr(request, "resolver_match", None)
+    if match is None or getattr(match.func, "view_class", None) not in LIST_FILTERS:
+        return {"show": False}
+    product_tab = context.get("product_tab")
+    if product_tab and not user_has_permission(request.user, product_tab.product, "edit"):
+        return {"show": False}
+    return {"show": True, "href": reverse("pro_finding_triage") + "?" + urlencode({"from": request.get_full_path()})}

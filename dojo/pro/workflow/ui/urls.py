@@ -9,4 +9,7 @@ urlpatterns = [
     path("mitigation-policy/<int:policy_id>/edit", views.policy_edit, name="pro_mitigation_policy_edit"),
     path("mitigation-policy/<int:policy_id>/delete", views.policy_delete, name="pro_mitigation_policy_delete"),
     path("finding/<int:finding_id>/mitigation-policy", views.finding_policy, name="pro_finding_mitigation_policy"),
+    path("finding/triage", views.finding_triage, name="pro_finding_triage"),
+    path("finding/triage/queue", views.finding_triage_queue, name="pro_finding_triage_queue"),
+    path("finding/triage/finding/<int:finding_id>", views.finding_triage_finding, name="pro_finding_triage_finding"),
 ]

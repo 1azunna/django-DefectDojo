@@ -1,0 +1,118 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}finding-triage{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Triage" %}{% endblock %}
+{% block pro_actions %}
+    <span class="dd-triage__counter" data-triage-counter aria-hidden="true"></span>
+    <a class="dd-btn dd-btn--text" href="{{ back_url }}" data-triage-back><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Back to Findings" %}</a>
+{% endblock %}
+{% block pro_content %}
+{{ config|json_script:"dd-triage-config" }}
+<section class="dd-card dd-triage" data-triage-root tabindex="-1" aria-label="{% trans 'Triage' %}">
+    <div class="dd-triage__grid">
+        <div class="dd-triage__queue">
+            <table class="dd-table dd-triage__table" aria-label="{% trans 'Triage queue' %}">
+                <thead>
+                    <tr>
+                        <th scope="col" class="dd-triage__seen-col"><span class="sr-only">{% trans "Seen" %}</span></th>
+                        <th scope="col">{% trans "Severity" %}</th>
+                        <th scope="col">{% trans "Title" %}</th>
+                        <th scope="col">{% trans "Asset" %}</th>
+                    </tr>
+                </thead>
+                <tbody data-triage-rows></tbody>
+            </table>
+            <p class="dd-triage__queue-status" data-triage-queue-status>{% trans "Loading the queue…" %}</p>
+        </div>
+        <div class="dd-triage__detail">
+            <article data-triage-detail aria-labelledby="dd-triage-title" hidden>
+                <header class="dd-triage__detail-header">
+                    <h2 class="dd-triage__title" id="dd-triage-title"><a data-triage-title href="#"></a></h2>
+                    <span class="dd-tag" data-triage-severity></span>
+                    <span class="dd-triage__status" data-triage-status></span>
+                </header>
+                <dl class="dd-triage__links">
+                    <dt>{% trans "Organization" %}</dt><dd><a data-triage-link="organization" href="#"></a></dd>
+                    <dt>{% trans "Asset" %}</dt><dd><a data-triage-link="asset" href="#"></a></dd>
+                    <dt>{% trans "Engagement" %}</dt><dd><a data-triage-link="engagement" href="#"></a></dd>
+                    <dt>{% trans "Test" %}</dt><dd><a data-triage-link="test" href="#"></a></dd>
+                </dl>
+                <section class="dd-card dd-triage__section">
+                    <div class="dd-card__header"><h3 class="dd-card__title"><i class="fa-solid fa-align-left" aria-hidden="true"></i> {% trans "Description" %}</h3></div>
+                    <div class="dd-card__body dd-triage__text" data-triage-description></div>
+                </section>
+                <section class="dd-card dd-triage__section">
+                    <div class="dd-card__header"><h3 class="dd-card__title"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> {% trans "Mitigation" %}</h3></div>
+                    <div class="dd-card__body dd-triage__text" data-triage-mitigation></div>
+                </section>
+                <p class="dd-alert dd-alert--info" data-triage-no-note hidden>{% trans "You can't add notes to this finding, so n is turned off. You can still move on or open it." %}</p>
+            </article>
+            <div class="dd-empty" data-triage-message hidden>
+                <div class="dd-empty__title" data-triage-message-title></div>
+                <p class="dd-empty__text" data-triage-message-text></p>
+            </div>
+            <div class="dd-empty" data-triage-complete hidden>
+                <div class="dd-empty__icon" aria-hidden="true"><i class="fa-solid fa-circle-check"></i></div>
+                <h2 class="dd-empty__title">{% trans "Queue Complete" %}</h2>
+                <p class="dd-empty__text" data-triage-complete-text></p>
+                <div class="dd-triage__complete-actions">
+                    <button type="button" class="dd-btn dd-btn--primary" data-triage-restart>{% trans "Start Again" %}</button>
+                    <a class="dd-btn dd-btn--secondary" href="{{ back_url }}">{% trans "Back to Findings" %}</a>
+                </div>
+            </div>
+            <ul class="dd-triage__legend" aria-label="{% trans 'Keyboard shortcuts' %}">
+                <li><kbd class="dd-kbd">j</kbd> <kbd class="dd-kbd">k</kbd> {% trans "Next and Previous" %}</li>
+                <li><kbd class="dd-kbd">]</kbd> {% trans "Skip" %}</li>
+                <li data-triage-legend-note><kbd class="dd-kbd">n</kbd> {% trans "Add Note" %}</li>
+                <li><kbd class="dd-kbd">↵</kbd> {% trans "Open" %}</li>
+                <li><kbd class="dd-kbd">Esc</kbd> {% trans "Leave" %}</li>
+                <li><kbd class="dd-kbd">?</kbd> {% trans "All Shortcuts" %}</li>
+            </ul>
+        </div>
+    </div>
+    <div class="sr-only" role="status" aria-live="polite" data-triage-live></div>
+</section>
+
+<dialog class="dd-dialog" data-triage-note-dialog aria-labelledby="dd-triage-note-title">
+    <form method="dialog" data-triage-note-form novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="dd-triage-note-title">{% trans "Add Note" %}</h2></div>
+        <div class="dd-dialog__body">
+            <p class="dd-triage__note-for" data-triage-note-for></p>
+            <label class="dd-triage__label" for="dd-triage-note-entry">{% trans "Note" %} <span class="dd-required" aria-hidden="true">*</span></label>
+            <textarea class="dd-input dd-triage__note-entry" id="dd-triage-note-entry" name="entry" rows="6" required aria-required="true" aria-describedby="dd-triage-note-error"></textarea>
+            <div class="dd-triage__note-type" data-triage-note-type-row hidden>
+                <label class="dd-triage__label" for="dd-triage-note-type">{% trans "Note Type" %} <span class="dd-required" aria-hidden="true">*</span></label>
+                <select class="dd-select" id="dd-triage-note-type" name="note_type" data-triage-note-type></select>
+            </div>
+            <label class="dd-triage__private"><input type="checkbox" class="dd-checkbox" name="private" data-triage-note-private> {% trans "Private" %}</label>
+            <p class="dd-field-error" id="dd-triage-note-error" data-triage-note-error role="alert" hidden></p>
+        </div>
+        <div class="dd-dialog__footer">
+            <button type="button" class="dd-btn dd-btn--secondary" data-triage-note-cancel>{% trans "Cancel" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary" data-triage-note-submit>{% trans "Add Note" %}</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog class="dd-dialog" data-triage-help aria-labelledby="dd-triage-help-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="dd-triage-help-title">{% trans "Keyboard Shortcuts" %}</h2></div>
+    <div class="dd-dialog__body">
+        <dl class="dd-triage__help">
+            <dt><kbd class="dd-kbd">j</kbd> / <kbd class="dd-kbd">k</kbd></dt><dd>{% trans "Next / previous Finding" %}</dd>
+            <dt><kbd class="dd-kbd">]</kbd></dt><dd>{% trans "Skip the Finding (counted as seen, nothing is changed)" %}</dd>
+            <dt><kbd class="dd-kbd">[</kbd></dt><dd>{% trans "Back one Finding" %}</dd>
+            <dt><kbd class="dd-kbd">n</kbd></dt><dd>{% trans "Add a note (saved only when you submit the form)" %}</dd>
+            <dt><kbd class="dd-kbd">↵</kbd></dt><dd>{% trans "Open the Finding page" %}</dd>
+            <dt><kbd class="dd-kbd">Ctrl</kbd> / <kbd class="dd-kbd">⌘</kbd> + <kbd class="dd-kbd">↵</kbd></dt><dd>{% trans "Open the Finding page in a new tab" %}</dd>
+            <dt><kbd class="dd-kbd">Esc</kbd></dt><dd>{% trans "Leave Triage and return to the list" %}</dd>
+            <dt><kbd class="dd-kbd">?</kbd></dt><dd>{% trans "Show every keyboard shortcut" %}</dd>
+        </dl>
+        <p class="dd-triage__help-note">{% trans "Keys do nothing while you type in a field or while a dialog is open." %}</p>
+    </div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--primary" data-triage-help-close>{% trans "Close" %}</button></div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+<script src="{% static "dojo/js/pro/triage.js" %}?v={% static_v "dojo/js/pro/triage.js" %}" defer></script>
+{% endblock %}

@@ -1,9 +1,11 @@
-"""Mitigation Policies pages and the finding's Mitigation Policy card (Settings > Finding Workflow)."""
+"""Mitigation Policies pages, the finding's Mitigation Policy card (Settings > Finding Workflow) and Keyboard Triage."""
+from urllib.parse import urlencode
+
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Q
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -14,9 +16,10 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
-from dojo.pro.workflow import services
+from dojo.pro.workflow import services, triage
 from dojo.pro.workflow.models import FindingMitigationPolicy, MitigationPolicy
 from dojo.pro.workflow.ui.forms import FindingMitigationPolicyForm, MitigationPolicyForm
+from dojo.utils import add_breadcrumb
 
 PAGE_SIZES = (10, 25, 50, 100)
 LIST_ORDERING = {"id": "id", "title": "title", "default": "is_default"}
@@ -132,3 +135,48 @@ def finding_policy(request, finding_id):
     else:
         messages.error(request, _("Pick one of the mitigation policies."))
     return redirect(reverse("view_finding", args=(finding.id,)) + "#pro-mitigation-policy")
+
+
+def _triage_list(request):
+    """The findings list named by ?from=, or the Open Findings list when it names none Triage can walk."""
+    return triage.resolve_list(request.GET.get("from")) or triage.resolve_list(triage.default_source())
+
+
+@require_GET
+def finding_triage(request):
+    """Keyboard Triage: the page shell; the queue and each finding's detail are read from the two JSON views below."""
+    triage_list = _triage_list(request)
+    add_breadcrumb(title=_("Triage"), top_level=True, request=request)
+    return render(request, "pro/workflow/triage.html", {
+        "back_url": triage_list.back_url,
+        "config": {
+            "queue_url": reverse("pro_finding_triage_queue") + "?" + urlencode({"from": triage_list.back_url}),
+            "detail_url": reverse("pro_finding_triage_finding", args=(0,)),
+            "back_url": triage_list.back_url,
+            "page_size": triage.PAGE_SIZE,
+        },
+    })
+
+
+@require_GET
+def finding_triage_queue(request):
+    """One page of the queue (JSON): only findings the user may view, and their count."""
+    try:
+        offset = int(request.GET.get("offset", 0))
+    except ValueError:
+        offset = 0
+    try:
+        page = triage.queue_page(request.user, _triage_list(request), offset)
+    except triage.QueueUnavailableError:
+        return JsonResponse({"error": _("The queue took too long to load. Narrow the list's filters and try again.")},
+                            status=503)
+    return JsonResponse(page)
+
+
+@require_GET
+def finding_triage_finding(request, finding_id):
+    """One finding's Triage detail (JSON); 404 alike for a missing finding and one the user cannot see."""
+    detail = triage.finding_detail(request.user, finding_id)
+    if detail is None:
+        return JsonResponse({"error": _("This finding is not available.")}, status=404)
+    return JsonResponse(detail)

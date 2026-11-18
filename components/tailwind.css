@@ -2997,3 +2997,50 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 .dd-markdown li { margin: .15rem 0; }
 .dd-markdown h1, .dd-markdown h2, .dd-markdown h3, .dd-markdown h4 { margin: .8rem 0 .4rem; font-weight: 600; }
 .dd-markdown a { color: var(--dd-accent); }
+
+/* Keyboard Triage (pro/workflow/triage.html) and its Triage button on the OSS findings lists. */
+.dd-triage-link { display: inline-flex; align-items: center; gap: .35rem; }
+.dd-triage-link__kbd { background: transparent; color: inherit; border-color: currentColor; opacity: .8; }
+.dd-triage { padding: 1rem; outline: none; }
+.dd-triage__counter { color: var(--dd-muted); font-variant-numeric: tabular-nums; }
+.dd-triage__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1rem; }
+@media (max-width: 992px) { .dd-triage__grid { grid-template-columns: minmax(0, 1fr); } }
+.dd-triage__queue { max-height: 70vh; overflow: auto; border: 1px solid var(--dd-line); border-radius: .5rem; }
+.dd-triage__table thead th { position: sticky; top: 0; z-index: 1; }
+.dd-triage__table tbody tr { cursor: pointer; }
+.dd-triage__table tbody tr:hover td { background: var(--dd-hover); }
+.dd-triage__table tbody tr.is-current td { background: var(--dd-accent-soft); }
+.dd-triage__table tbody tr.is-current td:first-child { box-shadow: inset 3px 0 0 var(--dd-accent); }
+.dd-triage__seen-col { width: 2rem; text-align: center; padding-inline: .5rem !important; }
+.dd-triage__check { color: var(--dd-success, var(--dd-accent)); visibility: hidden; }
+.dd-triage__table tr.is-seen .dd-triage__check { visibility: visible; }
+.dd-triage__row-btn { all: unset; display: block; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dd-text); cursor: pointer; }
+.dd-triage__row-btn:focus-visible { outline: 2px solid var(--dd-accent); outline-offset: 2px; }
+.dd-triage__asset { color: var(--dd-muted); white-space: nowrap; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; }
+.dd-triage__queue-status { margin: 0; padding: .5rem .75rem; color: var(--dd-muted); font-size: .8rem; }
+.dd-triage__queue-status:empty { display: none; }
+.dd-triage__detail { display: flex; flex-direction: column; gap: .85rem; min-width: 0; }
+.dd-triage__detail [hidden] { display: none; }
+.dd-triage__detail-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.dd-triage__title { margin: 0; font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
+.dd-triage__title a { color: var(--dd-link, var(--dd-accent)); }
+.dd-triage__status { color: var(--dd-text); }
+.dd-triage__links { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1.25rem; margin: 0 0 .85rem; }
+.dd-triage__links dt { margin: 0; font-weight: 400; color: var(--dd-muted); }
+.dd-triage__links dd { margin: 0; overflow-wrap: anywhere; }
+.dd-triage__links a { color: var(--dd-link, var(--dd-accent)); }
+.dd-triage__section { margin-bottom: .85rem; }
+.dd-triage__text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; color: var(--dd-text); max-height: 22rem; overflow-y: auto; }
+.dd-triage__text:empty::before { content: "—"; color: var(--dd-muted); }
+.dd-triage__legend { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin: 0; padding: .75rem 0 0; list-style: none; border-top: 1px solid var(--dd-line); color: var(--dd-text); font-size: .875rem; }
+.dd-triage__legend li { display: inline-flex; align-items: center; gap: .3rem; }
+.dd-triage__legend li.is-disabled { opacity: .45; }
+.dd-triage__complete-actions { display: flex; justify-content: center; gap: .5rem; margin-top: .75rem; }
+.dd-triage__label { display: block; margin: .5rem 0 .25rem; font-weight: 600; }
+.dd-triage__note-for { margin: 0 0 .5rem; color: var(--dd-muted); overflow-wrap: anywhere; }
+.dd-triage__note-entry { width: 100%; min-height: 8rem; resize: vertical; }
+.dd-triage__private { display: inline-flex; align-items: center; gap: .4rem; margin-top: .6rem; font-weight: 400; }
+.dd-triage__help { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem 1rem; margin: 0; }
+.dd-triage__help dt { margin: 0; white-space: nowrap; }
+.dd-triage__help dd { margin: 0; }
+.dd-triage__help-note { margin: .85rem 0 0; color: var(--dd-muted); font-size: .85rem; }
