@@ -157,6 +157,12 @@ NODE_TYPES = {n["type"]: n for n in (
          "options": _opts((("set", _("Set")), ("append", _("Append")), ("prepend", _("Prepend"))))},
         {"key": "value", "label": _("Value"), "type": "template", "default": ""},
     ]),
+    _node("finding.set_mitigation_policy", _("Set a Mitigation Policy"), "Findings",
+          _("Sets each finding's mitigation policy: guidance on how to remediate it. The finding's status does not "
+            "change."), config=[
+              {"key": "policy", "label": _("Mitigation Policy"), "type": "select", "default": "",
+               "options": [], "options_source": "mitigation_policies"},
+          ]),
     # Egress ----------------------------------------------------------------------------------------
     _node("notify.alert", _("Raise an In-App Alert"), "Egress",
           _("Raises one in-app alert per run for the recipients."), config=[
@@ -295,7 +301,7 @@ PALETTE_ORDER = (
     "trigger.import", "trigger.import_group", "trigger.webhook",
     "filter.if", "flow.limit", "flow.dedupe_batch", "lookup.finding",
     "finding.set_field", "finding.set_severity", "finding.set_status", "finding.add_tags", "finding.add_note",
-    "finding.set_reviewers", "finding.risk_accept",
+    "finding.set_reviewers", "finding.risk_accept", "finding.set_mitigation_policy",
     "asset.add_tags", "asset.set_sla_configuration",
     "ticket.jira", "ticket.downstream", "notify.slack", "notify.msteams", "notify.sns", "notify.email", "notify.webhook", "notify.alert",
     "report.generate",
@@ -323,12 +329,23 @@ def catalogue(system_settings=None):
             "unavailable": unavailable}
 
 
+def _options(field):
+    """A select's options; a field with ``options_source`` reads them when asked (records created after start-up)."""
+    if field.get("options_source") == "mitigation_policies":
+        from dojo.pro.workflow.models import MitigationPolicy  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        return _opts(MitigationPolicy.objects.order_by("title").values_list("id", "title")[:500])
+    return field.get("options", [])
+
+
 def _jsonable(field):
     out = {}
     for key, value in field.items():
         if key in {"label", "help"}:
             out[key] = str(value)
-        else:
+        elif key == "options":
+            out[key] = _options(field)
+        elif key != "options_source":
             out[key] = value
     return out
 
@@ -393,7 +410,7 @@ def _clean_value(kind, value, field):
         return val
     if kind == "select":
 
-        allowed = {o["value"] for o in field["options"]}
+        allowed = {o["value"] for o in _options(field)}
         value = str(value)
         if value not in allowed:
             raise conditions.ConditionError(_("Pick one of the options."))

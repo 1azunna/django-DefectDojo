@@ -33,6 +33,7 @@ from dojo.pro.prioritization.filters import (  # Pro: risk, priority and reachab
     reachability_filter,
     risk_band_filter,
 )
+from dojo.pro.workflow.filters import mitigation_policy_api_filter  # Pro
 
 
 class ApiFindingFilter(DojoFilter):
@@ -178,6 +179,7 @@ class ApiFindingFilter(DojoFilter):
     risk = risk_band_filter()  # Pro
     priority = priority_filter()  # Pro
     reachability = reachability_filter()  # Pro
+    mitigation_policy = mitigation_policy_api_filter()  # Pro
 
     # found_by / reviewers are to-many; aggregate them on sort so ordering does not re-multiply rows
     # now that the blanket .distinct() is gone (see MultivaluedOrderingFilter / get_queryset).

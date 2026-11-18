@@ -23,6 +23,7 @@ PRO_APPS = (
     "attack_surface",
     "compliance",
     "ingestion",
+    "workflow",
 )
 
 urlpatterns = [re_path(r"^", include(f"dojo.pro.{app}.ui.urls")) for app in PRO_APPS]

@@ -1,0 +1,24 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}mitigation-policy-delete{% endblock %}
+{% block pro_icon %}fa-solid fa-trash{% endblock %}
+{% block pro_title %}{% blocktrans with name=policy.title %}Delete "{{ name }}" Mitigation Policy{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body flex flex-col gap-4">
+        <div class="dd-alert dd-alert--warn" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+                <p>{% if finding_count is None %}{% trans "Findings that use this policy will have no mitigation policy afterwards." %}{% else %}{% blocktrans count counter=finding_count %}{{ counter }} finding you can see uses this policy. It will have no mitigation policy afterwards.{% plural %}{{ counter }} findings you can see use this policy. They will have no mitigation policy afterwards.{% endblocktrans %}{% endif %}</p>
+                {% if policy.is_default %}<p class="mt-1">{% trans "This is the default policy. Until another policy is made the default, new findings receive no policy." %}</p>{% endif %}
+                <p class="mt-1">{% trans "Deleting a policy never changes a finding's status." %}</p>
+            </div>
+        </div>
+        <form method="post" class="flex items-center gap-2">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Mitigation Policy" %}</button>
+            <a class="dd-btn dd-btn--secondary" href="{% url 'pro_mitigation_policy' policy.id %}">{% trans "Cancel" %}</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

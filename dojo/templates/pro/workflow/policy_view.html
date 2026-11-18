@@ -1,0 +1,38 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n display_tags %}
+{% block pro_page_key %}mitigation-policy{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{{ policy.title }}{% endblock %}
+{% block pro_actions %}
+    {% if can.change %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_mitigation_policy_edit' policy.id %}"><i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Edit" %}</a>{% endif %}
+    {% if can.delete %}<a class="dd-btn dd-btn--danger" href="{% url 'pro_mitigation_policy_delete' policy.id %}"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</a>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-policy-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-policy-title">{% trans "Mitigation Policy" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <dl class="divide-y divide-border">
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2">
+                <dt class="font-semibold">{% trans "Title" %}</dt>
+                <dd>{{ policy.title }}</dd>
+            </div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2">
+                <dt class="font-semibold">{% trans "Default" %}</dt>
+                <dd>{% if policy.is_default %}<span class="dd-tag dd-tag--ok">{% trans "Default" %}</span> <span class="text-text-muted text-sm">{% trans "Findings without a policy receive this one." %}</span>{% else %}{% trans "No" %}{% endif %}</dd>
+            </div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2">
+                <dt class="font-semibold">{% trans "Findings" %}</dt>
+                <dd>{% if finding_count is None %}<span class="text-text-muted">{% trans "Unavailable: counting took too long." %}</span>{% else %}{% blocktrans count counter=finding_count %}{{ counter }} finding you can see uses this policy.{% plural %}{{ counter }} findings you can see use this policy.{% endblocktrans %}{% endif %}</dd>
+            </div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2">
+                <dt class="font-semibold">{% trans "Updated" %}</dt>
+                <dd>{{ policy.updated|date:"DATETIME_FORMAT" }}</dd>
+            </div>
+        </dl>
+        <h3 class="font-semibold mt-4 mb-2">{% trans "Description" %}</h3>
+        <div class="dd-markdown text-sm">{{ policy.description|markdown_render }}</div>
+    </div>
+</section>
+{% endblock %}

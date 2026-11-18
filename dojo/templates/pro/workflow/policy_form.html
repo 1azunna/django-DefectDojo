@@ -1,0 +1,40 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}mitigation-policy-form{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-policy-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-policy-form-title">{{ title }}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-5">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.title.id_for_label }}">{{ form.title.label }}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span></label>
+                {{ form.title }}
+                <p class="text-sm text-text-muted mt-1">{{ form.title.help_text }}</p>
+                {% for error in form.title.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.description.id_for_label }}">{{ form.description.label }}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span></label>
+                {{ form.description }}
+                <p class="text-sm text-text-muted mt-1">{{ form.description.help_text }}</p>
+                {% for error in form.description.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label class="inline-flex items-center gap-2 font-semibold" for="{{ form.is_default.id_for_label }}">{{ form.is_default }} {{ form.is_default.label }}</label>
+                <p class="text-sm text-text-muted mt-1">{{ form.is_default.help_text }}</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% if policy %}{% url 'pro_mitigation_policy' policy.id %}{% else %}{% url 'pro_mitigation_policies' %}{% endif %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

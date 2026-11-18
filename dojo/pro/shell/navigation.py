@@ -360,6 +360,12 @@ def _settings() -> NavSection:
                     visible=lambda ctx: ctx.config("pro_prioritization.view_prioritizationengine"), active_for=("pro_prioritization_engine", "pro_prioritization_engine_add", "pro_prioritization_engine_edit"),
                     keywords=("risk", "priority"),
                     description=_("The scoring that decides which findings rise to the top.")),
+            # Any signed-in user reads policies; add, edit and delete check the configuration permission themselves.
+            NavItem("finding_workflow.mitigation", _("Mitigation Policies"), "fa-shield-halved", ("pro_mitigation_policies",),
+                    active_for=("pro_mitigation_policy", "pro_mitigation_policy_add", "pro_mitigation_policy_edit",
+                                "pro_mitigation_policy_delete"),
+                    keywords=("mitigation", "remediation guidance"),
+                    description=_("What counts as mitigated, and the policy applied by default.")),
         )),
         NavItem("configuration", _("Configuration"), "fa-wrench", dom_id="menu_configuration", children=(
             NavItem("configuration.environments", _("Environments"), "fa-database", ("dev_env",),

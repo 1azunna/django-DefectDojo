@@ -1,0 +1,81 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}mitigation-policies{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{% trans "All Mitigation Policies" %}{% endblock %}
+{% block pro_subtitle %}{% trans "What counts as mitigated, and the policy applied by default. A policy is guidance on how to remediate a finding; it never changes a finding's status." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-policies-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-policies-title">{% trans "All Mitigation Policies" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if can.add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_mitigation_policy_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Mitigation Policy" %}</a>{% endif %}
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-policy-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-policy-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_mitigation_policies' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}
+                            <th scope="col"{% if key != "description" %} aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}"{% endif %}>
+                                {% if key == "description" %}{{ label }}{% else %}
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>{% endif %}
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for policy in page %}
+                        <tr>
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=policy.title %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_mitigation_policy' policy.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Mitigation Policy" %}</a>
+                                        {% if can.change %}<a class="dd-menu__item" href="{% url 'pro_mitigation_policy_edit' policy.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Mitigation Policy" %}</a>{% endif %}
+                                        {% if can.delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'pro_mitigation_policy_delete' policy.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Mitigation Policy" %}</a>{% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td class="num">{{ policy.id }}</td>
+                            <td><a href="{% url 'pro_mitigation_policy' policy.id %}">{{ policy.title }}</a></td>
+                            <td class="max-w-[360px]">
+                                <span class="inline-flex items-center gap-2 max-w-full">
+                                    <span class="truncate">{{ policy.description|truncatechars:60 }}</span>
+                                    <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% url 'pro_mitigation_policy' policy.id %}" title="{% trans 'Click to view the full description of this policy.' %}" aria-label="{% trans 'Click to view the full description of this policy.' %}"><i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i></a>
+                                </span>
+                            </td>
+                            <td>{% if policy.is_default %}<i class="fa-solid fa-check text-[color:var(--dd-success,#1e7b34)]" title="{% trans 'Default' %}" aria-label="{% trans 'Default' %}"></i>{% else %}<i class="fa-solid fa-xmark text-[color:var(--dd-danger,#b3261e)]" title="{% trans 'Not the default' %}" aria-label="{% trans 'Not the default' %}"></i>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="5">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No mitigation policies match" %}</p>
+                                {% if query %}<p class="dd-empty__text">{% trans "Clear the keyword search to see every policy." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}

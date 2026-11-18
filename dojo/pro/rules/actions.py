@@ -9,6 +9,7 @@ and an ``apply`` that performs the planned change through OSS helpers:
   positive or out-of-scope finding is closed with ``is_mitigated=False``: the rule never claims a fix.
 * verifying: ``dojo.finding.helper.verify_finding``.
 * risk acceptance: ``dojo.risk_acceptance.helper.simple_risk_accept`` (only where the asset allows it).
+* mitigation policy: ``dojo.pro.workflow.services.set_finding_policy`` (guidance only; no status change).
 * other edits: the finding is saved through ``finding.helper._save_finding_with_jira_sync``, the save the
   status helpers use, so Jira sync behaves as it does for a person.
 
@@ -157,6 +158,18 @@ def _plan_set_field(finding, config, ctx):
     return {"field": field, "fields": {field: new}}
 
 
+def _plan_set_mitigation_policy(finding, config, ctx):
+    from dojo.pro.workflow.models import FindingMitigationPolicy, MitigationPolicy  # noqa: PLC0415 -- app registry
+
+    policy = MitigationPolicy.objects.filter(id=int(config["policy"])).only("id", "title").first()
+    if policy is None:  # deleted since the rule was saved
+        raise Skip(NOT_ELIGIBLE)
+    current = FindingMitigationPolicy.objects.filter(finding_id=finding.id).values_list("policy_id", flat=True).first()
+    if current == policy.id:
+        return None
+    return {"mitigation_policy": policy.title, "policy_id": policy.id}
+
+
 _PLANS = {
     "finding.set_severity": _plan_set_severity,
     "finding.set_status": _plan_set_status,
@@ -165,6 +178,7 @@ _PLANS = {
     "finding.set_reviewers": _plan_set_reviewers,
     "finding.risk_accept": _plan_risk_accept,
     "finding.set_field": _plan_set_field,
+    "finding.set_mitigation_policy": _plan_set_mitigation_policy,
 }
 ACTION_TYPES = frozenset(_PLANS)
 
@@ -293,6 +307,16 @@ def _apply_set_field(finding, config, ctx, change, user):
     finding_helper._save_finding_with_jira_sync(finding)
 
 
+def _apply_set_mitigation_policy(finding, config, ctx, change, user):
+    from dojo.pro.workflow import services as workflow_services  # noqa: PLC0415 -- app registry
+    from dojo.pro.workflow.models import MitigationPolicy  # noqa: PLC0415 -- app registry
+
+    policy = MitigationPolicy.objects.filter(id=change["policy_id"]).first()
+    if policy is None:
+        raise Skip(NOT_ELIGIBLE)
+    workflow_services.set_finding_policy(finding, policy, user)
+
+
 _APPLIES = {
     "finding.set_severity": _apply_set_severity,
     "finding.set_status": _apply_set_status,
@@ -301,4 +325,5 @@ _APPLIES = {
     "finding.set_reviewers": _apply_set_reviewers,
     "finding.risk_accept": _apply_risk_accept,
     "finding.set_field": _apply_set_field,
+    "finding.set_mitigation_policy": _apply_set_mitigation_policy,
 }

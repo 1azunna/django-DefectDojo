@@ -2988,3 +2988,12 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 .dd-required { color: var(--dd-danger); font-style: normal; }
 .dd-field-error { color: var(--dd-danger); font-size: .8rem; }
 .dd-plan-status--blue { --dd-tag-bg: var(--dd-tint-blue-bg); --dd-tag-fg: var(--dd-tint-blue-text); }
+
+/* Rendered Markdown on Pro pages (mitigation policy descriptions): lists keep their markers, blocks their spacing. */
+.dd-markdown { color: var(--dd-text); line-height: 1.6; overflow-wrap: anywhere; }
+.dd-markdown p, .dd-markdown ul, .dd-markdown ol { margin: 0 0 .6rem; }
+.dd-markdown ul { list-style: disc; padding-left: 1.4rem; }
+.dd-markdown ol { list-style: decimal; padding-left: 1.4rem; }
+.dd-markdown li { margin: .15rem 0; }
+.dd-markdown h1, .dd-markdown h2, .dd-markdown h3, .dd-markdown h4 { margin: .8rem 0 .4rem; font-weight: 600; }
+.dd-markdown a { color: var(--dd-accent); }

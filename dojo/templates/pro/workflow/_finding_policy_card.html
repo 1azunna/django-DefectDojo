@@ -1,0 +1,31 @@
+{% load i18n display_tags %}
+<section class="dd-card my-3" id="pro-mitigation-policy" aria-labelledby="pro-mitigation-policy-title-{{ finding.id }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-mitigation-policy-title-{{ finding.id }}"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> {% trans "Mitigation Policy" %}</h2>
+        {% if policy %}<div class="dd-card__actions"><a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_mitigation_policy' policy.id %}">{% trans "View Policy" %}</a></div>{% endif %}
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if policy %}
+            <p class="m-0 font-semibold">{{ policy.title }}</p>
+            <details>
+                <summary class="cursor-pointer text-sm">{% trans "How to mitigate" %}</summary>
+                <div class="mt-2 dd-markdown text-sm">{{ policy.description|markdown_render }}</div>
+            </details>
+        {% else %}
+            <p class="m-0 text-text-muted">{% trans "No mitigation policy is set for this finding." %}</p>
+        {% endif %}
+        {% if can_edit %}
+            <form method="post" action="{% url 'pro_finding_mitigation_policy' finding.id %}" class="flex flex-wrap items-end gap-2">
+                {% csrf_token %}
+                <div class="min-w-[260px]">
+                    <label class="block text-sm font-semibold mb-1" for="pro-mitigation-policy-select-{{ finding.id }}">{% trans "Mitigation Policy" %}</label>
+                    <select id="pro-mitigation-policy-select-{{ finding.id }}" name="policy" class="dd-select">
+                        <option value="">{% trans "No Mitigation Policy" %}</option>
+                        {% for choice in choices %}<option value="{{ choice.id }}"{% if policy and policy.id == choice.id %} selected{% endif %}>{{ choice.title }}</option>{% endfor %}
+                    </select>
+                </div>
+                <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button>
+            </form>
+        {% endif %}
+    </div>
+</section>

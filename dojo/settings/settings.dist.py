@@ -1045,6 +1045,7 @@ INSTALLED_APPS = (
     "dojo.pro.attack_surface",  # Pro: Attack Surface (Dependency side tables)
     "dojo.pro.compliance",  # Pro: Scan Cadence (pro_compliance side tables)
     "dojo.pro.ingestion",  # Pro: Ingestion Health (pro_ingestion side tables)
+    "dojo.pro.workflow",  # Pro: Mitigation Policies (pro_workflow side tables)
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",
@@ -1355,6 +1356,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-reporting-schedule-tick": {  # Pro: Report Schedules
         "task": "dojo.pro.reporting.tasks.schedule_tick",
         "schedule": crontab(minute="*/5"),
+    },
+    "pro-mitigation-default-nightly": {  # Pro: Mitigation Policies, default policy for findings without one
+        "task": "dojo.pro.workflow.tasks.apply_default_policy",
+        "schedule": crontab(hour=4, minute=15),
     },
 })
 
