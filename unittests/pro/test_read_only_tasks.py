@@ -88,6 +88,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.connectors.tasks.push_downstream_test": ((self.test_a.id, ids), {}),
             "dojo.pro.connectors.tasks.test_downstream_connection": ((1,), {}),
             "dojo.pro.reporting.tasks.generate_report_task": ((1,), {}),
+            "dojo.pro.reporting.tasks.run_schedule_task": ((1,), {}),
             "dojo.pro.prioritization.tasks.recalculate_product_task": ((self.asset_a.id,), {}),
             "dojo.pro.prioritization.tasks.recalculate_products_task": (([self.asset_a.id],), {}),
             "dojo.pro.prioritization.tasks.recalculate_findings": ((ids,), {}),

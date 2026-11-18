@@ -1,7 +1,10 @@
 import json
+import re
 
 from django import forms
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import validate_email
+from django.utils.timezone import now as tz_now
 from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.reporting import charts, registry
@@ -9,9 +12,12 @@ from dojo.pro.reporting.constants import (
     DATE_RANGES,
     MAX_FILTERS,
     MAX_IMAGE_BYTES,
+    MAX_SCHEDULE_RECIPIENTS,
     MAX_TEMPLATE_BLOCKS,
     REPORT_WIDGET_TYPES,
+    WEEKDAYS,
     BlockType,
+    Cadence,
     OutputFormat,
     StockType,
     Variable,
@@ -387,3 +393,121 @@ class GenerateReportForm(forms.Form):
                                                             widget=forms.Select(attrs={"class": "dd-select",
                                                                                        "style": "width: 100%"}))
             self.fields["scope_id"].required = True
+
+
+class ReportScheduleForm(GenerateReportForm):
+
+    """
+    A schedule: the Generate form's name, object and format, plus the cadence builder, time zone, recipients and
+    Enabled. ``editor`` saves it; ``owner`` is who it runs as (the editor for a new schedule).
+    """
+
+    cadence = forms.ChoiceField(label=_("Cadence"), choices=Cadence.choices, initial=Cadence.DAILY,
+                                widget=forms.Select(attrs={"class": "dd-select", "data-pro-cadence": ""}))
+    minute = forms.IntegerField(label=_("Minute"), min_value=0, max_value=59, initial=0, required=False,
+                                widget=forms.NumberInput(attrs={"class": "dd-input"}))
+    hour = forms.IntegerField(label=_("Hour"), min_value=0, max_value=23, initial=6, required=False,
+                              widget=forms.NumberInput(attrs={"class": "dd-input"}))
+    weekday = forms.TypedChoiceField(label=_("Weekday"), choices=WEEKDAYS, coerce=int, initial=1, required=False,
+                                     widget=forms.Select(attrs={"class": "dd-select"}))
+    day = forms.IntegerField(label=_("Day of Month"), min_value=1, max_value=28, initial=1, required=False,
+                             help_text=_("1 to 28, so every month has the day."),
+                             widget=forms.NumberInput(attrs={"class": "dd-input"}))
+    expression = forms.CharField(label=_("Cron Expression"), max_length=100, required=False,
+                                 help_text=_("Five fields: minute hour day-of-month month day-of-week, for example "
+                                             "0 6 * * 1-5. The minute is one number: a schedule runs at most once "
+                                             "an hour."),
+                                 widget=forms.TextInput(attrs={"class": "dd-input", "style": "width: 100%",
+                                                               "placeholder": "0 6 * * 1-5"}))
+    timezone = forms.ChoiceField(label=_("Time Zone"), initial="UTC",
+                                 help_text=_("The cadence runs on this zone's clock."),
+                                 widget=forms.Select(attrs={"class": "dd-select", "style": "width: 100%"}))
+    recipients = forms.CharField(
+        label=_("Recipients"), required=False, max_length=4000,
+        help_text=_("Email addresses of DefectDojo users, one per line. Each run emails the file to them, and "
+                    "only if every one of them can see everything the report covers. Leave empty to only generate "
+                    "the report into Generated Reports."),
+        widget=forms.Textarea(attrs={"class": "dd-input", "rows": 3, "style": "width: 100%",
+                                     "placeholder": "name@example.com"}))
+    enabled = forms.BooleanField(label=_("Enabled"), required=False, initial=True,
+                                 help_text=_("A paused schedule is kept but never runs."),
+                                 widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
+
+    def __init__(self, *args, editor, owner, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.editor = editor
+        self.owner = owner
+        self.fields["name"].label = _("Name")
+        self.fields["name"].max_length = 255
+        self.fields["name"].help_text = _("Carried onto every report this schedule generates. Blank uses the "
+                                          "template name.")
+        self.fields["file_format"].label = _("Format")
+        from dojo.pro.reporting.schedules import timezone_choices  # noqa: PLC0415 -- lazy import, avoids a cycle
+        self.fields["timezone"].choices = timezone_choices()
+        self.scope = None
+
+    def clean(self):
+        from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        from dojo.pro.reporting.services import resolve_scope  # noqa: PLC0415 -- lazy import
+
+        cleaned = super().clean()
+        if self.variable and cleaned.get("scope_id") not in {None, ""}:
+            try:
+                self.scope = resolve_scope(self.editor, self.variable, cleaned["scope_id"])
+            except PermissionDenied:
+                # The same words whether the object does not exist or the editor may not view it
+                self.add_error("scope_id", _("Choose an object you can view."))
+            else:
+                if self.owner != self.editor:
+                    try:
+                        resolve_scope(self.owner, self.variable, cleaned["scope_id"])
+                    except PermissionDenied:
+                        self.add_error("scope_id", _("The schedule's owner cannot view this object, and a schedule "
+                                                     "runs as its owner."))
+        elif not self.variable:
+            from dojo.pro.reporting.services import Scope  # noqa: PLC0415 -- lazy import
+            self.scope = Scope()
+        cadence = cleaned.get("cadence")
+        missing = {Cadence.HOURLY: ("minute",), Cadence.DAILY: ("minute", "hour"),
+                   Cadence.WEEKLY: ("minute", "hour", "weekday"), Cadence.MONTHLY: ("minute", "hour", "day"),
+                   Cadence.CUSTOM: ("expression",)}.get(cadence, ())
+        for name in missing:
+            if cleaned.get(name) in {None, ""} and name not in self.errors:
+                self.add_error(name, _("This field is required."))
+        if cadence and not any(name in self.errors for name in (*missing, "timezone")):
+            expression = schedules.build_expression(
+                cadence, minute=cleaned.get("minute"), hour=cleaned.get("hour"), weekday=cleaned.get("weekday"),
+                day=cleaned.get("day"), expression=cleaned.get("expression"))
+            target = "expression" if cadence == Cadence.CUSTOM else "cadence"
+            try:
+                if schedules.next_run(expression, cleaned["timezone"], tz_now()) is None:
+                    self.add_error(target, _("This cadence never runs."))
+                else:
+                    cleaned["trigger_expression"] = expression
+            except ValidationError as exc:
+                self.add_error(target, exc)
+        return cleaned
+
+    def clean_recipients(self):
+        from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        addresses, seen = [], set()
+        for address in re.split(r"[\s,;]+", self.cleaned_data.get("recipients") or ""):
+            if address and schedules.address_key(address) not in seen:
+                seen.add(schedules.address_key(address))
+                addresses.append(address)
+        if len(addresses) > MAX_SCHEDULE_RECIPIENTS:
+            raise ValidationError(_("A schedule emails at most %(n)s recipients.") % {"n": MAX_SCHEDULE_RECIPIENTS})
+        bad = []
+        for address in addresses:
+            try:
+                validate_email(address)
+            except ValidationError:
+                bad.append(address)
+        if bad:
+            raise ValidationError(_("Not an email address: %(a)s") % {"a": ", ".join(bad)})
+        if outside := schedules.unknown_recipients(addresses, self.editor):
+            # The same words whether or not someone the editor cannot see has the address (the Triage Engine rule)
+            raise ValidationError(_("Scheduled report emails go only to DefectDojo users, and %(a)s is not the email "
+                                    "address of an active user you can see.") % {"a": ", ".join(outside)})
+        return addresses

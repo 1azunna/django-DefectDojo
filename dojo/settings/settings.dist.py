@@ -1351,6 +1351,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.ingestion.tasks.check_ingestion_health",
         "schedule": crontab(minute=23),
     },
+    "pro-reporting-schedule-tick": {  # Pro: Report Schedules
+        "task": "dojo.pro.reporting.tasks.schedule_tick",
+        "schedule": crontab(minute="*/5"),
+    },
 })
 
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,

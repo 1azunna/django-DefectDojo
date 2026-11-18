@@ -1,0 +1,81 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}reporting-schedule-form{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-days{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "Generates the template on a cadence and emails the file to DefectDojo users." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_schedules' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Report Schedules" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-card max-w-3xl">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-schedule-form-title">{{ title }}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <form method="get" class="flex flex-col gap-1" data-pro-schedule-template>
+            <label class="text-sm font-semibold" for="pro-schedule-template">{% trans "Report Template" %}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span></label>
+            <select id="pro-schedule-template" name="template" class="dd-select" style="width: 100%" data-pro-autosubmit>
+                <option value="">{% trans "Select a report template" %}</option>
+                {% for id, name in templates %}<option value="{{ id }}"{% if template and template.id == id %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+            <p class="text-xs text-text-muted m-0">{% trans "Choosing another template reloads the form for it." %}</p>
+            <noscript><button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm mt-1">{% trans "Choose" %}</button></noscript>
+        </form>
+        {% if template %}
+        <form method="post" class="flex flex-col gap-4" data-pro-schedule-form aria-labelledby="pro-schedule-form-title">
+            {% csrf_token %}
+            <input type="hidden" name="template" value="{{ template.id }}">
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+            <p class="text-sm text-text-muted m-0" data-pro-schedule-owner>
+                <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                {% if owner %}{% blocktrans with user=owner.username %}Runs as {{ user }}: every run generates with that user's permissions at the time it runs. If they are deactivated or lose access, the run fails and nothing is generated or sent.{% endblocktrans %}{% else %}{% trans "The schedule's owner no longer exists, so its runs fail." %}{% endif %}
+            </p>
+            {% include "pro/reporting/_field.html" with field=form.name %}
+            {% if variable %}
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-semibold" for="{{ form.scope_id.id_for_label }}">{{ variable_label }}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span></label>
+                {{ form.scope_id }}
+                {% if form.scope_id.help_text %}<p class="text-xs text-text-muted m-0">{{ form.scope_id.help_text }}</p>{% endif %}
+                {% for e in form.scope_id.errors %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ e }}</p>{% endfor %}
+                {% if form.fields.scope_id.choices|length == 1 %}<p class="text-sm text-text-muted m-0">{% blocktrans with what=variable_label|lower %}There is no {{ what }} you can view.{% endblocktrans %}</p>{% endif %}
+            </div>
+            {% endif %}
+            <fieldset>
+                <legend class="block text-sm font-semibold mb-1">{{ form.file_format.label }}</legend>
+                <div class="dd-segmented" role="radiogroup">
+                    {% for radio in form.file_format %}
+                        <label class="dd-segmented__item{% if radio.data.selected %} is-active{% endif %}" data-segment>{{ radio.tag }} {{ radio.choice_label }}</label>
+                    {% endfor %}
+                </div>
+                <p class="text-xs text-text-muted mt-2">{{ pdf_help }}</p>
+                {% for e in form.file_format.errors %}<p class="text-sm text-[color:var(--dd-danger)] mt-1">{{ e }}</p>{% endfor %}
+            </fieldset>
+            <fieldset class="flex flex-col gap-3" data-pro-cadence-builder>
+                <legend class="block text-sm font-semibold mb-1">{% trans "Cadence" %}</legend>
+                <div class="dd-grid dd-grid--2">
+                    {% include "pro/reporting/_field.html" with field=form.cadence %}
+                    {% include "pro/reporting/_field.html" with field=form.timezone %}
+                </div>
+                <div class="dd-grid dd-grid--2">
+                    <div data-cadence-show="hourly daily weekly monthly">{% include "pro/reporting/_field.html" with field=form.minute required=True %}</div>
+                    <div data-cadence-show="daily weekly monthly">{% include "pro/reporting/_field.html" with field=form.hour required=True %}</div>
+                    <div data-cadence-show="weekly">{% include "pro/reporting/_field.html" with field=form.weekday required=True %}</div>
+                    <div data-cadence-show="monthly">{% include "pro/reporting/_field.html" with field=form.day required=True %}</div>
+                </div>
+                <div data-cadence-show="custom">{% include "pro/reporting/_field.html" with field=form.expression required=True %}</div>
+            </fieldset>
+            {% include "pro/reporting/_field.html" with field=form.recipients %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2 text-sm font-semibold">{{ form.enabled }} {{ form.enabled.label }}</label>
+                <p class="text-xs text-text-muted m-0">{{ form.enabled.help_text }}</p>
+            </div>
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

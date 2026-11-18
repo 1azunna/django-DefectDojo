@@ -1,0 +1,77 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_reporting %}
+{% block pro_page_key %}reporting-schedule-runs{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% blocktrans with name=schedule.display_name %}Runs of {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ cadence }}{% if schedule.enabled and schedule.next_run %} &middot; {% trans "Next run:" %} {{ schedule.next_run|date:"M. d, Y h:i A" }}{% elif not schedule.enabled %} &middot; {% trans "Paused" %}{% endif %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_reporting_schedules' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Report Schedules" %}</a>
+    <form method="post" action="{% url 'pro_reporting_schedule_run_now' schedule.id %}">
+        {% csrf_token %}
+        <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-play" aria-hidden="true"></i> {% trans "Run Now" %}</button>
+    </form>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-runs-title" data-pro-schedule-runs>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-runs-title">{% trans "Runs" %}</h2>
+        <div class="dd-card__actions text-sm text-text-muted">{% blocktrans with user=schedule.created_by.username|default:"—" %}Runs as {{ user }}{% endblocktrans %}</div>
+    </div>
+    <div class="dd-card__body">
+        {% include "pro/reporting/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="num">{% trans "Run" %}</th>
+                        <th scope="col">{% trans "Trigger" %}</th>
+                        <th scope="col">{% trans "Scheduled For" %}</th>
+                        <th scope="col">{% trans "Status" %}</th>
+                        <th scope="col">{% trans "Report" %}</th>
+                        <th scope="col">{% trans "Delivery" %}</th>
+                        <th scope="col" class="num">{% trans "Recipients" %}</th>
+                        <th scope="col" class="num">{% trans "Attempts" %}</th>
+                        <th scope="col">{% trans "Finished At" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in page %}
+                        <tr data-run-id="{{ run.id }}">
+                            <td class="num">{{ run.id }}</td>
+                            <td>{{ run.get_trigger_display }}</td>
+                            <td class="whitespace-nowrap">{{ run.slot|date:"M. d, Y h:i A" }}</td>
+                            <td class="max-w-[420px]">
+                                <span class="dd-tag {{ run.status|status_tag }}">{{ run.get_status_display }}</span>
+                                {% if run.status == "retrying" and run.retry_at %}<div class="text-xs text-text-muted mt-1">{% trans "Next attempt:" %} {{ run.retry_at|date:"M. d, Y h:i A" }}</div>{% endif %}
+                                {% if run.error_message %}<div class="text-xs mt-1 whitespace-pre-line text-[color:var(--dd-danger)]">{{ run.error_message|truncatechars:600 }}</div>{% endif %}
+                            </td>
+                            <td>
+                                {% if run.report %}
+                                    {% if run.report.status == "completed" and run.report.file %}<a href="{% url 'pro_reporting_schedule_run_download' run.id %}"><i class="fa-solid fa-download" aria-hidden="true"></i> {{ run.report.name }}</a>{% else %}{{ run.report.name }}{% endif %}
+                                    {% if run.report.file_size %}<div class="text-xs text-text-muted">{{ run.report.get_file_format_display }} &middot; {{ run.report.file_size|filesize_short }}</div>{% endif %}
+                                {% else %}—{% endif %}
+                            </td>
+                            <td>{{ run.get_delivery_display|default:"—" }}</td>
+                            <td class="num">{{ run.recipients|length }}</td>
+                            <td class="num">{{ run.attempts }}</td>
+                            <td class="whitespace-nowrap">{{ run.finished_at|date:"M. d, Y h:i A"|default:"—" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="9">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No runs yet" %}</p>
+                                <p class="dd-empty__text">{% trans "Each run is listed here with its status, its report and how it was delivered." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

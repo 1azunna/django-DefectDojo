@@ -236,14 +236,19 @@ def preview_block(block, user, scope):
 
 # ---- generation --------------------------------------------------------------------------------------------
 
-def request_report(*, template, user, file_format, scope, name=""):
-    """Create a pending GeneratedReport and queue its rendering. The caller has resolved ``scope`` for ``user``."""
+def new_report(*, template, user, file_format, scope, name=""):
+    """Create a pending GeneratedReport. The caller has resolved ``scope`` for ``user``."""
     if file_format not in OutputFormat.values:
         raise ValueError(file_format)
-    report = GeneratedReport.objects.create(
+    return GeneratedReport.objects.create(
         template=template, name=(name or template.name)[:200], template_name=template.name,
         scope_type=scope.variable or "", scope_id=scope.value(scope.variable) if scope.variable else None,
         scope_label=scope.label[:400], requested_by=user, file_format=file_format)
+
+
+def request_report(*, template, user, file_format, scope, name=""):
+    """Create a pending GeneratedReport and queue its rendering. The caller has resolved ``scope`` for ``user``."""
+    report = new_report(template=template, user=user, file_format=file_format, scope=scope, name=name)
 
     def dispatch():
         from dojo.celery_dispatch import dojo_dispatch_task  # noqa: PLC0415 -- lazy import, avoids circular dependency
@@ -261,9 +266,9 @@ def file_name(report):
     return f"{base}-{report.id}-{stamp}.{extension}"
 
 
-def run_report(report_id):
+def run_report(report_id, *, trigger=None):
     """
-    Render a queued report (called by the Celery task). Returns the report.
+    Render a queued report (called by the Celery tasks). Returns the report.
 
     Pro marks a report Failed when any block cannot be rendered and lists the block errors; so do we.
     """
@@ -305,7 +310,7 @@ def run_report(report_id):
         status=Status.SUCCESS if ok else Status.FAILED,
         summary=(_("Report generated: %(name)s (%(format)s)") if ok else _("Report failed: %(name)s (%(format)s)"))
         % {"name": report.name, "format": report.get_file_format_display()},
-        trigger=Trigger.UI, actor=report.requested_by, related_object=report,
+        trigger=trigger or Trigger.UI, actor=report.requested_by, related_object=report,
         product=report.scope_id if report.scope_type == Variable.ASSET else None,
         detail={"report_id": report.id, "template_id": report.template_id, "format": report.file_format,
                 "scope_type": report.scope_type, "scope_id": report.scope_id, "bytes": report.file_size},

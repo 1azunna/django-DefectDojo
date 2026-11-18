@@ -1,0 +1,101 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags pro_reporting %}
+{% block pro_page_key %}reporting-schedules{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-days{% endblock %}
+{% block pro_title %}{% trans "All Report Schedules" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Report templates generated on a cadence. A schedule runs as the person who made it, so its reports show what that person can see when it runs, and emails the file to the recipients it lists." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--primary" href="{% url 'pro_reporting_schedule_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Report Schedule" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-schedules-title" data-pro-schedules>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-schedules-title">{% trans "All Report Schedules" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2 mb-2" role="search">
+            <input type="hidden" name="o" value="{{ order }}">
+            <input type="hidden" name="page_size" value="{{ page_size }}">
+            <label class="sr-only" for="pro-schedules-q">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon" style="flex: 1 1 220px; width: auto;">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-schedules-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+            </span>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_reporting_schedules' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+        {% include "pro/reporting/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Schedule Actions" %}</span></th>
+                        {% for key, label, sortable in columns %}{% if sortable %}{% include "pro/reporting/_sort_th.html" %}{% else %}<th scope="col">{{ label }}</th>{% endif %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with schedule=row.schedule %}
+                        <tr data-schedule-id="{{ schedule.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=schedule.display_name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_reporting_schedule_edit' schedule.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Schedule" %}</a>
+                                        <form method="post" action="{% url 'pro_reporting_schedule_run_now' schedule.id %}" class="dd-menu__form">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item"><i class="fa-solid fa-play fa-fw" aria-hidden="true"></i> {% trans "Run Now" %}</button>
+                                        </form>
+                                        <form method="post" action="{% url 'pro_reporting_schedule_toggle' schedule.id %}" class="dd-menu__form">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item">{% if schedule.enabled %}<i class="fa-solid fa-pause fa-fw" aria-hidden="true"></i> {% trans "Pause Schedule" %}{% else %}<i class="fa-solid fa-rotate-right fa-fw" aria-hidden="true"></i> {% trans "Resume Schedule" %}{% endif %}</button>
+                                        </form>
+                                        <a class="dd-menu__item" href="{% url 'pro_reporting_schedule_runs' schedule.id %}"><i class="fa-solid fa-list-check fa-fw" aria-hidden="true"></i> {% trans "View Runs" %}</a>
+                                        <form method="post" action="{% url 'pro_reporting_schedule_delete' schedule.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this schedule? Reports it already generated are kept.' %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% trans "Delete Schedule" %}</button>
+                                        </form>
+                                    </div>
+                                </details>
+                            </td>
+                            <td>
+                                <a href="{% url 'pro_reporting_schedule_edit' schedule.id %}">{{ schedule.display_name }}</a>
+                                {% if schedule.scope_label %}<div class="text-xs text-text-muted">{{ schedule.scope_label }}</div>{% endif %}
+                            </td>
+                            <td><span class="dd-tag dd-tag--neutral" title="{% blocktrans with user=schedule.created_by.username|default:'—' %}Runs as {{ user }}{% endblocktrans %}"><i class="fa-solid fa-server" aria-hidden="true"></i> {% trans "Instance" %}</span></td>
+                            <td>{{ schedule.template.name }}</td>
+                            <td>{{ schedule.get_file_format_display }}</td>
+                            <td>{{ row.cadence }}</td>
+                            <td class="whitespace-nowrap">{% if schedule.enabled %}{{ schedule.next_run|date:"M. d, Y h:i A"|default:"—" }}{% else %}—{% endif %}</td>
+                            <td>{{ schedule.created_by.username|default:"—" }}</td>
+                            <td class="num">{{ row.recipients }}</td>
+                            <td class="max-w-[360px]">
+                                {% if not schedule.enabled %}
+                                    <span class="dd-tag dd-tag--neutral"><i class="fa-solid fa-pause" aria-hidden="true"></i> {% trans "Paused" %}</span>
+                                {% elif schedule.last_run_status == "failed" %}
+                                    <span class="dd-tag dd-tag--danger">{% trans "Failing" %}</span>
+                                {% else %}
+                                    <span class="dd-tag dd-tag--ok">{% trans "Active" %}</span>
+                                {% endif %}
+                                {% if schedule.last_run_status %}<div class="text-xs mt-1"><a href="{% url 'pro_reporting_schedule_runs' schedule.id %}">{% trans "Last run:" %} <span class="dd-tag {{ schedule.last_run_status|status_tag }}">{{ schedule.last_run_status|run_status_label }}</span></a></div>{% endif %}
+                                {% if schedule.last_run_status == "failed" and schedule.last_run_error %}<div class="text-xs mt-1 text-[color:var(--dd-danger)]">{{ schedule.last_run_error|truncatechars:240 }}</div>{% endif %}
+                            </td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="10">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No report schedules match" %}{% else %}{% trans "No report schedules found." %}{% endif %}</p>
+                                <p class="dd-empty__text">{% trans "Schedule a report template to generate it on a cadence and email it to DefectDojo users." %}</p>
+                                <a class="dd-btn dd-btn--primary" href="{% url 'pro_reporting_schedule_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Report Schedule" %}</a>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/reporting/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/reporting.js" %}?v={% static_v "dojo/js/pro/reporting.js" %}"></script>
+{% endblock %}

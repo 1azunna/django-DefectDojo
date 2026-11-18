@@ -7,6 +7,8 @@ Reporting models (Pro's "Universal Reports").
                          ``blocks.BlockConfig``), its narrowing in ``variables`` and ``filters``.
 ``ReportTemplate``       an ordered list of blocks (``ReportTemplateBlock``) plus an optional theme.
 ``GeneratedReport``      one asynchronous generation request and its output file.
+``ReportSchedule``       a template generated on a cron cadence as its owner, and emailed to DefectDojo users.
+``ReportScheduleRun``    one run of a schedule: its slot, status, error, generated report and delivery.
 
 Uploaded images and generated files are stored under MEDIA_ROOT with random names. They are never linked
 directly (``/media/`` only serves OSS ``FileUpload`` rows): images are inlined into the report and generated
@@ -26,8 +28,11 @@ from dojo.pro.reporting.constants import (
     FONT_SIZE_MAX,
     FONT_SIZE_MIN,
     BlockType,
+    Delivery,
     OutputFormat,
     ReportStatus,
+    RunStatus,
+    RunTrigger,
     Variable,
 )
 
@@ -158,3 +163,74 @@ class GeneratedReport(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.get_file_format_display()})"
+
+
+class ReportSchedule(models.Model):
+
+    """
+    A template generated on a five-field cron cadence, evaluated in ``timezone``. Every run generates as
+    ``created_by`` (the owner) with the owner's permissions at run time, and emails the file to ``recipients``
+    (addresses of active DefectDojo users; see ``schedules.py``).
+    """
+
+    name = models.CharField(max_length=255, blank=True, default="", verbose_name=_("Name"),
+                            help_text=_("Carried onto every report this schedule generates. Blank uses the "
+                                        "template name."))
+    template = models.ForeignKey(ReportTemplate, on_delete=models.CASCADE, related_name="schedules",
+                                 verbose_name=_("Report Template"))
+    file_format = models.CharField(max_length=8, choices=OutputFormat.choices, verbose_name=_("Format"))
+    scope_type = models.CharField(max_length=16, choices=Variable.choices, blank=True, default="")
+    scope_id = models.PositiveIntegerField(null=True, blank=True)
+    scope_label = models.CharField(max_length=400, blank=True, default="")
+    trigger_expression = models.CharField(max_length=100, verbose_name=_("Cadence"))
+    timezone = models.CharField(max_length=64, default="UTC", verbose_name=_("Time Zone"))
+    recipients = models.JSONField(default=list, blank=True)
+    enabled = models.BooleanField(default=True, verbose_name=_("Enabled"))
+    next_run = models.DateTimeField(null=True, blank=True)
+    last_run = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-id",)
+        indexes = [models.Index(fields=["enabled", "next_run"])]
+
+    def __str__(self):
+        return self.display_name
+
+    @property
+    def display_name(self):
+        return self.name or (self.template.name if self.template_id else "")
+
+
+class ReportScheduleRun(models.Model):
+
+    """One run of a schedule. (schedule, slot) is unique, so a slot is never run twice."""
+
+    schedule = models.ForeignKey(ReportSchedule, on_delete=models.CASCADE, related_name="runs")
+    trigger = models.CharField(max_length=16, choices=RunTrigger.choices, default=RunTrigger.SCHEDULED)
+    slot = models.DateTimeField()
+    status = models.CharField(max_length=16, choices=RunStatus.choices, default=RunStatus.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    recipients = models.JSONField(default=list, blank=True)
+    delivery = models.CharField(max_length=16, choices=Delivery.choices, blank=True, default="")
+    report = models.ForeignKey(GeneratedReport, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    # What the emailed report covered (asset and organization ids), so a linked download re-checks it
+    coverage = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    created = models.DateTimeField(auto_now_add=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    retry_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-id",)
+        constraints = [models.UniqueConstraint(fields=["schedule", "slot"], name="pro_reporting_run_slot_once")]
+        indexes = [models.Index(fields=["status", "retry_at"]), models.Index(fields=["schedule", "-id"])]
+
+    def __str__(self):
+        return f"{self.schedule_id}:{self.slot:%Y-%m-%d %H:%M}:{self.status}"

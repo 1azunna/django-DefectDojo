@@ -1,6 +1,6 @@
 from django import template
 
-from dojo.pro.reporting.constants import BLOCK_TYPE_ICON, BLOCK_TYPE_TAG, STATUS_TAG
+from dojo.pro.reporting.constants import BLOCK_TYPE_ICON, BLOCK_TYPE_TAG, STATUS_TAG, RunStatus
 
 register = template.Library()
 
@@ -31,6 +31,11 @@ def block_icon(block_type):
 @register.filter
 def status_tag(status):
     return STATUS_TAG.get(status, "dd-tag--neutral")
+
+
+@register.filter
+def run_status_label(status):
+    return RunStatus(status).label if status in RunStatus.values else status
 
 
 @register.filter

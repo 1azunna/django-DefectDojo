@@ -48,8 +48,9 @@
                                         {% endif %}
                                         <a class="dd-menu__item" href="{% url 'pro_reporting_template_preview' template.id %}" target="_blank" rel="noopener"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "Preview Template" %}</a>
                                         <a class="dd-menu__item" href="{% url 'pro_reporting_template_generate' template.id %}" data-pro-drawer data-drawer-title="{% blocktrans with name=template.name %}Generate report from template: {{ name }}{% endblocktrans %}"><i class="fa-solid fa-file-export fa-fw" aria-hidden="true"></i> {% trans "Generate Report" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_reporting_schedule_add' %}?template={{ template.id }}"><i class="fa-solid fa-calendar-days fa-fw" aria-hidden="true"></i> {% trans "Schedule Report" %}</a>
                                         {% if can_delete %}
-                                            <form method="post" action="{% url 'pro_reporting_template_delete' template.id %}" class="dd-menu__form" data-pro-confirm="{% blocktrans with name=template.name %}Delete the report template {{ name }}? Its blocks are kept; reports already generated from it are kept.{% endblocktrans %}">
+                                            <form method="post" action="{% url 'pro_reporting_template_delete' template.id %}" class="dd-menu__form" data-pro-confirm="{% blocktrans with name=template.name %}Delete the report template {{ name }}? Its blocks are kept; reports already generated from it are kept; its report schedules are deleted.{% endblocktrans %}">
                                                 {% csrf_token %}
                                                 <button type="submit" class="dd-menu__item dd-menu__item--danger"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Template" %}</button>
                                             </form>

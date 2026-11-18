@@ -9,6 +9,7 @@
  *  - Block editor: shows the configuration of the chosen block type, the fields / orderings / variables of
  *    the chosen model, the filter rows and the selected column order.
  *  - Theme editor: colour pickers mirror the hex inputs.
+ *  - Schedule form: shows the cadence builder fields of the chosen cadence.
  * All data is written with textContent / value / setAttribute, never as HTML.
  */
 (function () {
@@ -375,6 +376,19 @@
         });
         applyType();
         applyModel(true, false);
+    }
+
+    /* ---------- schedule form ---------- */
+
+    var cadence = $("[data-pro-cadence]");
+    if (cadence) {
+        var applyCadence = function () {
+            $all("[data-cadence-show]").forEach(function (field) {
+                field.hidden = field.getAttribute("data-cadence-show").split(" ").indexOf(cadence.value) === -1;
+            });
+        };
+        cadence.addEventListener("change", applyCadence);
+        applyCadence();
     }
 
     /* ---------- theme editor ---------- */

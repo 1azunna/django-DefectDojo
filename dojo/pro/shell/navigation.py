@@ -146,6 +146,9 @@ def _overview() -> NavSection:
         NavItem("my_work", _("My Work"), "fa-user-check", ("pro_my_work",), tag=TAG_NEW),
         NavItem("reporting", _("Reporting"), "fa-file-lines", children=(
             NavItem("reporting.generated", _("Generated"), "fa-clock-rotate-left", ("pro_reporting_generated",)),
+            NavItem("reporting.schedules", _("Schedules"), "fa-calendar-days", ("pro_reporting_schedules",),
+                    active_for=("pro_reporting_schedule_add", "pro_reporting_schedule_edit",
+                                "pro_reporting_schedule_runs")),
             NavItem("reporting.templates", _("Templates"), "fa-diagram-predecessor", ("pro_reporting_templates",)),
             NavItem("reporting.blocks", _("Blocks"), "fa-cube", ("pro_reporting_blocks",)),
             NavItem("reporting.themes", _("Themes"), "fa-palette", ("pro_reporting_themes",)),

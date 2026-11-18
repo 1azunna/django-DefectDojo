@@ -199,3 +199,63 @@ GENERATION_SOFT_TIME_LIMIT = 900
 GENERATION_TIME_LIMIT = 960
 
 PAGE_SIZES = (10, 25, 50, 100)
+
+
+# ---- schedules (Report Schedules, P2 2.5) ------------------------------------------------------------------
+
+class RunStatus(models.TextChoices):
+
+    """One run of a report schedule: generate as the owner, then email the file to the recipients."""
+
+    PENDING = "pending", _("Pending")
+    GENERATING = "generating", _("Generating")
+    SENDING = "sending", _("Sending")
+    RETRYING = "retrying", _("Retrying")
+    SENT = "sent", _("Sent")
+    GENERATED = "generated", _("Generated")  # no recipients: generation only, as Pro's schedules do
+    FAILED = "failed", _("Failed")
+
+
+class RunTrigger(models.TextChoices):
+    SCHEDULED = "scheduled", _("Scheduled")
+    MANUAL = "manual", _("Run Now")
+
+
+class Delivery(models.TextChoices):
+    ATTACHED = "attached", _("Attached")
+    LINKED = "linked", _("Linked")
+
+
+class Cadence(models.TextChoices):
+    HOURLY = "hourly", _("Hourly")
+    DAILY = "daily", _("Daily")
+    WEEKLY = "weekly", _("Weekly")
+    MONTHLY = "monthly", _("Monthly")
+    CUSTOM = "custom", _("Custom (cron)")
+
+
+STATUS_TAG.update({
+    RunStatus.GENERATING: "dd-tag--accent",
+    RunStatus.SENDING: "dd-tag--accent",
+    RunStatus.RETRYING: "dd-tag--warn",
+    RunStatus.SENT: "dd-tag--ok",
+    RunStatus.GENERATED: "dd-tag--ok",
+})
+UNFINISHED_RUN_STATUSES = (RunStatus.PENDING, RunStatus.GENERATING, RunStatus.SENDING, RunStatus.RETRYING)
+
+# Celery's day-of-week numbering (0 is Sunday), in the order the form lists the days.
+WEEKDAYS = ((1, _("Monday")), (2, _("Tuesday")), (3, _("Wednesday")), (4, _("Thursday")), (5, _("Friday")),
+            (6, _("Saturday")), (0, _("Sunday")))
+SCHEDULE_TICK_LIMIT = 25  # schedules (and retries) claimed per beat tick
+MAX_SCHEDULES_PER_OWNER = 25
+MAX_SCHEDULE_RECIPIENTS = 20
+CRON_SEARCH_DAYS = 4 * 366 + 1  # a 29 February cadence still finds its next run
+# A file larger than this is not attached: the email links to the run's download page instead. Mail servers
+# commonly refuse 10-25 MB messages, and base64 makes an attachment a third larger.
+DEFAULT_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+MAX_RUN_ATTEMPTS = 3
+RETRY_DELAYS_MINUTES = (5, 30)  # after the first and the second failed send
+LOST_DISPATCH_MINUTES = 10  # a Pending run not picked up by then is dispatched again (claiming is conditional)
+STALLED_RUN_MINUTES = GENERATION_TIME_LIMIT // 60 + 10
+RUN_RETENTION_DAYS = 90
+RUN_PRUNE_BATCH = 500

@@ -8,13 +8,16 @@ Who can do what:
   ``pro_reporting.<action>_<model>`` configuration permission (superusers and staff in this edition).
 * Generated reports are private to their requester (superusers see all). Downloads re-check that the
   requester may still view the report's object.
+* Report schedules: any signed-in user schedules reports that run as themselves. A schedule is seen and managed by
+  its owner and by superusers; anyone else gets the same 404 as for a missing one. A run's file is also served to
+  its recipients, re-checked as they download it (see ``schedules.can_download_run``).
 """
 from functools import reduce
 from operator import or_
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
@@ -25,9 +28,11 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
-from dojo.pro.reporting import charts, registry, services, writers
+from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
+from dojo.pro.reporting import charts, registry, schedules, services, writers
 from dojo.pro.reporting.constants import (
     FORMAT_FILE,
+    MAX_SCHEDULES_PER_OWNER,
     PAGE_SIZES,
     PDF_HELP,
     UNFINISHED_STATUSES,
@@ -37,11 +42,19 @@ from dojo.pro.reporting.constants import (
     StockType,
     Variable,
 )
-from dojo.pro.reporting.models import GeneratedReport, ReportBlock, ReportTemplate, ReportTheme
+from dojo.pro.reporting.models import (
+    GeneratedReport,
+    ReportBlock,
+    ReportSchedule,
+    ReportScheduleRun,
+    ReportTemplate,
+    ReportTheme,
+)
 from dojo.pro.reporting.ui.forms import (
     COLOR_FIELDS,
     GenerateReportForm,
     ReportBlockForm,
+    ReportScheduleForm,
     ReportTemplateForm,
     ReportThemeForm,
 )
@@ -541,3 +554,180 @@ def theme_delete(request, theme_id):
     theme.delete()
     messages.success(request, _("Report theme %(name)s was deleted.") % {"name": name})
     return redirect("pro_reporting_themes")
+
+
+# ---- schedules ---------------------------------------------------------------------------------------------
+
+SCHEDULE_ORDERING = {"id": "id", "name": "name", "template": "template__name", "file_format": "file_format",
+                     "next_run": "next_run", "created_by": "created_by__username"}
+# (key, label, sortable): Pro's columns, then Recipients and Status (email delivery and runs are the fork's)
+SCHEDULE_COLUMNS = (("name", _("Name"), True), ("owner", _("Owner"), False), ("template", _("Report Template"), True),
+                    ("file_format", _("Format"), True), ("cadence", _("Cadence"), False),
+                    ("next_run", _("Next Run"), True), ("created_by", _("Created By"), True),
+                    ("recipients", _("Recipients"), False), ("status", _("Status"), False))
+RUN_ORDERING = {"id": "id", "slot": "slot", "status": "status", "finished_at": "finished_at"}
+
+
+def _timed(request, build):
+    """Run a page's reads under the statement timeout; on a timeout, say so and render the page empty."""
+    try:
+        with statement_timeout():
+            return build()
+    except ReadTimeoutError:
+        messages.error(request, _("The list took too long to load. Narrow the search and try again."))
+        return None
+
+
+@login_required
+@require_GET
+def schedule_list(request):
+    def build():
+        context = _listing(request, schedules.visible_schedules(request.user), ordering=SCHEDULE_ORDERING,
+                           default="-id", search=("name", "template__name"))
+        context["rows"] = [{"schedule": s, "cadence": schedules.readable(s.trigger_expression, s.timezone),
+                            "recipients": len(s.recipients or [])} for s in context["page"]]
+        return context
+
+    context = _timed(request, build) or {"rows": [], "page": [], "total": 0, "page_sizes": PAGE_SIZES,
+                                         "page_size": PAGE_SIZES[0], "query": "", "order": "-id"}
+    context["columns"] = SCHEDULE_COLUMNS
+    _crumbs(request, _("All Report Schedules"), "pro_reporting_schedules")
+    return render(request, "pro/reporting/schedule_list.html", context)
+
+
+def _visible_schedule(request, schedule_id):
+    """The schedule, if the user may see it; 404 otherwise, the same for a missing one (no existence leak)."""
+    return get_object_or_404(schedules.visible_schedules(request.user), pk=schedule_id)
+
+
+def _schedule_initial(schedule):
+    parts = schedules.cadence_parts(schedule.trigger_expression)
+    return {"name": schedule.name, "scope_id": schedule.scope_id, "file_format": schedule.file_format,
+            "cadence": parts["cadence"], "minute": parts.get("minute", 0), "hour": parts.get("hour", 6),
+            "weekday": parts.get("weekday", 1), "day": parts.get("day", 1), "expression": parts.get("expression", ""),
+            "timezone": schedule.timezone, "recipients": "\n".join(schedule.recipients or []),
+            "enabled": schedule.enabled}
+
+
+def _schedule_form(request, schedule):
+    editor = request.user
+    raw = request.POST.get("template") if request.method == "POST" else request.GET.get("template")
+    if raw:
+        template = get_object_or_404(ReportTemplate.objects.select_related("theme"), pk=raw if str(raw).isdigit()
+                                     else 0)
+    else:
+        template = schedule.template if schedule else None
+    owner = schedule.created_by if schedule else editor
+    title = _("Edit Report Schedule") if schedule else _("New Report Schedule")
+    context = {"schedule": schedule, "template": template, "title": title, "pdf_help": PDF_HELP,
+               "templates": ReportTemplate.objects.order_by("name", "id").values_list("id", "name")[:500],
+               "owner": owner}
+    _crumbs(request, _("All Report Schedules"), "pro_reporting_schedules", title)
+    if template is None:
+        return render(request, "pro/reporting/schedule_form.html", context)
+    variable = services.scope_variable(services.template_variables(services.template_blocks(template)))
+    scope_qs = services.scope_queryset(editor, variable) if variable else None
+    initial = _schedule_initial(schedule) if schedule else {}
+    if schedule and template.id != schedule.template_id:
+        initial.pop("scope_id")  # another template: its object is chosen again
+    form = ReportScheduleForm(request.POST or None, variable=variable, scope_queryset=scope_qs, editor=editor,
+                              owner=owner, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        if schedule is None and ReportSchedule.objects.filter(created_by=editor).count() >= MAX_SCHEDULES_PER_OWNER:
+            form.add_error(None, _("You have %(n)s schedules, the most one user may own. Delete one first.")
+                           % {"n": MAX_SCHEDULES_PER_OWNER})
+        else:
+            data = form.cleaned_data
+            saved = schedules.save_schedule(
+                editor=editor, schedule=schedule, template=template, scope=form.scope, name=data["name"],
+                file_format=data["file_format"], trigger_expression=data["trigger_expression"],
+                tz_name=data["timezone"], recipients=data["recipients"], enabled=data["enabled"])
+            messages.success(request, (_("Report schedule %(name)s was updated.") if schedule else
+                                       _("Report schedule %(name)s was created.")) % {"name": saved.display_name})
+            return redirect("pro_reporting_schedules")
+    context.update({"form": form, "variable": variable, "variable_label": Variable(variable).label if variable
+                    else ""})
+    return render(request, "pro/reporting/schedule_form.html", context)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def schedule_add(request):
+    return _schedule_form(request, None)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def schedule_edit(request, schedule_id):
+    return _schedule_form(request, _visible_schedule(request, schedule_id))
+
+
+@login_required
+@require_POST
+def schedule_delete(request, schedule_id):
+    schedule = _visible_schedule(request, schedule_id)
+    name = schedule.display_name
+    schedule.delete()
+    messages.success(request, _("Report schedule %(name)s was deleted. Reports it already generated are kept.")
+                     % {"name": name})
+    return redirect("pro_reporting_schedules")
+
+
+@login_required
+@require_POST
+def schedule_toggle(request, schedule_id):
+    schedule = _visible_schedule(request, schedule_id)
+    schedules.set_enabled(schedule, enabled=not schedule.enabled)
+    messages.success(request, (_("Report schedule %(name)s was resumed.") if schedule.enabled else
+                               _("Report schedule %(name)s was paused.")) % {"name": schedule.display_name})
+    return redirect("pro_reporting_schedules")
+
+
+@login_required
+@require_POST
+def schedule_run_now(request, schedule_id):
+    schedule = _visible_schedule(request, schedule_id)
+    try:
+        schedules.run_now(schedule)
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+    else:
+        messages.success(request, _("A run of %(name)s was queued. Its result appears under Runs.")
+                         % {"name": schedule.display_name})
+    return redirect("pro_reporting_schedule_runs", schedule.id)
+
+
+@login_required
+@require_GET
+def schedule_runs(request, schedule_id):
+    schedule = _visible_schedule(request, schedule_id)
+
+    def build():
+        queryset = schedule.runs.select_related("report")
+        return _listing(request, queryset, ordering=RUN_ORDERING, default="-id", search=())
+
+    context = _timed(request, build) or {"page": [], "total": 0, "page_sizes": PAGE_SIZES,
+                                         "page_size": PAGE_SIZES[0], "order": "-id"}
+    context.update({"schedule": schedule, "cadence": schedules.readable(schedule.trigger_expression,
+                                                                        schedule.timezone)})
+    _crumbs(request, _("All Report Schedules"), "pro_reporting_schedules", _("Schedule Runs"))
+    return render(request, "pro/reporting/schedule_runs.html", context)
+
+
+@login_required
+@require_GET
+def schedule_run_download(request, run_id):
+    """A run's file, for its owner, superusers, and its recipients who can still see everything it covers."""
+    run = get_object_or_404(ReportScheduleRun.objects.select_related("report__requested_by", "schedule"), pk=run_id)
+    if not schedules.can_download_run(request.user, run):
+        raise Http404
+    report = run.report
+    try:
+        handle = report.file.open("rb")
+    except (FileNotFoundError, OSError):
+        raise Http404 from None
+    response = FileResponse(handle, as_attachment=True, filename=services.file_name(report),
+                            content_type=FORMAT_FILE[report.file_format][1])
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = REPORT_CSP
+    return response
