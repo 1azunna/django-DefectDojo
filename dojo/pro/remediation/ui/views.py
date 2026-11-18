@@ -251,8 +251,8 @@ def _queue_context(request, *, campaign=None):
 
 
 def _get_action(request, action_id):
-    action = get_object_or_404(RemediationAction.objects.select_related(
-        "product", "product__prod_type", "assignee", "campaign", "driving_finding"), id=action_id)
+    action = get_object_or_404(queries.live_actions(RemediationAction.objects.select_related(
+        "product", "product__prod_type", "assignee", "campaign", "driving_finding")), id=action_id)
     if not user_has_permission(request.user, action.product, Permissions.Product_View):
         raise PermissionDenied
     return action

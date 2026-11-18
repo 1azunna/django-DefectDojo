@@ -18,6 +18,8 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from dojo.location.feature import locations_enabled
+from dojo.models import Product
+from dojo.pro.archived import live_q
 from dojo.pro.attack_surface import oci
 from dojo.pro.attack_surface.models import ContainerImageAsset
 from dojo.pro.hierarchy import queries, services
@@ -59,6 +61,7 @@ def _pairs(organization_ids):
     image first.
     """
     ties = ContainerImageAsset.objects.filter(
+        live_q(Product, "image__built_from__"), live_q(Product, "product__"),
         image__built_from__isnull=False, image__built_from__prod_type_id=F("image__organization_id"),
         product__prod_type_id=F("image__organization_id"),
     ).exclude(product_id=F("image__built_from_id"))
@@ -85,7 +88,10 @@ def generate(organization_ids=None):
     if not available:
         raise EdgeSuggestionsUnavailableError(reason)
     pairs = _pairs(organization_ids)
-    scope = EdgeSuggestion.objects.filter(relationship=Relationship.DEPLOYS_TO)
+    # A suggestion touching an archived asset is left as it was (P3 3.7): neither added, updated nor removed; the
+    # next generation after the restore brings it in line.
+    scope = EdgeSuggestion.objects.filter(live_q(Product, "source__"), live_q(Product, "target__"),
+                                          relationship=Relationship.DEPLOYS_TO)
     links = AssetLink.objects.filter(relationship=Relationship.DEPLOYS_TO)
     if organization_ids is not None:
         scope = scope.filter(source__prod_type_id__in=list(organization_ids))

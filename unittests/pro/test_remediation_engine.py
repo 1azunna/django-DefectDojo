@@ -285,6 +285,60 @@ class WorkflowServicesTest(RemediationWorldMixin, DojoTestCase):
         notify.assert_not_called()
 
 
+class ArchivedFindingsTest(RemediationWorldMixin, DojoTestCase):
+
+    """Archive (P3 3.7): archiving only hides, so the engine never completes, reopens or deletes an action for it."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_remediation_world()
+        services.regroup([cls.asset_a.id, cls.asset_b.id])
+
+    def test_archiving_every_finding_of_an_action_leaves_it_as_it_was_and_hidden(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+        from dojo.pro.remediation import queries  # noqa: PLC0415 -- test-only import
+
+        upgrade = self.action_of(self.lodash[0])
+        before = RemediationAction.objects.filter(id=upgrade.id).values("status", "completed_at", "open_findings").get()
+        record = archive.archive(self.admin, "finding", [f.id for f in self.lodash], "Noise")
+        stats = services.regroup([self.asset_a.id])
+        self.assertEqual((0, 0, 0), (stats["completed"], stats["reopened"], stats["deleted"]))
+        self.assertEqual(before, RemediationAction.objects.filter(id=upgrade.id)
+                         .values("status", "completed_at", "open_findings").get())
+        self.assertFalse(RemediationActivity.objects.filter(action=upgrade, data__to=ActionStatus.COMPLETE).exists())
+        self.assertNotIn(upgrade.id, set(queries.authorized_actions(self.admin).values_list("id", flat=True)))
+        archive.unarchive(self.admin, record.id)
+        services.regroup([self.asset_a.id])
+        self.assertIn(upgrade.id, set(queries.authorized_actions(self.admin).values_list("id", flat=True)))
+        self.assertEqual((before["status"], 3), RemediationAction.objects.filter(id=upgrade.id)
+                         .values_list("status", "open_findings").get())
+
+    def test_actions_of_an_archived_asset_get_no_due_date_alert(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        RemediationSettings.objects.create(alert_days=[5])
+        services.assign(self.action_of(self.lodash[0]), self.reader, user=self.admin)  # asset A, due in 5 days
+        services.assign(self.action_of(self.lodash_b), self.admin, user=self.admin)  # asset B, 3 days overdue
+        archive.archive(self.admin, "product", [self.asset_b.id], "Retired asset")
+        with patch("dojo.notifications.helper.create_notification") as notify:
+            stats = services.due_date_alerts()
+        self.assertEqual((1, 0), (stats["due"], stats["overdue"]))
+        self.assertEqual([("pro-reader",)], [tuple(call.kwargs["recipients"]) for call in notify.call_args_list])
+
+    def test_the_action_page_of_an_archived_asset_is_not_found(self):
+        from django.test import Client  # noqa: PLC0415 -- test-only import
+        from django.urls import reverse  # noqa: PLC0415 -- test-only import
+
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        client = Client()
+        client.force_login(self.admin)
+        hidden, shown = self.action_of(self.lodash_b), self.action_of(self.lodash[0])
+        archive.archive(self.admin, "product", [self.asset_b.id], "Retired asset")
+        self.assertEqual((404, 200), (client.get(reverse("pro_remediation_action", args=[hidden.id])).status_code,
+                                      client.get(reverse("pro_remediation_action", args=[shown.id])).status_code))
+
+
 class PostImportHookTest(RemediationWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):

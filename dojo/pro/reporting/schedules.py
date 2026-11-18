@@ -486,6 +486,8 @@ def _generate(run):
                                "runs only as its owner."))
     try:
         scope = services.resolve_scope(owner, schedule.scope_type, schedule.scope_id)
+    except services.ScopeArchivedError as exc:
+        raise RunFailedError(str(exc)) from None
     except PermissionDenied:
         raise RunFailedError(_("Not generated: the schedule's owner can no longer view the object this report is "
                                "about.")) from None

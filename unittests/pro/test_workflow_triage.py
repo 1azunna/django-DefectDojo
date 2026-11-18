@@ -58,6 +58,16 @@ class KeyboardTriageTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
         self.assertEqual({"offset": 0, "total": 0, "has_more": False, "rows": []},
                          self.queue(self.outsider, reverse("open_findings")))
 
+    def test_queue_and_its_count_leave_out_archived_findings(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        archive.archive(self.admin, "finding", [self.a_high.id], "Noise")
+        archive.archive(self.admin, "product", [self.asset_b.id], "Retired asset")
+        page = self.queue(self.admin, reverse("open_findings"))
+        self.assertEqual(([self.a_critical.id, self.a_low.id], 2), (self.ids(page), page["total"]))
+        # The OSS list itself is unchanged (owner answer Q8): it still lists the archived findings.
+        self.assertEqual(4, Finding.objects.filter(active=True).count())
+
     def test_queue_follows_the_lists_view_filters_and_sort(self):
         page = self.queue(self.admin, reverse("open_findings") + "?o=title")
         self.assertEqual([self.a_high.id, self.a_critical.id, self.a_low.id, self.b_high.id], self.ids(page))

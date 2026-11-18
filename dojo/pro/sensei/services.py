@@ -15,7 +15,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User
-from dojo.pro.archived import live
+from dojo.pro.archived import live, live_q
 from dojo.pro.connectors.mcp import site_url_builder
 from dojo.pro.diagnostics.constants import Status
 from dojo.pro.diagnostics.services import record_event
@@ -742,8 +742,9 @@ def push_threat_model(version, requirement_keys, user) -> dict:
         earlier_tests = (ThreatModelVersion.objects.filter(threat_model=version.threat_model,
                                                            version__lt=version.version, test__isnull=False)
                          .values("test_id"))
-        stale = (ThreatModelFinding.objects.filter(threat_model=version.threat_model, finding__active=True,
-                                                   finding__test_id__in=earlier_tests)
+        # An archived finding keeps its state (P3 3.7); the next push after the restore closes it if still dropped.
+        stale = (ThreatModelFinding.objects.filter(live_q(Finding, "finding__"), threat_model=version.threat_model,
+                                                   finding__active=True, finding__test_id__in=earlier_tests)
                  .exclude(requirement_key__in=list(requirements)).select_related("finding"))
         note = _("Requirement no longer in threat model version %(n)s.") % {"n": version.version}
         now = timezone.now()

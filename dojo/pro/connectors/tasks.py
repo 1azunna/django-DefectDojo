@@ -7,6 +7,7 @@ Beat entry this app needs (CELERY_BEAT_SCHEDULE):
 import logging
 
 from dojo.celery import app
+from dojo.pro.archived import is_live, live
 from dojo.pro.connectors import services
 from dojo.pro.read_only import ProTask
 
@@ -61,7 +62,7 @@ def close_remapped_findings(finding_ids, user_id, record_id, **kwargs):
         for fid in finding_ids:
             try:
                 finding = Finding.objects.get(pk=fid)
-                if finding.active:
+                if finding.active and is_live(finding):  # an archived finding keeps its state (P3 3.7)
                     close_finding(
                         finding=finding,
                         user=user,
@@ -143,7 +144,8 @@ def push_downstream(self, finding_id, mapping_id=None, *, manual=False, reason="
     from dojo.models import Finding  # noqa: PLC0415
     from dojo.pro.connectors.models import IssueTrackerMapping  # noqa: PLC0415
 
-    finding = Finding.objects.select_related("test__engagement").filter(pk=finding_id).first()
+    # An archived finding is not pushed (P3 3.7): its next change after the restore pushes it.
+    finding = live(Finding.objects.select_related("test__engagement").filter(pk=finding_id)).first()
     mapping = IssueTrackerMapping.objects.select_related("connector").filter(pk=mapping_id).first() \
         if mapping_id else None
     if finding is None or (manual and mapping is None):
@@ -163,7 +165,7 @@ def push_downstream_test(self, test_id, finding_ids, done=0, **kwargs):
     ids = sorted(int(i) for i in finding_ids)
     results = {}
     for position, finding_id in enumerate(ids[done:], start=done):
-        finding = Finding.objects.select_related("test__engagement").filter(pk=finding_id, test_id=test_id).first()
+        finding = live(Finding.objects.select_related("test__engagement").filter(pk=finding_id, test_id=test_id)).first()
         if finding is None:
             continue
         try:

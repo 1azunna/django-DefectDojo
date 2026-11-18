@@ -33,7 +33,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
-from dojo.pro.archived import live
+from dojo.pro.archived import live, live_q
 from dojo.pro.remediation import grouping
 from dojo.pro.remediation.constants import (
     MANUAL_STATUSES,
@@ -50,6 +50,7 @@ from dojo.pro.remediation.models import (
     RemediationActivity,
     RemediationCampaign,
 )
+from dojo.pro.remediation.queries import live_actions
 
 logger = logging.getLogger(__name__)
 
@@ -348,8 +349,11 @@ def regroup_product(product_id, *, now=None) -> dict:
             if member.action_id in actions:
                 members_by_action[member.action_id].append(member.finding_id)
         closed_ids = [fid for ids in members_by_action.values() for fid in ids if fid not in classified]
+        # Archived members (P3 3.7) are neither open nor closed: archiving only hides, so it never completes, reopens
+        # or deletes an action. An action made only of archived findings is left exactly as it was.
+        archived = set(Finding.objects.filter(id__in=closed_ids).exclude(live_q(Finding)).values_list("id", flat=True))
         closed, departed, also = {}, [], set()
-        for row in Finding.objects.filter(id__in=closed_ids).order_by().values(
+        for row in Finding.objects.filter(id__in=closed_ids).exclude(id__in=archived).order_by().values(
                 "id", "severity", "active", "is_mitigated", "false_p", "risk_accepted", "out_of_scope", "duplicate",
                 "test__engagement__product_id"):
             if row["test__engagement__product_id"] == product_id:
@@ -370,6 +374,9 @@ def regroup_product(product_id, *, now=None) -> dict:
             ids = members_by_action.get(action_id, [])
             open_items = [classified[i] for i in ids if i in classified]
             closed_rows = [closed[i] for i in ids if i in closed]
+            holds_archived = any(i in archived for i in ids)
+            if holds_archived and not open_items and not closed_rows:
+                continue
             if not open_items and not closed_rows and not action.is_manual:
                 to_delete.append(action_id)
                 continue
@@ -378,7 +385,7 @@ def regroup_product(product_id, *, now=None) -> dict:
             if action_id in new_ids:
                 activities.append(RemediationActivity(action=action, kind=ActivityKind.CREATED,
                                                       message=_("Created by the grouping engine"), data={"source": "engine"}))
-            if not open_items and closed_rows and action.status != ActionStatus.COMPLETE:
+            if not open_items and closed_rows and not holds_archived and action.status != ActionStatus.COMPLETE:
                 activities.append(completion_activity(action, closed_rows, action.status))
                 action.status, action.status_changed_at, action.completed_at = ActionStatus.COMPLETE, now, now
                 status_updates.append(action)
@@ -931,7 +938,8 @@ def due_date_alerts(*, day=None) -> dict:
         return stats
     day = day or timezone.localdate()
     offsets = sorted({int(d) for d in (config.alert_days or []) if str(d).isdigit() and int(d) > 0})
-    open_actions = (RemediationAction.objects.filter(suppressed=False, due_date__isnull=False)
+    # Archived assets and actions made only of archived findings get no alert (P3 3.7): their page is a 404.
+    open_actions = (live_actions(RemediationAction.objects.filter(suppressed=False, due_date__isnull=False))
                     .exclude(status=ActionStatus.COMPLETE)
                     .select_related("assignee", "product", "product__product_manager", "product__technical_contact",
                                     "product__team_manager"))

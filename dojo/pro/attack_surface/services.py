@@ -17,6 +17,7 @@ from dojo.location.models import Location, LocationFindingReference, LocationPro
 from dojo.location.queries import get_authorized_location_finding_reference, locations_shared_outside
 from dojo.location.status import FindingLocationStatus
 from dojo.models import Finding, Product
+from dojo.pro.archived import live
 from dojo.pro.attack_surface import oci, queries
 from dojo.pro.attack_surface.constants import MAX_BULK_DEPENDENCIES, MAX_BULK_FINDINGS, MAX_IMAGES_PER_CAPTURE
 from dojo.pro.attack_surface.models import (
@@ -296,7 +297,8 @@ def record_images(product_id, images):
     tied to it. Idempotent: a reimport of the same report changes nothing but the last-seen time and the tag of a
     digest image. Then refreshes the Organization's edge suggestions. Returns the ids of the images recorded.
     """
-    product = Product.objects.filter(pk=product_id).values("id", "prod_type_id").first()
+    # Nothing is recorded for an archived asset (P3 3.7); the first import after the restore records its images.
+    product = live(Product.objects.filter(pk=product_id)).values("id", "prod_type_id").first()
     if product is None:
         return []
     organization = product["prod_type_id"]

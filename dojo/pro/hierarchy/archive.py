@@ -347,9 +347,11 @@ def unarchive(user, record_id):
             record_id = record.id
             transaction.on_commit(lambda: _dispatch(record_id), robust=True)
             return record
+    product_ids = _batch_products(record)
     with pghistory.context(source="pro_unarchive", reason=record.reason, archive_batch=str(record.batch)):
         _clear(record)
         ArchiveRecord.objects.filter(pk=record.pk).delete()
+    _dispatch_catch_up(product_ids)
     return None
 
 
@@ -361,6 +363,61 @@ def _dispatch(record_id):
     except Exception:
         # The record stays archiving / restoring; the beat (``resume``) queues it again.
         logger.exception("Archive %s: the background run could not be queued", record_id)
+
+
+def _batch_products(record):
+    """The assets whose rows the record holds (one distinct query per level): what a restore has to catch up."""
+    batch = record.batch
+    ids = set(Product.objects.filter(archive_batch=batch).values_list("id", flat=True))
+    ids |= set(Engagement.objects.filter(archive_batch=batch).values_list("product_id", flat=True).distinct())
+    ids |= set(Test.objects.filter(archive_batch=batch).values_list("engagement__product_id", flat=True).distinct())
+    ids |= set(Finding.objects.filter(archive_batch=batch)
+               .values_list("test__engagement__product_id", flat=True).distinct())
+    return sorted(ids)
+
+
+def _dispatch_catch_up(product_ids):
+    from dojo.pro.hierarchy.tasks import catch_up_restored  # noqa: PLC0415 -- celery app import order
+
+    if not product_ids:
+        return
+    try:
+        dojo_dispatch_task(catch_up_restored, product_ids)
+    except Exception:
+        # The nightly runs (priority recalculation, regroup, hierarchy checks) catch up instead.
+        logger.exception("Restore catch-up for assets %s could not be queued", product_ids)
+
+
+def catch_up(product_ids):
+    """
+    After a restore: bring the Pro state that work skipped while the rows were archived up to date for these assets.
+    Rescore their findings, re-apply risk-based SLA deadlines (a configuration may have changed meanwhile), regroup
+    their remediation actions and regenerate their Organizations' edge suggestions. Each step is isolated: one that
+    fails is logged and the nightly run covers it.
+    """
+    from dojo.pro.attack_surface.services import refresh_edge_suggestions  # noqa: PLC0415 -- app registry
+    from dojo.pro.prioritization import services as prioritization  # noqa: PLC0415 -- app registry
+    from dojo.pro.prioritization import sla  # noqa: PLC0415 -- app registry
+    from dojo.pro.remediation import services as remediation  # noqa: PLC0415 -- app registry
+
+    products = list(live(Product.objects.filter(id__in=list(product_ids))).values_list("id", "prod_type_id"))
+    for product_id, _organization in products:
+        try:
+            prioritization.recalculate_product(product_id)
+            findings = live(Finding.objects.filter(test__engagement__product_id=product_id)).order_by("id")
+            last = 0
+            while ids := list(findings.filter(id__gt=last).values_list("id", flat=True)[:CHUNK]):
+                sla.rewrite_findings_safely(ids, reason="restored")
+                last = ids[-1]
+        except Exception:
+            logger.exception("Restore catch-up: rescoring asset %s failed", product_id)
+    try:
+        remediation.regroup([product_id for product_id, _organization in products])
+    except Exception:
+        logger.exception("Restore catch-up: regrouping assets %s failed", product_ids)
+    for organization_id in sorted({organization for _product, organization in products}):
+        refresh_edge_suggestions(organization_id)  # never raises
+    return len(products)
 
 
 def _claim(record_id, now):
@@ -387,9 +444,11 @@ def run(record_id):
             ArchiveRecord.objects.filter(pk=record.pk, state=ArchiveState.ARCHIVING).update(
                 state=ArchiveState.ARCHIVED, claimed_at=None, updated_at=timezone.now())
         return ArchiveState.ARCHIVED
+    product_ids = _batch_products(record)
     with pghistory.context(source="pro_unarchive", reason=record.reason, archive_batch=str(record.batch)):
         _clear(record)
         ArchiveRecord.objects.filter(pk=record.pk, state=ArchiveState.RESTORING).delete()
+    _dispatch_catch_up(product_ids)
     return "restored"
 
 

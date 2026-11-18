@@ -14,6 +14,7 @@ from django.core.cache import cache
 from django.db import transaction
 
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Trigger
 from dojo.pro.workflow.constants import APPLY_CHUNK, APPLY_LOCK_KEY, APPLY_LOCK_SECONDS, APPLY_MAX_CHUNKS
 
@@ -83,7 +84,7 @@ def apply_default_to_findings(finding_ids) -> int:
     written = 0
     for start in range(0, len(ids), APPLY_CHUNK):
         chunk = ids[start:start + APPLY_CHUNK]
-        missing = list(Finding.objects.filter(id__in=chunk, pro_mitigation_policy__isnull=True)
+        missing = list(live(Finding.objects.filter(id__in=chunk, pro_mitigation_policy__isnull=True))
                        .values_list("id", flat=True))
         written += _insert(missing, policy_id)
     return written
@@ -120,7 +121,8 @@ def backfill_default(max_chunks=APPLY_MAX_CHUNKS, chunk=APPLY_CHUNK, after_id=0)
             if policy_id is None:
                 complete = True
                 break
-            ids = list(Finding.objects.filter(id__gt=last, pro_mitigation_policy__isnull=True)
+            # Archived findings are skipped (P3 3.7); the nightly run gives them the default once restored.
+            ids = list(live(Finding.objects.filter(id__gt=last, pro_mitigation_policy__isnull=True))
                        .order_by("id").values_list("id", flat=True)[:chunk])
             if not ids:
                 complete = True

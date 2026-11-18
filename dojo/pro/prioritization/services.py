@@ -461,7 +461,9 @@ def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
     from dojo.pro.prioritization.models import FindingPriority  # noqa: PLC0415 -- app registry
 
-    rows = list(Finding.objects.filter(id__in=chunk, active=True).values(*_FINDING_VALUES))
+    # Archived findings keep their last score (P3 3.7: archiving only hides); the nightly recalculation scores them
+    # again once they are restored.
+    rows = list(live(Finding.objects.filter(id__in=chunk, active=True)).values(*_FINDING_VALUES))
     if not rows:
         return
     row_ids = [row["id"] for row in rows]

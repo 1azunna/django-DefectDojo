@@ -131,6 +131,22 @@ class GenerationTest(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, D
 
     # ---- authorization -----------------------------------------------------------------------------------
 
+    def test_a_report_on_an_archived_scope_fails_and_generates_nothing(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        scope = services.resolve_scope(self.reader, Variable.ASSET, self.asset_a.id)
+        report = services.request_report(template=self.template, user=self.reader, file_format=OutputFormat.HTML,
+                                         scope=scope)
+        archive.archive(self.admin, "product", [self.asset_a.id], "Retired asset")
+        report = services.run_report(report.id)
+        message = "Not generated: the scope is archived. Restore it from the Archived page to report on it."
+        self.assertEqual((ReportStatus.FAILED, message, False), (report.status, report.error_message, bool(report.file)))
+        with self.assertRaises(services.ScopeArchivedError):
+            services.resolve_scope(self.reader, Variable.ASSET, self.asset_a.id)
+        with self.assertRaises(PermissionDenied) as hidden:  # a user who cannot view it learns nothing of the archive
+            services.resolve_scope(self.outsider, Variable.ASSET, self.asset_a.id)
+        self.assertNotIsInstance(hidden.exception, services.ScopeArchivedError)
+
     def test_reader_cannot_scope_a_report_to_an_asset_they_cannot_view(self):
         with self.assertRaises(PermissionDenied):
             services.resolve_scope(self.reader, Variable.ASSET, self.asset_b.id)

@@ -9,14 +9,14 @@ from datetime import date, datetime, time, timedelta
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, IntegerField, Sum, Value
+from django.db.models import Count, IntegerField, Q, Sum, Value
 from django.db.models.functions import Coalesce, TruncDay, TruncMonth, TruncWeek
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.translation import gettext_lazy as _
 
 from dojo.caching import dojo_settings_cache
-from dojo.pro.archived import live
+from dojo.pro.archived import live, live_q
 from dojo.pro.governance.constants import (
     LOGIN_SETTINGS_CACHE_KEY,
     LOGIN_SETTINGS_FIELDS,
@@ -73,12 +73,13 @@ def record_import_usage(*, test_id, product_id, test_import_id, reimport, user_i
 
 
 def authorized_usage_records(user):
-    """Usage records the user may see: everything for a superuser, else the assets they can view."""
+    """Usage records the user may see: all for a superuser, else the assets they can view; never an archived asset."""
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import
+    from dojo.models import Product  # noqa: PLC0415 -- app registry
     from dojo.pro.governance.models import UsageRecord  # noqa: PLC0415 -- app registry
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- lazy import
 
-    records = UsageRecord.objects.all()
+    records = UsageRecord.objects.filter(Q(product__isnull=True) | live_q(Product, "product__"))
     if user.is_superuser:
         return records
     return records.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))

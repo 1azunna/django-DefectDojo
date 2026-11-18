@@ -25,7 +25,7 @@ import crum
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.module_loading import import_string
 from django.utils.translation import gettext as _
@@ -45,7 +45,7 @@ from dojo.models import (
     Tool_Type,
 )
 from dojo.pro import hooks
-from dojo.pro.archived import live
+from dojo.pro.archived import is_live, live, live_q
 from dojo.pro.connectors import egress
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
@@ -509,8 +509,8 @@ def apply_asset_record(
     - adds existing member_emails to product.authorized_users
     Counts go to op.summary (assets_created, assets_updated, renames_skipped, members_added).
     """
-    if not record.product_id or not record.product:
-        return
+    if not record.product_id or not record.product or not is_live(record.product):
+        return  # an archived asset is left as it was (P3 3.7)
 
     from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
@@ -888,8 +888,15 @@ def delete_record(record: UpstreamRecord) -> None:
 # --------------------------------------------------------------------------------------------------
 
 def syncable_records(connector: UpstreamConnector):
+    """
+    The records a sync imports. Never one whose asset, engagement or test is archived (P3 3.7): a reimport would close
+    archived findings, and archiving never changes a finding's state. The first sync after the restore imports them.
+    """
     spec = get_spec(connector.connector_key)
-    qs = connector.records.filter(state=RecordState.GOOD, product__isnull=False)
+    qs = (connector.records.filter(state=RecordState.GOOD, product__isnull=False)
+          .filter(live_q(Product, "product__"))
+          .filter(Q(engagement__isnull=True) | live_q(Engagement, "engagement__"))
+          .exclude(tests__test__in=Test.objects.exclude(live_q(Test)).values("id")))
     if spec and spec.engine == Engine.OSS_API:
         qs = qs.filter(api_scan_configuration__isnull=False)
     return qs

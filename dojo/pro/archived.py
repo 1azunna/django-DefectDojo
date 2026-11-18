@@ -36,8 +36,14 @@ def live(queryset):
 
 
 def is_live(obj):
-    """Whether ``obj`` (an archivable row) is visible on Pro pages: one query."""
-    return live(type(obj).objects.filter(pk=obj.pk)).exists()
+    """
+    Whether ``obj`` (an archivable row) is visible on Pro pages: one query, remembered on the object, so the several
+    Pro parts of one page (menu item, buttons, inline editing) ask the database once.
+    """
+    cached = obj.__dict__.get("_pro_is_live")
+    if cached is None:
+        cached = obj.__dict__["_pro_is_live"] = live(type(obj).objects.filter(pk=obj.pk)).exists()
+    return cached
 
 
 def live_risk_acceptances(queryset):

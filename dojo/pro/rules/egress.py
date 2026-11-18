@@ -34,6 +34,7 @@ from dojo.jira import services as jira_services
 from dojo.models import Dojo_User, Finding_Group, System_Settings
 from dojo.notifications.helper import AlertNotificationManger, EmailNotificationManger
 from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.archived import is_live
 from dojo.pro.rules import conditions, recipients
 from dojo.pro.rules.conditions import render_template, token_values
 from dojo.pro.rules.constants import (
@@ -771,6 +772,8 @@ def _send_jira(delivery):
         finding = Finding.objects.select_for_update().filter(id=finding_id).first()
         if not finding:
             raise PermanentError(_("The finding was deleted."), skip=True)
+        if not is_live(finding):  # archived after the run (P3 3.7): never sent while archived
+            raise PermanentError(_("The finding is archived, so nothing was sent."), skip=True)
 
         group = None
         fg = getattr(finding, "finding_group", None)
@@ -853,6 +856,8 @@ def _send_downstream(delivery):
         finding = Finding.objects.select_for_update().select_related("test__engagement").filter(id=finding_id).first()
         if finding is None:
             raise PermanentError(_("The finding was deleted."), skip=True)
+        if not is_live(finding):  # archived after the run (P3 3.7): never sent while archived
+            raise PermanentError(_("The finding is archived, so nothing was sent."), skip=True)
         assignment = services_downstream.assignment_for(finding, connector=connector)
         if assignment is None:
             raise PermanentError(_("No connector is assigned to this asset or its engagement, so nothing was sent."),

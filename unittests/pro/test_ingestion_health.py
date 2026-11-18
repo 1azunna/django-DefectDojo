@@ -421,6 +421,39 @@ class IngestionDetectionTest(IngestionWorld, DojoTestCase):
             services.check_all(later)
         self.assertEqual((1, later), (notify.call_count, IngestionAnomaly.objects.get().notified_at))
 
+    def test_an_archived_assets_streams_are_not_judged_until_it_is_restored(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        self.daily_runs(self.asset_a, [10, 12, 11, 0])
+        self.check()  # the stream source exists, with its zero-result anomaly
+        IngestionAnomaly.objects.all().delete()
+        record = archive.archive(self.admin, "product", [self.asset_a.id], "Retired asset")
+        with patch(NOTIFY) as notify:
+            services.check_all(self.now + timedelta(hours=1))
+        notify.assert_not_called()
+        self.assertEqual((0, True), (IngestionAnomaly.objects.count(),
+                                     IngestionSource.objects.filter(product=self.asset_a).exists()))
+        archive.unarchive(self.admin, record.id)
+        with patch(NOTIFY) as notify:
+            services.check_all(self.now + timedelta(hours=2))
+        self.assertEqual((1, 1), (IngestionAnomaly.objects.count(), notify.call_count))
+
+    def test_an_open_anomaly_of_an_archived_asset_is_not_alerted(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        self.daily_runs(self.asset_a, [10, 12, 11, 0])
+        with patch(NOTIFY, side_effect=RuntimeError("smtp down")):
+            services.check_all(self.now)  # opened, and released unnotified
+        record = archive.archive(self.admin, "product", [self.asset_a.id], "Retired asset")
+        with patch(NOTIFY) as notify:
+            self.assertEqual(0, services.send_anomaly_alerts(self.now + timedelta(hours=1)))
+        notify.assert_not_called()
+        anomaly = IngestionAnomaly.objects.get()
+        self.assertEqual((AnomalyStatus.OPEN, None), (anomaly.status, anomaly.notified_at))
+        archive.unarchive(self.admin, record.id)
+        with patch(NOTIFY) as notify:
+            self.assertEqual(1, services.send_anomaly_alerts(self.now + timedelta(hours=2)))
+
     def test_switched_off_checks_and_records_nothing(self):
         IngestionHealthSettings.objects.create(enabled=False)
         self.daily_runs(self.asset_a, [10, 12, 11, 0])

@@ -278,7 +278,7 @@ def engine_delete(request, engine_id):
 @require_http_methods(["GET", "POST"])
 @user_is_authorized(Product, Permissions.Product_Edit, "product_id")
 def asset_engine(request, product_id):
-    product = get_object_or_404(Product, id=product_id)
+    product = get_object_or_404(live(Product.objects.all()), id=product_id)
     current = services.engine_for_product(product)
     form = AssetEngineForm(request.POST or None, initial={"engine": current})
     if request.method == "POST" and form.is_valid():

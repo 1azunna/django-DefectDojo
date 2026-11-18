@@ -8,13 +8,14 @@ from __future__ import annotations
 import datetime
 from collections import defaultdict
 
-from django.db.models import Case, CharField, Count, F, Max, Min, Q, Sum, Value, When
+from django.db.models import Case, CharField, Count, Exists, F, Max, Min, OuterRef, Q, Sum, Value, When
 from django.db.models.functions import Coalesce, TruncWeek
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo.authorization.roles_permissions import Permissions
-from dojo.pro.archived import live
+from dojo.models import Finding, Product
+from dojo.pro.archived import live, live_q
 from dojo.pro.prioritization.constants import BAND_ORDER
 from dojo.pro.remediation.constants import (
     SANKEY_TARGETS,
@@ -28,7 +29,12 @@ from dojo.pro.remediation.constants import (
     SourceCategory,
     View,
 )
-from dojo.pro.remediation.models import RemediationAction, RemediationCampaign, RemediationSettings
+from dojo.pro.remediation.models import (
+    RemediationAction,
+    RemediationActionFinding,
+    RemediationCampaign,
+    RemediationSettings,
+)
 from dojo.product.queries import get_authorized_products
 
 THROUGHPUT_WEEKS = 12
@@ -40,8 +46,19 @@ TOP_CAMPAIGNS = 8
 # Scope
 # --------------------------------------------------------------------------------------------------
 
+def live_actions(queryset):
+    """
+    The actions Pro shows and works on (P3 3.7): on a live asset, and not made only of archived findings. An action
+    whose findings are all archived is hidden and left as it was; it is back once one of them is restored.
+    """
+    members = RemediationActionFinding.objects.filter(action=OuterRef("pk"))
+    archived_only = Exists(members.exclude(live_q(Finding, "finding__"))) & ~Exists(members.filter(live_q(Finding, "finding__")))
+    return queryset.filter(live_q(Product, "product__")).exclude(archived_only)
+
+
 def authorized_actions(user):
-    return RemediationAction.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
+    return live_actions(
+        RemediationAction.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user))))
 
 
 def team_product_q(user) -> Q:
@@ -448,7 +465,7 @@ RISK_RANK = Case(*(When(actions__max_risk=band, then=Value(rank)) for rank, band
 def campaigns(user, params, *, day=None):
     """Campaign rows. Default: active campaigns with two or more actions (Pro's list default)."""
     day = day or today()
-    mine = Q(actions__product__in=live(get_authorized_products(Permissions.Product_View, user)))
+    mine = Q(actions__in=authorized_actions(user).values("id"))
     is_open = mine & Q(actions__suppressed=False) & ~Q(actions__status=ActionStatus.COMPLETE)
     qs = RemediationCampaign.objects.annotate(
         action_count=Count("actions", filter=mine),

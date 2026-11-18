@@ -30,6 +30,8 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
+from dojo.models import Product
+from dojo.pro.archived import live_q
 from dojo.pro.compliance import queries
 from dojo.pro.compliance.constants import (
     ATTESTATION_FORMATS,
@@ -76,6 +78,9 @@ def evaluate_policy(policy, now=None, *, product_ids=None, budget=None) -> Count
     if not policy.enabled:
         counts["removed"] += statuses.delete()[1].get(ScanCadenceStatus._meta.label, 0)
         return counts
+    # An archived asset's rows are left exactly as they were (P3 3.7): not re-evaluated, removed or alerted. The first
+    # evaluation after the restore picks them up again.
+    statuses = statuses.filter(live_q(Product, "product__"))
     scope = queries.products_in_scope(policy)
     if product_ids is not None:
         scope = scope.filter(id__in=list(product_ids))

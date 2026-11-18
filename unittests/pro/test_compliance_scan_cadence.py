@@ -180,6 +180,26 @@ class ScanCadenceEvaluationTest(ScanCadenceWorld, DojoTestCase):
         row.refresh_from_db()
         self.assertEqual((later, later), (row.overdue_since, row.alerted_at))
 
+    def test_an_archived_assets_rows_are_left_as_they_were_and_not_alerted(self):
+        from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- test-only import
+
+        now = timezone.now()
+        self.scan(self.asset_a, now - timedelta(days=30))
+        policy = self.policy(scope_type=Scope.ASSET, product=self.asset_a, notify=False)
+        services.evaluate_policy(policy, now)
+        before = ScanCadenceStatus.objects.filter(policy=policy).values().get()
+        ScanCadencePolicy.objects.filter(id=policy.id).update(notify=True)
+        policy.refresh_from_db()
+        record = archive.archive(self.admin, "product", [self.asset_a.id], "Retired asset")
+        with patch(NOTIFY) as notify:
+            services.evaluate_policy(policy, now + timedelta(hours=1))
+        notify.assert_not_called()
+        self.assertEqual(before, ScanCadenceStatus.objects.filter(policy=policy).values().get())
+        archive.unarchive(self.admin, record.id)
+        with patch(NOTIFY) as notify:
+            services.evaluate_policy(policy, now + timedelta(hours=2))
+        self.assertEqual(1, notify.call_count)
+
     def test_notify_off_sends_no_alert(self):
         now = timezone.now()
         self.scan(self.asset_a, now - timedelta(days=30))

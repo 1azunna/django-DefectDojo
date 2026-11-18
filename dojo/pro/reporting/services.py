@@ -21,6 +21,7 @@ from django.utils.translation import gettext as _
 
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import is_live
 from dojo.pro.reporting import blocks as block_rendering
 from dojo.pro.reporting.constants import (
     FORMAT_FILE,
@@ -146,8 +147,19 @@ def scope_queryset(user, variable):
         "engagement__product__name", "engagement__name", "title", "id")
 
 
+class ScopeArchivedError(PermissionDenied):
+
+    """The report's object is archived (P3 3.7): nothing is generated until it is restored."""
+
+    def __init__(self):
+        super().__init__(_("Not generated: the scope is archived. Restore it from the Archived page to report on it."))
+
+
 def resolve_scope(user, variable, object_id):
-    """The Scope for ``object_id`` of ``variable``; PermissionDenied unless the user may view it."""
+    """
+    The Scope for ``object_id`` of ``variable``; PermissionDenied unless the user may view it, and ScopeArchivedError
+    (a PermissionDenied) when an archive hides it.
+    """
     if not variable:
         return Scope()
     from django.apps import apps  # noqa: PLC0415 -- lazy import, avoids circular dependency
@@ -159,6 +171,8 @@ def resolve_scope(user, variable, object_id):
         raise PermissionDenied from None
     if not user_has_permission(user, obj, VIEW_PERMISSION[variable]):
         raise PermissionDenied
+    if not is_live(obj):  # said only to a user who may view the object
+        raise ScopeArchivedError
     return build_scope(variable, obj)
 
 

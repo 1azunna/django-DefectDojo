@@ -137,6 +137,27 @@ class ArchiveServiceTest(ArchiveWorld, DojoTestCase):
         self.assertEqual([None] * 4, self.stamps(self.asset_a, self.test_a, self.f1, self.f2))
         self.assertFalse(ArchiveRecord.objects.exists())
 
+    def test_a_restore_queues_one_catch_up_for_its_assets(self):
+        from dojo.pro.prioritization import sla  # noqa: PLC0415 -- test-only import
+        from dojo.pro.prioritization.models import FindingPriority  # noqa: PLC0415 -- test-only import
+
+        one = archive.archive(self.admin, ArchiveModel.FINDING, [self.f1.id], "Noise")
+        other = archive.archive(self.admin, ArchiveModel.TEST, [self.test_b.id], "Old scan")
+        queued = []
+        with patch("dojo.pro.hierarchy.archive.dojo_dispatch_task",
+                   side_effect=lambda func, *args, **_kwargs: queued.append((func.__name__, args))):
+            archive.unarchive(self.admin, one.id)
+            archive.unarchive(self.admin, other.id)
+        self.assertEqual([("catch_up_restored", ([self.asset_a.id],)), ("catch_up_restored", ([self.asset_b.id],))],
+                         queued)
+        FindingPriority.objects.filter(finding__in=[self.f1, self.f2]).delete()
+        with patch("dojo.pro.prioritization.sla.rewrite_findings_safely", wraps=sla.rewrite_findings_safely) as rewrite:
+            self.assertEqual(1, archive.catch_up([self.asset_a.id]))
+        self.assertEqual({self.f1.id, self.f2.id}, set(FindingPriority.objects.filter(
+            finding__in=[self.f1, self.f2]).values_list("finding_id", flat=True)))
+        # Rescoring rewrites the deadlines of the rows it changed; the catch-up then re-applies all of them.
+        self.assertEqual(sorted([self.f1.id, self.f2.id]), rewrite.call_args_list[-1].args[0])
+
     def test_reads_write_nothing(self):
         record = archive.archive(self.admin, ArchiveModel.TEST, [self.test_b.id], "Old scan")
         client = Client()
@@ -377,3 +398,90 @@ class ArchivedRowsHiddenOnProPagesTest(PinnedMfaClockMixin, ArchiveWorld, DojoTe
         self.assertEqual(({self.test_a.id: 1, self.test_b.id: 1}, {acceptance.id: 1}), counts())
         archive.archive(self.admin, ArchiveModel.ENGAGEMENT, [self.test_a.engagement_id], "Closed out")
         self.assertEqual(({self.test_b.id: 1}, {}), counts())
+
+
+class ArchivedBackgroundWorkTest(PinnedMfaClockMixin, ArchiveWorld, DojoTestCase):
+
+    """The guiding rule: archiving only hides; Pro background work treats archived rows as absent."""
+
+    def test_the_asset_engine_page_of_an_archived_asset_is_not_found(self):
+        client = Client()
+        client.force_login(self.admin)
+        url = reverse("pro_prioritization_asset_engine", args=[self.asset_a.id])
+        self.assertEqual(200, client.get(url).status_code)
+        archive.archive(self.admin, ArchiveModel.ASSET, [self.asset_a.id], "Retired asset")
+        self.assertEqual(404, client.get(url).status_code)
+
+    def test_rescoring_leaves_archived_findings_as_they_were(self):
+        from dojo.pro.prioritization import services as prioritization  # noqa: PLC0415 -- test-only import
+        from dojo.pro.prioritization.models import FindingPriority  # noqa: PLC0415 -- test-only import
+
+        archive.archive(self.admin, ArchiveModel.FINDING, [self.f1.id], "Noise")
+        FindingPriority.objects.all().delete()
+        prioritization.recalculate_finding_ids([self.f1.id, self.f2.id, self.fb.id])
+        self.assertEqual({self.f2.id, self.fb.id}, set(FindingPriority.objects.values_list("finding_id", flat=True)))
+
+    def test_superuser_usage_records_leave_out_archived_assets(self):
+        from dojo.pro.governance.models import UsageRecord  # noqa: PLC0415 -- test-only import
+        from dojo.pro.governance.services import authorized_usage_records  # noqa: PLC0415 -- test-only import
+
+        now = timezone.now()
+        rows = [UsageRecord.objects.create(event_type="import", timestamp=now, product=product)
+                for product in (self.asset_a, self.asset_b, None)]
+        archive.archive(self.admin, ArchiveModel.ASSET, [self.asset_a.id], "Retired asset")
+        self.assertEqual({rows[1].id, rows[2].id}, set(authorized_usage_records(self.admin).values_list("id", flat=True)))
+
+    def test_is_live_asks_the_database_once_per_object(self):
+        from dojo.pro.archived import is_live  # noqa: PLC0415 -- test-only import
+
+        finding = Finding.objects.get(pk=self.f1.pk)
+        with CaptureQueriesContext(connection) as ctx:
+            self.assertEqual((True, True, True), (is_live(finding), is_live(finding), is_live(finding)))
+        self.assertEqual(1, len(ctx.captured_queries))
+
+    def test_the_mitigation_default_skips_archived_findings(self):
+        from dojo.pro.workflow import services as workflow  # noqa: PLC0415 -- test-only import
+        from dojo.pro.workflow.models import FindingMitigationPolicy, MitigationPolicy  # noqa: PLC0415
+
+        if not MitigationPolicy.objects.filter(is_default=True).exists():
+            MitigationPolicy.objects.create(title="Ar Default", description="d", is_default=True)
+        FindingMitigationPolicy.objects.all().delete()
+        archive.archive(self.admin, ArchiveModel.FINDING, [self.f1.id], "Noise")
+        self.assertEqual(1, workflow.apply_default_to_findings([self.f1.id, self.f2.id]))
+        workflow.backfill_default()
+        self.assertEqual({self.f2.id, self.fb.id},
+                         set(FindingMitigationPolicy.objects.values_list("finding_id", flat=True)))
+
+    def test_an_archived_finding_is_neither_pushed_nor_delivered(self):
+        from types import SimpleNamespace  # noqa: PLC0415 -- test-only import
+
+        from dojo.pro.connectors import tasks as connector_tasks  # noqa: PLC0415 -- test-only import
+        from dojo.pro.rules import egress  # noqa: PLC0415 -- test-only import
+
+        archive.archive(self.admin, ArchiveModel.FINDING, [self.f1.id], "Noise")
+        self.assertEqual({"finding": self.f1.id, "result": "gone"}, connector_tasks.push_downstream(self.f1.id))
+        with self.assertRaises(egress.PermanentError) as refused:
+            egress._send_jira(SimpleNamespace(finding_id=self.f1.id, payload={}))
+        self.assertEqual("The finding is archived, so nothing was sent.", str(refused.exception))
+
+    def test_a_connector_sync_leaves_records_on_archived_rows_out(self):
+        from dojo.models import Product_API_Scan_Configuration  # noqa: PLC0415 -- test-only import
+        from dojo.pro.connectors.constants import RecordState  # noqa: PLC0415 -- test-only import
+        from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest  # noqa: PLC0415
+        from dojo.pro.connectors.services import syncable_records  # noqa: PLC0415 -- test-only import
+        from unittests.pro.test_connectors_upstream import ConnectorWorldMixin  # noqa: PLC0415
+
+        connector = ConnectorWorldMixin.make_connector.__func__(type(self))
+        configs = [Product_API_Scan_Configuration.objects.create(
+            product=product, tool_configuration=connector.tool_configuration, service_key_1=key)
+            for product, key in ((self.asset_a, "a"), (self.asset_b, "b"))]
+        on_a = UpstreamRecord.objects.create(connector=connector, vendor_id="a", state=RecordState.GOOD,
+                                             product=self.asset_a, engagement=self.test_a.engagement,
+                                             api_scan_configuration=configs[0])
+        on_b = UpstreamRecord.objects.create(connector=connector, vendor_id="b", state=RecordState.GOOD,
+                                             product=self.asset_b, api_scan_configuration=configs[1])
+        UpstreamRecordTest.objects.create(record=on_b, subtype="default", test=self.test_b)
+        self.assertEqual({on_a.id, on_b.id}, set(syncable_records(connector).values_list("id", flat=True)))
+        archive.archive(self.admin, ArchiveModel.ENGAGEMENT, [self.test_a.engagement_id], "Closed out")
+        archive.archive(self.admin, ArchiveModel.TEST, [self.test_b.id], "Old scan")
+        self.assertEqual(set(), set(syncable_records(connector).values_list("id", flat=True)))

@@ -43,6 +43,8 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
+from dojo.models import Product
+from dojo.pro.archived import live_q
 from dojo.pro.connectors.constants import ConnectorType, OperationStatus, OperationType
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamOperation
 from dojo.pro.connectors.registry import get_spec
@@ -323,6 +325,11 @@ def _stream_history(now):
 # The check
 # ---------------------------------------------------------------------------
 
+def _live_source_q(prefix=""):
+    """Sources not on an archived asset (P3 3.7): connector and rule sources have no asset and always qualify."""
+    return Q(**{f"{prefix}product__isnull": True}) | live_q(Product, f"{prefix}product__")
+
+
 def _scheduled_rules():
     return Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER).exclude(schedule={})
 
@@ -347,8 +354,9 @@ def sync_sources(now) -> Counter:
     counts["added"] += len(IngestionSource.objects.bulk_create(new, batch_size=BULK_BATCH, ignore_conflicts=True))
     open_anomaly = IngestionAnomaly.objects.filter(source=OuterRef("pk")).exclude(status=AnomalyStatus.RESOLVED)
     imported = recent.filter(product_id=OuterRef("product_id"), scan_type=OuterRef("scan_type"))
+    # An archived asset's stream is left as it was (archiving only hides): never removed while it is archived.
     gone = ((Q(kind=SourceKind.SCHEDULED_RULE) & ~Q(rule__in=rules))
-            | (Q(kind=SourceKind.API_IMPORT) & ~Exists(imported) & ~Exists(open_anomaly)))
+            | (Q(kind=SourceKind.API_IMPORT) & ~Exists(imported) & ~Exists(open_anomaly) & _live_source_q()))
     counts["removed"] += IngestionSource.objects.filter(gone).delete()[1].get(IngestionSource._meta.label, 0)
     return counts
 
@@ -411,7 +419,9 @@ def check_all(now=None) -> Counter:
         counts["disabled"] = 1
         return counts
     counts.update(sync_sources(now))
-    sources = list(IngestionSource.objects.select_related("connector", "rule").order_by("id"))
+    # An archived asset's streams are not judged (P3 3.7): no anomaly opens or resolves and no alert goes out while it
+    # is archived; the first check after the restore judges them again.
+    sources = list(IngestionSource.objects.filter(_live_source_q()).select_related("connector", "rule").order_by("id"))
     connector_ids = [s.connector_id for s in sources if s.kind == SourceKind.CONNECTOR]
     rule_ids = [s.rule_id for s in sources if s.kind == SourceKind.SCHEDULED_RULE]
     operations, last_syncs = _connector_history(connector_ids, now)
@@ -534,7 +544,9 @@ def claim_alerts(now, limit) -> list:
     passes over rows another one is claiming, and finds them stamped once that commits.
     """
     with transaction.atomic():
-        ids = list(IngestionAnomaly.objects.filter(status=AnomalyStatus.OPEN, notified_at__isnull=True)
+        # Never about an archived asset (its anomalies page is a 404): those stay unnotified until it is restored.
+        ids = list(IngestionAnomaly.objects.filter(_live_source_q("source__"), status=AnomalyStatus.OPEN,
+                                                    notified_at__isnull=True)
                    .select_for_update(skip_locked=True, of=("self",)).order_by("detected_at", "id")
                    .values_list("id", flat=True)[:limit])
         IngestionAnomaly.objects.filter(id__in=ids).update(notified_at=now)

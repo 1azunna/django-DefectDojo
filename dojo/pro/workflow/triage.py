@@ -98,7 +98,10 @@ class _ListRequest:
 
 
 def queue_queryset(user, triage_list: TriageList):
-    """The list's findings, filtered and ordered as the list shows them, with the id as the final tie-breaker."""
+    """
+    The list's findings that no archive hides, filtered and ordered as the list shows them, with the id as the final
+    tie-breaker.
+    """
     lister = finding_views.BaseListFindings(
         filter_name=triage_list.filter_name, product_id=triage_list.product_id,
         engagement_id=triage_list.engagement_id, test_id=triage_list.test_id)
@@ -106,7 +109,8 @@ def queue_queryset(user, triage_list: TriageList):
     with impersonate(user):
         findings = lister.get_filtered_findings()
         filtered = lister.filter_findings_by_form(_ListRequest(user, triage_list.query), findings).qs
-    return filtered.order_by(*filtered.query.order_by, "id")
+    # Archived findings are left out (P3 3.7): the detail pane refuses them, so the queue and its count never hold them.
+    return live(filtered).order_by(*filtered.query.order_by, "id")
 
 
 def queue_page(user, triage_list: TriageList, offset: int) -> dict:

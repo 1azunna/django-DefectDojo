@@ -59,3 +59,11 @@ def resume_archives(**kwargs):
     from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- celery app import order
 
     return archive.resume()
+
+
+@app.task(base=ProTask)
+def catch_up_restored(product_ids, **kwargs):
+    """After a restore: rescore, re-apply risk-based SLAs, regroup and refresh edge suggestions (``archive.catch_up``)."""
+    from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- celery app import order
+
+    return archive.catch_up(product_ids)
