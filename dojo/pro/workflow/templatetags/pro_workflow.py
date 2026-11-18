@@ -44,3 +44,25 @@ def findings_triage_button(context):
     if product_tab and not user_has_permission(request.user, product_tab.product, "edit"):
         return {"show": False}
     return {"show": True, "href": reverse("pro_finding_triage") + "?" + urlencode({"from": request.get_full_path()})}
+
+
+@register.inclusion_tag("pro/workflow/_finding_inline_edit.html", takes_context=True)
+def finding_inline_edit(context, finding):
+    """
+    Inline Editing on the OSS finding page: the editable values, the version they were read at, and the script.
+
+    Rendered only for users the OSS API lets PATCH the finding (edit); others get the page unchanged.
+    """
+    from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415
+    from dojo.pro.workflow import inline  # noqa: PLC0415
+
+    request = context.get("request")
+    user = getattr(request, "user", None)
+    if not user or not user_has_permission(user, finding, "edit"):
+        return {"show": False}
+    return {"show": True, "config": {
+        "url": reverse("pro_finding_inline_edit", args=(finding.id,)),
+        "version": inline.version_token(finding),
+        "values": inline.current_values(finding),
+        "severities": list(inline.SEVERITY_ORDER),
+    }}

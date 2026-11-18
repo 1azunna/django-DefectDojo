@@ -1,0 +1,2 @@
+{% load static display_tags %}{% if show %}{{ config|json_script:"dd-inline-edit-config" }}
+<script src="{% static "dojo/js/pro/inline-edit.js" %}?v={% static_v "dojo/js/pro/inline-edit.js" %}" defer></script>{% endif %}

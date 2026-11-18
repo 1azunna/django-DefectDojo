@@ -1,5 +1,6 @@
 from django.urls import path
 
+from dojo.pro.workflow.api.views import FindingInlineEditView
 from dojo.pro.workflow.ui import views
 
 urlpatterns = [
@@ -12,4 +13,5 @@ urlpatterns = [
     path("finding/triage", views.finding_triage, name="pro_finding_triage"),
     path("finding/triage/queue", views.finding_triage_queue, name="pro_finding_triage_queue"),
     path("finding/triage/finding/<int:finding_id>", views.finding_triage_finding, name="pro_finding_triage_finding"),
+    path("finding/<int:finding_id>/inline-edit", FindingInlineEditView.as_view(), name="pro_finding_inline_edit"),
 ]

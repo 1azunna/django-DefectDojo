@@ -3044,3 +3044,37 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 .dd-triage__help dt { margin: 0; white-space: nowrap; }
 .dd-triage__help dd { margin: 0; }
 .dd-triage__help-note { margin: .85rem 0 0; color: var(--dd-muted); font-size: .85rem; }
+
+/* Inline Editing on the OSS finding page (dojo/static/dojo/js/pro/inline-edit.js). */
+.dd-inline-field { position: relative; display: inline-flex; align-items: center; flex-wrap: wrap; gap: .3rem; max-width: 100%; }
+.dd-inline-field--block { display: block; }
+.dd-inline-field__value { border-radius: .3rem; padding: 0 .15rem; transition: background-color .15s, outline-color .15s; outline: 1px dashed transparent; outline-offset: 1px; }
+.dd-inline-field--editable > .dd-inline-field__value { cursor: pointer; }
+.dd-inline-field--editable:hover > .dd-inline-field__value,
+.dd-inline-field.is-editing > .dd-inline-field__value { background: var(--dd-hover); outline-color: var(--dd-line-2); }
+.dd-inline-field--block > .dd-inline-field__value { display: block; }
+.dd-inline-field__edit { display: inline-flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; padding: 0; border: 1px solid transparent; border-radius: .3rem; background: transparent; color: var(--dd-muted); font-size: .75rem; line-height: 1; opacity: .55; cursor: pointer; }
+.dd-inline-field:hover > .dd-inline-field__edit, .dd-inline-field__edit:focus-visible { opacity: 1; color: var(--dd-accent); border-color: var(--dd-line-2); background: var(--dd-card-bg); }
+.dd-inline-field__edit:focus-visible { outline: 2px solid var(--dd-accent); outline-offset: 1px; }
+.dd-inline-field--block > .dd-inline-field__edit { position: absolute; top: .25rem; right: .25rem; }
+.dd-inline-field__unsaved { font-family: inherit; }
+.dd-inline-field__unsaved[hidden], .dd-inline-field__error[hidden], .dd-inline-field__editor-error[hidden] { display: none; }
+.dd-inline-field__error { flex-basis: 100%; font-size: .8rem; font-weight: 400; }
+.dd-inline-field.has-error > .dd-inline-field__value { outline-color: var(--dd-danger); }
+.dd-inline-field__editor {
+  position: absolute; top: calc(100% + .35rem); left: 0; z-index: 1060; min-width: 18rem; max-width: min(36rem, 90vw);
+  display: flex; flex-direction: column; gap: .4rem; padding: .6rem; border: 1px solid var(--dd-card-border); border-radius: .5rem;
+  background: var(--dd-card-bg); color: var(--dd-text); box-shadow: var(--dd-shadow); font-size: .875rem; font-weight: 400; text-transform: none; letter-spacing: normal;
+}
+.dd-inline-field--block > .dd-inline-field__editor { position: static; max-width: none; margin-top: .5rem; box-shadow: none; }
+.dd-inline-field__editor .dd-input, .dd-inline-field__editor .dd-select { width: 100%; }
+.dd-inline-field__textarea { min-height: 12rem; resize: vertical; font-family: inherit; }
+.dd-inline-field__hint { color: var(--dd-muted); font-size: .75rem; }
+.dd-inline-field__empty { color: var(--dd-muted); font-style: italic; font-weight: 400; }
+.dd-inline-card { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1050; width: min(26rem, calc(100vw - 2.5rem)); box-shadow: var(--dd-shadow); }
+.dd-inline-card[hidden] { display: none; }
+.dd-inline-card__list { margin: 0 0 .6rem; color: var(--dd-text); overflow-wrap: anywhere; }
+.dd-inline-card__error { margin: 0 0 .6rem; }
+.dd-inline-card__error[hidden] { display: none; }
+.dd-inline-card__actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.dd-inline-field--cell > .dd-inline-field__editor { position: static; flex-basis: 100%; min-width: 14rem; margin-top: .35rem; box-shadow: none; }

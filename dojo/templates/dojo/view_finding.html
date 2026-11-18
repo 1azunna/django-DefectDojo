@@ -1123,6 +1123,7 @@
 {% endblock %}
 {% block postscript %}
     {{ block.super }}
+    {% load pro_workflow %}{% finding_inline_edit finding %}{# Pro: Inline Editing #}
     <script src="{% static "clipboard/dist/clipboard.min.js" %}"></script>
     <script type="application/javascript" src="{% static "jquery.hotkeys/jquery.hotkeys.js" %}"></script>
     <script type="text/javascript">
