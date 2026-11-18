@@ -16,7 +16,7 @@
             {% if counts %}
                 <div class="flex flex-col gap-2">
                     <p class="m-0">{% if label %}{% blocktrans with kind=level.label %}This archives the {{ kind }} <strong>{{ label }}</strong> and everything under it:{% endblocktrans %}{% else %}{% trans "This archives the selected findings:" %}{% endif %}</p>
-                    <ul class="m-0 pl-5 list-disc" data-archive-counts>
+                    <ul class="m-0 p-0 list-none flex flex-col gap-1" data-archive-counts>
                         {% for name, count in counts %}<li><span class="tabular-nums">{{ count|intcomma }}</span> {{ name }}</li>{% endfor %}
                     </ul>
                     <p class="m-0 text-text-muted">{% blocktrans count n=total %}{{ n }} record will be hidden from Pro pages. It is kept until it is restored.{% plural %}{{ n }} records will be hidden from Pro pages. They are kept until they are restored.{% endblocktrans %}</p>

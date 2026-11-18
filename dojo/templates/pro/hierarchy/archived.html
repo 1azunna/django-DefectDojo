@@ -10,7 +10,7 @@
         <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2" role="search">
             {% if page_size != page_sizes.0 %}<input type="hidden" name="page_size" value="{{ page_size }}">{% endif %}
             <label class="sr-only" for="pro-archived-model">{% trans "Type" %}</label>
-            <select id="pro-archived-model" name="model" class="dd-select" data-pro-autosubmit>
+            <select id="pro-archived-model" name="model" class="dd-select" style="width: 12rem;" data-pro-autosubmit>
                 <option value=""{% if not kind %} selected{% endif %}>{% trans "All Types" %}</option>
                 {% for value, label in kinds %}<option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
             </select>
