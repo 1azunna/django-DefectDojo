@@ -468,20 +468,34 @@ def source_name(source) -> str:
 
 
 def anomaly_message(anomaly) -> str:
-    """What the anomaly means, in Pro's words (its connector tile and threshold help)."""
+    """
+    What the anomaly means, in Pro's words (its connector tile and threshold help), in the source's own terms: a
+    connector's syncs, an API stream's imports, a rule's runs (rules are only ever stale).
+    """
     baseline = round(anomaly.baseline_value or 0)
     observed = anomaly.observed_value or 0
+    stream = anomaly.source.kind == SourceKind.API_IMPORT
     if anomaly.kind == AnomalyKind.VOLUME_DROP:
-        return _("The last run submitted %(observed)s findings, well below the median of %(count)s per run over the "
-                 "last 30 days. Check the tool filters, projects and credentials.") % {
+        return (_("The last import submitted %(observed)s findings, well below the median of %(count)s per import over "
+                  "the last 30 days. Check the tool filters, projects and credentials.") if stream else
+                _("The last sync submitted %(observed)s findings, well below the median of %(count)s per sync over the "
+                  "last 30 days. Check the tool filters, projects and credentials.")) % {
             "observed": observed, "count": baseline}
     if anomaly.kind == AnomalyKind.STALE:
+        if stream:
+            return _("The stream went %(count)s of its usual intervals without an import. Check that the service "
+                     "feeding it is still importing.") % {"count": observed}
+        if anomaly.source.kind == SourceKind.CONNECTOR:
+            return _("The source missed %(count)s scheduled syncs in a row. Check that its schedule is enabled and that "
+                     "the service feeding it is running.") % {"count": observed}
         return _("The source missed %(count)s scheduled runs in a row. Check that its schedule is enabled and that the "
                  "service feeding it is running.") % {"count": observed}
     if anomaly.kind == AnomalyKind.AUTH_FAILED:
         return _("The tool answered with HTTP 401 or 403. Update the credential in the connector settings.")
-    return _("The latest runs succeeded but submitted no findings. Over the last 30 days the source returned a median "
-             "of %(count)s findings per run. Check the tool filters, projects and credentials.") % {"count": baseline}
+    return (_("The latest import succeeded but submitted no findings. Over the last 30 days the source returned a "
+              "median of %(count)s findings per import. Check the tool filters, projects and credentials.") if stream else
+            _("The latest syncs succeeded but submitted no findings. Over the last 30 days the source returned a median "
+              "of %(count)s findings per sync. Check the tool filters, projects and credentials.")) % {"count": baseline}
 
 
 def anomaly_headline(anomaly) -> str:

@@ -168,7 +168,7 @@ def connector_anomalies(connector_ids) -> dict:
 
 def source_anomalies(source):
     """The source's anomalies, newest first (at most ANOMALY_HISTORY_LIMIT)."""
-    return list(IngestionAnomaly.objects.filter(source=source).select_related("acknowledged_by")
+    return list(IngestionAnomaly.objects.filter(source=source).select_related("source", "acknowledged_by")
                 .order_by("-detected_at", "-id")[:ANOMALY_HISTORY_LIMIT])
 
 

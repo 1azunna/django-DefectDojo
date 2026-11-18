@@ -561,6 +561,33 @@ class IngestionViewsTest(IngestionWorld, DojoTestCase):
     def ids(self, response):
         return [row["source"].id for row in response.context["rows"]]
 
+    def test_anomaly_messages_name_each_source_kinds_runs(self):
+        now = timezone.now()
+        rule_source = IngestionSource.objects.get(rule=self.rule)
+
+        def message(source, kind, observed=3, baseline=11.0):
+            anomaly = IngestionAnomaly(source=source, kind=kind, detected_at=now, observed_value=observed,
+                                       baseline_value=baseline)
+            return services.anomaly_message(anomaly)
+
+        for kind in (AnomalyKind.ZERO_RESULT, AnomalyKind.VOLUME_DROP, AnomalyKind.STALE):
+            stream, connector = message(self.source_a, kind), message(self.connector_source, kind)
+            self.assertIn("import", stream)
+            self.assertNotIn("sync", stream)
+            self.assertIn("sync", connector)
+            self.assertNotIn("import", connector)
+        self.assertIn("per import", message(self.source_a, AnomalyKind.ZERO_RESULT))
+        self.assertIn("per sync", message(self.connector_source, AnomalyKind.VOLUME_DROP))
+        self.assertIn("missed 3 scheduled syncs", message(self.connector_source, AnomalyKind.STALE))
+        rule = message(rule_source, AnomalyKind.STALE)
+        self.assertIn("missed 3 scheduled runs", rule)
+        self.assertNotIn("sync", rule)
+        # The stream's anomalies page renders its imports wording.
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("pro_ingestion_anomalies", args=[self.source_a.id]))
+        self.assertContains(page, "median of 11 findings per import")
+        self.assertNotContains(page, "per sync")
+
     def test_each_row_kind_needs_its_own_permission_and_hidden_assets_never_show(self):
         admin = self.page(self.admin, page_size=100)
         self.assertEqual({self.source_a.id, self.source_b.id, self.connector_source.id,
