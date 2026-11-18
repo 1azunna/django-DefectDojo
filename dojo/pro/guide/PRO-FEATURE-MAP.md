@@ -143,9 +143,9 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Explore | Assets › Needs Attention | `/ui/asset/needs-attention` | internal `assetOnboardingInbox` | Built (matches Pro) | explorer `pro_assets_needs_attention` (explorer/ui/urls.py:16-18); nav (nav:296) | remediation-explorer.md:828 | Includes the Unplaced reason (`explorer/constants.py:51`). |
 | Explore | Engagements › Active, All | `/ui/engagement/active`, `/ui/engagement/all` | — | OSS-equivalent | OSS `active_engagements`, `all_engagements`; nav (nav:299-300) | — | — |
 | Explore | Tests | `/ui/test/all` | — | Built with deviations | explorer `pro_tests` (explorer/ui/urls.py:31-32); nav (nav:304) | platform-settings.md:153; PROG:33 | Helper and annotation names differ from the spec. |
-| Explore | Findings › Active, Mitigated, All, Groups, Risk Accepted, Templates | `/ui/finding/*`, `/ui/finding-group/all`, `/ui/finding-template/all` | — | OSS-equivalent | OSS `open_findings`, `closed_findings`, `all_findings`, `open_finding_groups`, `accepted_findings`, `templates`; nav (nav:306-312) | — | Pro's lists add the Triage button (Keyboard Triage, built: P3 3.3), bulk Archive and Merge, and custom-field columns. |
+| Explore | Findings › Active, Mitigated, All, Groups, Risk Accepted, Templates | `/ui/finding/*`, `/ui/finding-group/all`, `/ui/finding-template/all` | — | OSS-equivalent | OSS `open_findings`, `closed_findings`, `all_findings`, `open_finding_groups`, `accepted_findings`, `templates`; nav (nav:306-312) | — | Pro's lists add the Triage button (Keyboard Triage, built: P3 3.3), bulk Archive (built: P3 3.7, through the existing Pro bulk-action include) and Merge, and custom-field columns. |
 | Explore | Surveys › Surveys, Questions | `/ui/survey/all`, `/ui/question/all` | — | OSS-equivalent | OSS `questionnaire`, `questions`; nav (nav:314-317) | — | — |
-| Explore | Archived (soft-removed records) | `/ui/archived` | `hierarchy_archive` | Missing | — | PROG:141 (upstream `archived_at` columns are never read or written) | Pro also adds a bulk Archive action to the Findings lists. Q8. |
+| Explore | Archived (soft-removed records) | `/ui/archived` | `hierarchy_archive` | Built with deviations | hierarchy `pro_archived` (`/archived`, hierarchy/ui/urls.py), `pro_archive` / `pro_archive_findings` (the Archive page), `/api/v2/archive/records/` and `{model}/{id}/archive_preview/` / `archive/`; services `dojo/pro/hierarchy/archive.py`, hiding helper `dojo/pro/archived.py`; nav EXPLORE › Archived | PROGRESS "Archive" | Q8. Archives Organizations, Assets, Engagements, Tests (with everything under them) and selected Findings, one `archive_batch` per action; Pro pages hide archived rows, OSS lists show them. Edit permission on every row (Pro: delete). No retention period or purge (Deleted On shows Never), no feature flag (Q18), no tree browsing of an archive's contents, no Triage Engine archive action. |
 
 ### 1.7 Settings
 
@@ -258,15 +258,15 @@ several Pro pages (PSIRT's 10 pages, the 6 Findings lists, and similar) counts o
 | Status | Rows |
 |---|---|
 | Built (matches Pro) | 14 |
-| Built with deviations | 41 |
+| Built with deviations | 42 |
 | Partial | 7 |
 | Locked/stub in fork | 6 |
-| Missing | 55 |
+| Missing | 54 |
 | OSS-equivalent | 21 |
 | Not applicable | 7 |
 | **Total** | **151** |
 
-Built in some form (the first three rows): 62 of 151 (41%). Locked or missing: 61 (40%).
+Built in some form (the first three rows): 63 of 151 (42%). Locked or missing: 60 (40%).
 
 ### 2.2 By area
 
@@ -277,7 +277,7 @@ Built in some form (the first three rows): 62 of 151 (41%). Locked or missing: 6
 | Agent Shield | 0 | 0 | 1 | 0 | 5 | 0 | 0 | 6 |
 | Connect | 0 | 7 | 0 | 2 | 1 | 0 | 0 | 10 |
 | Act | 3 | 6 | 0 | 2 | 3 | 0 | 1 | 15 |
-| Explore | 3 | 10 | 1 | 0 | 2 | 5 | 0 | 21 |
+| Explore | 3 | 11 | 1 | 0 | 1 | 5 | 0 | 21 |
 | Settings | 1 | 5 | 2 | 0 | 17 | 10 | 3 | 38 |
 | Off-nav, cross-cutting, flags | 0 | 1 | 3 | 1 | 22 | 5 | 1 | 33 |
 
@@ -424,7 +424,7 @@ All P1 items are small, need no new data, and are already settled by specs or fo
 | 3.4 | **Custom Fields** | prioritization.md:723 | L | 2.1 (flag with "Cannot Be Disabled") | One-way conversion of DojoMeta. | — | IG:206 (open) |
 | 3.5 | **Dedupe Pools** | prioritization.md:776 | L | Asset Hierarchy (built) | OSS dedup hooks. | — | IG:207 (open) |
 | 3.6 | **Matching Configuration and the global dedup flags** | prioritization.md:846; the three `global_*_dedup` flags | L | 3.5 | Rehash progress on big tables; Celery batches. | — | IG:208 (open) |
-| 3.7 | **Archive** | Archive and unarchive services writing upstream's `archived_at`/`archive_batch`. An Archived page. Pro pages hide archived rows; OSS lists stay unchanged. | M | — | Two list behaviours (Pro pages hide, OSS lists show) until upstream defines one. | hierarchy bulk actions | Q8 |
+| 3.7 | **Archive** | Archive and unarchive services writing upstream's `archived_at`/`archive_batch`. An Archived page. Pro pages hide archived rows; OSS lists stay unchanged. Built: PROGRESS "Archive". | M | — | Two list behaviours (Pro pages hide, OSS lists show) until upstream defines one. | hierarchy bulk actions | Q8 |
 | 3.8 | **Inline Editing** on finding and asset views | Pro JS enhancement of OSS view pages through a `Pro:` include. PATCH through `/api/v2/findings/` with permission checks. Offer reload on conflict. | L | — | The OSS template touch point; optimistic locking. | `DDPro` fetch with CSRF | Q17 |
 | 3.9 | **Webhook Receivers and Inbound Webhooks, plus the remaining rule stubs** | rules-engine.md:620 (receivers, `trigger.webhook`, `lookup.finding`); `trigger.scan_absence` after 2.3; `trigger.import_group`; `report.generate` after 2.5; asset nodes (rules-engine.md:905) | L | 2.3, 2.5 | A public URL: rate limits and payload caps. | rules engine runner | Q24 (IG:200), IG:202 |
 
