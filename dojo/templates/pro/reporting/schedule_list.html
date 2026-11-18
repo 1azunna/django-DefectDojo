@@ -76,7 +76,7 @@
                                     <span class="dd-tag dd-tag--ok">{% trans "Active" %}</span>
                                 {% endif %}
                                 {% if schedule.last_run_status %}<div class="text-xs mt-1"><a href="{% url 'pro_reporting_schedule_runs' schedule.id %}">{% trans "Last run:" %} <span class="dd-tag {{ schedule.last_run_status|status_tag }}">{{ schedule.last_run_status|run_status_label }}</span></a></div>{% endif %}
-                                {% if schedule.last_run_status == "failed" and schedule.last_run_error %}<div class="text-xs mt-1 text-[color:var(--dd-danger)]">{{ schedule.last_run_error|truncatechars:240 }}</div>{% endif %}
+                                {% if schedule.last_run_status == "failed" or schedule.last_run_status == "partly_sent" %}{% if schedule.last_run_error %}<div class="text-xs mt-1 text-[color:var(--dd-danger)]">{{ schedule.last_run_error|truncatechars:240 }}</div>{% endif %}{% endif %}
                             </td>
                         </tr>
                     {% endwith %}{% empty %}

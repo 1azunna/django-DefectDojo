@@ -24,9 +24,11 @@ and finding the report covers, and every organization it shows that holds none o
 whole email and the run records why, in the same words for an outside address and for a user without access. Every
 send attempt re-checks. Recipients are sent the message as Bcc, so no recipient learns another's address.
 
-Retries. Only a send that raised before the server accepted the message is retried (twice, 5 and 30 minutes later).
-The run is marked Sent as soon as the server accepts the message, before the connection closes, and a run a stopped
-worker left in Sending is failed, never resent: no recipient gets a run's email twice.
+Retries. Only a send that raised before the server accepted the message is retried (twice, 5 and 30 minutes later),
+including a send whose every recipient the server refused. The run is marked Sent as soon as the server accepts the
+message, before the connection closes, and a run a stopped worker left in Sending is failed, never resent: no recipient
+gets a run's email twice. When the server accepts the message for some recipients and refuses others, the run is
+Partly Sent: it names the refused recipients and the server's reply, and it is not resent.
 """
 from __future__ import annotations
 
@@ -332,7 +334,8 @@ def can_download_run(user, run):
         except PermissionDenied:
             return False
         return True
-    return run.status == RunStatus.SENT and is_recipient(user, run) and can_see_coverage(user, run.coverage or {})
+    return (run.status in {RunStatus.SENT, RunStatus.PARTLY_SENT} and is_recipient(user, run)
+            and can_see_coverage(user, run.coverage or {}))
 
 
 # ---- saving ------------------------------------------------------------------------------------------------------
@@ -524,20 +527,65 @@ def _deliver(run):
                                "everything the report covers, and %(a)s is not one. Nothing was sent to anyone.")
                              % {"a": ", ".join(refused)})
     message, delivery = _message(run, report, system_settings)
+    refused_by_server = {}
     connection = get_connection()
     try:
         connection.open()
+        _record_refusals(connection, refused_by_server)
         sent = connection.send_messages([message])
-    except Exception as exc:
+    except Exception as exc:  # every recipient refused (SMTPRecipientsRefused) included: nobody has it, so retry
         raise SendNotAcceptedError(failure_reason(exc)) from exc
     if not sent:
         raise SendNotAcceptedError(_("The mail server did not accept the message."))
     run.delivery = delivery
-    _finish(run, RunStatus.SENT)  # recorded before the connection closes: nothing after this resends
+    # Recorded before the connection closes: nothing after this resends
+    if refused_by_server:
+        _finish_partly_sent(run, refused_by_server)
+    else:
+        _finish(run, RunStatus.SENT)
     try:
         connection.close()
     except Exception:
         logger.warning("Closing the mail connection after report schedule run %s failed", run.pk)
+
+
+def _record_refusals(connection, refused):
+    """
+    Collect the recipients the SMTP server refuses while accepting the message for others. Django's SMTP backend drops
+    smtplib's ``sendmail`` result ({address: (code, reply)}), so the open connection's ``sendmail`` is wrapped to keep
+    it. A backend without an smtplib connection (console, locmem, file) reports no refusals.
+    """
+    smtp = getattr(connection, "connection", None)
+    send = getattr(smtp, "sendmail", None)
+    if send is None:
+        return
+
+    def sendmail(*args, **kwargs):
+        result = send(*args, **kwargs)
+        refused.update(result or {})
+        return result
+
+    smtp.sendmail = sendmail
+
+
+def _finish_partly_sent(run, refused_by_server):
+    """
+    Partly Sent: the server accepted the message for some recipients and refused the others. The run is never resent
+    (the accepted recipients already have it); it names each refused recipient with the server's reply. Only the
+    schedule's owner and superusers see a run, and these are the schedule's own recipients.
+    """
+    replies = {address_key(address): reply for address, reply in refused_by_server.items()}
+    refused = [a for a in run.recipients if address_key(a) in replies] or sorted(refused_by_server)
+    details = []
+    for address in refused:
+        code, text = (*tuple(replies.get(address_key(address)) or ()), None, b"")[:2]
+        text = " ".join((text.decode(errors="replace") if isinstance(text, bytes) else str(text or "")).split())[:200]
+        details.append(f"{address} ({' '.join(str(part) for part in (code, text) if part)})")
+    run.refused_recipients = refused
+    _finish(run, RunStatus.PARTLY_SENT, _(
+        "Partly sent: the mail server refused %(n)s of %(total)s recipients: %(refused)s. The others were sent the "
+        "email. It is not sent again, so nobody gets it twice.") % {
+        "n": len(refused), "total": len(run.recipients), "refused": "; ".join(details)})
 
 
 def _message(run, report, system_settings):
@@ -578,9 +626,10 @@ def _finish(run, status, error=""):
     run.error_message = error[:services.MAX_ERROR_LENGTH]
     run.finished_at = now
     run.retry_at = None
-    if status == RunStatus.SENT:
+    if status in {RunStatus.SENT, RunStatus.PARTLY_SENT}:
         run.sent_at = now
-    run.save(update_fields=["status", "error_message", "finished_at", "retry_at", "sent_at", "delivery"])
+    run.save(update_fields=["status", "error_message", "finished_at", "retry_at", "sent_at", "delivery",
+                            "refused_recipients"])
 
 
 def _fail(run, message):
@@ -604,7 +653,7 @@ def _record(run):
     from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import
 
     status = {RunStatus.SENT: Status.SUCCESS, RunStatus.GENERATED: Status.SUCCESS, RunStatus.FAILED: Status.FAILED,
-              RunStatus.RETRYING: Status.FAILED}.get(run.status)
+              RunStatus.RETRYING: Status.FAILED, RunStatus.PARTLY_SENT: Status.FAILED}.get(run.status)
     if status is None:
         return
     schedule = run.schedule

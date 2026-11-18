@@ -212,6 +212,7 @@ class RunStatus(models.TextChoices):
     SENDING = "sending", _("Sending")
     RETRYING = "retrying", _("Retrying")
     SENT = "sent", _("Sent")
+    PARTLY_SENT = "partly_sent", _("Partly Sent")  # the mail server refused some recipients and accepted the others
     GENERATED = "generated", _("Generated")  # no recipients: generation only, as Pro's schedules do
     FAILED = "failed", _("Failed")
 
@@ -239,6 +240,7 @@ STATUS_TAG.update({
     RunStatus.SENDING: "dd-tag--accent",
     RunStatus.RETRYING: "dd-tag--warn",
     RunStatus.SENT: "dd-tag--ok",
+    RunStatus.PARTLY_SENT: "dd-tag--warn",
     RunStatus.GENERATED: "dd-tag--ok",
 })
 UNFINISHED_RUN_STATUSES = (RunStatus.PENDING, RunStatus.GENERATING, RunStatus.SENDING, RunStatus.RETRYING)

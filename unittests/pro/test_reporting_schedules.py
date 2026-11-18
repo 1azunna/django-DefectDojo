@@ -36,6 +36,7 @@ class FlakySMTP:
     sendmail_errors = []
     quit_error = None
     accepted = []
+    refuse = {}
 
     def __init__(self, host="", port=0, **kwargs):
         pass
@@ -43,8 +44,11 @@ class FlakySMTP:
     def sendmail(self, from_addr, to_addrs, msg, *args, **kwargs):
         if FlakySMTP.sendmail_errors:
             raise FlakySMTP.sendmail_errors.pop(0)
-        FlakySMTP.accepted.append(sorted(to_addrs))
-        return {}
+        refused = {a: FlakySMTP.refuse[a] for a in to_addrs if a in FlakySMTP.refuse}
+        if refused and len(refused) == len(to_addrs):
+            raise smtplib.SMTPRecipientsRefused(refused)  # as smtplib does when it refuses every recipient
+        FlakySMTP.accepted.append(sorted(set(to_addrs) - set(refused)))
+        return refused
 
     def quit(self):
         if FlakySMTP.quit_error is not None:
@@ -55,8 +59,9 @@ class FlakySMTP:
 
 
 @contextmanager
-def flaky_smtp(sendmail_errors=(), quit_error=None):
+def flaky_smtp(sendmail_errors=(), quit_error=None, refuse=None):
     FlakySMTP.sendmail_errors, FlakySMTP.quit_error, FlakySMTP.accepted = list(sendmail_errors), quit_error, []
+    FlakySMTP.refuse = dict(refuse or {})
     with email_url(None), pro_backend(SMTP, EMAIL_HOST="mail.rs.example", EMAIL_PORT=1025, EMAIL_USE_TLS=False,
                                       EMAIL_USE_SSL=False, EMAIL_HOST_USER="", EMAIL_HOST_PASSWORD=""), \
             patch("smtplib.SMTP", FlakySMTP):
@@ -337,6 +342,25 @@ class ScheduleRunTest(ScheduleWorldMixin, DojoTestCase):
         run = schedule.runs.get()
         self.assertEqual((RunStatus.SENT, 1), (run.status, run.attempts))
         self.assertEqual([["rs-reader@example.com"]], smtp.accepted)
+
+    def test_server_refusing_some_recipients_marks_the_run_partly_sent_and_never_resends(self):
+        partly = self.schedule(self.reader, recipients=["rs-reader@example.com", "rs-admin@example.com"])
+        everyone = self.schedule(self.reader, recipients=["rs-admin@example.com"])
+        with flaky_smtp(refuse={"rs-admin@example.com": (550, b"5.1.1  mailbox unavailable")}) as smtp:
+            self.tick()
+            self.assertEqual([], self.tick())
+        run = partly.runs.get()
+        self.assertEqual((RunStatus.PARTLY_SENT, ["rs-admin@example.com"], 1),
+                         (run.status, run.refused_recipients, run.attempts))
+        self.assertEqual("Partly sent: the mail server refused 1 of 2 recipients: rs-admin@example.com (550 5.1.1 "
+                         "mailbox unavailable). The others were sent the email. It is not sent again, so nobody gets "
+                         "it twice.", run.error_message)
+        self.assertIsNotNone(run.sent_at)
+        self.assertEqual([["rs-reader@example.com"]], smtp.accepted)  # once, and only to the accepted recipient
+        # Every recipient refused: nobody has the email, so it is a failed send, retried as any other
+        refused = everyone.runs.get()
+        self.assertEqual((RunStatus.RETRYING, []), (refused.status, refused.refused_recipients))
+        self.assertIn("Attempt 1 was not sent: SMTPRecipientsRefused", refused.error_message)
 
     def test_run_left_sending_by_a_stopped_worker_is_failed_not_resent(self):
         schedule = self.schedule(self.reader, recipients=["rs-reader@example.com"], due=False)

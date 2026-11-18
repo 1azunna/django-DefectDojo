@@ -215,6 +215,8 @@ class ReportScheduleRun(models.Model):
     status = models.CharField(max_length=16, choices=RunStatus.choices, default=RunStatus.PENDING)
     attempts = models.PositiveSmallIntegerField(default=0)
     recipients = models.JSONField(default=list, blank=True)
+    # Recipients the mail server refused while accepting the message for the others (status Partly Sent)
+    refused_recipients = models.JSONField(default=list, blank=True)
     delivery = models.CharField(max_length=16, choices=Delivery.choices, blank=True, default="")
     report = models.ForeignKey(GeneratedReport, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     # What the emailed report covered (asset and organization ids), so a linked download re-checks it
