@@ -1,0 +1,156 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}sla-configurations{% endblock %}
+{% block pro_icon %}fa-solid fa-handshake{% endblock %}
+{% block pro_title %}{% trans "All Service Level Agreements" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Remediation deadlines by severity or risk, assignable per asset." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card mb-4" aria-labelledby="pro-risk-sla-title" data-pro-risk-sla>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-risk-sla-title">{% trans "Risk-Based SLAs" %}</h2>
+        <span class="dd-tag {% if risk_settings.enabled %}dd-tag--ok{% else %}dd-tag--neutral{% endif %}">{% if risk_settings.enabled %}{% trans "On" %}{% else %}{% trans "Off" %}{% endif %}</span>
+    </div>
+    <div class="dd-card__body flex flex-wrap items-center justify-between gap-3">
+        <p class="m-0 max-w-[880px] text-text-muted">
+            {% if risk_settings.enabled %}
+                {% trans "SLA configurations of type Risk give each finding the days of its Risk band; a new band moves the deadline without restarting the clock. Unscored findings keep their severity days until they are scored." %}
+            {% else %}
+                {% trans "Every SLA follows severity, exactly as in DefectDojo. Configurations of type Risk and the KEV cap take effect once risk-based SLAs are turned on." %}
+            {% endif %}
+            {% if can.superuser %}{% trans "Turning them on or off recalculates the deadlines of findings under Risk-type or KEV-capped configurations in the background; turning them off puts DefectDojo's severity deadlines back." %}{% endif %}
+        </p>
+        {% if can.superuser %}
+            <form method="post" action="{% url 'pro_sla_risk_settings' %}">
+                {% csrf_token %}
+                {% if not risk_settings.enabled %}<input type="hidden" name="enabled" value="on">{% endif %}
+                <button type="submit" class="dd-btn {% if risk_settings.enabled %}dd-btn--secondary{% else %}dd-btn--primary{% endif %}">
+                    <i class="fa-solid {% if risk_settings.enabled %}fa-toggle-off{% else %}fa-toggle-on{% endif %}" aria-hidden="true"></i>
+                    {% if risk_settings.enabled %}{% trans "Turn Off Risk-Based SLAs" %}{% else %}{% trans "Turn On Risk-Based SLAs" %}{% endif %}
+                </button>
+            </form>
+        {% else %}
+            <span class="text-sm text-text-muted">{% trans "Only a superuser can change this." %}</span>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card mb-4" aria-labelledby="pro-sla-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-sla-title">{% trans "All Service Level Agreements" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if can.add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_sla_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Service Level Agreement" %}</a>{% endif %}
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-sla-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-sla-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_sla_list' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label in columns %}
+                            <th scope="col" aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}">
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>
+                            </th>
+                        {% endfor %}
+                        {% for label in severity_columns %}<th scope="col" class="num">{% blocktrans %}{{ label }} Severity{% endblocktrans %}</th>{% endfor %}
+                        {% for label in risk_columns %}<th scope="col" class="num">{% blocktrans %}{{ label }} Risk{% endblocktrans %}</th>{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td class="w-8">
+                                {% if can.change or can.delete %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=row.config.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if can.change %}<a class="dd-menu__item" href="{% url 'pro_sla_edit' row.config.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Service Level Agreement" %}</a>{% endif %}
+                                        {% if can.delete and row.config.id != default_sla_id %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'pro_sla_delete' row.config.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Service Level Agreement" %}</a>{% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td class="num">{{ row.config.id }}</td>
+                            <td>{% if can.change %}<a href="{% url 'pro_sla_edit' row.config.id %}">{{ row.config.name }}</a>{% else %}{{ row.config.name }}{% endif %}
+                                {% if row.config.async_updating %}<span class="dd-tag dd-tag--accent ml-1" title="{% trans 'Finding SLA deadlines are being recalculated' %}"><i class="fa-solid fa-arrows-rotate fa-spin" aria-hidden="true"></i> {% trans "Recalculating" %}</span>{% endif %}</td>
+                            <td><span class="dd-tag {% if row.type == 'Risk' %}dd-tag--accent{% else %}dd-tag--info{% endif %}">{% if row.type == 'Risk' %}{% trans "Risk" %}{% else %}{% trans "Severity" %}{% endif %}</span>{% if row.cap %} <span class="dd-tag dd-tag--neutral" title="{% trans 'Deadlines are capped at the CISA KEV due date' %}">{% trans "KEV Cap" %}</span>{% endif %}</td>
+                            <td class="max-w-[220px] truncate" title="{{ row.config.description|default:'' }}">{{ row.config.description|default:"" }}</td>
+                            {% for days in row.severity %}<td class="num">{% if days is not None %}{% blocktrans count counter=days %}{{ counter }} day{% plural %}{{ counter }} days{% endblocktrans %}{% endif %}</td>{% endfor %}
+                            {% for days in row.risk %}<td class="num">{% if days is not None %}{% blocktrans count counter=days %}{{ counter }} day{% plural %}{{ counter }} days{% endblocktrans %}{% endif %}</td>{% endfor %}
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="12">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-handshake" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No service level agreements match" %}</p>
+                                {% if query %}<p class="dd-empty__text">{% trans "Clear the keyword search to see every service level agreement." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-criticality-sla-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-criticality-sla-title">{% trans "Criticality to SLA" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <p class="m-0 max-w-[760px]">{% trans "Assign an SLA configuration to every asset in a business-criticality band. Assets keep a hand-set SLA; only those on the default are moved." %}</p>
+            {% if can.superuser %}<a class="dd-btn dd-btn--primary dd-btn--sm" href="{% url 'pro_sla_mapping_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Mapping" %}</a>{% endif %}
+        </div>
+        {% if mappings %}
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr>
+                        {% if can.superuser %}<th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>{% endif %}
+                        <th scope="col">{% trans "Business Criticality" %}</th>
+                        <th scope="col">{% trans "Service Level Agreement" %}</th>
+                        <th scope="col">{% trans "Enabled" %}</th>
+                    </tr></thead>
+                    <tbody>
+                        {% for mapping in mappings %}
+                            <tr>
+                                {% if can.superuser %}
+                                <td class="w-8">
+                                    <details class="relative" data-pro-menu>
+                                        <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=mapping.criticality_label %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                        <div class="dd-menu absolute left-0 mt-1 w-max">
+                                            <a class="dd-menu__item" href="{% url 'pro_sla_mapping_edit' mapping.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Mapping" %}</a>
+                                            <a class="dd-menu__item dd-menu__item--danger" href="{% url 'pro_sla_mapping_delete' mapping.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Mapping" %}</a>
+                                        </div>
+                                    </details>
+                                </td>
+                                {% endif %}
+                                <td>{{ mapping.criticality_label }}</td>
+                                <td>{{ mapping.sla_configuration.name }}</td>
+                                <td>{% if mapping.enabled %}<i class="fa-solid fa-check text-[color:var(--dd-success,#1e7b34)]" aria-label="{% trans 'Enabled' %}"></i>{% else %}<i class="fa-solid fa-xmark text-[color:var(--dd-danger,#b3261e)]" aria-label="{% trans 'Disabled' %}"></i>{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="m-0 text-text-muted">{% trans "No criticality-to-SLA mappings yet." %}</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

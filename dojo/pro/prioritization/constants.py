@@ -131,3 +131,23 @@ DEFAULT_ENGINE_NAME = "Default"
 # Feed defaults (Pro's Finding Enrichment Settings).
 DEFAULT_EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 DEFAULT_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+
+class SLAConfigurationType(models.TextChoices):
+
+    """Pro's ``configuration_type`` of an SLA configuration."""
+
+    SEVERITY = "Severity", _("Severity")
+    RISK = "Risk", _("Risk")
+
+
+# Pro's defaults for a Risk-type SLA configuration (days to remediate per Risk band).
+DEFAULT_RISK_SLA_DAYS = {RiskBand.URGENT: 7, RiskBand.NEEDS_ACTION: 30, RiskBand.MEDIUM: 90, RiskBand.LOW: 120}
+# RiskSLAConfiguration field prefix per band: <prefix>_risk days, enforce_<prefix>_risk.
+RISK_SLA_FIELD = {RiskBand.URGENT: "urgent", RiskBand.NEEDS_ACTION: "needs_action", RiskBand.MEDIUM: "medium",
+                  RiskBand.LOW: "low"}
+# Pro's business-criticality bands (the values of dojo.Product.business_criticality).
+BUSINESS_CRITICALITY_CHOICES = (
+    ("very high", _("Very High")), ("high", _("High")), ("medium", _("Medium")), ("low", _("Low")),
+    ("very low", _("Very Low")), ("none", _("None")),
+)

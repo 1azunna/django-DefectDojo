@@ -1,0 +1,108 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}sla-configuration-form{% endblock %}
+{% block pro_icon %}fa-solid fa-handshake{% endblock %}
+{% block pro_title %}{% if config %}{% blocktrans with name=config.name %}Edit "{{ name }}" Service Level Agreement{% endblocktrans %}{% else %}{% trans "New Service Level Agreement" %}{% endif %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sla-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-sla-form-title">{% if config %}{% blocktrans with name=config.name %}Edit "{{ name }}" Service Level Agreement{% endblocktrans %}{% else %}{% trans "New Service Level Agreement" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body">
+        {% if not risk_enabled %}
+            <div class="dd-alert dd-alert--info mb-4" role="status"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div><p class="m-0">{% trans "Risk-based SLAs are off: findings follow the severity days below until a superuser turns them on under Service Level Agreements." %}</p></div></div>
+        {% endif %}
+        {% if config.async_updating %}
+            <div class="dd-alert dd-alert--warn mb-4" role="status"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i><div><p class="m-0">{% trans "Finding SLA expiration dates are currently being recalculated. The severity days cannot be changed until the calculation is complete." %}</p></div></div>
+        {% endif %}
+        <form method="post" novalidate class="flex flex-col gap-5" data-pro-sla-form>
+            {% csrf_token %}
+            {% if form.non_field_errors or risk_form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}{% for error in risk_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.name.id_for_label }}">{% trans "Name" %}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span></label>
+                <input type="text" name="{{ form.name.html_name }}" id="{{ form.name.id_for_label }}" value="{{ form.name.value|default:'' }}" maxlength="128" required class="dd-input w-full">
+                <p class="text-sm text-text-muted mt-1">{{ form.name.help_text }}</p>
+                {% for error in form.name.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label class="block font-semibold mb-1" for="{{ form.description.id_for_label }}">{% trans "Description" %}</label>
+                <input type="text" name="{{ form.description.html_name }}" id="{{ form.description.id_for_label }}" value="{{ form.description.value|default:'' }}" maxlength="512" class="dd-input w-full">
+                {% for error in form.description.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+                <label class="inline-flex items-center gap-2 font-semibold" for="{{ form.restart_sla_on_reactivation.id_for_label }}"><input type="checkbox" class="dd-checkbox" name="{{ form.restart_sla_on_reactivation.html_name }}" id="{{ form.restart_sla_on_reactivation.id_for_label }}"{% if form.restart_sla_on_reactivation.value %} checked{% endif %}{% if form.restart_sla_on_reactivation.field.disabled %} disabled{% endif %}> {% trans "Restart SLA on Finding Reactivation" %}</label>
+                <p class="text-sm text-text-muted mt-1">{{ form.restart_sla_on_reactivation.help_text }}</p>
+            </div>
+
+            <fieldset>
+                <legend class="font-semibold mb-1">{% trans "Service Level Configuration Type" %}</legend>
+                <p class="text-sm text-text-muted mb-2">{{ risk_form.configuration_type.help_text }}</p>
+                <div class="dd-segmented" role="radiogroup" aria-label="{% trans 'Service Level Configuration Type' %}">
+                    {% for choice in risk_form.configuration_type %}
+                        <label class="dd-segmented__item{% if choice.data.value == selected_type %} is-active{% endif %}" style="cursor: pointer;">
+                            <input type="radio" class="sr-only" name="{{ choice.data.name }}" value="{{ choice.data.value }}"{% if choice.data.value == selected_type %} checked{% endif %} data-pro-sla-type>
+                            {{ choice.choice_label }}
+                        </label>
+                    {% endfor %}
+                </div>
+                {% for error in risk_form.configuration_type.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+            </fieldset>
+
+            <fieldset data-pro-sla-section="Severity">
+                <legend class="font-semibold mb-1">{% trans "Days by Severity" %}</legend>
+                <p class="text-sm text-text-muted mb-2" data-pro-sla-note="Risk"{% if selected_type != "Risk" %} hidden{% endif %}>{% trans "Under Risk type these days still apply to findings that are not scored yet." %}</p>
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead><tr><th scope="col">{% trans "Severity" %}</th><th scope="col">{% trans "Days" %}</th><th scope="col">{% trans "Enforce" %}</th></tr></thead>
+                        <tbody>
+                            {% for label, days, enforce in severity_rows %}
+                                <tr>
+                                    <td class="font-semibold"><label for="{{ days.id_for_label }}">{{ label }}</label></td>
+                                    <td><input type="number" min="0" name="{{ days.html_name }}" id="{{ days.id_for_label }}" value="{{ days.value|default_if_none:'' }}" class="dd-input" style="max-width: 8rem;"{% if days.field.disabled %} disabled{% endif %}>
+                                        {% for error in days.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}</td>
+                                    <td><label class="inline-flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="{{ enforce.html_name }}" id="{{ enforce.id_for_label }}"{% if enforce.value %} checked{% endif %}{% if enforce.field.disabled %} disabled{% endif %}> <span class="sr-only">{% blocktrans %}Enforce {{ label }} Finding Days{% endblocktrans %}</span></label></td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </fieldset>
+
+            <fieldset data-pro-sla-section="Risk"{% if selected_type != "Risk" %} hidden{% endif %}>
+                <legend class="font-semibold mb-1">{% trans "Days by Risk" %}</legend>
+                <p class="text-sm text-text-muted mb-2">{% trans "A finding's deadline is its SLA start date plus the days of its current Risk. A new Risk (a KEV listing, an EPSS change, a rescore) moves the deadline without restarting the clock, so an old finding can breach at once." %}</p>
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead><tr><th scope="col">{% trans "Risk" %}</th><th scope="col">{% trans "Days" %}</th><th scope="col">{% trans "Enforce" %}</th></tr></thead>
+                        <tbody>
+                            {% for label, days, enforce in risk_rows %}
+                                <tr>
+                                    <td class="font-semibold"><label for="{{ days.id_for_label }}">{{ label }}</label></td>
+                                    <td><input type="number" min="1" max="3650" name="{{ days.html_name }}" id="{{ days.id_for_label }}" value="{{ days.value|default_if_none:'' }}" class="dd-input" style="max-width: 8rem;">
+                                        {% for error in days.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}</td>
+                                    <td><label class="inline-flex items-center gap-2"><input type="checkbox" class="dd-checkbox" name="{{ enforce.html_name }}" id="{{ enforce.id_for_label }}"{% if enforce.value %} checked{% endif %}> <span class="sr-only">{% blocktrans %}Enforce {{ label }} Risk Finding Days{% endblocktrans %}</span></label></td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </fieldset>
+
+            <div>
+                <label class="inline-flex items-center gap-2 font-semibold" for="{{ risk_form.cap_by_kev_due_date.id_for_label }}"><input type="checkbox" class="dd-checkbox" name="{{ risk_form.cap_by_kev_due_date.html_name }}" id="{{ risk_form.cap_by_kev_due_date.id_for_label }}"{% if risk_form.cap_by_kev_due_date.value %} checked{% endif %}> {% trans "Cap by KEV Due Date" %}</label>
+                <p class="text-sm text-text-muted mt-1">{{ risk_form.cap_by_kev_due_date.help_text }}</p>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_sla_list' %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/sla.js" %}?v={% static_v "dojo/js/pro/sla.js" %}"></script>
+{% endblock %}

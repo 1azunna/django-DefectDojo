@@ -1,10 +1,13 @@
 from django.contrib import admin
 
 from dojo.pro.prioritization.models import (
+    CriticalitySLAMapping,
     FindingEnrichmentSettings,
     FindingPriority,
     PrioritizationEngine,
     ProductPrioritization,
+    RiskSLAConfiguration,
+    RiskSLASettings,
 )
 
 
@@ -35,3 +38,37 @@ class FindingPriorityAdmin(admin.ModelAdmin):
 @admin.register(FindingEnrichmentSettings)
 class FindingEnrichmentSettingsAdmin(admin.ModelAdmin):
     list_display = ("__str__", "epss_lookup_enabled", "kev_lookup_enabled", "epss_last_status", "kev_last_status")
+
+
+class _ReadOnlyAdmin(admin.ModelAdmin):
+
+    """
+    Read-only: changes go through the Service Level Agreements pages, which recalculate the deadlines they move.
+
+    Deleting stays possible so an SLA configuration can still be deleted here with its Risk fields.
+    """
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(RiskSLASettings)
+class RiskSLASettingsAdmin(_ReadOnlyAdmin):
+    list_display = ("__str__", "enabled", "updated", "updated_by")
+
+
+@admin.register(RiskSLAConfiguration)
+class RiskSLAConfigurationAdmin(_ReadOnlyAdmin):
+    list_display = ("sla_configuration", "configuration_type", "urgent_risk", "needs_action_risk", "medium_risk",
+                    "low_risk", "cap_by_kev_due_date")
+
+
+@admin.register(CriticalitySLAMapping)
+class CriticalitySLAMappingAdmin(_ReadOnlyAdmin):
+    list_display = ("id", "business_criticality", "sla_configuration", "enabled", "updated_at")

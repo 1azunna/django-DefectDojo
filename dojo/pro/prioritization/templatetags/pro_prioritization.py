@@ -270,7 +270,18 @@ def finding_risk_panel(context, finding):
             user, "pro_prioritization.view_prioritizationengine")),
         "is_superuser": bool(user and user.is_superuser),
         "is_active": finding.active,
+        "sla_follows_risk": _sla_follows_risk(finding),
     }
+
+
+def _sla_follows_risk(finding):
+    """The SLA configuration's name when this finding's deadline follows its Risk band (risk-based SLAs on)."""
+    from dojo.pro.prioritization import sla  # noqa: PLC0415
+
+    product = finding.test.engagement.product
+    if not sla.follows_risk(product.sla_configuration_id):
+        return None
+    return product.sla_configuration.name
 
 
 @register.inclusion_tag("pro/prioritization/_asset_engine_row.html", takes_context=True)

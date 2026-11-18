@@ -130,6 +130,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
                 "product_id": self.asset_a.id, "scan_type": "Pro Unit Scan", "reimport": False, "findings": 1,
                 "imported_at": "2026-01-01T00:00:00+00:00"}),
             "dojo.pro.workflow.tasks.apply_default_to_findings": ((ids,), {}),
+            "dojo.pro.prioritization.tasks.recompute_sla_dates": (([1],), {}),
         }
 
     def test_every_pro_task_uses_the_read_only_guard(self):

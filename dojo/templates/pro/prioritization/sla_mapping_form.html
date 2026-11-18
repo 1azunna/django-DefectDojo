@@ -1,0 +1,42 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}sla-mapping-form{% endblock %}
+{% block pro_icon %}fa-solid fa-handshake{% endblock %}
+{% block pro_title %}{% if mapping %}{% trans "Edit Mapping" %}{% else %}{% trans "New Mapping" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Assign an SLA configuration to every asset in a business-criticality band. Assets keep a hand-set SLA; only those on the default are moved." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-mapping-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-mapping-form-title">{% if mapping %}{% trans "Edit Mapping" %}{% else %}{% trans "New Mapping" %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body">
+        {% if waiting %}
+            <div class="dd-alert dd-alert--info mb-4" role="status"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div><p class="m-0">{% blocktrans count counter=waiting %}{{ counter }} asset in this band is still on the default SLA configuration; it moves in the background.{% plural %}{{ counter }} assets in this band are still on the default SLA configuration; they move in the background.{% endblocktrans %}</p></div></div>
+        {% endif %}
+        <form method="post" novalidate class="flex flex-col gap-5">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% for field in form %}
+                <div>
+                    {% if field.name == "enabled" %}
+                        <label class="inline-flex items-center gap-2 font-semibold" for="{{ field.id_for_label }}"><input type="checkbox" class="dd-checkbox" name="{{ field.html_name }}" id="{{ field.id_for_label }}"{% if field.value %} checked{% endif %}> {{ field.label }}</label>
+                    {% else %}
+                        <label class="block font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span></label>
+                        <select name="{{ field.html_name }}" id="{{ field.id_for_label }}" class="dd-select w-full max-w-[420px]">
+                            {% for value, label in field.field.choices %}<option value="{{ value }}"{% if field.value|stringformat:"s" == value|stringformat:"s" %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                    {% endif %}
+                    <p class="text-sm text-text-muted mt-1">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+                </div>
+            {% endfor %}
+            <div class="flex items-center gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_sla_list' %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

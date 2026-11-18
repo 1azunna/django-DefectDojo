@@ -9,7 +9,12 @@ Prioritization models.
 ``ReachabilityVerdict``   one source's reachability verdict for one finding (scanner import, API or a person).
 ``FindingRiskInputs``     side table: the resolved reachability the engine scores (``Finding.pro_risk_inputs``).
                           Written by Celery only; pages read it.
+``RiskSLASettings``       singleton: whether risk-based SLAs are on (superuser-only; off by default).
+``RiskSLAConfiguration``  side table of ``dojo.SLA_Configuration``: Severity or Risk type, the days per Risk band and
+                          the KEV cap. No row = Severity type, no cap. No column on dojo_sla_configuration.
+``CriticalitySLAMapping`` a business-criticality band and the SLA configuration its assets on the default move to.
 """
+import pghistory
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator, URLValidator
 from django.db import models
@@ -17,13 +22,16 @@ from django.db.models import ProtectedError
 from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.prioritization.constants import (
+    BUSINESS_CRITICALITY_CHOICES,
     DEFAULT_EPSS_URL,
     DEFAULT_KEV_URL,
+    RISK_SLA_FIELD,
     SCALAR_MAX,
     SCALAR_MIN,
     VERDICT_CHOICES,
     Reachability,
     RiskBand,
+    SLAConfigurationType,
     VerdictSourceKind,
 )
 
@@ -293,3 +301,138 @@ class FindingRiskInputs(models.Model):
 
     def __str__(self):
         return f"{self.finding_id}: {self.reachability}"
+
+
+_AUDIT_META = {
+    "indexes": [
+        models.Index(fields=["pgh_created_at"]),
+        models.Index(fields=["pgh_label"]),
+        models.Index(fields=["pgh_context_id"]),
+    ],
+}
+
+
+def _tracked(model):
+    """Track a configuration model with pghistory, so the Audit Log lists every change."""
+    return pghistory.track(
+        pghistory.InsertEvent(),
+        pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+        pghistory.DeleteEvent(),
+        meta=_AUDIT_META,
+    )(model)
+
+
+@_tracked
+class RiskSLASettings(models.Model):
+
+    """Singleton (pk=1). Off by default: with it off every SLA follows severity exactly as in DefectDojo."""
+
+    enabled = models.BooleanField(
+        _("Risk-Based SLAs"), default=False,
+        help_text=_("When on, SLA configurations of type Risk set each finding's deadline from its Risk band, and a "
+                    "change of band moves the deadline without restarting the clock. When off, every SLA follows "
+                    "severity, and turning it off recalculates the deadlines Pro changed back to their severity "
+                    "deadlines."))
+    updated = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Risk-Based SLA Settings")
+        verbose_name_plural = _("Risk-Based SLA Settings")
+
+    def __str__(self):
+        return f"Risk-based SLAs ({'on' if self.enabled else 'off'})"
+
+    @classmethod
+    def load(cls):
+        """The singleton, or unsaved defaults when the row is missing (reading never writes)."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+
+def _risk_days(default, verbose_name, help_text):
+    return models.PositiveIntegerField(default=default, validators=[MinValueValidator(1), MaxValueValidator(3650)],
+                                       verbose_name=verbose_name, help_text=help_text)
+
+
+@_tracked
+class RiskSLAConfiguration(models.Model):
+
+    """Pro's Risk fields of an SLA configuration. An SLA configuration without a row is Severity type, no KEV cap."""
+
+    sla_configuration = models.OneToOneField("dojo.SLA_Configuration", on_delete=models.CASCADE, primary_key=True,
+                                             related_name="pro_risk_sla")
+    configuration_type = models.CharField(
+        _("Service Level Configuration Type"), max_length=16, choices=SLAConfigurationType.choices,
+        default=SLAConfigurationType.SEVERITY,
+        help_text=_("Indicates what basis the SLA will be calculated on for findings associated with this SLA "
+                    "configuration."))
+    urgent_risk = _risk_days(7, _("Urgent Risk Finding SLA Days"),
+                             _("The number of days to remediate an urgent risk finding."))
+    enforce_urgent_risk = models.BooleanField(default=True, verbose_name=_("Enforce Urgent Risk Finding SLA Days"), help_text=_(
+        "When enabled, urgent risk findings will be assigned an SLA expiration date based on the urgent risk finding SLA "
+        "days within this SLA configuration."))
+    needs_action_risk = _risk_days(30, _("Needs Action Risk Finding SLA Days"),
+                                   _("The number of days to remediate a needs action risk finding."))
+    enforce_needs_action_risk = models.BooleanField(default=True, verbose_name=_("Enforce Needs Action Risk Finding SLA Days"), help_text=_(
+        "When enabled, needs action risk findings will be assigned an SLA expiration date based on the needs action "
+        "risk finding SLA days within this SLA configuration."))
+    medium_risk = _risk_days(90, _("Medium Risk Finding SLA Days"),
+                             _("The number of days to remediate a medium risk finding."))
+    enforce_medium_risk = models.BooleanField(default=True, verbose_name=_("Enforce Medium Risk Finding SLA Days"), help_text=_(
+        "When enabled, medium risk findings will be assigned an SLA expiration date based on the medium risk finding SLA "
+        "days within this SLA configuration."))
+    low_risk = _risk_days(120, _("Low Risk Finding SLA Days"), _("The number of days to remediate a low risk finding."))
+    enforce_low_risk = models.BooleanField(default=True, verbose_name=_("Enforce Low Risk Finding SLA Days"), help_text=_(
+        "When enabled, low risk findings will be assigned an SLA expiration date based on the low risk finding SLA days "
+        "within this SLA configuration."))
+    cap_by_kev_due_date = models.BooleanField(
+        _("Cap by KEV Due Date"), default=False,
+        help_text=_("When enabled, enforced SLA expiration dates are capped at the CISA Known Exploited "
+                    "Vulnerabilities due date of the finding's CVEs (the earliest one)."))
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Risk SLA Configuration")
+        verbose_name_plural = _("Risk SLA Configurations")
+
+    def __str__(self):
+        return f"{self.sla_configuration_id}: {self.configuration_type}"
+
+    @property
+    def is_risk(self):
+        return self.configuration_type == SLAConfigurationType.RISK
+
+    def period_for(self, band):
+        """(days, enforce) for a Risk band."""
+        prefix = RISK_SLA_FIELD[band]
+        return getattr(self, f"{prefix}_risk"), getattr(self, f"enforce_{prefix}_risk")
+
+
+@_tracked
+class CriticalitySLAMapping(models.Model):
+
+    """
+    Pro's Criticality to SLA: assets in this business-criticality band that are on the default SLA configuration move
+    to ``sla_configuration``. Assets with a hand-set SLA configuration are never moved; nothing moves back when the
+    mapping is disabled or deleted.
+    """
+
+    business_criticality = models.CharField(
+        _("Business Criticality"), max_length=9, choices=BUSINESS_CRITICALITY_CHOICES, unique=True,
+        help_text=_("The asset business-criticality band this mapping applies to."))
+    sla_configuration = models.ForeignKey(
+        "dojo.SLA_Configuration", on_delete=models.CASCADE, related_name="+", verbose_name=_("Service Level Agreement"),
+        help_text=_("The SLA configuration assets in this criticality band should be moved to."))
+    enabled = models.BooleanField(_("Enabled"), default=True, help_text=_(
+        "When off, this mapping is ignored and no asset is reassigned from it."))
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("id",)
+        verbose_name = _("Criticality to SLA Mapping")
+        verbose_name_plural = _("Criticality to SLA Mappings")
+
+    def __str__(self):
+        return f"{self.business_criticality} -> {self.sla_configuration_id}"

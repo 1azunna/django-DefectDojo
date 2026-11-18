@@ -470,6 +470,7 @@ def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None
     existing = {fp.finding_id: fp for fp in FindingPriority.objects.filter(finding_id__in=row_ids)}
     now = timezone.now()
     upserts = []
+    band_changed = []
     for row in rows:
         engine = engines.get(assigned.get(row["test__engagement__product_id"])) or default
         if engine is None:
@@ -487,6 +488,8 @@ def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None
                 and current.factors == result.factors):
             continue
         stats["changed"] += 1
+        if current is None or current.risk != result.risk:
+            band_changed.append(row["id"])
         if changed_products is not None:
             changed_products.add(row["test__engagement__product_id"])
         upserts.append(FindingPriority(
@@ -498,6 +501,11 @@ def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None
             upserts, batch_size=500, update_conflicts=True, unique_fields=["finding"],
             update_fields=["priority", "risk", "risk_score", "factors", "engine", "calculated_at"],
         )
+    if band_changed:
+        # Risk-based SLAs: a new band moves the deadline (no-op while the setting is off).
+        from dojo.pro.prioritization import sla  # noqa: PLC0415 -- circular import
+
+        sla.rewrite_findings(band_changed, reason="rescored")
 
 
 def iter_id_chunks(queryset, size=RECALC_CHUNK_SIZE):
@@ -570,6 +578,9 @@ def set_override(finding, *, priority: float, risk: str | None, user=None):
                       "risk_score": risk_score_for(float(priority), thresholds[3]), "factors": factors,
                       "engine": engine, "overridden": True, "calculated_at": timezone.now()},
         )
+    from dojo.pro.prioritization import sla  # noqa: PLC0415 -- circular import
+
+    sla.rewrite_findings([finding.id], reason="priority set by hand")
     hooks.run_risk_recalculated([finding.test.engagement.product_id])
 
 

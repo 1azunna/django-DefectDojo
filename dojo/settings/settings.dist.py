@@ -1361,7 +1361,15 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.workflow.tasks.apply_default_policy",
         "schedule": crontab(hour=4, minute=15),
     },
+    "pro-criticality-sla-nightly": {  # Pro: Criticality to SLA, assets on the default SLA move to their band's
+        "task": "dojo.pro.prioritization.tasks.apply_criticality_sla",
+        "schedule": crontab(hour=4, minute=30),
+    },
 })
+
+# Pro: risk-based SLAs (dojo/pro/prioritization/sla.py). While the superuser setting is off (the default) it returns
+# OSS's severity period unchanged.
+FINDING_SLA_PERIOD_METHOD = "dojo.pro.prioritization.sla.finding_sla_period"
 
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,
 # and CIDRs for locations given as a bare IP. Parsed by dojo/pro/connectors/egress.py; empty refuses them all.

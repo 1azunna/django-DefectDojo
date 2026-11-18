@@ -1,0 +1,22 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}sla-configuration-delete{% endblock %}
+{% block pro_icon %}fa-solid fa-trash{% endblock %}
+{% block pro_title %}{% blocktrans with name=config.name %}Delete "{{ name }}" Service Level Agreement{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if blocked %}
+            <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{{ blocked }}</p></div></div>
+            <div><a class="dd-btn dd-btn--secondary" href="{% url 'pro_sla_list' %}">{% trans "Back to Service Level Agreements" %}</a></div>
+        {% else %}
+            <div class="dd-alert dd-alert--warn" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{% trans "No asset uses this SLA configuration. Deleting it removes its Risk fields and any Criticality to SLA mapping that points at it." %}</p></div></div>
+            <form method="post" class="flex items-center gap-2">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Service Level Agreement" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_sla_list' %}">{% trans "Cancel" %}</a>
+            </form>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

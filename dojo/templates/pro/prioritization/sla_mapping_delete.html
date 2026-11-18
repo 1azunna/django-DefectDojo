@@ -1,0 +1,17 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}sla-mapping-delete{% endblock %}
+{% block pro_icon %}fa-solid fa-trash{% endblock %}
+{% block pro_title %}{% trans "Delete Mapping" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body flex flex-col gap-4">
+        <div class="dd-alert dd-alert--warn" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{% blocktrans with band=mapping.criticality_label name=mapping.sla_configuration.name %}Delete the mapping of {{ band }} assets to "{{ name }}"? Assets it already moved keep their SLA configuration.{% endblocktrans %}</p></div></div>
+        <form method="post" class="flex items-center gap-2">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Mapping" %}</button>
+            <a class="dd-btn dd-btn--secondary" href="{% url 'pro_sla_list' %}">{% trans "Cancel" %}</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

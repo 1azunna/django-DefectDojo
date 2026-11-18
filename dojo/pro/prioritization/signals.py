@@ -6,8 +6,10 @@ Keep priorities current without touching OSS code paths.
 * After a finding is saved outside an import (UI/API edit, manual creation): the finding's asset is queued
   for one debounced recalculation (``tasks.schedule_product_recalculation``: at most one task per asset per
   30 s, whatever the number of saves).
-* After an asset is saved: when its business attributes changed, the same debounced recalculation.
-Nothing here computes in the request; each handler costs one cache operation.
+* After an asset is saved: when its business attributes changed, the same debounced recalculation; and, while it
+  is on the default SLA configuration, one Criticality to SLA check (``tasks.apply_criticality_sla``).
+* After a risk-based SLA setting or configuration changes: the hook's state is published once the change commits.
+Nothing here computes in the request; each handler costs one cache operation or one queued task.
 """
 import logging
 
@@ -94,3 +96,28 @@ def product_saved(sender, instance, created, **kwargs):
         transaction.on_commit(lambda: schedule_product_recalculation(instance.pk))
     except Exception:
         logger.exception("Could not queue priority recalculation for asset %s", instance.pk)
+
+
+def product_saved_for_sla(sender, instance, created, **kwargs):
+    """Criticality to SLA: an asset on the default SLA configuration may belong on its band's (dispatch only)."""
+    if kwargs.get("raw"):
+        return
+    from dojo.pro.prioritization import sla  # noqa: PLC0415 -- app registry
+    from dojo.pro.prioritization.tasks import apply_criticality_sla  # noqa: PLC0415 -- celery app import order
+
+    if instance.sla_configuration_id != sla.default_sla_configuration_id() or not instance.business_criticality:
+        return
+    product_id = instance.pk
+    try:
+        transaction.on_commit(lambda: dojo_dispatch_task(apply_criticality_sla, product_ids=[product_id],
+                                                         trigger="system"))
+    except Exception:
+        logger.exception("Could not queue the Criticality to SLA check for asset %s", product_id)
+
+
+def risk_sla_changed(sender, **kwargs):
+    if kwargs.get("raw"):
+        return
+    from dojo.pro.prioritization import sla  # noqa: PLC0415 -- app registry
+
+    sla.publish_on_commit()

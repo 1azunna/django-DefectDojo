@@ -5,6 +5,7 @@ Beat entries this app needs (CELERY_BEAT_SCHEDULE):
   pro-enrichment-sync-nightly      dojo.pro.prioritization.tasks.sync_enrichment       crontab(hour=2, minute=0)
   pro-priority-recalculate-nightly dojo.pro.prioritization.tasks.recalculate_all       crontab(hour=3, minute=30)
   pro-reachability-staleness-daily dojo.pro.prioritization.tasks.sweep_reachability    crontab(hour=4, minute=45)
+  pro-criticality-sla-nightly      dojo.pro.prioritization.tasks.apply_criticality_sla  crontab(hour=4, minute=30)
 """
 import logging
 import time
@@ -18,7 +19,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro import hooks
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
-from dojo.pro.prioritization import enrichment, services
+from dojo.pro.prioritization import enrichment, services, sla
 from dojo.pro.prioritization import reachability as reach
 from dojo.pro.read_only import ProTask
 
@@ -255,6 +256,7 @@ def _run_sync(config, trigger):
             if changed_findings:
                 findings_updated.update(changed_findings)
                 rescored["changed"] += services.recalculate_finding_ids(changed_findings)["changed"]
+                sla.rewrite_findings(changed_findings, reason=f"{key.upper()} updated")  # KEV cap; no-op while off
                 product_ids = (Finding.objects.filter(id__in=changed_findings)
                                .values_list("test__engagement__product_id", flat=True)
                                .distinct())
@@ -291,4 +293,39 @@ def _run_sync(config, trigger):
                         "findings_updated": result.findings_updated}
     if product_ids_updated:
         hooks.run_risk_recalculated(product_ids_updated)
+    return outcome
+
+
+@app.task(base=ProTask)
+def recompute_sla_dates(configuration_ids, after_id=0, reason="", trigger=Trigger.SYSTEM, limit=None, **kwargs):
+    """
+    Recompute the SLA deadlines of the findings on these SLA configurations' assets (the setting was turned on or off,
+    or a configuration's Risk fields changed). Bounded per run; an incomplete run queues the next one.
+    """
+    started = timezone.now()
+    sla.publish_state()  # this worker computes with the committed setting, not a value it read moments ago
+    limit = limit or sla.RECOMPUTE_MAX_FINDINGS
+    outcome = sla.recompute_configurations(configuration_ids, after_id=after_id, reason=reason, limit=limit)
+    record_event(source=Source.SYSTEM, provider="Risk-Based SLAs", operation="recompute_sla_dates",
+                 status=Status.SUCCESS, trigger=trigger, started_at=started, actor=get_current_user(),
+                 summary=(f"SLA deadlines recalculated ({reason or 'SLA change'}): {outcome['changed']:,} changed"
+                          + ("" if outcome["complete"] else "; the rest follow in the next run")),
+                 detail={"configuration_ids": list(configuration_ids), "after_id": after_id, **outcome})
+    if not outcome["complete"]:
+        dojo_dispatch_task(recompute_sla_dates, list(configuration_ids), after_id=outcome["last_id"], reason=reason,
+                           trigger=trigger, limit=limit, force_async=True)
+    return outcome
+
+
+@app.task(base=ProTask)
+def apply_criticality_sla(mapping_ids=None, product_ids=None, trigger=Trigger.SCHEDULED, **kwargs):
+    """Criticality to SLA: move assets on the default SLA configuration onto their band's (beat, mapping save, asset save)."""
+    started = timezone.now()
+    outcome = sla.apply_criticality_mappings(mapping_ids=mapping_ids, product_ids=product_ids)
+    if outcome.get("moved"):
+        record_event(source=Source.SYSTEM, provider="Criticality to SLA", operation="apply_criticality_sla",
+                     status=Status.SUCCESS, trigger=trigger, started_at=started, actor=get_current_user(),
+                     summary=(f"{outcome['moved']:,} assets moved onto their criticality band's SLA configuration"
+                              + ("" if outcome["complete"] else "; the rest follow in the next run")),
+                     detail=outcome)
     return outcome

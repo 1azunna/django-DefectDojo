@@ -22,6 +22,12 @@
                         <dt class="font-semibold">{% trans "Engine" %}</dt>
                         <dd>{% if engine %}{% if can_view_engine %}<a href="{% url 'pro_prioritization_engine' engine.id %}">{{ engine.name }}</a>{% else %}{{ engine.name }}{% endif %}{% else %}<span class="text-text-muted">{% trans "Engine deleted" %}</span>{% endif %}</dd>
                     </div>
+                    {% if sla_follows_risk %}
+                    <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2" data-pro-sla-follows-risk>
+                        <dt class="font-semibold">{% trans "SLA" %}</dt>
+                        <dd>{% blocktrans with name=sla_follows_risk %}SLA follows Risk ({{ name }}){% endblocktrans %}</dd>
+                    </div>
+                    {% endif %}
                     <div class="grid grid-cols-[140px_minmax(0,1fr)] gap-3 py-2">
                         <dt class="font-semibold">{% if fp.overridden %}{% trans "Set by hand" %}{% else %}{% trans "Calculated" %}{% endif %}</dt>
                         <dd title="{{ fp.calculated_at|date:'DATETIME_FORMAT' }}">{% blocktrans with when=fp.calculated_at|timesince %}{{ when }} ago{% endblocktrans %}{% if override.by %} {% blocktrans with who=override.by %}by {{ who }}{% endblocktrans %}{% endif %}{% if not is_active %} <span class="text-text-muted text-sm">&middot; {% trans "frozen while the finding is inactive" %}</span>{% endif %}</dd>
