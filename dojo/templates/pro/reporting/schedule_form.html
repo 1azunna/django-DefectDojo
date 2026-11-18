@@ -52,7 +52,7 @@
                 {% for e in form.file_format.errors %}<p class="text-sm text-[color:var(--dd-danger)] mt-1">{{ e }}</p>{% endfor %}
             </fieldset>
             <fieldset class="flex flex-col gap-3" data-pro-cadence-builder>
-                <legend class="block text-sm font-semibold mb-1">{% trans "Cadence" %}</legend>
+                <legend class="sr-only">{% trans "Cadence" %}</legend>
                 <div class="dd-grid dd-grid--2">
                     {% include "pro/reporting/_field.html" with field=form.cadence %}
                     {% include "pro/reporting/_field.html" with field=form.timezone %}

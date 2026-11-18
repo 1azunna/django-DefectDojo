@@ -29,7 +29,7 @@
                 <thead>
                     <tr>
                         <th scope="col"><span class="sr-only">{% trans "Schedule Actions" %}</span></th>
-                        {% for key, label, sortable in columns %}{% if sortable %}{% include "pro/reporting/_sort_th.html" %}{% else %}<th scope="col">{{ label }}</th>{% endif %}{% endfor %}
+                        {% for key, label, sortable in columns %}{% if sortable %}{% include "pro/reporting/_sort_th.html" %}{% else %}<th scope="col"{% if key == "cadence" %} style="min-width: 200px"{% endif %}>{{ label }}</th>{% endif %}{% endfor %}
                     </tr>
                 </thead>
                 <tbody>
@@ -56,12 +56,12 @@
                                     </div>
                                 </details>
                             </td>
-                            <td>
+                            <td style="min-width: 180px">
                                 <a href="{% url 'pro_reporting_schedule_edit' schedule.id %}">{{ schedule.display_name }}</a>
                                 {% if schedule.scope_label %}<div class="text-xs text-text-muted">{{ schedule.scope_label }}</div>{% endif %}
                             </td>
                             <td><span class="dd-tag dd-tag--neutral" title="{% blocktrans with user=schedule.created_by.username|default:'—' %}Runs as {{ user }}{% endblocktrans %}"><i class="fa-solid fa-server" aria-hidden="true"></i> {% trans "Instance" %}</span></td>
-                            <td>{{ schedule.template.name }}</td>
+                            <td style="min-width: 160px">{{ schedule.template.name }}</td>
                             <td>{{ schedule.get_file_format_display }}</td>
                             <td>{{ row.cadence }}</td>
                             <td class="whitespace-nowrap">{% if schedule.enabled %}{{ schedule.next_run|date:"M. d, Y h:i A"|default:"—" }}{% else %}—{% endif %}</td>
