@@ -226,6 +226,12 @@ class ScanCadenceEvaluationTest(ScanCadenceWorld, DojoTestCase):
         self.assertEqual(CadenceStatus.NEVER_SCANNED, self.status_of(policy, self.asset_c).status)
         self.assertEqual(1, DiagnosticEvent.objects.filter(operation=tasks.OPERATION, detail__scope="asset").count())
 
+    def test_post_import_without_enabled_policy_records_nothing(self):
+        self.policy(enabled=False)
+        self.assertIsNone(tasks.evaluate_scan_cadence_for_product(product_id=self.asset_a.id))
+        self.assertFalse(DiagnosticEvent.objects.filter(operation=tasks.OPERATION).exists())
+        self.assertFalse(ScanCadenceStatus.objects.exists())
+
     def test_evaluate_query_count_is_bounded(self):
         now = timezone.now()
 
@@ -322,8 +328,8 @@ class ScanCadenceAttestationTest(ScanCadenceWorld, DojoTestCase):
         response = self.client.get(reverse("pro_scan_cadence_attestation"), {
             "policy": policy.id, "start": today.isoformat(), "end": (today + timedelta(days=1)).isoformat(),
             "format": "csv"})
-        self.assertEqual(400, response.status_code)
-        self.assertContains(response, "Future dates are rejected", status_code=400)
+        self.assertNotIn("Content-Disposition", response)
+        self.assertContains(response, "Future dates are rejected")
 
     def test_attestation_cells_are_text(self):
         self.asset_c.name = '=HYPERLINK("http://example.com","x")'
@@ -342,10 +348,10 @@ class ScanCadenceAttestationTest(ScanCadenceWorld, DojoTestCase):
         self.client.force_login(self.reader)
         response = self.client.get(reverse("pro_scan_cadence_attestation"), {
             "policy": hidden.id, "start": today.isoformat(), "end": today.isoformat(), "format": "xlsx"})
-        self.assertEqual(400, response.status_code)
-        self.assertContains(response, "Choose a policy.", status_code=400)
-        self.assertNotContains(response, hidden.name, status_code=400)
-        self.assertNotContains(response, self.asset_b.name, status_code=400)
+        self.assertNotIn("Content-Disposition", response)
+        self.assertContains(response, "Choose a policy.")
+        self.assertNotContains(response, hidden.name)
+        self.assertNotContains(response, self.asset_b.name)
         visible = self.policy(name="SC Visible")
         response = self.client.get(reverse("pro_scan_cadence_attestation"), {
             "policy": visible.id, "start": today.isoformat(), "end": today.isoformat(), "format": "xlsx"})
@@ -433,9 +439,9 @@ class ScanCadenceViewsTest(ScanCadenceWorld, DojoTestCase):
                 self.assertEqual(200, self.client.get(reverse("pro_scan_cadence_attestation"), {
                     "policy": self.everything.id, "start": (today - timedelta(days=30)).isoformat(),
                     "end": today.isoformat(), "format": "csv"}).status_code)
-                self.assertEqual(400, self.client.get(reverse("pro_scan_cadence_attestation"), {
+                self.assertContains(self.client.get(reverse("pro_scan_cadence_attestation"), {
                     "policy": self.everything.id, "start": today.isoformat(), "end": "not-a-date",
-                    "format": "csv"}).status_code)
+                    "format": "csv"}), "Enter a valid end date.")
             writes = [q["sql"] for q in ctx.captured_queries if WRITE.search(q["sql"])]
             self.assertEqual([], writes, user.username)
 

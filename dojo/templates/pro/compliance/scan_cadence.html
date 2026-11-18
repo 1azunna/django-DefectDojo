@@ -178,9 +178,11 @@ fragment, compliance.js opens the dialog); without JavaScript they are plain lin
             </div>
             <div class="flex items-center gap-2">
                 <label class="font-medium" for="pro-sc-a-format">{% trans "Format" %}</label>
-                <select id="pro-sc-a-format" name="format" class="dd-select" data-dd-search="false">
-                    {% for value in attestation_formats %}<option value="{{ value }}"{% if value == attestation.format %} selected{% endif %}>{{ value }}</option>{% endfor %}
-                </select>
+                <div class="w-32">
+                    <select id="pro-sc-a-format" name="format" class="dd-select w-full" data-dd-search="false">
+                        {% for value in attestation_formats %}<option value="{{ value }}"{% if value == attestation.format %} selected{% endif %}>{{ value }}</option>{% endfor %}
+                    </select>
+                </div>
             </div>
             <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-download" aria-hidden="true"></i> {% trans "Download Attestation" %}</button></div>
         </form>

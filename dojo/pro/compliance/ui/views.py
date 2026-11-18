@@ -148,7 +148,7 @@ def _status_filters(request):
     }
 
 
-def _page(request, *, attestation_form=None, attestation_error="", status=200):
+def _page(request, *, attestation_form=None, attestation_error=""):
     user = request.user
     manage = queries.can_manage(user)
 
@@ -201,7 +201,7 @@ def _page(request, *, attestation_form=None, attestation_error="", status=200):
         "attestation_formats": ATTESTATION_FORMATS,
         "attestation_error": attestation_error,
         "today": today.isoformat(),
-    }, status=status)
+    })
 
 
 @login_required
@@ -215,23 +215,23 @@ def scan_cadence(request):
 @require_GET
 @bounded
 def attestation(request):
-    """The attestation file of one visible policy; a bad request re-renders the page with the reason (400)."""
+    """The attestation file of one visible policy; a bad request re-renders the page with the reason and no file."""
     form = AttestationForm(request.GET, user=request.user)
     if not form.is_valid():
         error = next(iter(form.errors.values()))[0]
-        return _page(request, attestation_form=form, attestation_error=error, status=400)
+        return _page(request, attestation_form=form, attestation_error=error)
     data = form.cleaned_data
     try:
         content = services.build_attestation(request.user, data["policy"], data["start"], data["end"], data["format"])
     except ValidationError as error:
-        return _page(request, attestation_form=form, attestation_error=error.messages[0], status=400)
+        return _page(request, attestation_form=form, attestation_error=error.messages[0])
     response = HttpResponse(content, content_type=CONTENT_TYPES[data["format"]])
     filename = services.attestation_filename(data["policy"], data["start"], data["end"], data["format"])
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response
 
 
-def _form_page(request, form, *, policy=None, status=200):
+def _form_page(request, form, *, policy=None):
     in_dialog = request.headers.get("HX-Request") == "true"
     labels = get_labels()
     selected = {name: str(form[name].value() or "") for name in ("scope_type", "product_type", "regulation",
@@ -263,7 +263,7 @@ def _form_page(request, form, *, policy=None, status=200):
         "test_type_options": list(form.fields["required_test_types"].queryset.values_list("id", "name")),
         "organization_label": labels.ORG_LABEL,
         "asset_label": labels.ASSET_LABEL,
-    }, status=200 if in_dialog else status)  # htmx swaps only 2xx: the dialog shows its errors from a 200
+    })  # errors re-render with 200: htmx swaps only 2xx responses into the dialog
 
 
 def _saved(request, policy, created):
@@ -289,7 +289,7 @@ def policy_add(request):
             policy.save()
             form.save_m2m()
             return _saved(request, policy, created=True)
-        return _form_page(request, form, status=400)
+        return _form_page(request, form)
     return _form_page(request, ScanCadencePolicyForm(user=request.user))
 
 
@@ -302,7 +302,7 @@ def policy_edit(request, pk):
         form = ScanCadencePolicyForm(request.POST, instance=policy, user=request.user)
         if form.is_valid():
             return _saved(request, form.save(), created=False)
-        return _form_page(request, form, policy=policy, status=400)
+        return _form_page(request, form, policy=policy)
     return _form_page(request, ScanCadencePolicyForm(instance=policy, user=request.user), policy=policy)
 
 

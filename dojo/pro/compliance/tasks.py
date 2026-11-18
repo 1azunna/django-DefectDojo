@@ -41,9 +41,12 @@ def evaluate_scan_cadence(**kwargs):
 
 @app.task(base=ProTask)
 def evaluate_scan_cadence_for_product(product_id, **kwargs):
-    """One asset against every enabled policy: dispatched by the post-import hook."""
-    from dojo.pro.compliance.services import evaluate_product  # noqa: PLC0415 -- app registry
+    """One asset against every enabled policy: dispatched by the post-import hook (nothing, not even an event, without one)."""
+    from dojo.pro.compliance.models import ScanCadencePolicy  # noqa: PLC0415 -- app registry
+    from dojo.pro.compliance.services import evaluate_product  # noqa: PLC0415
 
+    if not ScanCadencePolicy.objects.filter(enabled=True).exists():
+        return None  # every import dispatches this task: no Diagnostics event per import while no policy is enabled
     return run_evaluation(lambda now: evaluate_product(product_id, now), trigger=Trigger.AUTO,
                           detail={"scope": "asset", "product_id": product_id})
 
