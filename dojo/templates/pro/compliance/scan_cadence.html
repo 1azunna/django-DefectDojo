@@ -1,0 +1,202 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz display_tags %}
+{% comment %}
+Scan Cadence (Pro's /ui/scan-cadence): the Policies, Asset Status and Download Attestation cards on one page. Each
+table has its own pager (ppage / page). New Policy and Edit open the policy form in #pro-sc-policy-dialog (htmx
+fragment, compliance.js opens the dialog); without JavaScript they are plain links to the form page.
+{% endcomment %}
+{% block pro_page_key %}scan-cadence{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-check{% endblock %}
+{% block pro_title %}{% trans "Scan Cadence" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Track whether assets are scanned within their required interval." %} <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Statuses refresh hourly. Due means the scan interval has passed but the grace period is still open.' %}" aria-label="{% trans 'Statuses refresh hourly. Due means the scan interval has passed but the grace period is still open.' %}" role="img"></i>{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sc-policies-title" data-pro-sc-policies>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-policies-title">{% trans "Policies" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            {% if can_manage %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_scan_cadence_policy_add' %}" hx-get="{% url 'pro_scan_cadence_policy_add' %}" hx-target="#pro-sc-policy-dialog" hx-swap="innerHTML" data-pro-sc-policy-open><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Policy" %}</a>{% endif %}
+            <span class="flex-1"></span>
+            {% include "pro/explorer/_table_tools.html" with table="sc-policies" %}
+        </div>
+        {% include "pro/compliance/_pager.html" with pager=policy_pager %}
+        <div class="dd-table-wrap" data-pro-table="sc-policies" data-pro-default-hidden="grace test_types critical_functions notify updated">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for column in policy_columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in policy_rows %}{% with policy=item.policy %}
+                        <tr data-policy-id="{{ policy.id }}">
+                            <td class="w-8">
+                                {% if can_manage %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% trans 'Click for options on this policy.' %}" title="{% trans 'Click for options on this policy.' %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_scan_cadence_policy_edit' policy.id %}" hx-get="{% url 'pro_scan_cadence_policy_edit' policy.id %}" hx-target="#pro-sc-policy-dialog" hx-swap="innerHTML" data-pro-sc-policy-open><i class="fa-solid fa-pencil fa-fw" aria-hidden="true"></i> {% trans "Edit" %}</a>
+                                        <form method="post" action="{% url 'pro_scan_cadence_policy_delete' policy.id %}" class="m-0" data-pro-confirm-dialog="{% blocktrans with name=policy.name %}Delete the policy “{{ name }}”? Its asset statuses are removed with it. Tests and assets are not changed.{% endblocktrans %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item dd-menu__item--danger w-full text-left"><i class="fa-solid fa-trash-can fa-fw" aria-hidden="true"></i> {% trans "Delete" %}</button>
+                                        </form>
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td data-col="policy" class="max-w-[28rem]"><span class="block truncate" title="{{ policy.name }}">{{ policy.name }}</span></td>
+                            <td data-col="scope" class="max-w-[16rem]"><span class="block truncate" title="{{ item.scope }}">{{ item.scope }}</span></td>
+                            <td data-col="interval" class="tabular-nums">{{ policy.interval_days }}</td>
+                            <td data-col="enabled">{% if policy.enabled %}<i class="fa-solid fa-check" style="color: var(--dd-ok);" role="img" aria-label="{% trans 'Enabled' %}"></i>{% else %}<i class="fa-solid fa-xmark" style="color: var(--dd-danger);" role="img" aria-label="{% trans 'Disabled' %}"></i>{% endif %}</td>
+                            <td data-col="grace" class="tabular-nums" hidden>{{ policy.grace_days }}</td>
+                            <td data-col="test_types" class="max-w-[16rem]" hidden><span class="block truncate" title="{{ item.test_types }}">{% if item.test_types %}{{ item.test_types }}{% else %}{% trans "Any" %}{% endif %}</span></td>
+                            <td data-col="critical_functions" hidden>{% if policy.critical_functions_only %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+                            <td data-col="notify" hidden>{% if policy.notify %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+                            <td data-col="updated" class="whitespace-nowrap" hidden>{{ policy.updated_at|utc|date:"Y-m-d H:i" }}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ policy_columns|length|add:1 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-calendar-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No scan cadence policies yet." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/compliance/_pager.html" with pager=policy_pager bottom=True %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-sc-status-title" data-pro-sc-statuses>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-status-title">{% trans "Asset Status" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <form method="get" class="grid grid-cols-1 gap-3 md:grid-cols-3" role="search" aria-label="{% trans 'Filter asset statuses' %}">
+            {% for key, value in keep_status %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-f-status">{% trans "Status" %}</label>
+                <select id="pro-sc-f-status" name="status" class="dd-select w-full" data-pro-autosubmit>
+                    <option value="">{% trans "All Statuses" %}</option>
+                    {% for value, label in status_choices %}<option value="{{ value }}"{% if value == filters.status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-f-policy">{% trans "Policy" %}</label>
+                <select id="pro-sc-f-policy" name="policy" class="dd-select w-full" data-pro-autosubmit data-dd-search="true" data-placeholder="{% trans 'Any Policy' %}">
+                    <option value="">{% trans "Any Policy" %}</option>
+                    {% for value, label in options.policies %}<option value="{{ value }}"{% if value|stringformat:"s" == filters.policy %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-f-asset">{{ status_columns.0.label }}</label>
+                <select id="pro-sc-f-asset" name="asset" class="dd-select w-full" data-pro-autosubmit data-dd-search="true">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in options.assets %}<option value="{{ value }}"{% if value|stringformat:"s" == filters.asset %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-f-organization">{{ status_columns.5.label }}</label>
+                <select id="pro-sc-f-organization" name="organization" class="dd-select w-full" data-pro-autosubmit data-dd-search="true">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in options.organizations %}<option value="{{ value }}"{% if value|stringformat:"s" == filters.organization %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-f-regulation">{% trans "Regulation" %}</label>
+                <select id="pro-sc-f-regulation" name="regulation" class="dd-select w-full" data-pro-autosubmit data-dd-search="true">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in options.regulations %}<option value="{{ value }}"{% if value|stringformat:"s" == filters.regulation %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <noscript><div class="flex items-end"><button type="submit" class="dd-btn dd-btn--secondary">{% trans "Apply" %}</button></div></noscript>
+        </form>
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <span class="flex-1"></span>
+            {% include "pro/explorer/_table_tools.html" with table="sc-statuses" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/compliance/_pager.html" with pager=status_pager %}
+        <div class="dd-table-wrap" data-pro-table="sc-statuses" data-pro-default-hidden="organization last_test_type interval grace overdue_since">
+            <table class="dd-table">
+                <thead><tr>{% for column in status_columns %}{% include "pro/explorer/_th.html" %}{% endfor %}</tr></thead>
+                <tbody>
+                    {% for item in status_rows %}{% with row=item.row %}
+                        <tr data-status-id="{{ row.id }}">
+                            <td data-col="asset" class="max-w-[16rem]"><a class="block truncate" href="{% url 'view_product' row.product_id %}" style="color: var(--dd-link);" title="{{ row.product.name }}">{{ row.product.name }}</a></td>
+                            <td data-col="policy" class="max-w-[20rem]"><span class="block truncate" title="{{ row.policy.name }}">{{ row.policy.name }}</span></td>
+                            <td data-col="status"><span class="dd-tag {{ item.tag }} dd-tag--sm">{{ item.label }}</span></td>
+                            <td data-col="last_scan" class="whitespace-nowrap">{% if row.last_test_at %}{{ row.last_test_at|utc|date:"Y-m-d H:i" }}{% else %}<span class="dd-unavailable" title="{% trans 'No qualifying test.' %}"></span>{% endif %}</td>
+                            <td data-col="evaluated" class="whitespace-nowrap">{{ row.computed_at|utc|date:"Y-m-d H:i" }}</td>
+                            <td data-col="organization" class="max-w-[12rem]" hidden><span class="block truncate" title="{{ row.product.prod_type.name }}">{{ row.product.prod_type.name }}</span></td>
+                            <td data-col="last_test_type" hidden>{% if row.last_test_type %}{{ row.last_test_type.name }}{% else %}<span class="dd-unavailable" title="{% trans 'No qualifying test.' %}"></span>{% endif %}</td>
+                            <td data-col="interval" class="tabular-nums" hidden>{{ row.policy.interval_days }}</td>
+                            <td data-col="grace" class="tabular-nums" hidden>{{ row.policy.grace_days }}</td>
+                            <td data-col="overdue_since" class="whitespace-nowrap" hidden>{% if row.overdue_since %}{{ row.overdue_since|utc|date:"Y-m-d H:i" }}{% endif %}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ status_columns|length }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-calendar-check dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No evaluated assets match these filters." %}</p>
+                                {% if filtered %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/compliance/_pager.html" with pager=status_pager bottom=True %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-sc-attestation-title" id="attestation" data-pro-sc-attestation>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-attestation-title">{% trans "Download Attestation" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="get" action="{% url 'pro_scan_cadence_attestation' %}" class="flex flex-col gap-4">
+            <p class="m-0">{% trans "One row per visible asset in the selected policy." %} <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Gaps include the beginning and end of the reporting window. Dates are UTC and inclusive.' %}" aria-label="{% trans 'Gaps include the beginning and end of the reporting window. Dates are UTC and inclusive.' %}" role="img"></i></p>
+            {% if attestation_error %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{{ attestation_error }}</p></div></div>{% endif %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-sc-a-policy">{% trans "Policy" %}</label>
+                <select id="pro-sc-a-policy" name="policy" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Select a Policy' %}" required>
+                    <option value="">{% trans "Select a Policy" %}</option>
+                    {% for value, label in attestation_policies %}<option value="{{ value }}"{% if value|stringformat:"s" == attestation.policy %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="pro-sc-a-start">{% trans "Start" %}</label>
+                    <input id="pro-sc-a-start" type="date" name="start" value="{{ attestation.start }}" max="{{ today }}" class="dd-input w-full" required>
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="pro-sc-a-end">{% trans "End" %}</label>
+                    <input id="pro-sc-a-end" type="date" name="end" value="{{ attestation.end }}" max="{{ today }}" class="dd-input w-full" required>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <label class="font-medium" for="pro-sc-a-format">{% trans "Format" %}</label>
+                <select id="pro-sc-a-format" name="format" class="dd-select" data-dd-search="false">
+                    {% for value in attestation_formats %}<option value="{{ value }}"{% if value == attestation.format %} selected{% endif %}>{{ value }}</option>{% endfor %}
+                </select>
+            </div>
+            <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-download" aria-hidden="true"></i> {% trans "Download Attestation" %}</button></div>
+        </form>
+    </div>
+</section>
+
+{% if can_manage %}
+<dialog class="dd-dialog m-auto w-[min(40rem,calc(100vw-2rem))]" id="pro-sc-policy-dialog" aria-label="{% trans 'Cadence Policy' %}"></dialog>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Delete Policy" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Delete" %}</button></div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/compliance.js' %}?v={% static_v 'dojo/js/pro/compliance.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}The policy form on its own page: where New Policy / Edit lead without JavaScript (the page opens it in a dialog).{% endcomment %}
+{% block pro_page_key %}scan-cadence-policy-form{% endblock %}
+{% block pro_icon %}fa-solid fa-calendar-check{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body">{% include "pro/compliance/_policy_form.html" %}</div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/compliance.js' %}?v={% static_v 'dojo/js/pro/compliance.js' %}"></script>
+{% endblock %}

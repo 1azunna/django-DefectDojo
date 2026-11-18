@@ -1,0 +1,41 @@
+{% load i18n humanize %}{% comment %}
+Pro's pager row for one of the page's two tables ("Showing 1 to 10 of 25.", page buttons, rows per page). The page
+carries two tables, so links are built by the view with that table's own parameters (views._pager).
+  pager    page, total, page_size, page_sizes, size_param, links, previous, next, hidden, id
+  bottom   true for the copy under the table (its own select id)
+{% endcomment %}
+<div class="pro-pager flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-text-muted">
+    <div>
+        {% if pager.total %}
+            {% blocktrans with start=pager.page.start_index end=pager.page.end_index total=pager.total|intcomma %}Showing <strong class="text-text">{{ start }}</strong> to <strong class="text-text">{{ end }}</strong> of <strong class="text-text">{{ total }}</strong>.{% endblocktrans %}
+        {% else %}
+            {% blocktrans %}Showing <strong class="text-text">0</strong> to <strong class="text-text">0</strong> of <strong class="text-text">0</strong>.{% endblocktrans %}
+        {% endif %}
+    </div>
+    <div class="flex items-center gap-2">
+        <nav class="flex items-center gap-1" aria-label="{% trans 'Pagination' %}">
+            {% if pager.previous %}
+                <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pager.previous }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>
+            {% else %}
+                <span class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon opacity-40" aria-hidden="true"><i class="fa-solid fa-chevron-left"></i></span>
+            {% endif %}
+            {% if pager.total %}{% for link in pager.links %}
+                {% if link.gap %}<span class="px-1" aria-hidden="true">&hellip;</span>
+                {% elif link.current %}<span class="dd-btn dd-btn--secondary dd-btn--sm is-active" aria-current="page">{{ link.number }}</span>
+                {% else %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{{ link.url }}">{{ link.number }}</a>{% endif %}
+            {% endfor %}{% endif %}
+            {% if pager.next %}
+                <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pager.next }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>
+            {% else %}
+                <span class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon opacity-40" aria-hidden="true"><i class="fa-solid fa-chevron-right"></i></span>
+            {% endif %}
+        </nav>
+        <form method="get" class="flex items-center">
+            {% for key, value in pager.hidden %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+            <label class="sr-only" for="pro-sc-{{ pager.id }}-size{% if bottom %}-bottom{% endif %}">{% trans "Rows per page" %}</label>
+            <select id="pro-sc-{{ pager.id }}-size{% if bottom %}-bottom{% endif %}" name="{{ pager.size_param }}" class="dd-select dd-select--sm" data-pro-autosubmit data-dd-search="false">
+                {% for size in pager.page_sizes %}<option value="{{ size }}"{% if size == pager.page_size %} selected{% endif %}>{{ size }}</option>{% endfor %}
+            </select>
+        </form>
+    </div>
+</div>

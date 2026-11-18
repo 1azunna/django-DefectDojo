@@ -1,0 +1,85 @@
+{% load i18n %}{% comment %}
+Pro's New / Edit Cadence Policy form. In the dialog (htmx, in_dialog) it posts with hx-post and swaps itself; on its
+own page it is a plain POST. Only the selector of the chosen scope is shown (compliance.js); the server clears the
+others whatever is posted. Options come from the form's user-scoped querysets.
+{% endcomment %}
+{% if in_dialog %}<div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-sc-policy-title">{{ title }}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>{% endif %}
+<form method="post" action="{{ action }}" class="flex flex-col gap-4{% if in_dialog %} dd-dialog__body{% endif %}" novalidate data-pro-sc-policy-form{% if in_dialog %} hx-post="{{ action }}" hx-target="#pro-sc-policy-dialog" hx-swap="innerHTML"{% endif %}>
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+        <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+    {% endif %}
+    <div class="flex flex-col gap-2">
+        <label class="font-medium" for="{{ form.name.id_for_label }}">{{ form.name.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+        {{ form.name }}
+        {% for error in form.name.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2">
+        <label class="font-medium" for="id_scope_type">{% trans "Scope" %}</label>
+        <select id="id_scope_type" name="scope_type" class="dd-select w-full" data-dd-search="false" data-pro-sc-scope>
+            {% for value, label in scope_choices %}<option value="{{ value }}"{% if value == selected.scope_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.scope_type.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2" data-pro-sc-selector="product_type">
+        <label class="font-medium" for="id_product_type">{{ organization_label }}</label>
+        <select id="id_product_type" name="product_type" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Select an Organization' %}">
+            <option value=""></option>
+            {% for value, label in organization_options %}<option value="{{ value }}"{% if value|stringformat:"s" == selected.product_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.product_type.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2" data-pro-sc-selector="regulation">
+        <label class="font-medium" for="id_regulation">{% trans "Regulation" %}</label>
+        <select id="id_regulation" name="regulation" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Select a Regulation' %}">
+            <option value=""></option>
+            {% for value, label in regulation_options %}<option value="{{ value }}"{% if value|stringformat:"s" == selected.regulation %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.regulation.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2" data-pro-sc-selector="criticality">
+        <label class="font-medium" for="id_business_criticality">{% trans "Business Criticality" %}</label>
+        <select id="id_business_criticality" name="business_criticality" class="dd-select w-full" data-dd-search="false" data-placeholder="{% trans 'Select a Business Criticality' %}">
+            <option value=""></option>
+            {% for value, label in criticality_options %}<option value="{{ value }}"{% if value == selected.business_criticality %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.business_criticality.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2" data-pro-sc-selector="product">
+        <label class="font-medium" for="id_product">{{ asset_label }}</label>
+        <select id="id_product" name="product" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Select an Asset' %}">
+            <option value=""></option>
+            {% for value, label in product_options %}<option value="{{ value }}"{% if value|stringformat:"s" == selected.product %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.product.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="flex flex-col gap-2">
+        <label class="font-medium" for="id_required_test_types">{{ form.required_test_types.label }} <i class="fa-solid fa-circle-question text-text-muted" title="{{ form.required_test_types.help_text }}" aria-label="{{ form.required_test_types.help_text }}" role="img"></i></label>
+        <select id="id_required_test_types" name="required_test_types" multiple class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Any Test Type' %}">
+            {% for value, label in test_type_options %}<option value="{{ value }}"{% if value|stringformat:"s" in selected_types %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+        {% for error in form.required_test_types.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+    </div>
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="{{ form.interval_days.id_for_label }}">{{ form.interval_days.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+            {{ form.interval_days }}
+            {% for error in form.interval_days.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+        </div>
+        <div class="flex flex-col gap-2">
+            <label class="font-medium" for="{{ form.grace_days.id_for_label }}">{{ form.grace_days.label }}</label>
+            {{ form.grace_days }}
+            {% for error in form.grace_days.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+        </div>
+    </div>
+    {% for field in form %}{% if field.name == "critical_functions_only" or field.name == "notify" or field.name == "enabled" %}
+        <div class="flex flex-col gap-1">
+            <label class="inline-flex items-center gap-2" for="{{ field.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %}>
+                {{ field.label }}{% if field.help_text %} <i class="fa-solid fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-label="{{ field.help_text }}" role="img"></i>{% endif %}
+            </label>
+            {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+        </div>
+    {% endif %}{% endfor %}
+    <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
+</form>

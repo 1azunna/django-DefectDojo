@@ -1042,6 +1042,7 @@ INSTALLED_APPS = (
     "dojo.pro.mcp_oauth",  # Pro: MCP OAuth
     "dojo.pro.hierarchy",  # Pro: Asset Hierarchy
     "dojo.pro.attack_surface",  # Pro: Attack Surface (Dependency side tables)
+    "dojo.pro.compliance",  # Pro: Scan Cadence (pro_compliance side tables)
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",
@@ -1339,6 +1340,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-identity-purge-login-attempts": {
         "task": "dojo.pro.identity.tasks.purge_login_attempts",
         "schedule": crontab(hour=5, minute=15),
+    },
+    "pro-scan-cadence-evaluate-hourly": {
+        "task": "dojo.pro.compliance.tasks.evaluate_scan_cadence",
+        "schedule": crontab(minute=7),
     },
 })
 
