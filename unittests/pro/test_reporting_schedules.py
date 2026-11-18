@@ -429,6 +429,21 @@ class ScheduleViewsTest(ScheduleWorldMixin, DojoTestCase):
         self.assertIn("is not the email address of an active user you can see", errors[0])
         self.assertFalse(ReportSchedule.objects.exists())
 
+    def test_recipients_accept_display_names_and_store_the_bare_address(self):
+        self.client.force_login(self.reader)
+        add = reverse("pro_reporting_schedule_add")
+        response = self.client.post(add, self.form_data(
+            recipients='"Reader, Pro" <RS-reader@example.com>\nPro Reader <rs-reader@EXAMPLE.com>'))
+        self.assertRedirects(response, reverse("pro_reporting_schedules"), fetch_redirect_response=False)
+        self.assertEqual(["RS-reader@example.com"], ReportSchedule.objects.get().recipients)
+        # The DefectDojo-user rule still applies, to the bare address
+        errors = self.client.post(add, self.form_data(recipients="Admin <rs-admin@example.com>")).context["form"].errors
+        self.assertEqual([("Scheduled report emails go only to DefectDojo users, and rs-admin@example.com is not the "
+                           "email address of an active user you can see.")], errors["recipients"])
+        errors = self.client.post(add, self.form_data(recipients="Pro Reader <broken")).context["form"].errors
+        self.assertEqual(["Not an email address: Pro Reader <broken"], errors["recipients"])
+        self.assertEqual(1, ReportSchedule.objects.count())
+
     def test_cadence_builder_rejects_a_stepped_custom_minute(self):
         self.client.force_login(self.reader)
         response = self.client.post(reverse("pro_reporting_schedule_add"),

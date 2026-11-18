@@ -1,5 +1,6 @@
 import json
 import re
+from email.utils import getaddresses
 
 from django import forms
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -395,6 +396,28 @@ class GenerateReportForm(forms.Form):
             self.fields["scope_id"].required = True
 
 
+def _parse_recipients(text, bad):
+    """
+    The bare addresses in the Recipients box: one entry per line (or ;), each a bare address or ``Name <address>``
+    (several on a line separated by commas). Only the address is kept; an entry that cannot be parsed is added to
+    ``bad`` as typed.
+    """
+    found = []
+    for raw in re.split(r"[\r\n;]+", text):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if "<" in entry or '"' in entry:
+            pairs = getaddresses([entry])
+            if all(address and "@" in address for _name, address in pairs):
+                found.extend(address for _name, address in pairs)
+            else:
+                bad.append(entry)
+        else:
+            found.extend(part for part in re.split(r"[\s,]+", entry) if part)
+    return found
+
+
 class ReportScheduleForm(GenerateReportForm):
 
     """
@@ -424,7 +447,7 @@ class ReportScheduleForm(GenerateReportForm):
                                  widget=forms.Select(attrs={"class": "dd-select", "style": "width: 100%"}))
     recipients = forms.CharField(
         label=_("Recipients"), required=False, max_length=4000,
-        help_text=_("Email addresses of DefectDojo users, one per line. Each run emails the file to them, and "
+        help_text=_("Email addresses of DefectDojo users, one per line (Name <address> works too). Each run emails the file to them, and "
                     "only if every one of them can see everything the report covers. Leave empty to only generate "
                     "the report into Generated Reports."),
         widget=forms.Textarea(attrs={"class": "dd-input", "rows": 3, "style": "width: 100%",
@@ -491,14 +514,13 @@ class ReportScheduleForm(GenerateReportForm):
     def clean_recipients(self):
         from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
-        addresses, seen = [], set()
-        for address in re.split(r"[\s,;]+", self.cleaned_data.get("recipients") or ""):
+        addresses, seen, bad = [], set(), []
+        for address in _parse_recipients(self.cleaned_data.get("recipients") or "", bad):
             if address and schedules.address_key(address) not in seen:
                 seen.add(schedules.address_key(address))
                 addresses.append(address)
         if len(addresses) > MAX_SCHEDULE_RECIPIENTS:
             raise ValidationError(_("A schedule emails at most %(n)s recipients.") % {"n": MAX_SCHEDULE_RECIPIENTS})
-        bad = []
         for address in addresses:
             try:
                 validate_email(address)
