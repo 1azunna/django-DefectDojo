@@ -122,6 +122,8 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.attack_surface.tasks.capture_images": ((self.asset_a.id, [{"image": {
                 "registry": "registry.example.com", "repository": "acme/web", "tag": "1", "digest": "",
                 "oci_source": "", "oci_revision": ""}, "finding_ids": ids}]), {}),
+            "dojo.pro.compliance.tasks.evaluate_scan_cadence_for_product": ((), {"product_id": self.asset_a.id}),
+            "dojo.pro.compliance.tasks.evaluate_scan_cadence_policy": ((), {"policy_id": 1}),
         }
 
     def test_every_pro_task_uses_the_read_only_guard(self):
