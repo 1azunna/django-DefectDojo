@@ -100,9 +100,11 @@ def _insert(finding_ids, policy_id) -> int:
     return len(created)
 
 
-def backfill_default(max_chunks=APPLY_MAX_CHUNKS, chunk=APPLY_CHUNK) -> dict:
+def backfill_default(max_chunks=APPLY_MAX_CHUNKS, chunk=APPLY_CHUNK, after_id=0) -> dict:
     """
-    Give the default policy to findings without one, at most ``max_chunks`` x ``chunk`` findings per call.
+    Give the default policy to findings without one, at most ``max_chunks`` x ``chunk`` findings with an id above
+    ``after_id`` per call. Returns {"written", "complete", "last_id"}; an incomplete run is continued from
+    ``last_id`` (``tasks.apply_default_policy`` queues that run itself).
 
     Walks findings by id (keyset), reading the default again for every chunk, so a default changed part-way is used
     for the rest. One run at a time: a run that finds another one going returns ``{"skipped": "already running"}``.
@@ -112,7 +114,7 @@ def backfill_default(max_chunks=APPLY_MAX_CHUNKS, chunk=APPLY_CHUNK) -> dict:
     if not cache.add(APPLY_LOCK_KEY, value=True, timeout=APPLY_LOCK_SECONDS):
         return {"skipped": "already running"}
     try:
-        written, last, complete = 0, 0, False
+        written, last, complete = 0, after_id, False
         for _ in range(max_chunks):
             policy_id = default_policy_id()
             if policy_id is None:
@@ -125,6 +127,6 @@ def backfill_default(max_chunks=APPLY_MAX_CHUNKS, chunk=APPLY_CHUNK) -> dict:
                 break
             written += _insert(ids, policy_id)
             last = ids[-1]
-        return {"written": written, "complete": complete}
+        return {"written": written, "complete": complete, "last_id": last}
     finally:
         cache.delete(APPLY_LOCK_KEY)

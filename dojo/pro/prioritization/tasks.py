@@ -256,7 +256,7 @@ def _run_sync(config, trigger):
             if changed_findings:
                 findings_updated.update(changed_findings)
                 rescored["changed"] += services.recalculate_finding_ids(changed_findings)["changed"]
-                sla.rewrite_findings(changed_findings, reason=f"{key.upper()} updated")  # KEV cap; no-op while off
+                sla.rewrite_findings_safely(changed_findings, reason=f"{key.upper()} updated")  # KEV cap; no-op while off
                 product_ids = (Finding.objects.filter(id__in=changed_findings)
                                .values_list("test__engagement__product_id", flat=True)
                                .distinct())

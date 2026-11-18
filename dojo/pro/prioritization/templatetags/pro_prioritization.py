@@ -8,6 +8,7 @@ Risk display for templates.
 
 An unscored finding renders an em dash with the reason, never a default band.
 """
+import logging
 from datetime import date
 
 from django import template
@@ -17,6 +18,7 @@ from django.utils.translation import gettext as _
 from dojo.pro.prioritization.constants import BAND_ORDER, BAND_SLUG, Reachability, RiskBand
 
 register = template.Library()
+logger = logging.getLogger(__name__)
 
 DEFAULT_BANDS = [10, 47, 66, 100]
 TAG_CLASS = {
@@ -279,7 +281,11 @@ def _sla_follows_risk(finding):
     from dojo.pro.prioritization import sla  # noqa: PLC0415
 
     product = finding.test.engagement.product
-    if not sla.follows_risk(product.sla_configuration_id):
+    try:
+        if not sla.follows_risk(product.sla_configuration_id):
+            return None
+    except Exception:  # the finding page renders without the line rather than fail over it
+        logger.exception("Risk-based SLA state could not be read for finding %s", finding.id)
         return None
     return product.sla_configuration.name
 

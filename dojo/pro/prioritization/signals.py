@@ -105,14 +105,14 @@ def product_saved_for_sla(sender, instance, created, **kwargs):
     from dojo.pro.prioritization import sla  # noqa: PLC0415 -- app registry
     from dojo.pro.prioritization.tasks import apply_criticality_sla  # noqa: PLC0415 -- celery app import order
 
-    if instance.sla_configuration_id != sla.default_sla_configuration_id() or not instance.business_criticality:
-        return
-    product_id = instance.pk
-    try:
+    try:  # never break an asset save over a Criticality to SLA check
+        if instance.sla_configuration_id != sla.default_sla_configuration_id() or not instance.business_criticality:
+            return
+        product_id = instance.pk
         transaction.on_commit(lambda: dojo_dispatch_task(apply_criticality_sla, product_ids=[product_id],
                                                          trigger="system"))
     except Exception:
-        logger.exception("Could not queue the Criticality to SLA check for asset %s", product_id)
+        logger.exception("Could not queue the Criticality to SLA check for asset %s", instance.pk)
 
 
 def risk_sla_changed(sender, **kwargs):

@@ -1,6 +1,6 @@
 """Risk-based SLAs and Criticality to SLA (pro_prioritization): the SLA hook, rewrites, the switch, pages, mappings."""
 import re
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
 from django.db import connection
@@ -20,7 +20,7 @@ from dojo.pro.prioritization.models import (
     RiskSLAConfiguration,
     RiskSLASettings,
 )
-from dojo.vulnerability.models import Vulnerability
+from dojo.vulnerability.models import FindingVulnerabilityReference, Vulnerability
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
 from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
@@ -31,6 +31,8 @@ START = date(2026, 1, 1)
 RISK_DAYS = {RiskBand.URGENT: 5, RiskBand.NEEDS_ACTION: 20, RiskBand.MEDIUM: 60, RiskBand.LOW: 100}
 SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
 BANDIT = "Bandit Scan"
+CHECKMARX_ONE = "Checkmarx One Scan"
+SLA_LOGGER = "dojo.pro.prioritization.sla"
 
 
 def oss_period(finding):
@@ -69,6 +71,7 @@ class RiskSLAWorld(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
         super().setUp()
         sla.store_state(sla.OFF_STATE)
         sla._import_memo.clear()
+        sla._failed_ids.clear()
         # Whatever a test switches on, the next test starts from the database's state: off.
         self.addCleanup(sla.store_state, sla.OFF_STATE)
         self.addCleanup(sla._import_memo.clear)
@@ -407,3 +410,91 @@ class CriticalitySLATest(RiskSLAWorld):
             self.assertEqual({"moved": 1, "complete": True}, sla.apply_criticality_mappings(limit=2))
         self.assertEqual({self.risk_sla.id}, set(Product.objects.filter(id__in=[a.id for a in assets])
                                                  .values_list("sla_configuration_id", flat=True)))
+
+
+class RiskSLAGuardTest(RiskSLAWorld):
+
+    """The hook never fails a save: OSS's period whenever Pro's part cannot be computed."""
+
+    def kev_capped(self):
+        RiskSLAConfiguration.objects.filter(sla_configuration=self.risk_sla).update(cap_by_kev_due_date=True)
+        self.switch(on=True)
+
+    def test_no_sla_configuration_gives_oss_values(self):
+        self.switch(on=True)
+        finding = self.finding(severity="Critical")
+        self.band(finding, RiskBand.URGENT)
+        with patch.object(Finding, "get_sla_configuration", return_value=None), self.assertNoLogs(SLA_LOGGER, "ERROR"):
+            self.assertEqual((None, None), Finding.objects.get(id=finding.id).get_sla_period())
+            self.assertEqual((None, None), oss_period(Finding.objects.get(id=finding.id)))
+            self.assertIsNone(self.saved_deadline(finding))
+
+    def test_kev_cap_with_a_datetime_start_date(self):
+        self.kev_capped()
+        finding = self.finding(cves=("CVE-2026-0201",), known_exploited=True)
+        Vulnerability.objects.filter(vulnerability_id="CVE-2026-0201").update(kev_due_date=START + timedelta(days=3))
+        self.band(finding, RiskBand.MEDIUM)
+        finding = Finding.objects.get(id=finding.id)
+        finding.sla_start_date = datetime(2026, 1, 1, 12, 30, tzinfo=UTC)  # as reimport's SLA restart sets it
+        with self.assertNoLogs(SLA_LOGGER, "ERROR"):
+            finding.save_no_options()
+        finding.refresh_from_db()
+        self.assertEqual((START, START + timedelta(days=3)), (finding.sla_start_date, finding.sla_expiration_date))
+
+    def test_error_in_the_pro_part_saves_with_oss_dates_and_logs_once(self):
+        self.kev_capped()
+        kev = self.finding(title="KEV", cves=("CVE-2026-0301",), known_exploited=True)
+        self.band(kev, RiskBand.URGENT)
+        banded = self.finding(title="Banded")
+        with patch("dojo.pro.prioritization.sla.kev_due_date", side_effect=RuntimeError("secret-finding-text")), \
+                self.assertLogs(SLA_LOGGER, "ERROR") as logs:
+            self.assertEqual(oss_deadline(kev), self.saved_deadline(kev))
+            self.assertEqual(oss_deadline(kev), self.saved_deadline(kev))
+        self.assertEqual(1, len(logs.records))
+        self.assertIn(f"finding {kev.id} (RuntimeError)", logs.output[0])
+        self.assertNotIn("secret-finding-text", logs.output[0])
+        with patch.object(FindingPriority.objects, "filter", side_effect=RuntimeError("band lookup down")), \
+                self.assertLogs(SLA_LOGGER, "ERROR") as logs:
+            self.assertEqual(oss_deadline(banded), self.saved_deadline(banded))
+        self.assertEqual(1, len(logs.records))
+
+    def test_reimport_restart_with_datetime_start_under_kev_cap(self):
+        """Reimport reactivation restarts the SLA with a datetime start; the KEV-capped Risk deadline still applies."""
+        SLA_Configuration.objects.filter(id=self.risk_sla.id).update(restart_sla_on_reactivation=True)
+        self.kev_capped()
+        cve = "CVE-2026-0401"
+        due = timezone.now().date() + timedelta(days=3)
+        vulnerability = Vulnerability.objects.create(vulnerability_id=cve, known_exploited=True, kev_due_date=due)
+        options = {"scan_type": CHECKMARX_ONE, "user": self.admin, "lead": self.admin, "environment": self.environment,
+                   "minimum_severity": "Info", "active": True, "verified": True, "scan_date": None}
+        scans = get_unit_tests_scans_path("") / "checkmarx_one"
+        with (scans / "many_findings.json").open(encoding="utf-8") as scan:
+            test, *_ = DefaultImporter(engagement=self.test_a.engagement, close_old_findings=False,
+                                       **options).process_scan(scan)
+        findings = Finding.objects.filter(test=test).exclude(severity="Info")
+        ids = list(findings.values_list("id", flat=True))
+        self.assertTrue(ids)
+        findings.update(known_exploited=True)
+        FindingVulnerabilityReference.objects.bulk_create(
+            [FindingVulnerabilityReference(finding_id=fid, vulnerability=vulnerability, order=99) for fid in ids])
+        with (scans / "no_findings.json").open(encoding="utf-8") as scan:
+            DefaultReImporter(test=test, close_old_findings=True, **options).process_scan(scan)
+        self.assertFalse(Finding.objects.filter(id__in=ids, active=True).exists())
+        with self.assertNoLogs(SLA_LOGGER, "ERROR"), (scans / "many_findings.json").open(encoding="utf-8") as scan:
+            DefaultReImporter(test=test, close_old_findings=False, **options).process_scan(scan)
+        reactivated = Finding.objects.filter(id__in=ids)
+        self.assertEqual({(True, timezone.now().date(), due)},
+                         set(reactivated.values_list("active", "sla_start_date", "sla_expiration_date")))
+
+    def test_rescore_stands_when_the_deadline_rewrite_fails(self):
+        self.switch(on=True)
+        finding = self.finding(severity="High", cves=("CVE-2026-0501",))
+        before = Finding.objects.get(id=finding.id).sla_expiration_date
+        with patch("dojo.utils.mass_model_updater", side_effect=RuntimeError("bulk update down")), \
+                self.assertLogs(SLA_LOGGER, "ERROR") as logs:
+            stats = services.recalculate_finding_ids([finding.id])
+        self.assertEqual(1, stats["changed"])
+        self.assertEqual(RiskBand.MEDIUM, FindingPriority.objects.get(finding=finding).risk)
+        self.assertEqual(before, Finding.objects.get(id=finding.id).sla_expiration_date)
+        self.assertIn("rescored", logs.output[0])
+        self.assertNotIn("bulk update down", logs.output[0])

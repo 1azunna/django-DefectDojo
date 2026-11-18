@@ -136,13 +136,39 @@ class MitigationPolicyTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
         without = Finding.objects.filter(pro_mitigation_policy__isnull=True).count()
         self.assertGreaterEqual(without, 4)
         first = services.backfill_default(max_chunks=1, chunk=2)
-        self.assertEqual({"written": 2, "complete": False}, first)
-        rest = services.backfill_default(max_chunks=100, chunk=2)
-        self.assertEqual({"written": without - 2, "complete": True}, rest)
+        self.assertEqual((2, False), (first["written"], first["complete"]))
+        rest = services.backfill_default(max_chunks=100, chunk=2, after_id=first["last_id"])
+        self.assertEqual((without - 2, True), (rest["written"], rest["complete"]))
         self.assertFalse(Finding.objects.filter(pro_mitigation_policy__isnull=True).exists())
         self.assertEqual(self.sqli.id, policy_of(extra[0]))
         cache.add(APPLY_LOCK_KEY, value=True, timeout=60)
         self.assertEqual({"skipped": "already running"}, services.backfill_default())
+
+    def test_backfill_requeues_itself_until_complete(self):
+        MitigationPolicy.objects.filter(is_default=True).update(is_default=False)
+        MitigationPolicy.objects.filter(id=self.xss.id).update(is_default=True)
+        for n in range(4):
+            self.make_finding(self.test_b, "Info", title=f"Requeue {n}")
+        self.assertGreaterEqual(Finding.objects.filter(pro_mitigation_policy__isnull=True).count(), 5)
+        runs, after_ids = 0, []
+        pending = [{"max_chunks": 1, "chunk": 2}]
+        with patch("dojo.pro.workflow.tasks.dojo_dispatch_task") as dispatch:
+            while pending:
+                kwargs = pending.pop()
+                outcome = tasks.apply_default_policy(**kwargs)
+                runs += 1
+                for call in dispatch.call_args_list:
+                    self.assertEqual((tasks.apply_default_policy,), call.args)
+                    self.assertTrue(call.kwargs.pop("force_async"))
+                    self.assertEqual(outcome["last_id"], call.kwargs["after_id"])
+                    after_ids.append(call.kwargs["after_id"])
+                    pending.append(call.kwargs)
+                dispatch.reset_mock()
+                self.assertLess(runs, 20)
+        self.assertGreaterEqual(runs, 3)
+        self.assertEqual(sorted(after_ids), after_ids)
+        self.assertFalse(Finding.objects.filter(pro_mitigation_policy__isnull=True).exists())
+        self.assertTrue(outcome["complete"])
 
     def test_seed_is_default_only_on_a_fresh_install(self):
         seed = importlib.import_module("dojo.pro.workflow.migrations.0002_seed_general_policy").seed

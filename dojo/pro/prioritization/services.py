@@ -505,7 +505,7 @@ def _recalculate_chunk(chunk, stats, *, changed_products: set[int] | None = None
         # Risk-based SLAs: a new band moves the deadline (no-op while the setting is off).
         from dojo.pro.prioritization import sla  # noqa: PLC0415 -- circular import
 
-        sla.rewrite_findings(band_changed, reason="rescored")
+        sla.rewrite_findings_safely(band_changed, reason="rescored")
 
 
 def iter_id_chunks(queryset, size=RECALC_CHUNK_SIZE):
@@ -580,7 +580,7 @@ def set_override(finding, *, priority: float, risk: str | None, user=None):
         )
     from dojo.pro.prioritization import sla  # noqa: PLC0415 -- circular import
 
-    sla.rewrite_findings([finding.id], reason="priority set by hand")
+    sla.rewrite_findings_safely([finding.id], reason="priority set by hand")
     hooks.run_risk_recalculated([finding.test.engagement.product_id])
 
 

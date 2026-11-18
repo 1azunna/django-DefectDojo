@@ -30,6 +30,7 @@ hook costs no query (a cache miss reads the two small tables once).
 """
 from __future__ import annotations
 
+import datetime
 import logging
 import time
 
@@ -85,8 +86,15 @@ def publish_state() -> dict:
     return state
 
 
+def _publish_quietly() -> None:
+    try:
+        publish_state()
+    except Exception as error:  # a cache outage must not fail the save that committed; readers fall back to OSS
+        logger.error("Risk-based SLA state could not be published (%s)", type(error).__name__)
+
+
 def publish_on_commit() -> None:
-    transaction.on_commit(publish_state)
+    transaction.on_commit(_publish_quietly)
 
 
 def warm_after_migrate(**kwargs) -> None:
@@ -186,19 +194,58 @@ def kev_due_date(finding):
             .aggregate(due=Min("vulnerability__kev_due_date"))["due"])
 
 
+def _as_date(value):
+    """A date from a date, a datetime (parsers and reimport's SLA restart set datetimes) or an ISO string."""
+    if isinstance(value, str):
+        value = dateutil.parser.parse(value)
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    return value
+
+
 def _start_date(finding):
     start = finding.get_sla_start_date()
-    if start and isinstance(start, str):
-        start = dateutil.parser.parse(start).date()
-    return start
+    return _as_date(start) if start else None
+
+
+# Finding ids whose Pro SLA calculation failed and was logged (once each per process).
+_failed_ids: set = set()
+FAILED_IDS_MAX = 10_000
+
+
+def _log_failure(finding, error):
+    """Log a failed Pro calculation once per finding: its id and the exception type only, never finding content."""
+    key = finding.pk
+    if key in _failed_ids:
+        return
+    if len(_failed_ids) >= FAILED_IDS_MAX:
+        _failed_ids.clear()
+    _failed_ids.add(key)
+    logger.error("Risk-based SLA calculation failed for finding %s (%s); using DefectDojo's SLA period instead",
+                 key, type(error).__name__)
 
 
 def finding_sla_period(finding):
-    """(days, enforce) for a finding: OSS's severity period, or its Risk band's when risk-based SLAs apply."""
+    """
+    (days, enforce) for a finding: OSS's severity period, or its Risk band's when risk-based SLAs apply.
+
+    OSS's own period is computed first, exactly as ``Finding.get_sla_period`` does without the hook. Everything Pro
+    adds is guarded: any error in it is logged (once per finding) and OSS's period is returned, so a finding save or
+    an import never fails because of Pro SLA logic.
+    """
     configuration = finding.get_sla_configuration()
-    severity = (finding.severity or "").lower()
-    days = getattr(configuration, severity, None)
-    enforce = getattr(configuration, f"enforce_{severity}", None)
+    days = getattr(configuration, finding.severity.lower(), None)
+    enforce = getattr(configuration, str("enforce_" + finding.severity.lower()), None)
+    if configuration is None:
+        return days, enforce
+    try:
+        return _pro_period(finding, configuration, days, enforce)
+    except Exception as error:
+        _log_failure(finding, error)
+        return days, enforce
+
+
+def _pro_period(finding, configuration, days, enforce):
     current = state()
     if not current["enabled"]:
         return days, enforce
@@ -210,7 +257,7 @@ def finding_sla_period(finding):
         if band in config["bands"]:  # unscored: the severity days until the finding is scored
             days, enforce = config["bands"][band]
     if config["cap"] and enforce and days is not None:
-        due = kev_due_date(finding)
+        due = _as_date(kev_due_date(finding))
         start = _start_date(finding) if due else None
         if due and start:
             days = min(days, (due - start).days)
@@ -256,8 +303,23 @@ def rewrite_findings(finding_ids, *, reason="rescored") -> int:
         return 0
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return _rewrite(Finding.objects.filter(id__in=ids, test__engagement__product__sla_configuration_id__in=configs),
-                    reason=reason)
+    findings = Finding.objects.filter(id__in=ids, test__engagement__product__sla_configuration_id__in=configs)
+    return _rewrite(findings, reason=reason)
+
+
+def rewrite_findings_safely(finding_ids, *, reason="rescored") -> int:
+    """
+    ``rewrite_findings`` for callers that must not fail because of it (rescoring, a priority override, an EPSS/KEV
+    sync): any error is logged without finding content and rolled back to a savepoint, so the caller's own writes and
+    transaction stand. Returns the number of deadlines changed, 0 after an error.
+    """
+    try:
+        with transaction.atomic():
+            return rewrite_findings(finding_ids, reason=reason)
+    except Exception as error:
+        logger.error("Risk-based SLA rewrite (%s) failed for %d findings (%s); their deadlines are unchanged",
+                     reason, len(set(finding_ids)), type(error).__name__)
+        return 0
 
 
 def recompute_configurations(configuration_ids, *, after_id=0, reason, limit=RECOMPUTE_MAX_FINDINGS) -> dict:
