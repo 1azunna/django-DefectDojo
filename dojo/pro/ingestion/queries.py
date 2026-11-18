@@ -146,17 +146,22 @@ def order_sources(sources, order):
 def connector_anomalies(connector_ids) -> dict:
     """
     {connector id: its worst unresolved anomaly} for the Upstream tiles (Pro's tile message), in one query; empty while
-    the check is switched off, so the tiles show their Zero Results chip as before.
+    the check is switched off, so the tiles show their Zero Results chip as before. Same precedence as the source's
+    status: the worst open anomaly, else the worst acknowledged one, so an acknowledged one never hides an open one.
     """
     if not connector_ids or not IngestionHealthSettings.load().enabled:
         return {}
     rank = {kind: index for index, kind in enumerate(ANOMALY_ORDER)}
+
+    def precedence(anomaly):
+        return anomaly.status != AnomalyStatus.OPEN, rank[anomaly.kind]
+
     worst = {}
     for anomaly in (IngestionAnomaly.objects.filter(source__kind=SourceKind.CONNECTOR,
                                                     source__connector_id__in=connector_ids)
                     .exclude(status=AnomalyStatus.RESOLVED).select_related("source", "acknowledged_by")):
         current = worst.get(anomaly.source.connector_id)
-        if current is None or rank[anomaly.kind] < rank[current.kind]:
+        if current is None or precedence(anomaly) < precedence(current):
             worst[anomaly.source.connector_id] = anomaly
     return worst
 

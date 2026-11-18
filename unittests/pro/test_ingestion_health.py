@@ -434,6 +434,25 @@ class IngestionDetectionTest(IngestionWorld, DojoTestCase):
         self.assertEqual(4, IngestionApiImport.objects.count())
         self.assertEqual({}, queries.connector_anomalies([1]))
 
+    def test_tile_shows_an_open_anomaly_before_a_worse_acknowledged_one(self):
+        connector = self.connector()
+        self.check()  # creates the source
+        source = self.source(connector=connector)
+        source.anomalies.all().delete()
+        auth = IngestionAnomaly.objects.create(source=source, kind=AnomalyKind.AUTH_FAILED, detected_at=self.now,
+                                               status=AnomalyStatus.ACKNOWLEDGED, reason="rotating the token")
+        zero = IngestionAnomaly.objects.create(source=source, kind=AnomalyKind.ZERO_RESULT, detected_at=self.now,
+                                               observed_value=0, baseline_value=6)
+        self.assertEqual(zero.id, queries.connector_anomalies([connector.id])[connector.id].id)
+        tile = services.tile_anomalies([connector.id])[connector.id]
+        self.assertEqual(("Returned 0 Findings Against a Baseline of 6", False),
+                         (tile["headline"], tile["acknowledged"]))
+        # With nothing open, the worst acknowledged one shows.
+        IngestionAnomaly.objects.filter(id=zero.id).update(status=AnomalyStatus.ACKNOWLEDGED, reason="known")
+        self.assertEqual(auth.id, queries.connector_anomalies([connector.id])[connector.id].id)
+        tile = services.tile_anomalies([connector.id])[connector.id]
+        self.assertEqual(("The Tool Refused the Credential", True), (tile["headline"], tile["acknowledged"]))
+
     def test_check_query_count_is_bounded(self):
         def build(index):
             self.daily_runs(Product.objects.create(name=f"IH Bulk {index}", prod_type=self.prod_type,
