@@ -110,6 +110,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.governance.tasks.record_import_usage": ((), {
                 "test_id": self.test_a.id, "product_id": self.asset_a.id, "test_import_id": None, "reimport": False,
                 "user_id": self.admin.id, "counts": {"created": 1}, "timestamp": timezone.now().isoformat()}),
+            "dojo.pro.governance.tasks.send_test_email": ((self.admin.id,), {}),
             "dojo.pro.rules.tasks.run_rule_task": ((1,), {}),
             "dojo.pro.rules.tasks.run_rules_for_import": (({"test_id": self.test_a.id, "new_finding_ids": ids},), {}),
             "dojo.pro.rules.tasks.run_rules_for_changes": (({"changes": []},), {}),
