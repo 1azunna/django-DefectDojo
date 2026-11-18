@@ -1,0 +1,102 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}email-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-envelope{% endblock %}
+{% block pro_title %}{% trans "Email Settings" %}{% endblock %}
+{% block pro_subtitle %}{% trans "The SMTP server DefectDojo sends notifications and reports through." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+    {% if config.source == "override" %}
+        <div class="dd-alert dd-alert--warn" role="status" data-pro-email-override>
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>{% blocktrans with env=email_url_env backend=config.backend_label host=config.host port=config.port %}{{ env }} is set on this deployment, so it overrides the settings below: email goes through {{ backend }} on {{ host }}:{{ port }}. The saved settings apply once {{ env }} is removed.{% endblocktrans %}</div>
+        </div>
+    {% endif %}
+    {% if not config.delivers %}
+        <div class="dd-alert dd-alert--warn" role="status" data-pro-email-not-sending>
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>{% blocktrans with backend=config.backend_label %}Email is not configured to send: messages go to the {{ backend }} backend instead.{% endblocktrans %}</div>
+        </div>
+    {% endif %}
+
+    <section class="dd-card" aria-labelledby="pro-email-settings">
+        <header class="dd-card__header">
+            <div>
+                <h2 class="dd-card__title" id="pro-email-settings">{% trans "Email Settings" %}</h2>
+                <p class="dd-card__subtitle" data-pro-email-state="{{ config.source }}">
+                    {% if saved %}
+                        {% if saved.updated_by__username %}{% blocktrans with when=saved.updated_at|date:"DATETIME_FORMAT" who=saved.updated_by__username %}Saved {{ when }} by {{ who }}.{% endblocktrans %}{% else %}{% blocktrans with when=saved.updated_at|date:"DATETIME_FORMAT" %}Saved {{ when }}.{% endblocktrans %}{% endif %}
+                        {% if config.source == "saved" %}{% trans "All outgoing email uses these settings." %}{% endif %}
+                    {% elif config.source == "deployment" %}
+                        {% blocktrans with backend=config.backend_label host=config.host port=config.port %}Not saved yet: email goes through the deployment's settings ({{ backend }} on {{ host }}:{{ port }}).{% endblocktrans %}
+                    {% else %}
+                        {% trans "Not saved." %}
+                    {% endif %}
+                </p>
+            </div>
+            <div class="dd-card__actions">
+                <a class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" href="{% url 'pro_audit_log' %}?model=emailsettings" title="{% trans 'Click to view the history for email settings.' %}" aria-label="{% trans 'Click to view the history for email settings.' %}"><i class="fa-solid fa-clock" aria-hidden="true"></i></a>
+            </div>
+        </header>
+        <div class="dd-card__body flex flex-col gap-4">
+            <form method="post" novalidate autocomplete="off" class="flex flex-col gap-4" data-pro-email-form>
+                {% csrf_token %}
+                {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{{ form.non_field_errors|join:" " }}</div></div>{% endif %}
+                {% with field=form.host %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.username %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex flex-col gap-1" data-field="password">
+                    <label class="font-semibold flex items-center gap-2" for="{{ form.password.id_for_label }}">{{ form.password.label }}
+                        <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'The password of the user to connect to the SMTP server.' %}" aria-hidden="true"></i>
+                        {% if form.password_set %}<span class="dd-tag dd-tag--ok dd-tag--sm" data-password-state="set">{% trans "Saved" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" data-password-state="not-set">{% trans "Not set" %}</span>{% endif %}
+                    </label>
+                    <div class="flex items-center gap-2">
+                        {{ form.password }}
+                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-pro-gov-reveal="{{ form.password.id_for_label }}" title="{% trans 'Show or hide' %}" aria-label="{% trans 'Show or hide the password' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                    </div>
+                    <p class="{% if form.password_set %}text-sm text-text-muted m-0{% else %}sr-only{% endif %}" id="{{ form.password.auto_id }}_helptext">{{ form.password.help_text }}</p>
+                    {% for error in form.password.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                    {% if form.password_set %}
+                        <label class="inline-flex items-center gap-2 text-sm" for="{{ form.clear_password.id_for_label }}">{{ form.clear_password }} {{ form.clear_password.label }}</label>
+                        {% for error in form.clear_password.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                    {% endif %}
+                </div>
+                {% with field=form.port %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.use_tls %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.use_ssl %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+            </form>
+
+            <form method="post" action="{% url 'pro_settings_email_test' %}" class="flex flex-col gap-2" data-pro-email-test>
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--primary w-full justify-center"{% if not request.user.email %} disabled aria-describedby="pro-email-test-help"{% endif %}>{% trans "Test Connection" %}</button>
+                <p class="text-sm text-text-muted m-0" id="pro-email-test-help">
+                    {% if request.user.email %}
+                        {% blocktrans with to=request.user.email %}Sends a test email to {{ to }} with the settings in force (saved values, not unsaved edits).{% endblocktrans %}
+                    {% else %}
+                        {% trans "Add an email address to your profile to send a test." %}
+                    {% endif %}
+                </p>
+                {% if last_test %}
+                    <p class="text-sm m-0 flex flex-wrap items-center gap-2" data-pro-email-last-test="{{ last_test.status }}">
+                        {% if last_test.status == "success" %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Passed" %}</span>{% elif last_test.status == "failed" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Failed" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not sent" %}</span>{% endif %}
+                        <span>{{ last_test.summary }}</span>
+                        <span class="text-text-muted">{{ last_test.at|date:"DATETIME_FORMAT" }}</span>
+                        <a href="{% url 'pro_diagnostics' %}?view=all&amp;source=notification">{% trans "View in Diagnostics" %}</a>
+                    </p>
+                {% endif %}
+            </form>
+
+            {% if saved %}
+                {% trans "Remove the saved email settings? Email then goes through the deployment's settings again." as remove_question %}
+                <form method="post" action="{% url 'pro_settings_email_remove' %}" class="flex justify-end" data-pro-gov-confirm="{{ remove_question }}">
+                    {% csrf_token %}
+                    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> {% trans "Remove Saved Settings" %}</button>
+                </form>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/governance.js" %}?v={% static_v "dojo/js/pro/governance.js" %}"></script>
+{% endblock %}

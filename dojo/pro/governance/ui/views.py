@@ -1,4 +1,4 @@
-"""Governance pages: Audit Logs, Usage Log, Login Settings and Authorization Providers."""
+"""Governance pages: Audit Logs, Usage Log, Login Settings, Email Settings and Authorization Providers."""
 import json
 from urllib.parse import urlencode
 
@@ -6,28 +6,32 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
-from dojo.pro.governance import audit, services
+from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.pro.governance import audit, mail, services
 from dojo.pro.governance.constants import (
     AUDIT_ACTIONS,
     AUDIT_CELL_MAX_CHANGES,
     AUDIT_EXPORT_MAX_ROWS,
     DEFAULT_PAGE_SIZE,
+    EMAIL_SETTINGS_FIELDS,
+    EMAIL_URL_ENV,
     LOGIN_SETTINGS_FIELDS,
     PAGE_SIZES,
     UsageBucket,
     UsageDimension,
     UsageEventType,
 )
-from dojo.pro.governance.ui.forms import LoginSettingsForm, PasswordPolicyForm
+from dojo.pro.governance.ui.forms import EmailSettingsForm, LoginSettingsForm, PasswordPolicyForm
 from dojo.utils import add_breadcrumb
 from dojo.utils_spreadsheet import TextCellWriter
 
@@ -296,6 +300,69 @@ def login_settings(request):
 def login_settings_data(request):
     """Pro's ``login_settings/initial`` contract."""
     return JsonResponse(services.login_settings_contract())
+
+
+# ---------------------------------------------------------------------------
+# Email Settings
+# ---------------------------------------------------------------------------
+
+@require_http_methods(["GET", "POST"])
+@_superuser_required
+def email_settings(request):
+    """The saved SMTP server (write-only password). Sends nothing: Test Connection queues a Celery task."""
+    saved = mail.saved_email_settings()
+    form = EmailSettingsForm(request.POST if request.method == "POST" else None, saved=saved)
+    if request.method == "POST":
+        if form.is_valid():
+            values = {name: form.cleaned_data[name] for name in EMAIL_SETTINGS_FIELDS}
+            try:
+                mail.update_email_settings(values, request.user, password=form.cleaned_data["password"],
+                                           clear_password=form.cleaned_data["clear_password"])
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.add_message(request, messages.SUCCESS, _("Email settings updated successfully."),
+                                     extra_tags="alert-success")
+                return redirect("pro_settings_email")
+        messages.add_message(request, messages.ERROR, _("Unable to update Email settings."), extra_tags="alert-danger")
+    add_breadcrumb(title=_("Email Settings"), top_level=True, request=request)
+    return render(request, "pro/governance/email_settings.html", {
+        "form": form,
+        "saved": saved,
+        "config": mail.email_configuration(),
+        "email_url_env": EMAIL_URL_ENV,
+        "last_test": mail.last_test_result(),
+    })
+
+
+@require_POST
+@_superuser_required
+def email_test(request):
+    """Test Connection: queue one test email to the requesting superuser's own address (sent by Celery only)."""
+    from dojo.pro.governance.tasks import send_test_email  # noqa: PLC0415 -- celery app import order
+
+    if not request.user.email:
+        messages.add_message(request, messages.ERROR, _("Add an email address to your profile to send a test."),
+                             extra_tags="alert-danger")
+        return redirect("pro_settings_email")
+    user_id = request.user.id
+    transaction.on_commit(lambda: dojo_dispatch_task(send_test_email, user_id, force_async=True))
+    messages.add_message(request, messages.INFO,
+                         _("Test email queued to %(email)s. Reload this page in a moment to see the result; it is "
+                           "also recorded in Diagnostics.") % {"email": request.user.email},
+                         extra_tags="alert-info")
+    return redirect("pro_settings_email")
+
+
+@require_POST
+@_superuser_required
+def email_remove(request):
+    """Delete the saved settings: mail goes out with the deployment's settings again."""
+    if mail.remove_email_settings():
+        messages.add_message(request, messages.SUCCESS,
+                             _("Saved email settings removed. Email now goes through the deployment's settings."),
+                             extra_tags="alert-success")
+    return redirect("pro_settings_email")
 
 
 # ---------------------------------------------------------------------------

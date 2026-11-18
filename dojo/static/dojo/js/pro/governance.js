@@ -1,5 +1,5 @@
 /*
- * Governance pages (Audit Logs, Usage Log, Login Settings, Authorization Providers).
+ * Governance pages (Audit Logs, Usage Log, Login Settings, Email Settings, Authorization Providers).
  * Every value shown comes from server-rendered, auto-escaped markup or a json_script block;
  * this script only toggles visibility, positions popovers and draws the usage chart.
  */
@@ -19,6 +19,21 @@
         if (el.matches && el.matches("[data-pro-gov-autosubmit]") && el.form) {
             el.form.submit();
         }
+    });
+
+    /* ---------- write-only secrets: show / hide what is being typed (a saved one is never rendered) ---------- */
+    document.addEventListener("click", function (event) {
+        var reveal = event.target.closest && event.target.closest("[data-pro-gov-reveal]");
+        if (!reveal) { return; }
+        var input = document.getElementById(reveal.getAttribute("data-pro-gov-reveal"));
+        if (input) { input.type = input.type === "password" ? "text" : "password"; }
+    });
+
+    /* ---------- forms that ask before they submit ---------- */
+    document.addEventListener("submit", function (event) {
+        var form = event.target;
+        var question = form.getAttribute && form.getAttribute("data-pro-gov-confirm");
+        if (question && !window.confirm(question)) { event.preventDefault(); }
     });
 
     /* ---------- header filter / column popovers (<details>) ---------- */

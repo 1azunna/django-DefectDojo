@@ -1127,6 +1127,7 @@ EMAIL_CONFIG = env.email_url(
     "DD_EMAIL_URL", default="smtp://user@:password@localhost:25")
 
 vars().update(EMAIL_CONFIG)
+EMAIL_BACKEND = "dojo.pro.governance.mail.email_backend"  # Pro: Email Settings; DD_EMAIL_URL's backend stays in EMAIL_CONFIG
 
 # ------------------------------------------------------------------------------
 # SINGLE_USER_SESSION

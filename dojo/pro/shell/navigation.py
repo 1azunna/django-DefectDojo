@@ -332,6 +332,9 @@ def _settings() -> NavSection:
                     description=_("The message shown across the top of the app to everyone signed in.")),
             NavItem("system.login_banner", _("Login Banner"), "fa-sign-hanging", ("configure_banner",),
                     description=_("The notice shown on the sign-in page before anyone authenticates.")),
+            NavItem("system.email", _("Email"), "fa-envelope", ("pro_settings_email",), visible=_superuser,
+                    keywords=("smtp", "mail server"),
+                    description=_("The SMTP server DefectDojo sends notifications and reports through.")),
         )),
         NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
             NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),

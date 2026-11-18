@@ -17,3 +17,11 @@ def record_import_usage(*, test_id, product_id, test_import_id, reimport, user_i
                        user_id=user_id, counts=counts, timestamp=timestamp, duration_ms=duration_ms)
     logger.debug("Usage record %s written for test %s", record_id, test_id)
     return record_id
+
+
+@app.task(base=ProTask)
+def send_test_email(user_id, **kwargs):
+    """Email Settings' Test Connection: one message to the requesting superuser's own address (see mail.py)."""
+    from dojo.pro.governance import mail  # noqa: PLC0415 -- app registry
+
+    return mail.send_test_email(user_id)

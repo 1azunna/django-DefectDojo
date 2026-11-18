@@ -1,4 +1,5 @@
 import pghistory
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
@@ -89,3 +90,45 @@ class LoginSettings(models.Model):
 
     def __str__(self):
         return "Login Settings"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["password"],
+)
+class EmailSettings(models.Model):
+
+    """
+    Pro's editable Email Settings: the SMTP server, a singleton (pk=1). With no row, or while the deployment sets
+    DD_EMAIL_URL, mail goes out exactly as upstream sends it. Used through mail.email_backend (EMAIL_BACKEND).
+
+    ``password`` is encrypted with ``dojo_crypto_encrypt``. It is write-only: never rendered, never in the audit trail
+    (``exclude``); ``password_updated_at`` is what the audit trail shows when it changes.
+    """
+
+    host = models.CharField(max_length=255, verbose_name=_("Host"), help_text=_("The host of the SMTP server."))
+    username = models.CharField(max_length=255, blank=True, default="", verbose_name=_("User Name"),
+                                help_text=_("The username of the user to connect to the SMTP server."))
+    password = models.TextField(blank=True, default="", editable=False,
+                                help_text=_("Encrypted with dojo_crypto_encrypt; never rendered."))
+    password_updated_at = models.DateTimeField(null=True, blank=True, editable=False)
+    port = models.PositiveIntegerField(validators=[MinValueValidator(1), MaxValueValidator(65535)],
+                                       verbose_name=_("Port"), help_text=_("The port that the SMTP server is running on."))
+    use_tls = models.BooleanField(default=False, verbose_name=_("Use TLS"),
+                                  help_text=_("Whether to use TLS when connecting to the SMTP Server (usually on port "
+                                              "587)."))
+    use_ssl = models.BooleanField(default=False, verbose_name=_("Use SSL"),
+                                  help_text=_("Whether to use SSL when connecting to the SMTP Server (usually on port "
+                                              "465)."))
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Email Settings")
+        verbose_name_plural = _("Email Settings")
+
+    def __str__(self):
+        return "Email Settings"

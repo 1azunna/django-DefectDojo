@@ -55,6 +55,16 @@ SESSION_AGE_CHOICES = (
     (2592000, _("30 days")),
 )
 LOGIN_SETTINGS_CACHE_KEY = "pro_governance.login_settings"
+EMAIL_SETTINGS_CACHE_KEY = "pro_governance.email_settings"
+EMAIL_SETTINGS_FIELDS = ("host", "username", "port", "use_tls", "use_ssl")
+# The deployment's SMTP URL (dojo/settings/settings.dist.py, EMAIL_CONFIG). Set and non-empty, it overrides the saved
+# Email Settings.
+EMAIL_URL_ENV = "DD_EMAIL_URL"
+# Seconds a connection made with the saved Email Settings waits on the SMTP server when EMAIL_TIMEOUT is not set, so a
+# silent server cannot hold a Celery worker or a password-reset request indefinitely.
+EMAIL_DEFAULT_TIMEOUT = 30
+# The operation of the DiagnosticEvent each test email records.
+EMAIL_TEST_OPERATION = "email.test"
 LOGIN_SETTINGS_FIELDS = ("session_age", "show_login_fields", "classic_auth_enabled", "forgot_password", "create_user",
                          "sso_login_auto_redirect")
 PASSWORD_LOGIN_OFF = _("Username and password sign-in is turned off on this instance.")

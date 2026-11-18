@@ -8,8 +8,8 @@ from django.utils import timezone
 
 from dojo.caching import invalidate_dojo_settings_cache
 from dojo.celery_dispatch import dojo_dispatch_task
-from dojo.pro.governance.constants import LOGIN_SETTINGS_CACHE_KEY
-from dojo.pro.governance.models import LoginSettings
+from dojo.pro.governance.constants import EMAIL_SETTINGS_CACHE_KEY, LOGIN_SETTINGS_CACHE_KEY
+from dojo.pro.governance.models import EmailSettings, LoginSettings
 from dojo.pro.governance.services import effective_login_settings
 
 
@@ -44,6 +44,12 @@ def on_import(event):
 @receiver(post_delete, sender=LoginSettings, dispatch_uid="pro_governance_login_settings_deleted")
 def drop_cached_login_settings(sender, **kwargs):
     invalidate_dojo_settings_cache(LOGIN_SETTINGS_CACHE_KEY)
+
+
+@receiver(post_save, sender=EmailSettings, dispatch_uid="pro_governance_email_settings_saved")
+@receiver(post_delete, sender=EmailSettings, dispatch_uid="pro_governance_email_settings_deleted")
+def drop_cached_email_settings(sender, **kwargs):
+    invalidate_dojo_settings_cache(EMAIL_SETTINGS_CACHE_KEY)
 
 
 @receiver(user_logged_in, dispatch_uid="pro_governance_session_age")
