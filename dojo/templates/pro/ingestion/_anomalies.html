@@ -1,0 +1,59 @@
+{% load i18n tz %}{% comment %}
+Pro's anomalies dialog for one source, newest first: kind, observed value, baseline, status and the reason. A viewer
+who can edit the source acknowledges an open anomaly with a reason (the form replaces the dialog's content, htmx; a
+plain POST on the full page). View-only viewers see the anomalies and reasons only.
+  source, source_name, source_url, rows, can_edit, form, form_anomaly, notice, in_dialog, dialog_id
+{% endcomment %}
+{% if in_dialog %}<div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-ih-dialog-title">{% blocktrans with name=source_name %}Anomalies: {{ name }}{% endblocktrans %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>{% endif %}
+<div class="flex flex-col gap-3{% if in_dialog %} dd-dialog__body{% endif %}" data-pro-ih-anomalies>
+    {% if notice %}<div class="dd-alert {% if notice.level == 'success' %}dd-alert--success{% else %}dd-alert--warn{% endif %}" role="status"><i class="fa-solid {% if notice.level == 'success' %}fa-circle-check{% else %}fa-triangle-exclamation{% endif %}" aria-hidden="true"></i><div><p class="m-0">{{ notice.text }}</p></div></div>{% endif %}
+    {% if form and form_anomaly %}
+        <form method="post" action="{% url 'pro_ingestion_acknowledge' source.id form_anomaly.id %}" class="flex flex-col gap-3" novalidate data-pro-ih-acknowledge{% if in_dialog %} hx-post="{% url 'pro_ingestion_acknowledge' source.id form_anomaly.id %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML"{% endif %}>
+            {% csrf_token %}
+            <h3 class="m-0 text-base font-semibold">{% trans "Acknowledge Anomaly" %}</h3>
+            <p class="m-0 text-sm text-text-muted">{% for item in rows %}{% if item.anomaly.id == form_anomaly.id %}{{ item.kind_label }}, {% trans "detected" %} {{ item.anomaly.detected_at|utc|date:"Y-m-d H:i" }} UTC. {{ item.message }}{% endif %}{% endfor %}</p>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.reason.id_for_label }}">{{ form.reason.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                {{ form.reason }}
+                <small class="text-text-muted">{{ form.reason.help_text }}</small>
+                {% for error in form.reason.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex justify-end gap-2">
+                <a class="dd-btn dd-btn--outlined" href="{% url 'pro_ingestion_anomalies' source.id %}"{% if in_dialog %} hx-get="{% url 'pro_ingestion_anomalies' source.id %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML"{% endif %}>{% trans "Cancel" %}</a>
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Acknowledge" %}</button>
+            </div>
+        </form>
+    {% endif %}
+    <div class="dd-table-wrap">
+        <table class="dd-table" data-pro-ih-anomaly-table>
+            <thead><tr>
+                <th scope="col">{% trans "Detected (UTC)" %}</th>
+                <th scope="col">{% trans "Kind" %}</th>
+                <th scope="col">{% trans "Observed" %}</th>
+                <th scope="col">{% trans "Baseline" %}</th>
+                <th scope="col">{% trans "Status" %}</th>
+                <th scope="col">{% trans "Reason" %}</th>
+            </tr></thead>
+            <tbody>
+                {% for item in rows %}{% with anomaly=item.anomaly %}
+                    <tr data-anomaly-id="{{ anomaly.id }}">
+                        <td class="whitespace-nowrap">{{ anomaly.detected_at|utc|date:"Y-m-d H:i" }}</td>
+                        <td><span class="dd-tag {{ item.kind_tag }} dd-tag--sm" title="{{ item.message }}">{{ item.kind_label }}</span></td>
+                        <td class="tabular-nums">{% if anomaly.observed_value is not None %}{{ anomaly.observed_value }}{% endif %}</td>
+                        <td class="tabular-nums">{% if item.baseline is not None %}{{ item.baseline }}{% endif %}</td>
+                        <td>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="dd-tag {{ item.status_tag }} dd-tag--sm"{% if anomaly.status == "acknowledged" %} title="{% if item.acknowledged_by %}{% blocktrans with user=item.acknowledged_by date=anomaly.acknowledged_at|utc|date:'Y-m-d H:i' reason=item.reason_preview %}Acknowledged by {{ user }} {{ date }} UTC: {{ reason }}{% endblocktrans %}{% else %}{% blocktrans with reason=item.reason_preview %}Acknowledged: {{ reason }}{% endblocktrans %}{% endif %}"{% elif anomaly.status == "resolved" %} title="{% blocktrans with date=anomaly.resolved_at|utc|date:'Y-m-d H:i' %}Resolved {{ date }} UTC{% endblocktrans %}"{% endif %}>{{ item.status_label }}</span>
+                                {% if anomaly.status == "open" and can_edit %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_ingestion_acknowledge' source.id anomaly.id %}"{% if in_dialog %} hx-get="{% url 'pro_ingestion_acknowledge' source.id anomaly.id %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML"{% endif %} data-pro-ih-acknowledge-open><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Acknowledge" %}</a>{% endif %}
+                            </div>
+                        </td>
+                        <td class="max-w-[20rem] whitespace-pre-wrap break-words">{{ anomaly.reason }}</td>
+                    </tr>
+                {% endwith %}{% empty %}
+                    <tr><td colspan="6"><div class="dd-empty"><i class="fa-solid fa-circle-check dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No anomalies to display." %}</p></div></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div><a class="dd-btn dd-btn--text dd-btn--sm" href="{{ source_url }}"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> {% trans "View Source" %}</a></div>
+</div>

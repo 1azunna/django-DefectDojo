@@ -1,0 +1,103 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz humanize display_tags %}
+{% comment %}
+Ingestion Health (Pro's /ui/settings/ingestion-health): one card with every source the viewer may see, its baseline
+and anomalies. The row menu's View Anomalies and Thresholds, and Settings, open in #pro-ih-dialog (htmx fragment,
+ingestion.js opens the dialog); without JavaScript they are plain links to their own pages.
+{% endcomment %}
+{% block pro_page_key %}ingestion-health{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% trans "Ingestion Health" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every connector and scheduled rule feeding the instance, with its baseline and anomalies." %} <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Sources are checked hourly. A source warns only: it is never paused, rescheduled or blocked.' %}" aria-label="{% trans 'Sources are checked hourly. A source warns only: it is never paused, rescheduled or blocked.' %}" role="img"></i>{% endblock %}
+{% block pro_actions %}
+    {% if can_manage %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_ingestion_settings' %}" hx-get="{% url 'pro_ingestion_settings' %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML" data-pro-ih-open><i class="fa-solid fa-gear" aria-hidden="true"></i> {% trans "Settings" %}</a>{% endif %}
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% if not enabled %}
+<div class="dd-alert dd-alert--warn" role="status" data-pro-ih-off><i class="fa-solid fa-circle-pause" aria-hidden="true"></i><div><p class="m-0">{% trans "Ingestion Health is switched off: nothing is checked and no anomaly is raised. The rows below are from the last check." %}{% if can_manage %} {% trans "Turn it on under Settings." %}{% endif %}</p></div></div>
+{% endif %}
+<section class="dd-card" aria-labelledby="pro-ih-title" data-pro-ih-sources>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ih-title">{% trans "Ingestion Health" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <form method="get" class="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]" role="search" aria-label="{% trans 'Filter sources' %}">
+            {% for key, value in keep %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-ih-q">{% trans "Keyword Search" %}</label>
+                <div class="dd-input-icon w-full"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="pro-ih-q" type="search" name="q" value="{{ filters.search }}" maxlength="200" class="dd-input w-full" placeholder="{% trans 'Keyword Search' %}"></div>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-ih-kind">{% trans "Kind" %}</label>
+                <select id="pro-ih-kind" name="kind" class="dd-select w-full" data-pro-autosubmit data-dd-search="false">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in kind_choices %}<option value="{{ value }}"{% if value == filters.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="pro-ih-status">{% trans "Status" %}</label>
+                <select id="pro-ih-status" name="status" class="dd-select w-full" data-pro-autosubmit data-dd-search="false">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in status_choices %}<option value="{{ value }}"{% if value == filters.status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <noscript><div class="flex items-end"><button type="submit" class="dd-btn dd-btn--secondary">{% trans "Apply" %}</button></div></noscript>
+        </form>
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <span class="flex-1 text-sm text-text-muted"><strong class="text-text">{{ pager.total|intcomma }}</strong> {% blocktrans count counter=pager.total %}result{% plural %}results{% endblocktrans %}</span>
+            {% include "pro/explorer/_table_tools.html" with table="ih-sources" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/compliance/_pager.html" %}
+        <div class="dd-table-wrap" data-pro-table="ih-sources">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for column in columns %}{% include "pro/explorer/_th.html" %}{% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in rows %}{% with source=item.source %}
+                        <tr data-source-id="{{ source.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=source.display_name %}Options for {{ name }}{% endblocktrans %}" title="{% blocktrans with name=source.display_name %}Options for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{{ item.url }}"><i class="fa-solid fa-arrow-up-right-from-square fa-fw" aria-hidden="true"></i> {% trans "View Source" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_ingestion_anomalies' source.id %}" hx-get="{% url 'pro_ingestion_anomalies' source.id %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML" data-pro-ih-open><i class="fa-solid fa-triangle-exclamation fa-fw" aria-hidden="true"></i> {% trans "View Anomalies" %}</a>
+                                        {% if can_manage %}<a class="dd-menu__item" href="{% url 'pro_ingestion_thresholds' source.id %}" hx-get="{% url 'pro_ingestion_thresholds' source.id %}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML" data-pro-ih-open><i class="fa-solid fa-sliders fa-fw" aria-hidden="true"></i> {% trans "Thresholds" %}</a>{% endif %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td data-col="source" class="max-w-[28rem]"><a class="block truncate" href="{{ item.url }}" style="color: var(--dd-link);" title="{{ source.display_name }}">{{ source.display_name }}</a></td>
+                            <td data-col="scan_type" class="max-w-[16rem]">{% if source.scan_type %}<span class="block truncate" title="{{ source.scan_type }}">{{ source.scan_type }}</span>{% endif %}</td>
+                            <td data-col="kind"><span class="dd-tag {{ item.kind_tag }} dd-tag--sm">{{ item.kind_label }}</span></td>
+                            <td data-col="status"><span class="dd-tag {{ item.status_tag }} dd-tag--sm" data-pro-ih-status="{{ source.status }}">{{ item.status_label }}</span></td>
+                            <td data-col="last_run" class="whitespace-nowrap">{% if source.last_run_at %}{{ source.last_run_at|utc|date:"Y-m-d H:i" }}{% endif %}</td>
+                            <td data-col="last_run_status">{% if item.run_status_label %}<span class="dd-tag {{ item.run_status_tag }} dd-tag--sm">{{ item.run_status_label }}</span>{% endif %}</td>
+                            <td data-col="last_result" class="tabular-nums">{% if source.last_result_count is not None %}{{ source.last_result_count|intcomma }}{% endif %}</td>
+                            <td data-col="baseline" class="tabular-nums">{% if item.counts_findings %}{% if item.baseline is not None %}<span title="{% blocktrans count counter=source.baseline_sample_size %}The median over {{ counter }} run in the last 30 days.{% plural %}The median over {{ counter }} runs in the last 30 days.{% endblocktrans %}">{{ item.baseline|intcomma }}</span>{% else %}<span class="text-text-muted" title="{% trans 'At least 3 runs in the last 30 days are needed for a baseline.' %}">{% trans "None Yet" %}</span>{% endif %}{% endif %}</td>
+                            <td data-col="next_expected" class="whitespace-nowrap">{% if source.next_expected_at %}{{ source.next_expected_at|utc|date:"Y-m-d H:i" }}{% endif %}</td>
+                            <td data-col="open_anomalies" class="tabular-nums">{{ source.open_anomalies|intcomma }}{% if source.acknowledged_anomalies %} <span class="text-text-muted" title="{% trans 'Acknowledged' %}">(+{{ source.acknowledged_anomalies|intcomma }})</span>{% endif %}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="{{ columns|length|add:1 }}">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-heart-pulse dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No ingestion sources to display." %}</p>
+                                {% if filtered %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>{% else %}<p class="m-0 text-sm text-text-muted">{% trans "Connectors, enabled scheduled rules and scan types imported through the API appear here after the next hourly check." %}</p>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/compliance/_pager.html" with bottom=True %}
+    </div>
+</section>
+<dialog class="dd-dialog m-auto w-[min(56rem,calc(100vw-2rem))]" id="{{ dialog_id }}" aria-label="{% trans 'Ingestion Health' %}"></dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/ingestion.js' %}?v={% static_v 'dojo/js/pro/ingestion.js' %}"></script>
+{% endblock %}

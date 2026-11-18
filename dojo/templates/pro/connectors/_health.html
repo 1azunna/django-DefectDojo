@@ -36,7 +36,12 @@
             <span>{% blocktrans with count=tile.records_mapped total=tile.records_total %}{{ count }} of {{ total }} Records Mapped{% endblocktrans %}</span>
         {% endif %}
     </li>
-    {% if tile.zero_results %}
+    {% if tile.ingestion_anomaly %}
+    <li class="flex items-center gap-2" data-pro-ingestion-anomaly>
+        <i class="fa-solid {% if tile.ingestion_anomaly.acknowledged %}fa-circle-check{% else %}fa-circle-exclamation{% endif %} fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
+        <span style="color: var(--dd-tint-orange-text);" title="{{ tile.ingestion_anomaly.detail }}">{{ tile.ingestion_anomaly.headline }}</span>
+    </li>
+    {% elif tile.zero_results %}
     <li class="flex items-center gap-2">
         <i class="fa-solid fa-circle-exclamation fa-fw" style="color: var(--dd-warn);" aria-hidden="true"></i>
         <span title="{% blocktrans count runs=tile.zero_results.runs with since=tile.zero_results.since|date:'DATETIME_FORMAT' %}Every mapped record returned zero findings for {{ runs }} sync in a row, since {{ since }}, after importing findings in the previous 30 days.{% plural %}Every mapped record returned zero findings for {{ runs }} syncs in a row, since {{ since }}, after importing findings in the previous 30 days.{% endblocktrans %}">{% blocktrans count runs=tile.zero_results.runs %}Zero Results: {{ runs }} Run{% plural %}Zero Results: {{ runs }} Runs{% endblocktrans %}</span>

@@ -1,0 +1,14 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}A source's anomalies on their own page: where View Anomalies leads without JavaScript (the page opens them in a dialog).{% endcomment %}
+{% block pro_page_key %}ingestion-health-anomalies{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% blocktrans with name=source_name %}Anomalies: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_ingestion_health' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Ingestion Health" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Anomalies' %}">
+    <div class="dd-card__body">{% include "pro/ingestion/_anomalies.html" %}</div>
+</section>
+{% endblock %}

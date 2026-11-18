@@ -1500,6 +1500,21 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
             op.warnings.append(_("No user to attribute auto-mapping to: the connector's creator was deleted."))
 
 
+def refused_credential(exc: BaseException) -> bool:
+    """The tool refused the credential: an AuthError, or an error (or its cause) carrying HTTP 401 or 403."""
+    for error in (exc, exc.__cause__):
+        if error is None or isinstance(error, RateLimited):  # an exhausted quota answers 403 too
+            continue
+        if isinstance(error, AuthError):
+            return True
+        status = getattr(error, "status", None)
+        if status is None:
+            status = getattr(getattr(error, "response", None), "status_code", None)
+        if status in {401, 403}:
+            return True
+    return False
+
+
 def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOperation | None:
     """Run a queued operation (Celery). Idempotent: an operation that is no longer queued is left alone."""
     operation_id = operation_or_id.id if isinstance(operation_or_id, UpstreamOperation) else int(operation_or_id)
@@ -1528,6 +1543,8 @@ def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOpera
         logger.warning("Upstream connector %s: %s failed", connector.id, op.operation, exc_info=True)
         op.status = OperationStatus.FAILED
         op.errors.append(_safe_error(exc))
+        if refused_credential(exc):  # Ingestion Health's Auth Failed anomaly reads this marker
+            op.summary = {**(op.summary or {}), "auth_refused": True}
     op.end_time = timezone.now()
     op.save()
     _record_diagnostic(op, connector)

@@ -1,0 +1,16 @@
+{% load i18n %}{% comment %}
+The Ingestion Health switch (superusers): the fork's replacement for Pro's ingestion_health feature flag (owner
+answer Q18). In the dialog it posts with hx-post; on its own page it is a plain POST.
+{% endcomment %}
+{% if in_dialog %}<div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-ih-dialog-title">{% trans "Ingestion Health Settings" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>{% endif %}
+<form method="post" action="{{ action }}" class="flex flex-col gap-4{% if in_dialog %} dd-dialog__body{% endif %}" novalidate data-pro-ih-settings{% if in_dialog %} hx-post="{{ action }}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML"{% endif %}>
+    {% csrf_token %}
+    <div class="flex flex-col gap-1">
+        <label class="inline-flex items-center gap-2 font-medium" for="{{ form.enabled.id_for_label }}">
+            <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %}>
+            {{ form.enabled.label }}
+        </label>
+        <small class="text-text-muted">{{ form.enabled.help_text }}</small>
+    </div>
+    <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Save" %}</button>
+</form>

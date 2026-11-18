@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import crum
 from django.db import transaction
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,9 @@ class ImportEvent:
     # it), each with the ids of those findings: ({"image": {...}, "finding_ids": (ids...)}, ...), at most
     # MAX_IMAGES_PER_IMPORT images.
     images: tuple[dict, ...] = field(default_factory=tuple)
+    # The URL name of the request that ran the import ("importscan-list" for the REST API), "" outside a request.
+    # Read when the event is built: handlers run on commit, which a test or an atomic caller defers past the response.
+    route: str = ""
 
 
 _post_import_handlers: list[Callable[[ImportEvent], None]] = []
@@ -209,11 +213,17 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
             scan_type=str(getattr(importer, "scan_type", "") or ""),
             reachability=reachability,
             images=images,
+            route=_route(),
         )
     except Exception:
         logger.exception("Pro post-import event could not be built; handlers skipped")
         return
     transaction.on_commit(lambda: _run_handlers(event))
+
+
+def _route() -> str:
+    match = getattr(crum.get_current_request(), "resolver_match", None)
+    return str(getattr(match, "url_name", "") or "")
 
 
 def _run_handlers(event: ImportEvent) -> None:

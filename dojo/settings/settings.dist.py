@@ -1043,6 +1043,7 @@ INSTALLED_APPS = (
     "dojo.pro.hierarchy",  # Pro: Asset Hierarchy
     "dojo.pro.attack_surface",  # Pro: Attack Surface (Dependency side tables)
     "dojo.pro.compliance",  # Pro: Scan Cadence (pro_compliance side tables)
+    "dojo.pro.ingestion",  # Pro: Ingestion Health (pro_ingestion side tables)
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",
@@ -1344,6 +1345,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-scan-cadence-evaluate-hourly": {
         "task": "dojo.pro.compliance.tasks.evaluate_scan_cadence",
         "schedule": crontab(minute=7),
+    },
+    "pro-ingestion-health-check-hourly": {  # Pro: Ingestion Health
+        "task": "dojo.pro.ingestion.tasks.check_ingestion_health",
+        "schedule": crontab(minute=23),
     },
 })
 

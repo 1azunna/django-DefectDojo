@@ -1918,6 +1918,7 @@ input[type="radio"] {
   .dd-tag--risk-low, .dd-tag--ok, .dd-tag--new { --dd-tag-bg: var(--dd-tint-green-bg); --dd-tag-fg: var(--dd-tint-green-text); }
   .dd-tag--info, .dd-tag--neutral, .dd-tag--locked { --dd-tag-bg: var(--dd-tint-neutral-bg); --dd-tag-fg: var(--dd-tint-neutral-text); }
   .dd-tag--beta, .dd-tag--accent { --dd-tag-bg: var(--dd-tint-primary-bg); --dd-tag-fg: var(--dd-tint-primary-text); }
+  .dd-tag--teal { --dd-tag-bg: var(--dd-tint-teal-bg); --dd-tag-fg: var(--dd-tint-teal-text); }
   .dd-tag__corner { position: absolute; top: -.32rem; right: -.26rem; font-size: .82rem; line-height: 1; }
   .dd-tag__corner--strip { display: none; }
   .dd-tag--new, .dd-tag--beta { margin-inline-end: .2rem; }

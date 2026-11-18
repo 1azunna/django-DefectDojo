@@ -1,0 +1,27 @@
+{% load i18n %}{% comment %}
+Pro's Thresholds dialog (superusers here). In the dialog (htmx, in_dialog) it posts with hx-post and swaps itself;
+on its own page it is a plain POST. A scheduled rule's form has no volume drop or zero-result fields.
+{% endcomment %}
+{% if in_dialog %}<div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-ih-dialog-title">{% blocktrans with name=source_name %}Thresholds: {{ name }}{% endblocktrans %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>{% endif %}
+<form method="post" action="{{ action }}" class="flex flex-col gap-4{% if in_dialog %} dd-dialog__body{% endif %}" novalidate data-pro-ih-thresholds{% if in_dialog %} hx-post="{{ action }}" hx-target="#{{ dialog_id }}" hx-swap="innerHTML"{% endif %}>
+    {% csrf_token %}
+    {% if form.errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0 font-semibold">{% trans "Form Validation Failed" %}</p><p class="m-0">{% trans "Some form data may be incorrect or incomplete." %}</p></div></div>{% endif %}
+    {% for field in form %}
+        {% if field.name == "alert_on_zero_results" %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %}>
+                    {{ field.label }} <i class="fa-solid fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-label="{{ field.help_text }}" role="img"></i>
+                </label>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% else %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}{% if field.name == "volume_drop_percent" %} (%){% endif %} <i class="fa-solid fa-circle-question text-text-muted" title="{{ field.help_text }}" aria-label="{{ field.help_text }}" role="img"></i></label>
+                {{ field }}
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% endif %}
+    {% endfor %}
+    <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Save" %}</button>
+</form>

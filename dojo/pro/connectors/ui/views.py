@@ -76,7 +76,12 @@ def _editable_products(user):
 @require_GET
 @user_is_configuration_authorized(VIEW_PERMISSION)
 def upstream(request):
+    from dojo.pro.ingestion.services import tile_anomalies  # noqa: PLC0415 -- the ingestion app reads this app's models
+
     tiles = connector_tiles()
+    anomalies = tile_anomalies([tile.connector.id for tile in tiles])
+    for tile in tiles:
+        tile.ingestion_anomaly = anomalies.get(tile.connector.id)
     entries = catalog()
     can_add = user_has_configuration_permission(request.user, ADD_PERMISSION)
     add_breadcrumb(title=_("Upstream Connectors"), top_level=True, request=request)

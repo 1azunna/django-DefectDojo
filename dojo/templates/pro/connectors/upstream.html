@@ -5,6 +5,7 @@
 {% block pro_title %}{% trans "Upstream Connectors" %}{% endblock %}
 {% block pro_subtitle %}{% trans "Pull findings in from scanners and security tools." %}{% endblock %}
 {% block pro_actions %}
+<a class="dd-btn dd-btn--secondary" href="{% url 'pro_ingestion_health' %}" data-pro-open-ingestion-health><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> {% trans "Ingestion Health" %}</a>
 <div class="dd-segmented" role="group" aria-label="{% trans 'Filter connectors by type' %}" data-pro-type-filter>
     <button type="button" class="dd-segmented__item is-active" aria-pressed="true" data-type="">{% trans "All" %}</button>
     <button type="button" class="dd-segmented__item" aria-pressed="false" data-type="assets">{% trans "Asset" %}</button>

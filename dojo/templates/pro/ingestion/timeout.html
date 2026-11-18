@@ -1,0 +1,12 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}An Ingestion Health read that ran past the statement timeout (served as a 503).{% endcomment %}
+{% block pro_page_key %}ingestion-health-timeout{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% trans "Ingestion Health" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--danger" role="alert" data-pro-timeout><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div><p class="m-0">{{ detail }}</p></div></div>
+{% endblock %}

@@ -1,0 +1,11 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}The Ingestion Health switch on its own page: where Settings leads without JavaScript.{% endcomment %}
+{% block pro_page_key %}ingestion-health-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-gear{% endblock %}
+{% block pro_title %}{% trans "Ingestion Health Settings" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Ingestion Health Settings' %}">
+    <div class="dd-card__body">{% include "pro/ingestion/_settings.html" %}</div>
+</section>
+{% endblock %}

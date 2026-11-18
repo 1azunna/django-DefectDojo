@@ -1,0 +1,11 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}The Thresholds form on its own page: where Thresholds leads without JavaScript (the page opens it in a dialog).{% endcomment %}
+{% block pro_page_key %}ingestion-health-thresholds{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% blocktrans with name=source_name %}Thresholds: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Thresholds' %}">
+    <div class="dd-card__body">{% include "pro/ingestion/_thresholds.html" %}</div>
+</section>
+{% endblock %}

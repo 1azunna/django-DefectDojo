@@ -124,6 +124,9 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
                 "oci_source": "", "oci_revision": ""}, "finding_ids": ids}]), {}),
             "dojo.pro.compliance.tasks.evaluate_scan_cadence_for_product": ((), {"product_id": self.asset_a.id}),
             "dojo.pro.compliance.tasks.evaluate_scan_cadence_policy": ((), {"policy_id": 1}),
+            "dojo.pro.ingestion.tasks.record_api_import": ((), {
+                "product_id": self.asset_a.id, "scan_type": "Pro Unit Scan", "reimport": False, "findings": 1,
+                "imported_at": "2026-01-01T00:00:00+00:00"}),
         }
 
     def test_every_pro_task_uses_the_read_only_guard(self):
