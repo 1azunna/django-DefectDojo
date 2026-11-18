@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from crum import get_current_user
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from drf_spectacular.drainage import GENERATOR_STATS
@@ -333,6 +334,8 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
         self.assertEqual(200, response.status_code, response.content)
         return (response.json(), rows, statements) if with_sql else (response.json(), rows)
 
+    # Generous timeout: this checks the caps, not the timeout, and the wide tree once ran past 10 s under load.
+    @override_settings(PRO_HIERARCHY_STATEMENT_TIMEOUT_MS=60000)
     def test_tree_size_is_capped_and_reads_are_bounded(self):
         self.assertEqual(258, self.big_tree())
         wide = {"initial_depth": 3, "nodes_per_level": 100}
