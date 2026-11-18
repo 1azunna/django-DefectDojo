@@ -48,6 +48,7 @@ from rest_framework.views import APIView
 import dojo
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
+from dojo.pro.archived import live
 from dojo.pro.connectors.models import McpServiceSettings
 from dojo.pro.explorer.rootcauses import root_causes
 from dojo.pro.mcp_oauth.authentication import InsufficientScope, McpOAuthAuthentication
@@ -134,7 +135,7 @@ def _severities(args: dict) -> list[str]:
 
 
 def _list_organizations(user, args, build_url):
-    organizations = get_authorized_product_types(Permissions.Product_Type_View)
+    organizations = live(get_authorized_product_types(Permissions.Product_Type_View))
     if name := (args.get("name_contains") or "").strip():
         organizations = organizations.filter(name__icontains=name)
     total = organizations.count()
@@ -146,7 +147,7 @@ def _list_organizations(user, args, build_url):
 
 
 def _list_assets(user, args, build_url):
-    assets = get_authorized_products(Permissions.Product_View, user).select_related("prod_type")
+    assets = live(get_authorized_products(Permissions.Product_View, user)).select_related("prod_type")
     if (organization_id := _int_arg(args, "organization_id")) is not None:
         assets = assets.filter(prod_type_id=organization_id)
     if name := (args.get("name_contains") or "").strip():
@@ -156,7 +157,7 @@ def _list_assets(user, args, build_url):
     rows = list(assets.order_by("name")[offset:offset + limit])
     counts = {}
     if rows:
-        counts = dict(get_authorized_findings(Permissions.Finding_View, user=user)
+        counts = dict(live(get_authorized_findings(Permissions.Finding_View, user=user))
                       .filter(active=True, test__engagement__product__in=rows)
                       .order_by().values("test__engagement__product").annotate(n=Count("id"))
                       .values_list("test__engagement__product", "n"))
@@ -182,7 +183,7 @@ def _finding_summary(finding, build_url) -> dict:
 
 
 def _findings_queryset(user):
-    return (get_authorized_findings(Permissions.Finding_View, user=user)
+    return (live(get_authorized_findings(Permissions.Finding_View, user=user))
             .select_related("test__engagement__product", "test__test_type"))
 
 
@@ -230,7 +231,7 @@ def _get_finding(user, args, build_url):
 
 
 def _finding_counts(user, args, build_url):
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(active=True)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(active=True)
     if (asset_id := _int_arg(args, "asset_id")) is not None:
         findings = findings.filter(test__engagement__product_id=asset_id)
     if (organization_id := _int_arg(args, "organization_id")) is not None:
@@ -276,7 +277,7 @@ def _iso(value) -> str | None:
 
 def _scoped_findings(user, args):
     """Findings the user may view, narrowed to one asset or organization when asked."""
-    findings = get_authorized_findings(Permissions.Finding_View, user=user)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user))
     if (asset_id := _int_arg(args, "asset_id")) is not None:
         findings = findings.filter(test__engagement__product_id=asset_id)
     if (organization_id := _int_arg(args, "organization_id")) is not None:
@@ -418,7 +419,7 @@ def _get_remediation_action(user, args, build_url):
     if action is None:
         msg = f"Remediation action {action_id} does not exist or is not visible to you."
         raise ToolError(msg)
-    members = list(get_authorized_findings(Permissions.Finding_View, user=user)
+    members = list(live(get_authorized_findings(Permissions.Finding_View, user=user))
                    .filter(OPEN_FINDING_Q, pro_remediation_membership__action=action)
                    .prefetch_related("vulnerability_references__vulnerability")
                    .order_by("numerical_severity", "id")[:ACTION_FINDINGS_LIMIT + 1])

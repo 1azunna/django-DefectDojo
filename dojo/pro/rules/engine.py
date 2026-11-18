@@ -25,6 +25,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.jira import services as jira_services
 from dojo.models import Finding
+from dojo.pro.archived import live
 from dojo.pro.rules import actions, conditions, egress
 from dojo.pro.rules.constants import (
     CHUNK_SIZE,
@@ -95,7 +96,7 @@ def _normalized(rows):
 
 def load_findings(ids, *, extra_prefetch=()):
     """Findings by id with everything conditions, templates and actions read, in one round per relation."""
-    queryset = (Finding.objects.filter(id__in=ids)
+    queryset = (live(Finding.objects.filter(id__in=ids))
                 .select_related("test__test_type", "test__engagement__product__prod_type", "pro_priority")
                 .prefetch_related("tags", "test__engagement__product__tags",
                                   "vulnerability_references__vulnerability", *extra_prefetch))
@@ -142,7 +143,7 @@ class Executor:
 
     def scope_ids(self, node):
         config = node["config"]
-        queryset = get_authorized_findings(Permissions.Finding_Edit, user=self.owner)
+        queryset = live(get_authorized_findings(Permissions.Finding_Edit, user=self.owner))
         event_ids = self.event.get("finding_ids")
         # An event hands over its findings; a hand-started run of an event rule sweeps the rule's scope.
         if node["type"] in {FINDING_TRIGGER, IMPORT_TRIGGER} and not self.event.get("sweep"):
@@ -180,7 +181,7 @@ class Executor:
         for chunk in _chunks(ids):
             candidates = chunk
             if q is not None:
-                candidates = set(Finding.objects.filter(id__in=chunk).filter(q).values_list("id", flat=True).distinct())
+                candidates = set(live(Finding.objects.filter(id__in=chunk)).filter(q).values_list("id", flat=True).distinct())
                 candidates = [i for i in chunk if i in candidates]
             if python_rows:
                 candidates = [f.id for f in self._findings(candidates)

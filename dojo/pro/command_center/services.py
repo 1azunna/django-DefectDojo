@@ -23,6 +23,7 @@ from django.utils.translation import ngettext
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.labels import get_labels
+from dojo.pro.archived import live
 from dojo.pro.command_center import automation, formula, queries
 from dojo.pro.command_center.models import PostureLedgerDay
 from dojo.pro.prioritization.constants import RiskBand
@@ -108,9 +109,9 @@ def _window_phrase(days: int) -> str:
 # ----------------------------------------------------------------------------------------------------
 
 def authorized_scope(user):
-    products = get_authorized_products(Permissions.Product_View, user=user)
+    products = live(get_authorized_products(Permissions.Product_View, user=user))
     product_ids = sorted(products.values_list("id", flat=True))
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
         test__engagement__product_id__in=product_ids)
     return product_ids, findings
 

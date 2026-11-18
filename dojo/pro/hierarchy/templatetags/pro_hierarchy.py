@@ -57,3 +57,11 @@ def pro_asset_hierarchy(context, product):
         "indirect": indirect,
         "unavailable": False,
     }
+
+
+@register.filter
+def pro_is_live(obj):
+    """Whether no archive hides ``obj`` (an archivable row): the Archive actions are offered only then (P3 3.7)."""
+    from dojo.pro.archived import is_live  # noqa: PLC0415 -- keeps this tag library's imports light
+
+    return is_live(obj)

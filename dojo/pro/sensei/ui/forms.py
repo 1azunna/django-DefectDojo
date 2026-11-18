@@ -7,6 +7,7 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product
+from dojo.pro.archived import live
 from dojo.pro.connectors.ui.forms import style_widgets
 from dojo.pro.sensei import llm, scm
 from dojo.pro.sensei.app_services import MAX_ONBOARD
@@ -324,7 +325,7 @@ class ThreatModelForm(forms.Form):
 
     def __init__(self, *args, user=None, destination="", **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["product"].queryset = get_authorized_products(Permissions.Product_Edit, user)
+        self.fields["product"].queryset = live(get_authorized_products(Permissions.Product_Edit, user))
         self.fields["consent"].label = _("Send this design to %(provider)s to generate the threat model.") % {
             "provider": destination or _("the AI provider")}
         style_widgets(self)

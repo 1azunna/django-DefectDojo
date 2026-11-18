@@ -322,6 +322,8 @@ def _explore() -> NavSection:
                     NavItem("surveys.surveys", _("Surveys"), "fa-list", ("questionnaire",)),
                     NavItem("surveys.questions", _("Questions"), "fa-circle-question", ("questions",)),
                 )),
+        # Archives the viewer may restore; every signed-in user may open it (P3 3.7).
+        NavItem("archived", _("Archived"), "fa-box-archive", ("pro_archived",), keywords=("archive", "unarchive", "restore")),
     ))
 
 

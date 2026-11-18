@@ -1317,6 +1317,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.hierarchy.tasks.sweep_hierarchy_checks",
         "schedule": crontab(hour=4, minute=50),
     },
+    "pro-hierarchy-resume-archives": {
+        "task": "dojo.pro.hierarchy.tasks.resume_archives",
+        "schedule": timedelta(minutes=15),
+    },
     "pro-connectors-dispatch-due": {
         "task": "dojo.pro.connectors.tasks.dispatch_due_connectors",
         "schedule": timedelta(minutes=5),

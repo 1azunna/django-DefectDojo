@@ -16,6 +16,7 @@ from django.utils.dateparse import parse_datetime
 from django.utils.translation import gettext_lazy as _
 
 from dojo.caching import dojo_settings_cache
+from dojo.pro.archived import live
 from dojo.pro.governance.constants import (
     LOGIN_SETTINGS_CACHE_KEY,
     LOGIN_SETTINGS_FIELDS,
@@ -80,7 +81,7 @@ def authorized_usage_records(user):
     records = UsageRecord.objects.all()
     if user.is_superuser:
         return records
-    return records.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    return records.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
 
 
 @dataclass

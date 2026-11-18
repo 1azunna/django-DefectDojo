@@ -22,6 +22,7 @@ from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
+from dojo.pro.archived import live
 from dojo.pro.prioritization import reachability as reach
 from dojo.pro.prioritization.constants import (
     MANUAL_SOURCE,
@@ -99,7 +100,7 @@ class ReachabilityVerdictViewSet(viewsets.GenericViewSet):
     queryset = ReachabilityVerdict.objects.none()
 
     def get_queryset(self):
-        findings = get_authorized_findings(Permissions.Finding_View, user=self.request.user)
+        findings = live(get_authorized_findings(Permissions.Finding_View, user=self.request.user))
         queryset = ReachabilityVerdict.objects.filter(finding__in=findings).order_by("finding_id", "source")
         finding = self.request.query_params.get("finding")
         if finding:
@@ -123,7 +124,7 @@ class ReachabilityVerdictViewSet(viewsets.GenericViewSet):
         payload = ReachabilityVerdictInputSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
-        finding = get_authorized_findings(Permissions.Finding_View, user=request.user).filter(id=data["finding"]).first()
+        finding = live(get_authorized_findings(Permissions.Finding_View, user=request.user)).filter(id=data["finding"]).first()
         if finding is None:
             raise NotFound
         if not user_has_permission(request.user, finding, Permissions.Finding_Edit):

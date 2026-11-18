@@ -5,6 +5,7 @@ from django.db.models import Count, Q
 from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import (
     FAILURE_STATUSES,
     NEVER_COMPLETED_AFTER_MINUTES,
@@ -27,7 +28,7 @@ def get_authorized_events(user):
     events = DiagnosticEvent.objects.all()
     if can_view_instance_events(user):
         return events
-    return events.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    return events.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
 
 
 def never_completed_q(now=None):

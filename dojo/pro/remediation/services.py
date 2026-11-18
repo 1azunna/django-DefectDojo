@@ -33,6 +33,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
+from dojo.pro.archived import live
 from dojo.pro.remediation import grouping
 from dojo.pro.remediation.constants import (
     MANUAL_STATUSES,
@@ -288,11 +289,11 @@ def regroup_product(product_id, *, now=None) -> dict:
     now = now or timezone.now()
     stats = {"findings": 0, "created": 0, "updated": 0, "completed": 0, "reopened": 0, "deleted": 0,
              "also_regroup": []}
-    product = Product.objects.filter(id=product_id).values("id", "name").first()
+    product = live(Product.objects.filter(id=product_id)).values("id", "name").first()
     if product is None:
         return stats
     with transaction.atomic():
-        open_rows = list(Finding.objects.filter(test__engagement__product_id=product_id).filter(OPEN_FINDING_Q)
+        open_rows = list(live(Finding.objects.filter(test__engagement__product_id=product_id)).filter(OPEN_FINDING_Q)
                          .order_by().values(*FINDING_FIELDS))
         open_ids = [row["id"] for row in open_rows]
         stats["findings"] = len(open_ids)
@@ -489,7 +490,7 @@ def regroup(product_ids=None) -> dict:
 
     from dojo.models import Product  # noqa: PLC0415 -- app registry
 
-    ids = list(product_ids) if product_ids is not None else list(Product.objects.order_by("id").values_list("id", flat=True))
+    ids = list(product_ids) if product_ids is not None else list(live(Product.objects.order_by("id")).values_list("id", flat=True))
     totals = defaultdict(int)
     runs = defaultdict(int)
     pending, queued = deque(ids), set(ids)

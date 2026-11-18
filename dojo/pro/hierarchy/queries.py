@@ -27,6 +27,7 @@ from django.utils.translation import gettext as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Product
+from dojo.pro.archived import live
 from dojo.pro.hierarchy.models import RELATIONSHIPS, ROLLUP, AssetLink, Relationship
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
@@ -38,21 +39,21 @@ MAX_PER_LEVEL = 100
 def viewable_products(user):
     if user is None or not getattr(user, "is_authenticated", False):
         return Product.objects.none()
-    return get_authorized_products(Permissions.Product_View, user)
+    return live(get_authorized_products(Permissions.Product_View, user))
 
 
 def editable_ids(user, product_ids) -> set[int]:
     """The subset of ``product_ids`` the user holds Product_Edit on (one query)."""
     if user is None or not getattr(user, "is_authenticated", False) or not product_ids:
         return set()
-    return set(get_authorized_products(Permissions.Product_Edit, user).filter(id__in=list(product_ids))
+    return set(live(get_authorized_products(Permissions.Product_Edit, user)).filter(id__in=list(product_ids))
                .values_list("id", flat=True))
 
 
 def can_add_to_organization(user, organization_id) -> bool:
     """Product_Type_Add_Product on the Organization (the OSS query reads the user from crum)."""
     with impersonate(user):
-        return get_authorized_product_types(Permissions.Product_Type_Add_Product).filter(id=organization_id).exists()
+        return live(get_authorized_product_types(Permissions.Product_Type_Add_Product)).filter(id=organization_id).exists()
 
 
 def visible_links(user):
@@ -65,7 +66,7 @@ def direct_counts(user, product_ids) -> dict[int, int]:
     """Active findings per asset, from the user's authorized findings (one aggregate)."""
     if not product_ids:
         return {}
-    rows = (get_authorized_findings(Permissions.Finding_View, user).filter(
+    rows = (live(get_authorized_findings(Permissions.Finding_View, user)).filter(
         active=True, test__engagement__product_id__in=list(product_ids)).order_by()
         .values_list("test__engagement__product_id").annotate(n=Count("id", distinct=True)))
     return dict(rows)
@@ -266,7 +267,7 @@ def _walk(user, origins, relationship_types, select, *, findings=False, up=False
                 WHERE l.relationship = ANY(%s) AND l.{far} <> w.origin {next_visible})""")
     params = [*params, list(origins), [str(t) for t in relationship_types], [str(t) for t in relationship_types]]
     if findings:
-        found_sql, found_params = _sql(get_authorized_findings(Permissions.Finding_View, user).filter(active=True)
+        found_sql, found_params = _sql(live(get_authorized_findings(Permissions.Finding_View, user)).filter(active=True)
                                        .order_by().values_list("id", "test__engagement__product_id", "severity"),
                                        "SELECT NULL::integer, NULL::integer, NULL::text WHERE false")
         ctes.append(f"found(fid, pid, severity) AS ({found_sql})")
@@ -563,7 +564,7 @@ def node_stats(user, node_id):
     if node_id not in _visible_ids(user, [node_id]):
         return None
     direct = dict.fromkeys(SEVERITIES, 0)
-    direct.update(get_authorized_findings(Permissions.Finding_View, user).filter(
+    direct.update(live(get_authorized_findings(Permissions.Finding_View, user)).filter(
         active=True, test__engagement__product_id=node_id).order_by().values_list("severity")
         .annotate(n=Count("id", distinct=True)))
     indirect = dict.fromkeys(SEVERITIES, 0)
@@ -601,7 +602,7 @@ def structure_summary(user, *, limit=25):
     """
     assets = viewable_products(user).order_by()
     with impersonate(user):
-        organizations = get_authorized_product_types(Permissions.Product_Type_View).order_by()
+        organizations = live(get_authorized_product_types(Permissions.Product_Type_View)).order_by()
     roots = assets.filter(visible_child_exists(user)).exclude(visible_parent_exists(user))
     orphans = assets.filter(~visible_parent_exists(user), ~visible_child_exists(user))
     duplicates = (assets.annotate(lowered=Lower("name")).values("lowered").annotate(n=Count("id")).filter(n__gte=2)
@@ -651,7 +652,7 @@ def link_options(user, node_id, mode, *, search="", limit=OPTIONS_PAGE, organiza
             return None
     node_id = node["id"]
     organization = organization_id if organization_id is not None else node["prod_type_id"]
-    candidates = get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=organization)
+    candidates = live(get_authorized_products(Permissions.Product_Edit, user)).filter(prod_type_id=organization)
     if search:
         candidates = candidates.filter(Q(name__icontains=search))
     if mode == "child":

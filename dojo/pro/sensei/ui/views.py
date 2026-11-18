@@ -20,6 +20,7 @@ from dojo.authorization.authorization import (
 )
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.hierarchy import suggestions as hierarchy_suggestions
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.read_only import read_only_mode_on
@@ -454,7 +455,7 @@ def github_app_repositories(request, installation_id):
 @login_required
 @require_POST
 def asset_opt_in(request, product_id):
-    product = get_object_or_404(get_authorized_products(Permissions.Product_View, request.user), pk=product_id)
+    product = get_object_or_404(live(get_authorized_products(Permissions.Product_View, request.user)), pk=product_id)
     _require_editor(request.user, product)
     enabled = request.POST.get("enabled") == "true"
     ai_settings = AIModelSettings.load()

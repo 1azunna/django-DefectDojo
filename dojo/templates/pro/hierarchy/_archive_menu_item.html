@@ -1,0 +1,8 @@
+{% load i18n authorization_tags pro_hierarchy %}{% comment %}
+Pro: "Archive Finding" in the finding page's menu (P3 3.7), rendered from the Pro menu include in dojo/view_finding.html
+(pro/connectors/_finding_push_menu.html). Editors only; the Archive page checks every permission again. Context: finding.
+{% endcomment %}{% if finding|has_object_permission:"edit" and finding|pro_is_live %}
+<li role="presentation">
+    <a href="{% url 'pro_archive' 'finding' finding.id %}?next={{ request.get_full_path|urlencode }}"><i class="fa-solid fa-box-archive"></i> {% trans "Archive Finding" %}</a>
+</li>
+{% endif %}

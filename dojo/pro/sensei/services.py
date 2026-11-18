@@ -15,6 +15,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User
+from dojo.pro.archived import live
 from dojo.pro.connectors.mcp import site_url_builder
 from dojo.pro.diagnostics.constants import Status
 from dojo.pro.diagnostics.services import record_event
@@ -491,7 +492,7 @@ def run_fix(fix_id) -> FixCandidate | None:
         fix.save(update_fields=["base_sha", "updated_at"])
         llm_client = llm.build_client(ai_settings)
         run.model = llm_client.model
-        members = frozenset(get_authorized_findings(Permissions.Finding_View, user=user)
+        members = frozenset(live(get_authorized_findings(Permissions.Finding_View, user=user))
                             .filter(pro_remediation_membership__action=action, active=True)
                             .values_list("id", flat=True))
         state = agent.AgentState(user=user, action=action, client=client, base_sha=fix.base_sha, member_ids=members)
@@ -529,7 +530,7 @@ def run_fix(fix_id) -> FixCandidate | None:
 
 def _pr_body(fix, reviewer) -> str:
     risk = fix.upgrade_risk or {}
-    findings = (get_authorized_findings(Permissions.Finding_View, user=reviewer)
+    findings = (live(get_authorized_findings(Permissions.Finding_View, user=reviewer))
                 .filter(pro_remediation_membership__action=fix.action, active=True).order_by("id")[:50])
     build_url = site_url_builder()
     lines = [f"## {_('Summary')}", fix.summary, "", f"## {_('Why This Change')}", fix.rationale, "",

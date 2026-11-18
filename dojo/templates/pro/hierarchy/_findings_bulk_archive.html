@@ -1,0 +1,12 @@
+{% load i18n static display_tags %}{% comment %}
+Pro: "Archive" among the findings list's bulk actions (P3 3.7), rendered from the Pro bulk include in
+dojo/findings_list_snippet.html (pro/connectors/_findings_bulk_push.html). Posts the checked findings to the Archive
+page, which previews them and checks the edit permission on every one before anything is archived.
+{% endcomment %}
+<button type="button" class="btn btn-sm btn-primary" data-toggle="tooltip" title="{% trans 'Archive' %}"
+        aria-label="{% trans 'Archive selected findings' %}" data-pro-archive-selected
+        data-pro-archive-empty="{% trans 'Select at least one finding.' %}">
+    <i class="fa-solid fa-box-archive"></i>
+</button>
+<form method="post" action="{% url 'pro_archive_findings' %}" hidden data-pro-archive-form>{% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}"></form>
+<script src="{% static 'dojo/js/pro/archive.js' %}?v={% static_v 'dojo/js/pro/archive.js' %}" defer></script>

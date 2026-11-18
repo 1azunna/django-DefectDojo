@@ -43,3 +43,19 @@ def sweep_hierarchy_checks(**kwargs):
     checks.fail_stalled_runs()
     run = HierarchyCheckRun.objects.create(scope_type=ScopeType.INSTANCE, trigger=CheckRunTrigger.NIGHTLY)
     return checks.run(run.id).status
+
+
+@app.task(base=ProTask)
+def run_archive(record_id, **kwargs):
+    """The background half of a large archive or restore (``archive.run``): one claimed run per archive."""
+    from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- celery app import order
+
+    return archive.run(record_id)
+
+
+@app.task(base=ProTask)
+def resume_archives(**kwargs):
+    """Beat: queue again the archives still archiving or restoring whose run is not held or has stalled."""
+    from dojo.pro.hierarchy import archive  # noqa: PLC0415 -- celery app import order
+
+    return archive.resume()

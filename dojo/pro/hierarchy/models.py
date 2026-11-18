@@ -1,3 +1,5 @@
+import uuid
+
 import pghistory
 from django.db import models
 from django.db.models import F, Q
@@ -379,3 +381,59 @@ class EdgeSuggestion(models.Model):
 
     def __str__(self):
         return f"{self.source_id} {self.relationship} {self.target_id} ({self.status})"
+
+
+class ArchiveModel(models.TextChoices):
+
+    """What an archive was made from (Pro's Archived page "All Types" filter), top of the hierarchy first."""
+
+    ORGANIZATION = "product_type", _("Organization")
+    ASSET = "product", _("Asset")
+    ENGAGEMENT = "engagement", _("Engagement")
+    TEST = "test", _("Test")
+    FINDING = "finding", _("Finding")
+
+
+class ArchiveState(models.TextChoices):
+    ARCHIVING = "archiving", _("Archiving")
+    ARCHIVED = "archived", _("Archived")
+    RESTORING = "restoring", _("Restoring")
+
+
+class ArchiveSource(models.TextChoices):
+    UI = "ui", _("User Interface")
+    API = "api", _("API")
+
+
+# Audited: the record holds the reason, and its insert, state changes and delete (on restore) stay in the history.
+@pghistory.track(pghistory.InsertEvent(), pghistory.UpdateEvent(), pghistory.DeleteEvent(), exclude=["claimed_at"])
+class ArchiveRecord(models.Model):
+
+    """
+    One archive (``archive``): the rows stamped with ``batch`` in upstream's ``archive_batch`` column. Made from one
+    object (``model`` and ``object_id``) and everything under it, or from a set of Findings (``object_id`` empty).
+    ``contents`` counts the rows per model at archive time and ``label`` names the object then, so the Archived page
+    never reads the archived rows. Deleted once its rows are restored; nothing is ever purged.
+    """
+
+    batch = models.UUIDField(unique=True, default=uuid.uuid4, editable=False)
+    model = models.CharField(max_length=16, choices=ArchiveModel.choices)
+    object_id = models.PositiveIntegerField(null=True, blank=True)
+    label = models.CharField(max_length=255, blank=True, default="")
+    reason = models.TextField(max_length=1000)
+    source = models.CharField(max_length=8, choices=ArchiveSource.choices, default=ArchiveSource.UI)
+    state = models.CharField(max_length=12, choices=ArchiveState.choices, default=ArchiveState.ARCHIVING)
+    contents = models.JSONField(default=dict)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    # Set while a background run holds the archive (one run at a time; a claim older than the stall time is taken over).
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("archive")
+        ordering = ("-created_at", "-id")
+
+    def __str__(self):
+        return f"{self.model} {self.object_id or ''} ({self.state})"

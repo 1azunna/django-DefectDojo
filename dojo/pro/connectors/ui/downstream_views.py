@@ -27,6 +27,7 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Finding
+from dojo.pro.archived import live
 from dojo.pro.connectors import services_downstream
 from dojo.pro.connectors.constants import (
     DOWNSTREAM_ADD_PERMISSION,
@@ -361,7 +362,7 @@ def _finding_ids(request) -> list[int]:
 
 def push_findings(user, finding_ids) -> tuple[int, dict]:
     """(HTTP status, body) of a push request, shared by the page action and the REST API."""
-    findings = list(Finding.objects.filter(id__in=finding_ids).select_related("test__engagement__product"))
+    findings = list(live(Finding.objects.filter(id__in=finding_ids)).select_related("test__engagement__product"))
     if not findings:
         return 400, {"detail": _("Pick at least one finding.")}
     try:

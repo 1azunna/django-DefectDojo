@@ -21,6 +21,7 @@ from django.utils.translation import gettext_lazy as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.archived import live
 from dojo.pro.connectors.downstream_registry import BY_TYPE
 from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
 from dojo.product.queries import get_authorized_products
@@ -135,7 +136,7 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
                    .values_list("jira_project__jira_instance_id", "n"))
     mappings: dict[int, list[dict]] = {}
     # Only the assets the viewer may see are named, and at most MAPPINGS_SHOWN rows per instance are loaded.
-    visible = get_authorized_products(Permissions.Product_View, user).order_by().values("id")
+    visible = live(get_authorized_products(Permissions.Product_View, user)).order_by().values("id")
     shown = (JIRA_Project.objects.filter(jira_instance__in=instances)
              .filter(Q(product__in=visible) | Q(engagement__product__in=visible))
              .annotate(position=Window(RowNumber(), partition_by=[F("jira_instance_id")], order_by=F("id").asc()))

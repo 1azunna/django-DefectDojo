@@ -26,6 +26,7 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Trigger
 from dojo.pro.prioritization.constants import BAND_ORDER
 from dojo.pro.prioritization.services import risk_scoring_available
@@ -155,7 +156,7 @@ def _scope_context(request, params):
 
 
 def _filter_options(request):
-    products = get_authorized_products(Permissions.Product_View, request.user).order_by("name").values("id", "name")
+    products = live(get_authorized_products(Permissions.Product_View, request.user)).order_by("name").values("id", "name")
     return {
         "sla_states": [(s.value, s.label) for s in SlaState],
         "statuses": [(s.value, s.label) for s in ActionStatus],
@@ -498,7 +499,7 @@ def action_detail(request, action_id):
     config, day = RemediationSettings.load(), queries.today()
     _decorate([action], request, config, day)
     state = request.GET.get("findings") if request.GET.get("findings") in dict(FINDING_STATES) else "open"
-    members = (get_authorized_findings(Permissions.Finding_View, request.user)
+    members = (live(get_authorized_findings(Permissions.Finding_View, request.user))
                .filter(pro_remediation_membership__action=action))
     if state == "open":
         members = members.filter(services.OPEN_FINDING_Q)
@@ -516,7 +517,7 @@ def action_detail(request, action_id):
                                   and not finding.out_of_scope and not finding.risk_accepted and not finding.is_mitigated)
     activities = list(action.activities.select_related("actor")[:ACTIVITY_LIMIT])
     driving = action.driving_finding
-    if driving is not None and not (get_authorized_findings(Permissions.Finding_View, request.user)
+    if driving is not None and not (live(get_authorized_findings(Permissions.Finding_View, request.user))
                                     .filter(id=driving.id).exists()):
         driving = None  # cached by the engine; it can sit on another asset until the next regroup
     driving_label = ""
@@ -529,7 +530,7 @@ def action_detail(request, action_id):
                 "component": f"{driving.component_name}-{driving.component_version}" if driving.component_version
                 else driving.component_name}
     can_work = _can_work(request.user, action)
-    ticket_findings = list(get_authorized_findings(Permissions.Finding_View, request.user)
+    ticket_findings = list(live(get_authorized_findings(Permissions.Finding_View, request.user))
                            .filter(pro_remediation_membership__action=action).filter(services.OPEN_FINDING_Q)
                            .only("id", "title", "severity").order_by("numerical_severity", "id")[:50])
     add_breadcrumb(title=_("Action Queue"), top_level=True, url=reverse("pro_remediation_actions"), request=request)
@@ -653,7 +654,7 @@ def action_membership(request, action_id, finding_id, op):
     action = _get_action(request, action_id)
     if not _can_work(request.user, action):
         raise PermissionDenied
-    finding = (get_authorized_findings(Permissions.Finding_View, request.user)
+    finding = (live(get_authorized_findings(Permissions.Finding_View, request.user))
                .filter(id=finding_id, pro_remediation_membership__action=action).first())
     if finding is None:
         raise Http404

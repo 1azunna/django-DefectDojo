@@ -58,6 +58,7 @@ from django.db.models import Count
 from django.utils import timezone
 
 from dojo.pro import hooks
+from dojo.pro.archived import live
 from dojo.pro.prioritization.constants import (
     BAND_ORDER,
     CONFIRMED_REACHABLE,
@@ -540,21 +541,21 @@ def recalculate_queryset(queryset, *, changed_products: set[int] | None = None) 
 def recalculate_engine(engine, *, changed_products: set[int] | None = None) -> dict:
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id__in=products_for_engine(engine)),
+    return recalculate_queryset(live(Finding.objects.filter(test__engagement__product_id__in=products_for_engine(engine))),
                                 changed_products=changed_products)
 
 
 def recalculate_product(product_id, *, changed_products: set[int] | None = None) -> dict:
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return recalculate_queryset(Finding.objects.filter(test__engagement__product_id=product_id),
+    return recalculate_queryset(live(Finding.objects.filter(test__engagement__product_id=product_id)),
                                 changed_products=changed_products)
 
 
 def recalculate_all() -> dict:
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    return recalculate_queryset(Finding.objects.all())
+    return recalculate_queryset(live(Finding.objects.all()))
 
 
 # --------------------------------------------------------------------------------------------------

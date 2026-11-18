@@ -1,0 +1,39 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n humanize %}
+{% block pro_page_key %}archive{% endblock %}
+{% block pro_icon %}fa-solid fa-box-archive{% endblock %}
+{% block pro_title %}{% if bulk %}{% trans "Archive Findings" %}{% else %}{% blocktrans with kind=level.label %}Archive {{ kind }}{% endblocktrans %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Archiving hides records from Pro pages without deleting them. Restore them from the Archived page." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Archive' %}">
+    <div class="dd-card__body">
+        <form method="post" action="{{ action }}" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            <input type="hidden" name="confirm" value="1">
+            <input type="hidden" name="next" value="{{ back }}">
+            {% if bulk %}{% for id in ids %}<input type="hidden" name="finding" value="{{ id }}">{% endfor %}{% endif %}
+            {% if error %}<div class="dd-alert dd-alert--danger" role="alert" data-archive-error><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{{ error.message }}</p></div>{% endif %}
+            {% if counts %}
+                <div class="flex flex-col gap-2">
+                    <p class="m-0">{% if label %}{% blocktrans with kind=level.label %}This archives the {{ kind }} <strong>{{ label }}</strong> and everything under it:{% endblocktrans %}{% else %}{% trans "This archives the selected findings:" %}{% endif %}</p>
+                    <ul class="m-0 pl-5 list-disc" data-archive-counts>
+                        {% for name, count in counts %}<li><span class="tabular-nums">{{ count|intcomma }}</span> {{ name }}</li>{% endfor %}
+                    </ul>
+                    <p class="m-0 text-text-muted">{% blocktrans count n=total %}{{ n }} record will be hidden from Pro pages. It is kept until it is restored.{% plural %}{{ n }} records will be hidden from Pro pages. They are kept until they are restored.{% endblocktrans %}</p>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold" for="pro-archive-reason">{% trans "Reason" %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span></label>
+                    <textarea class="dd-input w-full" id="pro-archive-reason" name="reason" rows="3" maxlength="{{ reason_max }}" required aria-required="true">{{ reason }}</textarea>
+                    <p class="m-0 text-sm text-text-muted">{% trans "Shown on the Archived page and in the audit log." %}</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> {% trans "Archive" %}</button>
+                    <a class="dd-btn dd-btn--outlined" href="{{ back }}">{% trans "Cancel" %}</a>
+                </div>
+            {% else %}
+                <div><a class="dd-btn dd-btn--outlined" href="{{ back }}">{% trans "Back" %}</a></div>
+            {% endif %}
+        </form>
+    </div>
+</section>
+{% endblock %}

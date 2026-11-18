@@ -19,6 +19,7 @@ from django.utils.translation import gettext as _
 from dojo.celery import app
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Finding, Test
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.read_only import ProTask
@@ -166,7 +167,7 @@ def run_rules_for_changes(payload, **kwargs):
                 scoped_products = scoped_product_ids(rule.graph)
                 rule_finding_ids = list(fids)
                 if scoped_products:
-                    rule_finding_ids = list(Finding.objects.filter(
+                    rule_finding_ids = list(live(Finding.objects.all()).filter(
                         id__in=rule_finding_ids,
                         test__engagement__product_id__in=scoped_products,
                     ).values_list("id", flat=True))
@@ -206,7 +207,7 @@ def run_rules_for_changes(payload, **kwargs):
         scoped_products = scoped_product_ids(rule.graph)
         rule_finding_ids = list(payload.get("finding_ids") or [])
         if scoped_products:
-            rule_finding_ids = list(Finding.objects.filter(
+            rule_finding_ids = list(live(Finding.objects.all()).filter(
                 id__in=rule_finding_ids,
                 test__engagement__product_id__in=scoped_products,
             ).values_list("id", flat=True))

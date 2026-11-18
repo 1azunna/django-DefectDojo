@@ -19,6 +19,7 @@ from django.utils.translation import gettext as _
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.rules import egress, nodes, recipients
@@ -77,8 +78,8 @@ def check_control_permission(user, rule):
         return
     if user.is_superuser or rule.owner_id in {None, user.id}:
         return
-    reachable = get_authorized_products(Permissions.Product_Edit, user).order_by().values("id")
-    if get_authorized_products(Permissions.Product_Edit, rule.owner).exclude(id__in=reachable).exists():
+    reachable = live(get_authorized_products(Permissions.Product_Edit, user)).order_by().values("id")
+    if live(get_authorized_products(Permissions.Product_Edit, rule.owner)).exclude(id__in=reachable).exists():
         raise PermissionDenied
 
 

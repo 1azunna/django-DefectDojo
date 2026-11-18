@@ -4,6 +4,7 @@ from django.utils.translation import gettext as _
 
 from dojo.authorization.authorization import user_has_global_permission
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.remediation.constants import ActionStatus, Rule, SourceCategory
 from dojo.pro.remediation.models import RemediationAction
 from dojo.pro.remediation.queries import authorized_actions
@@ -14,13 +15,13 @@ from dojo.product.queries import get_authorized_products
 
 def authorized_repositories(user):
     return (SenseiRepository.objects
-            .filter(product__in=get_authorized_products(Permissions.Product_View, user))
+            .filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
             .select_related("product__prod_type", "product__pro_sensei_settings")
             .order_by("full_name", "id"))
 
 
 def editable_products(user):
-    return get_authorized_products(Permissions.Product_Edit, user)
+    return live(get_authorized_products(Permissions.Product_Edit, user))
 
 
 def repository_rows(repositories, user, ai_settings) -> list[dict]:
@@ -82,7 +83,7 @@ def fix_candidates(user, ai_settings, *, search=""):
 def exclusions(user, ai_settings) -> list[tuple[str, int]]:
     """Why open actions are not candidates, one aggregate: (reason, count) for each reason with a count."""
     upgrade = Q(rule=Rule.COMPONENT, source_category=SourceCategory.SCA)
-    editable = Q(product__in=get_authorized_products(Permissions.Product_Edit, user))
+    editable = Q(product__in=live(get_authorized_products(Permissions.Product_Edit, user)))
     counts = (_open_actions(user)
               .annotate(has_repo=_active_repo_exists(), has_open_fix=_open_fix_exists())
               .aggregate(
@@ -98,19 +99,19 @@ def exclusions(user, ai_settings) -> list[tuple[str, int]]:
 
 
 def authorized_fixes(user):
-    return (FixCandidate.objects.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    return (FixCandidate.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
             .select_related("action", "product", "repository", "requested_by", "reviewed_by"))
 
 
 def authorized_runs(user):
-    visible = Q(product__in=get_authorized_products(Permissions.Product_View, user))
+    visible = Q(product__in=live(get_authorized_products(Permissions.Product_View, user)))
     if user.is_superuser:
         visible |= Q(product__isnull=True)
     return SenseiRun.objects.filter(visible).order_by("-created_at", "-id")
 
 
 def fix_impact(user) -> dict:
-    fixes = FixCandidate.objects.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    fixes = FixCandidate.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
     totals = fixes.aggregate(opened=Count("pk", filter=~Q(pr_url="")),
                              merged=Count("pk", filter=Q(status=FixStatus.PR_MERGED)))
     merged_actions = fixes.filter(status=FixStatus.PR_MERGED).values("action_id")
@@ -128,7 +129,7 @@ def fix_impact(user) -> dict:
 def authorized_threat_models(user):
     from dojo.pro.sensei.models import ThreatModel  # noqa: PLC0415 -- keeps this module's import list short
 
-    return (ThreatModel.objects.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    return (ThreatModel.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
             .select_related("product"))
 
 
@@ -156,5 +157,5 @@ def threat_model_activity(user):
     from dojo.pro.sensei.models import ThreatModelVersion  # noqa: PLC0415
 
     return (ThreatModelVersion.objects
-            .filter(threat_model__product__in=get_authorized_products(Permissions.Product_View, user))
+            .filter(threat_model__product__in=live(get_authorized_products(Permissions.Product_View, user)))
             .select_related("threat_model__product").order_by("-created_at", "-id"))

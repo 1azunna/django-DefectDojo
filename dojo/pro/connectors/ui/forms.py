@@ -11,6 +11,7 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.forms import ImportScanForm
 from dojo.models import Engagement, Product_Type
+from dojo.pro.archived import live
 from dojo.pro.connectors.constants import (
     INTERVAL_CHOICES,
     MINIMUM_SEVERITY_CHOICES,
@@ -217,9 +218,9 @@ class UpstreamConnectorForm(forms.Form):
             if user is not None:
                 import crum  # noqa: PLC0415
                 with crum.impersonate(user):
-                    self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+                    self.fields["auto_map_organization"].queryset = live(get_authorized_product_types(Permissions.Product_Type_Add_Product))
             else:
-                self.fields["auto_map_organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+                self.fields["auto_map_organization"].queryset = live(get_authorized_product_types(Permissions.Product_Type_Add_Product))
 
         if spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS:
             self.fields.pop("minimum_severity", None)
@@ -522,15 +523,15 @@ class RecordForm(forms.Form):
         self.user = user
         self.warnings: list[str] = []
         self.fields["product"].queryset = products
-        self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products).select_related("product")
+        self.fields["engagement"].queryset = live(Engagement.objects.filter(product__in=products)).select_related("product")
         from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415
         from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415
         if user is not None:
             import crum  # noqa: PLC0415
             with crum.impersonate(user):
-                self.fields["organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+                self.fields["organization"].queryset = live(get_authorized_product_types(Permissions.Product_Type_Add_Product))
         else:
-            self.fields["organization"].queryset = get_authorized_product_types(Permissions.Product_Type_Add_Product)
+            self.fields["organization"].queryset = live(get_authorized_product_types(Permissions.Product_Type_Add_Product))
         style_widgets(self)
 
     def clean(self):
@@ -606,7 +607,7 @@ class AddRecordForm(forms.Form):
         else:
             del self.fields["vendor_key_2"]
         self.fields["product"].queryset = products
-        self.fields["engagement"].queryset = Engagement.objects.filter(product__in=products)
+        self.fields["engagement"].queryset = live(Engagement.objects.filter(product__in=products))
         style_widgets(self)
 
     def clean(self):

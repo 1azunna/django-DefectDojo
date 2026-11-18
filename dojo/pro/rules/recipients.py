@@ -19,6 +19,7 @@ from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User, Finding
+from dojo.pro.archived import live
 from dojo.pro.rules.models import Rule, TriageEngineSettings
 
 
@@ -58,7 +59,7 @@ def refused_addresses(addresses, finding_ids):
     allowed = set()
     for key, users in _active_users(addresses).items():
         for user in users:
-            visible = get_authorized_findings(Permissions.Finding_View, user=user).filter(id__in=existing)
+            visible = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(id__in=existing)
             if not existing or visible.count() == len(existing):
                 allowed.add(key)
                 break

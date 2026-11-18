@@ -40,6 +40,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Min
 
+from dojo.pro.archived import live
 from dojo.pro.hooks import import_in_progress
 from dojo.pro.prioritization.constants import BAND_ORDER, SLAConfigurationType
 
@@ -303,7 +304,7 @@ def rewrite_findings(finding_ids, *, reason="rescored") -> int:
         return 0
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    findings = Finding.objects.filter(id__in=ids, test__engagement__product__sla_configuration_id__in=configs)
+    findings = live(Finding.objects.filter(id__in=ids, test__engagement__product__sla_configuration_id__in=configs))
     return _rewrite(findings, reason=reason)
 
 
@@ -331,7 +332,7 @@ def recompute_configurations(configuration_ids, *, after_id=0, reason, limit=REC
     """
     from dojo.models import Finding  # noqa: PLC0415 -- app registry
 
-    findings = Finding.objects.filter(test__engagement__product__sla_configuration_id__in=list(configuration_ids),
+    findings = live(Finding.objects.all()).filter(test__engagement__product__sla_configuration_id__in=list(configuration_ids),
                                       id__gt=after_id)
     upper = list(findings.order_by("id").values_list("id", flat=True)[limit - 1:limit])
     complete = not upper
@@ -436,7 +437,7 @@ def products_to_move(mapping, product_ids=None):
     """Assets in the mapping's band that are on the default SLA configuration (and not already on the mapped one)."""
     from dojo.models import Product  # noqa: PLC0415 -- app registry
 
-    products = (Product.objects.filter(business_criticality=mapping.business_criticality,
+    products = (live(Product.objects.all()).filter(business_criticality=mapping.business_criticality,
                                        sla_configuration_id=default_sla_configuration_id())
                 .exclude(sla_configuration_id=mapping.sla_configuration_id))
     if product_ids is not None:

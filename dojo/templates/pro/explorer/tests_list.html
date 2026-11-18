@@ -38,6 +38,7 @@
                                     <div class="dd-menu absolute left-0 mt-1 w-max">
                                         <a class="dd-menu__item" href="{% url 'view_test' test.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View Test" %}</a>
                                         {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'edit_test' test.id %}"><i class="fa-solid fa-pen-to-square fa-fw" aria-hidden="true"></i> {% trans "Edit Test" %}</a>{% endif %}
+                                        {% if row.can_edit %}<a class="dd-menu__item" href="{% url 'pro_archive' 'test' test.id %}?next={{ request.get_full_path|urlencode }}"><i class="fa-solid fa-box-archive fa-fw" aria-hidden="true"></i> {% trans "Archive Test" %}</a>{% endif %}
                                         {% if row.can_delete %}<a class="dd-menu__item dd-menu__item--danger" href="{% url 'delete_test' test.id %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Test" %}</a>{% endif %}
                                     </div>
                                 </details>

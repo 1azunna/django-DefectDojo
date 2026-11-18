@@ -19,6 +19,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
+from dojo.pro.archived import live, live_q
 from dojo.pro.dashboards.constants import ENGAGEMENT_STATUSES, FINDING_STATUSES, GRADES, SEVERITIES
 from dojo.pro.prioritization.constants import RiskBand
 
@@ -232,8 +233,8 @@ def scanned_since_q(cutoff, product_path="id"):
     """Assets with a test created, or an import or reimport recorded, at or after ``cutoff``."""
     from dojo.models import Test, Test_Import  # noqa: PLC0415 -- model import kept out of module load
 
-    tests = Test.objects.filter(created__gte=cutoff).values("engagement__product_id")
-    imports = Test_Import.objects.filter(created__gte=cutoff).values("test__engagement__product_id")
+    tests = live(Test.objects.filter(created__gte=cutoff)).values("engagement__product_id")
+    imports = Test_Import.objects.filter(live_q(Test, "test__"), created__gte=cutoff).values("test__engagement__product_id")
     return Q(**{f"{product_path}__in": tests}) | Q(**{f"{product_path}__in": imports})
 
 

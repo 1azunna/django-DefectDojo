@@ -51,14 +51,16 @@ def finding_inline_edit(context, finding):
     """
     Inline Editing on the OSS finding page: the editable values, the version they were read at, and the script.
 
-    Rendered only for users the OSS API lets PATCH the finding (edit); others get the page unchanged.
+    Rendered only for users the OSS API lets PATCH the finding (edit), and only while no archive hides it (the PATCH
+    answers 404 for an archived finding); others get the page unchanged.
     """
     from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415
+    from dojo.pro.archived import is_live  # noqa: PLC0415
     from dojo.pro.workflow import inline  # noqa: PLC0415
 
     request = context.get("request")
     user = getattr(request, "user", None)
-    if not user or not user_has_permission(user, finding, "edit"):
+    if not user or not user_has_permission(user, finding, "edit") or not is_live(finding):
         return {"show": False}
     return {"show": True, "config": {
         "url": reverse("pro_finding_inline_edit", args=(finding.id,)),

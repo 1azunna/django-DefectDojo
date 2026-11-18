@@ -29,6 +29,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.location.models import LocationFindingReference
 from dojo.models import Development_Environment, Dojo_User, Finding, Test, Test_Type
+from dojo.pro.archived import live, live_q, live_risk_acceptances
 from dojo.pro.attack_surface.purl import GENERIC, component_purl
 from dojo.pro.explorer.constants import (
     BREAKDOWN_CAP,
@@ -86,7 +87,8 @@ DEFAULT_VULNERABILITY_ORDER = "-findings_total"
 
 def authorized_references(user):
     # The authorization helper orders by id; drop it so it never joins a GROUP BY.
-    return get_authorized_finding_vulnerability_references(Permissions.Finding_View, user=user).order_by()
+    return (get_authorized_finding_vulnerability_references(Permissions.Finding_View, user=user)
+            .filter(live_q(Finding, "finding__")).order_by())
 
 
 def advisory_url(vulnerability_id, id_type):
@@ -184,7 +186,7 @@ def find_vulnerability(vulnerability_id):
 def vulnerability_findings(user, vulnerability):
     """The user's findings that reference ``vulnerability`` (a Finding queryset)."""
     finding_ids = authorized_references(user).filter(vulnerability=vulnerability).values("finding_id")
-    return Finding.objects.filter(id__in=finding_ids).order_by()
+    return live(Finding.objects.filter(id__in=finding_ids)).order_by()
 
 
 def vulnerability_summary(findings):
@@ -323,7 +325,7 @@ def _connector_record_model():
 def assets_needing_attention(user, *, missing_field="", organization=None, connector=None, search="",
                              order="name"):
     """The user's assets with at least one missing priority input (a Product queryset, ordered)."""
-    products = get_authorized_products(Permissions.Product_View, user).filter(_any_missing_q())
+    products = live(get_authorized_products(Permissions.Product_View, user)).filter(_any_missing_q())
     if missing_field in MISSING_Q:
         products = products.filter(MISSING_Q[missing_field])
     if organization:
@@ -355,7 +357,7 @@ def connectors_by_product(product_ids):
 
 def needs_attention_summary(user):
     """Pro's summary: totals, per-reason, per-field, per-organization and per-connector counts (3 queries)."""
-    authorized = get_authorized_products(Permissions.Product_View, user).order_by()
+    authorized = live(get_authorized_products(Permissions.Product_View, user)).order_by()
     flagged = authorized.filter(_any_missing_q())
     counts = authorized.aggregate(
         total_assets=Count("id"),
@@ -399,12 +401,12 @@ def missing_fields_of(product):
 
 def editable_product_ids(user, product_ids):
     """The subset of ``product_ids`` the user may edit (one query)."""
-    return set(get_authorized_products(Permissions.Product_Edit, user)
+    return set(live(get_authorized_products(Permissions.Product_Edit, user))
                .filter(id__in=product_ids).values_list("id", flat=True))
 
 
 def visible_product_ids(user, product_ids):
-    return list(get_authorized_products(Permissions.Product_View, user)
+    return list(live(get_authorized_products(Permissions.Product_View, user))
                 .filter(id__in=product_ids).values_list("id", flat=True))
 
 
@@ -416,7 +418,7 @@ def products_for_update(product_ids):
 
 def asset_and_organization_options(user):
     """(asset options, organization options) for the root cause filters: what the user can view, by name."""
-    products = list(get_authorized_products(Permissions.Product_View, user).order_by("name")
+    products = list(live(get_authorized_products(Permissions.Product_View, user)).order_by("name")
                     .values_list("id", "name", "prod_type_id", "prod_type__name"))
     organizations = sorted({(org_id, org_name) for _pid, _name, org_id, org_name in products}, key=itemgetter(1))
     return [(pid, name) for pid, name, _org, _org_name in products], organizations
@@ -460,7 +462,7 @@ DEFAULT_TEST_ORDER = "-target_start"
 def _authorized_tests(user, permission):
     """``get_authorized_tests`` for ``user``: it reads the user from crum, so impersonate outside a request too."""
     with impersonate(user):
-        return get_authorized_tests(permission)
+        return live(get_authorized_tests(permission))
 
 
 def all_test_rows(user, *, search="", conditions=(), order=None):
@@ -468,7 +470,8 @@ def all_test_rows(user, *, search="", conditions=(), order=None):
     tests = (_authorized_tests(user, Permissions.Test_View).order_by()
              .select_related("engagement__product", "test_type", "lead", "environment")
              .prefetch_related("tags")
-             .annotate(active_findings=Count("finding", filter=Q(finding__active=True), distinct=True),
+             .annotate(active_findings=Count("finding", filter=Q(finding__active=True) & live_q(Finding, "finding__"),
+                                             distinct=True),
                        display_title=Coalesce(NullIf("title", Value("")), "test_type__name")))
     if search:
         tests = tests.filter(Q(title__icontains=search) | Q(test_type__name__icontains=search)
@@ -492,7 +495,7 @@ def all_test_filter_options(user):
     tests = _authorized_tests(user, Permissions.Test_View).order_by()
     test_types = (Test_Type.objects.filter(id__in=tests.values("test_type_id")).order_by("name")
                   .values_list("id", "name"))
-    assets = get_authorized_products(Permissions.Product_View, user).order_by("name").values_list("id", "name")
+    assets = live(get_authorized_products(Permissions.Product_View, user)).order_by("name").values_list("id", "name")
     environments = (Development_Environment.objects.filter(id__in=tests.values("environment_id")).order_by("name")
                     .values_list("id", "name"))
     leads = (Dojo_User.objects.filter(id__in=tests.values("lead_id")).order_by("username")
@@ -503,7 +506,7 @@ def all_test_filter_options(user):
 
 def _new_test_engagement_queryset(user):
     with impersonate(user):
-        return get_authorized_engagements(Permissions.Test_Add)
+        return live(get_authorized_engagements(Permissions.Test_Add))
 
 
 def new_test_engagements(user, search="", limit=50):
@@ -557,7 +560,7 @@ DEFAULT_RISK_ACCEPTANCE_ORDER = "-created"
 def authorized_risk_acceptances(user):
     """``get_authorized_risk_acceptances`` for ``user`` (it reads the user from crum)."""
     with impersonate(user):
-        return get_authorized_risk_acceptances(Permissions.Risk_Acceptance)
+        return live_risk_acceptances(get_authorized_risk_acceptances(Permissions.Risk_Acceptance))
 
 
 def risk_acceptance_rows(user, *, search="", conditions=(), order=None):
@@ -568,7 +571,7 @@ def risk_acceptance_rows(user, *, search="", conditions=(), order=None):
     now = timezone.now()
     rows = (authorized_risk_acceptances(user).order_by()
             .select_related("owner")
-            .annotate(accepted_count=Count("accepted_findings", distinct=True),
+            .annotate(accepted_count=Count("accepted_findings", distinct=True, filter=live_q(Finding, "accepted_findings__")),
                       notes_count=Count("notes", distinct=True),
                       eid=Min("engagement__id"),
                       # isnull=False keeps "Never" rows FALSE rather than NULL, so expired=false matches them.
@@ -606,7 +609,7 @@ def risk_acceptance_hosts(ra_ids):
 def risk_acceptance_engagements(user, engagement_ids):
     """``{engagement id: full risk acceptance enabled}`` for the engagements on a page the user may edit (one query)."""
     with impersonate(user):
-        engagements = get_authorized_engagements(Permissions.Engagement_Edit)
+        engagements = live(get_authorized_engagements(Permissions.Engagement_Edit))
     return dict(engagements.filter(id__in=engagement_ids).order_by()
                 .values_list("id", "product__enable_full_risk_acceptance"))
 
@@ -619,7 +622,7 @@ def risk_acceptance_owner_options(user):
 
 def _risk_acceptance_add_engagement_queryset(user):
     with impersonate(user):
-        engagements = get_authorized_engagements(Permissions.Engagement_Edit)
+        engagements = live(get_authorized_engagements(Permissions.Engagement_Edit))
     return engagements.filter(product__enable_full_risk_acceptance=True)
 
 

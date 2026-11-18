@@ -12,6 +12,7 @@ from django.utils.translation import gettext as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
+from dojo.pro.archived import live
 from dojo.pro.dashboards import forms, services, widgets
 from dojo.pro.dashboards.constants import STATIC_WIDGET_TYPES, WIDGET_TYPES
 from dojo.pro.dashboards.filtering import WidgetConfigError
@@ -340,7 +341,7 @@ def kiosk_pulse(request):
     data = cache.get(cache_key)
     if data is None:
         latest = (
-            get_authorized_findings(Permissions.Finding_View, user=request.user)
+            live(get_authorized_findings(Permissions.Finding_View, user=request.user))
             .filter(active=True, severity="Critical")
             .order_by("-id")
             .values_list("id", flat=True)

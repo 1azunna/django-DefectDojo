@@ -1,2 +1,3 @@
-{% load i18n %}{% comment %}Pro: the asset detail page's hierarchy button (Pro's header fa-diagram-project). Needs: prod.{% endcomment %}
+{% load i18n authorization_tags pro_hierarchy %}{% comment %}Pro: the asset detail page's hierarchy button (Pro's header fa-diagram-project). Needs: prod.{% endcomment %}
 <a class="btn btn-primary" href="{% url 'pro_asset_hierarchy' %}?assets={{ prod.id }}" title="{% trans 'Click to view asset hierarchy.' %}" aria-label="{% trans 'Click to view asset hierarchy.' %}"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></a>
+{% if prod|has_object_permission:"edit" and prod|pro_is_live %}<a class="btn btn-primary" href="{% url 'pro_archive' 'asset' prod.id %}" title="{% trans 'Archive this asset.' %}" aria-label="{% trans 'Archive this asset.' %}" data-pro-archive-asset><i class="fa-solid fa-box-archive" aria-hidden="true"></i></a>{% endif %}

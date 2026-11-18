@@ -20,6 +20,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Finding, Product
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.prioritization import enrichment, services, tasks
@@ -75,7 +76,7 @@ def _asset_counts(engines, user):
     Assets the user may view, per engine; the Default engine also counts every such asset without an
     assignment (2 queries).
     """
-    authorized = get_authorized_products(Permissions.Product_View, user).values("id")
+    authorized = live(get_authorized_products(Permissions.Product_View, user)).values("id")
     assigned = dict(ProductPrioritization.objects.filter(product_id__in=authorized)
                     .values("engine_id").annotate(n=Count("product_id")).values_list("engine_id", "n"))
     unassigned = Product.objects.filter(id__in=authorized, pro_prioritization__isnull=True).count()
@@ -120,7 +121,7 @@ def engine_list(request):
 
 
 def _engine_assets(request, engine, limit=25):
-    authorized = get_authorized_products(Permissions.Product_View, request.user)
+    authorized = live(get_authorized_products(Permissions.Product_View, request.user))
     if engine.is_default:
         assets = authorized.exclude(pro_prioritization__isnull=False, pro_prioritization__engine__is_default=False)
     else:
@@ -133,7 +134,7 @@ def _engine_assets(request, engine, limit=25):
 @user_is_configuration_authorized("pro_prioritization.view_prioritizationengine")
 def engine_view(request, engine_id):
     engine = get_object_or_404(PrioritizationEngine, id=engine_id)
-    findings = get_authorized_findings(Permissions.Finding_View, request.user).filter(active=True)
+    findings = live(get_authorized_findings(Permissions.Finding_View, request.user)).filter(active=True)
     band_counts = dict(FindingPriority.objects.filter(engine=engine, finding__in=findings)
                        .values("risk").annotate(n=Count("finding_id")).values_list("risk", "n"))
     assets, asset_total = _engine_assets(request, engine)
@@ -250,7 +251,7 @@ def engine_delete(request, engine_id):
         return redirect("pro_prioritization_engine", engine_id=engine.id)
     product_ids = list(ProductPrioritization.objects.filter(engine=engine).values_list("product_id", flat=True))
     # Every affected asset is recalculated; the user is only told about the assets they may view.
-    visible_assets = get_authorized_products(Permissions.Product_View, request.user).filter(id__in=product_ids).count()
+    visible_assets = live(get_authorized_products(Permissions.Product_View, request.user)).filter(id__in=product_ids).count()
     if request.method == "POST":
         name = engine.name
         engine.delete()
@@ -262,7 +263,7 @@ def engine_delete(request, engine_id):
     add_breadcrumb(title=_("All Prioritization Engines"), top_level=True, request=request,
                    url=reverse("pro_prioritization_engines"))
     add_breadcrumb(title=_("Delete %(name)s") % {"name": engine.name}, top_level=False, request=request)
-    findings = get_authorized_findings(Permissions.Finding_View, request.user)
+    findings = live(get_authorized_findings(Permissions.Finding_View, request.user))
     return render(request, "pro/prioritization/engine_delete.html", {
         "engine": engine,
         "asset_count": visible_assets,
@@ -299,7 +300,7 @@ def asset_engine(request, product_id):
 @require_http_methods(["GET", "POST"])
 @user_is_authorized(Finding, Permissions.Finding_Edit, "finding_id")
 def finding_override(request, finding_id):
-    finding = get_object_or_404(Finding.objects.select_related("test__engagement__product"), id=finding_id)
+    finding = get_object_or_404(live(Finding.objects.select_related("test__engagement__product")), id=finding_id)
     current = FindingPriority.objects.filter(finding=finding).first()
     initial = {"overridden": bool(current and current.overridden),
                "priority": current.priority if current else None,

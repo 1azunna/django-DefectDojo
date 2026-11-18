@@ -1,9 +1,9 @@
-from django.urls import path
+from django.urls import path, re_path
 
-from dojo.pro.hierarchy.api import plan_views
+from dojo.pro.hierarchy.api import archive_views, plan_views
 from dojo.pro.hierarchy.api import suggestion_views as sv
 from dojo.pro.hierarchy.api import views as api_views
-from dojo.pro.hierarchy.ui import advisor, plans, views
+from dojo.pro.hierarchy.ui import advisor, archive, plans, views
 
 SUGGESTION = "api/v2/hierarchy/suggestions/<int:id>/"
 
@@ -36,6 +36,19 @@ urlpatterns = [
          name="pro_api_product_remove_parent"),
     path("api/v2/assets/bulk_update/", api_views.BulkUpdateView.as_view(), name="pro_api_asset_bulk_update"),
     path("api/v2/products/bulk_update/", api_views.BulkUpdateView.as_view(), name="pro_api_product_bulk_update"),
+    # Archive (P3 3.7): Pro's EXPLORE > Archived, the Archive page, and Pro's archive API (ahead of the v2 router).
+    path("archived", archive.archived, name="pro_archived"),
+    path("archived/<int:record_id>/unarchive", archive.unarchive, name="pro_archived_unarchive"),
+    path("archive/findings", archive.archive_findings, name="pro_archive_findings"),
+    path("archive/<slug:slug>/<int:object_id>", archive.archive_object, name="pro_archive"),
+    re_path(r"^api/v2/(?P<route>product_types|products|assets|engagements|tests|findings)/(?P<id>[0-9]+)/archive_preview/$",
+            archive_views.ArchivePreviewView.as_view(), name="pro_api_archive_preview"),
+    re_path(r"^api/v2/(?P<route>product_types|products|assets|engagements|tests|findings)/(?P<id>[0-9]+)/archive/$",
+            archive_views.ArchiveObjectView.as_view(), name="pro_api_archive"),
+    path("api/v2/archive/records/", archive_views.ArchiveRecordsView.as_view(), name="pro_api_archive_records"),
+    path("api/v2/archive/records/<int:id>/", archive_views.ArchiveRecordView.as_view(), name="pro_api_archive_record"),
+    path("api/v2/archive/records/<int:id>/unarchive/", archive_views.UnarchiveView.as_view(),
+         name="pro_api_archive_unarchive"),
     # Change Plans (Pro's /api/v2/hierarchy/...).
     path("api/v2/hierarchy/plans/", plan_views.PlansView.as_view(), name="pro_api_hierarchy_plans"),
     path("api/v2/hierarchy/plans/<int:id>/", plan_views.PlanDetailView.as_view(), name="pro_api_hierarchy_plan"),

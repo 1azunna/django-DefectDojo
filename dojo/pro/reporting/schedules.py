@@ -50,6 +50,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.reporting import services
 from dojo.pro.reporting.constants import (
     CRON_SEARCH_DAYS,
@@ -230,14 +231,14 @@ def coverage(owner, scope_type, scope_id):
     from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415 -- lazy import
 
     with impersonate(owner):
-        assets = get_authorized_products(Permissions.Product_View, user=owner).order_by()
-        organizations = get_authorized_product_types(Permissions.Product_Type_View).order_by()
+        assets = live(get_authorized_products(Permissions.Product_View, user=owner)).order_by()
+        organizations = live(get_authorized_product_types(Permissions.Product_Type_View)).order_by()
         if scope_type:
             assets = assets.filter(**{ASSET_SCOPE[scope_type]: scope_id})
-            organizations = organizations.filter(id__in=Product.objects.filter(
+            organizations = organizations.filter(id__in=live(Product.objects.all()).filter(
                 **{ASSET_SCOPE[scope_type]: scope_id}).values("prod_type_id"))
         asset_ids = sorted(set(assets.values_list("id", flat=True)))
-        with_assets = set(Product.objects.filter(id__in=asset_ids).values_list("prod_type_id", flat=True))
+        with_assets = set(live(Product.objects.filter(id__in=asset_ids)).values_list("prod_type_id", flat=True))
         snapshot = {"assets": asset_ids,
                     "organizations": sorted(set(organizations.values_list("id", flat=True)) - with_assets),
                     "scope_type": scope_type or "", "scope_id": scope_id}
@@ -255,7 +256,7 @@ def required_organizations(snapshot):
 
 def _covered_findings(snapshot):
     from dojo.models import Finding  # noqa: PLC0415 -- lazy import, avoids circular dependency
-    findings = Finding.objects.filter(test__engagement__product_id__in=snapshot.get("assets") or [])
+    findings = live(Finding.objects.filter(test__engagement__product_id__in=snapshot.get("assets") or []))
     if snapshot.get("scope_type"):
         findings = findings.filter(**{FINDING_SCOPE[snapshot["scope_type"]]: snapshot.get("scope_id")})
     return findings
@@ -272,14 +273,14 @@ def can_see_coverage(user, snapshot, covered_findings=None):
     assets = snapshot.get("assets") or []
     organizations = required_organizations(snapshot)  # also older snapshots that lack the scoped organization
     with impersonate(user):
-        if get_authorized_products(Permissions.Product_View, user=user).filter(id__in=assets).count() != len(assets):
+        if live(get_authorized_products(Permissions.Product_View, user=user)).filter(id__in=assets).count() != len(assets):
             return False
-        if get_authorized_product_types(Permissions.Product_Type_View).filter(
+        if live(get_authorized_product_types(Permissions.Product_Type_View)).filter(
                 id__in=organizations).count() != len(organizations):
             return False
         findings = _covered_findings(snapshot)
         total = findings.count() if covered_findings is None else covered_findings
-        visible = get_authorized_findings(Permissions.Finding_View, user=user).filter(
+        visible = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
             id__in=findings.values("id")).count()
         return visible == total
 

@@ -18,6 +18,7 @@ from dojo.finding.api.serializer import FindingSerializer
 from dojo.finding.api.views import FindingViewSet
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Finding
+from dojo.pro.archived import live
 from dojo.pro.workflow import inline, services
 from dojo.pro.workflow.api.serializers import MitigationPolicySerializer
 from dojo.pro.workflow.models import MitigationPolicy
@@ -99,7 +100,7 @@ class FindingInlineEditView(APIView):
     permission_classes = (IsAuthenticated, api_permissions.UserHasFindingPermission)
 
     def patch(self, request, finding_id):
-        finding = get_authorized_findings("view", user=request.user).filter(pk=finding_id).first()
+        finding = live(get_authorized_findings("view", user=request.user)).filter(pk=finding_id).first()
         if finding is None:
             raise NotFound
         self.check_object_permissions(request, finding)

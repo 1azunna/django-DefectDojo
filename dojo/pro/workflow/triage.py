@@ -18,6 +18,7 @@ from dojo.finding.queries import get_authorized_findings
 from dojo.finding.ui import views as finding_views
 from dojo.models import Note_Type
 from dojo.notes.helper import visible_notes
+from dojo.pro.archived import live
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
 
 # Queue rows read per request; the page asks for the next page as the user nears the end of the loaded rows.
@@ -152,7 +153,7 @@ def note_types_for(finding, user):
 
 def finding_detail(user, finding_id):
     """The Triage detail of a finding the user may view, or None (missing and hidden findings alike)."""
-    finding = (get_authorized_findings("view", user=user)
+    finding = (live(get_authorized_findings("view", user=user))
                .select_related("test__engagement__product__prod_type", "test__test_type")
                .filter(Q(pk=finding_id)).first())
     if finding is None:

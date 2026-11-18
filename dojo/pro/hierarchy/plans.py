@@ -52,6 +52,7 @@ from dojo.authorization.authorization import user_has_global_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Dojo_User, Product, Product_Type, SLA_Configuration
+from dojo.pro.archived import live
 from dojo.pro.hierarchy import queries, services
 from dojo.pro.hierarchy.models import AssetLink, ChangePlan, PlanSource, PlanStatus, Relationship
 from dojo.product.queries import get_authorized_products
@@ -514,12 +515,12 @@ class DryRun:
         missing = sorted({i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i not in self.rows
                           and i not in self.editable})
         for chunk in chunks(missing):
-            for row in self._fetch(Product.objects.filter(id__in=chunk).order_by("id").values(*ASSET_ROW)):
+            for row in self._fetch(live(Product.objects.filter(id__in=chunk)).order_by("id").values(*ASSET_ROW)):
                 self.rows[row["id"]] = row
             found = [i for i in chunk if i in self.rows]
             visible = set(self._fetch(queries.viewable_products(self.user).filter(id__in=found).order_by("id")
                                       .values_list("id", flat=True))) if found else set()
-            editable = set(self._fetch(get_authorized_products(Permissions.Product_Edit, self.user)
+            editable = set(self._fetch(live(get_authorized_products(Permissions.Product_Edit, self.user))
                                        .filter(id__in=found).order_by("id").values_list("id", flat=True))) if found else set()
             for i in chunk:
                 self.visible[i] = i in visible
@@ -530,10 +531,10 @@ class DryRun:
         missing = [i for i in ids if i not in self.org_names]
         if not missing:
             return
-        self.org_names.update(self._fetch(Product_Type.objects.filter(id__in=missing).order_by("id")
+        self.org_names.update(self._fetch(live(Product_Type.objects.filter(id__in=missing)).order_by("id")
                                           .values_list("id", "name")))
         with impersonate(self.user):
-            self.visible_orgs |= set(self._fetch(get_authorized_product_types(Permissions.Product_Type_View)
+            self.visible_orgs |= set(self._fetch(live(get_authorized_product_types(Permissions.Product_Type_View))
                                                  .filter(id__in=missing).order_by("id").values_list("id", flat=True)))
 
     def _can_edit(self, keys):
@@ -688,7 +689,7 @@ class DryRun:
         self.lookups["asset_name"] = self._names(visible, asset_names)
         self._load([*self.lookups["asset_id"], *(i for i in self.lookups["asset_name"].values() if isinstance(i, int))])
         with impersonate(self.user):
-            orgs = get_authorized_product_types(Permissions.Product_Type_View)
+            orgs = live(get_authorized_product_types(Permissions.Product_Type_View))
             self.lookups["org_id"] = set(self._fetch(orgs.filter(id__in=org_ids).order_by("id")
                                                      .values_list("id", flat=True)))
             self.lookups["org_name"] = self._names(orgs, org_names)
@@ -772,7 +773,7 @@ class DryRun:
                                 if isinstance(i, int)})
         with impersonate(self.user):
             for chunk in chunks(organizations):
-                granted = set(self._fetch(get_authorized_product_types(Permissions.Product_Type_Add_Product)
+                granted = set(self._fetch(live(get_authorized_product_types(Permissions.Product_Type_Add_Product))
                                           .filter(id__in=chunk).order_by("id").values_list("id", flat=True)))
                 self.addable.update({i: i in granted for i in chunk})
         for kind, model, op_name in (("asset", Product, "create_asset"),
@@ -1282,7 +1283,7 @@ def can_create(user) -> bool:
     """Pro: anyone who can edit at least one asset (D2: Product_Edit)."""
     if user is None or not getattr(user, "is_authenticated", False):
         return False
-    return user.is_superuser or get_authorized_products(Permissions.Product_Edit, user).exists()
+    return user.is_superuser or live(get_authorized_products(Permissions.Product_Edit, user)).exists()
 
 
 def stored_ops(run: DryRun):
@@ -1576,7 +1577,7 @@ def _visibility(user, plan_list):
         names["organization"] |= n["organization"]
     visible_assets = queries.viewable_products(user)
     with impersonate(user):
-        visible_orgs = get_authorized_product_types(Permissions.Product_Type_View)
+        visible_orgs = live(get_authorized_product_types(Permissions.Product_Type_View))
     return (set(visible_assets.filter(id__in=sorted(assets)).values_list("id", flat=True)),
             set(visible_orgs.filter(id__in=sorted(organizations)).values_list("id", flat=True)),
             {"asset": set(visible_assets.filter(name__in=sorted(names["asset"])).values_list("name", flat=True)),
@@ -2207,7 +2208,7 @@ def iter_asset_rows(user, organization_ids=()):
                 columns = queries.list_columns(user, chunk)
                 engines = dict(ProductPrioritization.objects.filter(product_id__in=chunk)
                                .values_list("product_id", "engine__name"))
-                by_id = {row["id"]: row for row in Product.objects.filter(id__in=chunk).values(
+                by_id = {row["id"]: row for row in live(Product.objects.filter(id__in=chunk)).values(
                     "id", "name", "prod_type__name", "business_criticality", "user_records", "revenue",
                     "external_audience", "internet_accessible", "sla_configuration__name",
                     "technical_contact__username", "team_manager__username", "product_manager__username")}

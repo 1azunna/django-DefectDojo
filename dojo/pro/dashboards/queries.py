@@ -6,6 +6,7 @@ from django.utils.translation import gettext as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Engagement, Test
+from dojo.pro.archived import live, live_risk_acceptances
 from dojo.pro.dashboards.filtering import WidgetConfigError, build_q
 from dojo.product.queries import get_authorized_products
 from dojo.risk_acceptance.queries import get_authorized_risk_acceptances
@@ -21,7 +22,7 @@ class QueryContext:
 
     @cached_property
     def products(self):
-        return get_authorized_products(Permissions.Product_View, user=self.user)
+        return live(get_authorized_products(Permissions.Product_View, user=self.user))
 
     @cached_property
     def product_ids(self):
@@ -31,13 +32,13 @@ class QueryContext:
     def base(self, model):
         """The authorized queryset for a widget model (findings, assets, engagements, tests)."""
         if model == "finding":
-            return get_authorized_findings(Permissions.Finding_View, user=self.user)
+            return live(get_authorized_findings(Permissions.Finding_View, user=self.user))
         if model == "product":
             return self.products.model.objects.filter(id__in=self.product_ids)
         if model == "engagement":
-            return Engagement.objects.filter(product_id__in=self.product_ids)
+            return live(Engagement.objects.filter(product_id__in=self.product_ids))
         if model == "test":
-            return Test.objects.filter(engagement__product_id__in=self.product_ids)
+            return live(Test.objects.filter(engagement__product_id__in=self.product_ids))
         raise WidgetConfigError(_("Unsupported model"))
 
     def filtered(self, model, filters):
@@ -47,7 +48,7 @@ class QueryContext:
         from crum import impersonate  # noqa: PLC0415 -- the OSS helper reads the current user
 
         with impersonate(self.user):
-            return get_authorized_risk_acceptances(Permissions.Risk_Acceptance)
+            return live_risk_acceptances(get_authorized_risk_acceptances(Permissions.Risk_Acceptance))
 
     def grade_settings(self):
         """System settings when product grading is on, else None (grades are then unavailable)."""

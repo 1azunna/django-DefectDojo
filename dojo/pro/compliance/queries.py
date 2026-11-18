@@ -17,6 +17,7 @@ from django.db.models import Case, F, IntegerField, Q, Value, When
 from dojo.authorization.authorization import user_has_global_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Product, Product_Type, Regulation, Test
+from dojo.pro.archived import live
 from dojo.pro.compliance.constants import (
     CRITICAL_FUNCTION_FALLBACK,
     MAX_FILTER_OPTIONS,
@@ -42,14 +43,14 @@ def can_manage(user) -> bool:
 def viewable_products(user):
     if not _signed_in(user):
         return Product.objects.none()
-    return get_authorized_products(Permissions.Product_View, user)
+    return live(get_authorized_products(Permissions.Product_View, user))
 
 
 def viewable_product_types(user):
     if not _signed_in(user):
         return Product_Type.objects.none()
     with impersonate(user):
-        return get_authorized_product_types(Permissions.Product_Type_View)
+        return live(get_authorized_product_types(Permissions.Product_Type_View))
 
 
 def visible_policies(user):
@@ -71,7 +72,7 @@ def visible_policies(user):
 
 def products_in_scope(policy):
     """Every asset the policy covers (the evaluator's view, not scoped to a user)."""
-    products = Product.objects.all()
+    products = live(Product.objects.all())
     if policy.scope_type == Scope.ORGANIZATION:
         products = products.filter(prod_type_id=policy.product_type_id)
     elif policy.scope_type == Scope.REGULATION:
@@ -87,7 +88,7 @@ def products_in_scope(policy):
 
 def qualifying_tests(policy, product_ids, now):
     """Tests that count for the policy: on those assets, of a selected type (any type when none is), not in the future."""
-    tests = Test.objects.filter(engagement__product__in=product_ids, target_start__lte=now)
+    tests = live(Test.objects.filter(engagement__product__in=product_ids, target_start__lte=now))
     type_ids = [test_type.id for test_type in policy.required_test_types.all()]
     if type_ids:
         tests = tests.filter(test_type_id__in=type_ids)

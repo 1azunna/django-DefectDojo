@@ -28,6 +28,7 @@ from django.utils.translation import gettext as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.models import Product, Product_Type
+from dojo.pro.archived import live
 from dojo.pro.hierarchy import checks, plans, queries
 from dojo.pro.hierarchy.models import (
     ChangePlan,
@@ -90,7 +91,7 @@ def editable_organizations(user):
     if not _authenticated(user):
         return Product_Type.objects.none()
     with impersonate(user):
-        return get_authorized_product_types(Permissions.Product_Type_Edit)
+        return live(get_authorized_product_types(Permissions.Product_Type_Edit))
 
 
 def can_use(user) -> bool:
@@ -159,14 +160,14 @@ class View:
     def partial_in(self, rows):
         """The Organizations of ``rows`` holding an asset the viewer cannot see (one query)."""
         organizations = rows.order_by().filter(organization__isnull=False).values("organization_id")
-        return set(Product.objects.filter(prod_type_id__in=organizations).exclude(id__in=self.visible_ids)
+        return set(live(Product.objects.filter(prod_type_id__in=organizations)).exclude(id__in=self.visible_ids)
                    .order_by().values_list("prod_type_id", flat=True).distinct())
 
     def partial(self, organization_id):
         if organization_id is None:
             return False
         if organization_id not in self._partial:
-            self._partial[organization_id] = Product.objects.filter(prod_type_id=organization_id).exclude(
+            self._partial[organization_id] = live(Product.objects.filter(prod_type_id=organization_id)).exclude(
                 id__in=self.visible_ids).exists()
         return self._partial[organization_id]
 
@@ -926,7 +927,7 @@ def settings_view(user, config=None):
     config = config or load_settings()
     flat = set(flat_organization_ids(config))
     with impersonate(user):
-        seen = get_authorized_product_types(Permissions.Product_Type_View).filter(id__in=flat).order_by("name", "id")
+        seen = live(get_authorized_product_types(Permissions.Product_Type_View)).filter(id__in=flat).order_by("name", "id")
     active = {check.key for check in checks.active_checks(config)}
     disabled = set(config.disabled_checks or ())
     return {
@@ -979,7 +980,7 @@ def set_flat_structure(user, organization_id, flat):
     """Keep one Organization, or the whole instance, flat on purpose: a suggestion setting, for superusers (Q6)."""
     if not can_read_settings(user):
         raise PermissionDenied(_("Only a superuser can change the hierarchy suggestion settings."))
-    if organization_id is not None and not Product_Type.objects.filter(id=organization_id).exists():
+    if organization_id is not None and not live(Product_Type.objects.filter(id=organization_id)).exists():
         return None
     with transaction.atomic():
         config = HierarchyHealthSettings.objects.select_for_update().get_or_create(pk=1)[0]

@@ -11,7 +11,8 @@ from django.utils.http import urlencode
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET
 
-from dojo.models import IMPORT_ACTIONS, Test_Import
+from dojo.models import IMPORT_ACTIONS, Test, Test_Import
+from dojo.pro.archived import live, live_q
 from dojo.pro.command_center import formula, queries, services
 from dojo.utils import add_breadcrumb
 
@@ -110,7 +111,7 @@ def _asset_rows(request, kind):
 
     cutoff_30 = queries.day_start(today - timedelta(days=29))
     rows = []
-    for product in Product.objects.filter(id__in=product_ids).only("id", "name").order_by("name"):
+    for product in live(Product.objects.filter(id__in=product_ids)).only("id", "name").order_by("name"):
         last = (evidence.get(product.id) or {}).get("last")
         open_n = open_counts.get(product.id, 0)
         keep = {
@@ -139,7 +140,7 @@ def drill(request, kind):
         start = as_of - timedelta(days=window - 1)
         product_ids, _findings = services.authorized_scope(request.user)
         action = {label.lower(): code for code, label in IMPORT_ACTIONS}
-        imports = (Test_Import.objects.filter(test__engagement__product_id__in=product_ids)
+        imports = (Test_Import.objects.filter(live_q(Test, "test__"), test__engagement__product_id__in=product_ids)
                    .filter(queries.between_days("created", start, as_of))
                    .select_related("test__test_type", "test__engagement__product")
                    .annotate(**{f"n_{name}": Count("test_import_finding_action",

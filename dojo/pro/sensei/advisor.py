@@ -42,6 +42,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Test, Test_Type
+from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Status
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.prioritization import services as prioritization
@@ -212,8 +213,8 @@ def _engine_values(engine) -> dict:
 
 
 def _prioritization_aggregates(user) -> dict:
-    products = get_authorized_products(Permissions.Product_View, user)
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(active=True)
+    products = live(get_authorized_products(Permissions.Product_View, user))
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(active=True)
     engines = list(PrioritizationEngine.objects.order_by("id"))
     assigned = dict(ProductPrioritization.objects.filter(product__in=products).values("engine_id")
                     .annotate(n=Count("product_id")).values_list("engine_id", "n"))
@@ -263,13 +264,13 @@ def _field_set(field):
 
 def scan_type_stats(user) -> list[dict]:
     """Per scan type with findings, most findings first: counts and the share of findings with each hash field set."""
-    findings = get_authorized_findings(Permissions.Finding_View, user=user)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user))
     coverage = {f"set_{field}": Count("id", filter=_field_set(field)) for field in SIMULATED_HASH_FIELDS}
     rows = list(findings.order_by().values("test__test_type__name")
                 .annotate(findings=Count("id"), **coverage).order_by("-findings", "test__test_type__name")
                 [:MAX_SCAN_TYPES])
-    products = get_authorized_products(Permissions.Product_View, user)
-    tests = dict(Test.objects.filter(engagement__product__in=products).order_by().values("test_type__name")
+    products = live(get_authorized_products(Permissions.Product_View, user))
+    tests = dict(live(Test.objects.filter(engagement__product__in=products)).order_by().values("test_type__name")
                  .annotate(n=Count("id")).values_list("test_type__name", "n"))
     stats = []
     for row in rows:
@@ -289,15 +290,15 @@ def scan_type_stats(user) -> list[dict]:
 
 def dead_entries(user) -> list[str]:
     """Scan types configured in HASHCODE_FIELDS_PER_SCANNER without a test on any asset the user can see."""
-    products = get_authorized_products(Permissions.Product_View, user)
-    used = set(Test.objects.filter(engagement__product__in=products).values_list("test_type__name", flat=True))
-    used |= set(Test.objects.filter(engagement__product__in=products).values_list("scan_type", flat=True))
+    products = live(get_authorized_products(Permissions.Product_View, user))
+    used = set(live(Test.objects.filter(engagement__product__in=products)).values_list("test_type__name", flat=True))
+    used |= set(live(Test.objects.filter(engagement__product__in=products)).values_list("scan_type", flat=True))
     return sorted(name for name in settings.HASHCODE_FIELDS_PER_SCANNER if name not in used)[:MAX_DEAD_ENTRIES]
 
 
 def cross_tool_overlap(user) -> int:
     """Findings that share a vulnerability id with a finding of another scan type on the same asset (a count only)."""
-    findings = get_authorized_findings(Permissions.Finding_View, user=user)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user))
     shared = (FindingVulnerabilityReference.objects
               .filter(vulnerability__finding_references__finding=OuterRef("pk"),
                       finding__test__engagement__product=OuterRef("test__engagement__product"))
@@ -357,9 +358,9 @@ def assert_allowlisted(payload, strings=None) -> None:
 
 def simulate_engine(base, proposed, user) -> dict:
     """Bands under ``base`` and ``proposed`` for the newest active findings (at most 20,000) that ``base`` scores."""
-    products = get_authorized_products(Permissions.Product_View, user).filter(
+    products = live(get_authorized_products(Permissions.Product_View, user)).filter(
         id__in=prioritization.products_for_engine(base))
-    rows = list(get_authorized_findings(Permissions.Finding_View, user=user)
+    rows = list(live(get_authorized_findings(Permissions.Finding_View, user=user))
                 .filter(active=True, test__engagement__product__in=products)
                 .order_by("-id").values(*prioritization._FINDING_VALUES)[:SIMULATION_LIMIT])
     endpoint_counts = prioritization._endpoint_counts([row["id"] for row in rows]) if rows else {}
@@ -376,7 +377,7 @@ def simulate_engine(base, proposed, user) -> dict:
 
 
 def _hash_queryset(user, scan_types, fields):
-    qs = get_authorized_findings(Permissions.Finding_View, user=user).order_by().filter(
+    qs = live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by().filter(
         test__test_type__name__in=scan_types)
     group = [field for field in fields if field != "vulnerability_ids"]
     if "vulnerability_ids" in fields:

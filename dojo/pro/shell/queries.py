@@ -21,6 +21,7 @@ from crum import get_current_user, impersonate
 from django.db.models import Case, FloatField, Q, Value, When
 from django.urls import reverse
 
+from dojo.pro.archived import live
 from dojo.pro.shell.constants import SEARCH_TYPES
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ def _search_findings(q: str, per_type: int):
     if finding_id is not None:
         match |= Q(id=finding_id)
     qs = (
-        get_authorized_findings(Permissions.Finding_View)
+        live(get_authorized_findings(Permissions.Finding_View))
         .filter(match)
         .annotate(dd_rank=_rank_annotation("title", q, match_id=finding_id))
         .select_related("test__engagement__product", "test__test_type")
@@ -99,7 +100,7 @@ def _search_assets(q: str, per_type: int):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- lazy import, avoids circular dependency
     qs = (
-        get_authorized_products(Permissions.Product_View)
+        live(get_authorized_products(Permissions.Product_View))
         .filter(name__icontains=q)
         .annotate(dd_rank=_rank_annotation("name", q))
         .select_related("prod_type")
@@ -125,7 +126,7 @@ def _search_organizations(q: str, per_type: int):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415 -- lazy import, avoids circular dependency
     qs = (
-        get_authorized_product_types(Permissions.Product_Type_View)
+        live(get_authorized_product_types(Permissions.Product_Type_View))
         .filter(name__icontains=q)
         .annotate(dd_rank=_rank_annotation("name", q))
         .order_by("-dd_rank", "name")
@@ -149,7 +150,7 @@ def _search_engagements(q: str, per_type: int):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.engagement.queries import get_authorized_engagements  # noqa: PLC0415 -- lazy import, avoids circular dependency
     qs = (
-        get_authorized_engagements(Permissions.Engagement_View)
+        live(get_authorized_engagements(Permissions.Engagement_View))
         .filter(name__icontains=q)
         .annotate(dd_rank=_rank_annotation("name", q))
         .select_related("product")
@@ -175,7 +176,7 @@ def _search_tests(q: str, per_type: int):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.test.queries import get_authorized_tests  # noqa: PLC0415 -- lazy import, avoids circular dependency
     qs = (
-        get_authorized_tests(Permissions.Test_View)
+        live(get_authorized_tests(Permissions.Test_View))
         .filter(Q(title__icontains=q) | Q(test_type__name__icontains=q))
         .annotate(dd_rank=_rank_annotation("title", q))
         .select_related("engagement__product", "test_type")

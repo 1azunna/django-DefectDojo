@@ -18,6 +18,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from dojo.models import Finding, Product, Test, Test_Import
+from dojo.pro.archived import live, live_q
 from dojo.pro.command_center import automation, formula, queries
 from dojo.pro.command_center.models import PostureLedgerDay
 from dojo.pro.prioritization.constants import ACTIONABLE_BANDS
@@ -52,11 +53,11 @@ def snapshot(product_ids=None) -> int:
     now = timezone.now()
     today = timezone.localdate(now)
     scored = _scoring_available()
-    ids = list(product_ids) if product_ids is not None else list(Product.objects.order_by("id").values_list("id", flat=True))
+    ids = list(product_ids) if product_ids is not None else list(live(Product.objects.order_by("id")).values_list("id", flat=True))
     written = 0
     for chunk in _chunks(ids):
         inputs = queries.live_inputs_by_product(
-            Finding.objects.filter(test__engagement__product_id__in=chunk), chunk, now=now, scored=scored,
+            live(Finding.objects.filter(test__engagement__product_id__in=chunk)), chunk, now=now, scored=scored,
             rule_actions=_rule_actions_by_product(chunk, now),
         )
         rows = [PostureLedgerDay(date=today, product_id=pid, inputs=values, score=formula.score_of(values),
@@ -111,12 +112,12 @@ def _closed_on(row) -> date | None:
 
 def _scan_days(product_ids, today):
     days = defaultdict(set)
-    for pid, created, target in Test.objects.filter(engagement__product_id__in=product_ids).values_list(
+    for pid, created, target in live(Test.objects.filter(engagement__product_id__in=product_ids)).values_list(
             "engagement__product_id", "created", "target_start"):
         for stamp in (created, target):
             if stamp and _local_date(stamp) <= today:
                 days[pid].add(_local_date(stamp))
-    for pid, created in Test_Import.objects.filter(test__engagement__product_id__in=product_ids).values_list(
+    for pid, created in Test_Import.objects.filter(live_q(Test, "test__"), test__engagement__product_id__in=product_ids).values_list(
             "test__engagement__product_id", "created"):
         if created:
             days[pid].add(_local_date(created))
@@ -236,7 +237,7 @@ def reconstruct(days: int = 365, *, until: date | None = None, product_ids=None)
     last = until or today - timedelta(days=1)
     first = last - timedelta(days=days - 1)
     scored = _scoring_available()
-    ids = list(product_ids) if product_ids is not None else list(Product.objects.order_by("id").values_list("id", flat=True))
+    ids = list(product_ids) if product_ids is not None else list(live(Product.objects.order_by("id")).values_list("id", flat=True))
     written = kept = 0
     for chunk in _chunks(ids):
         skip = set(PostureLedgerDay.objects.filter(product_id__in=chunk, date__range=(first, last), reconstructed=False)
@@ -244,9 +245,9 @@ def reconstruct(days: int = 365, *, until: date | None = None, product_ids=None)
         kept += len(skip)
         scan_days = _scan_days(chunk, last)
         product_first = {pid: _local_date(created) for pid, created in
-                         Product.objects.filter(id__in=chunk).values_list("id", "created")}
+                         live(Product.objects.filter(id__in=chunk)).values_list("id", "created")}
         histories = {pid: _ProductHistory(first, days, scored=scored) for pid in chunk}
-        findings = (Finding.objects.filter(test__engagement__product_id__in=chunk, duplicate=False, date__lte=last)
+        findings = (live(Finding.objects.filter(test__engagement__product_id__in=chunk, duplicate=False, date__lte=last))
                     .order_by().values(*FINDING_FIELDS))
         for row in findings.iterator(chunk_size=2000):
             histories[row["test__engagement__product_id"]].add(row)

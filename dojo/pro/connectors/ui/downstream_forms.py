@@ -10,6 +10,7 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
+from dojo.pro.archived import live
 from dojo.pro.connectors.constants import (
     MINIMUM_SEVERITY_CHOICES,
     SEVERITY_KEYS,
@@ -231,8 +232,8 @@ class IssueTrackerAssignmentForm(forms.Form):
                 "active_only": assignment.active_only})
         super().__init__(*args, **kwargs)
         self.fields["mapping"].queryset = connector.mappings.order_by("label")
-        self.fields["product"].queryset = get_authorized_products(Permissions.Product_Edit, user).order_by("name")
-        self.fields["engagement"].queryset = (get_authorized_engagements(Permissions.Engagement_Edit)
+        self.fields["product"].queryset = live(get_authorized_products(Permissions.Product_Edit, user)).order_by("name")
+        self.fields["engagement"].queryset = (live(get_authorized_engagements(Permissions.Engagement_Edit))
                                               .select_related("product").order_by("product__name", "name"))
         self.fields["engagement"].label_from_instance = lambda e: f"{e.product.name} / {e.name}"
         style_widgets(self)

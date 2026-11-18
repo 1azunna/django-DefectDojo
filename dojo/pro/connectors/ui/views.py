@@ -28,6 +28,7 @@ from dojo.authorization.authorization_decorators import user_is_configuration_au
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.models import Development_Environment, Engagement
+from dojo.pro.archived import live
 from dojo.pro.connectors import downstream, egress, imports, services
 from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
@@ -70,7 +71,7 @@ def _connector_or_404(cid) -> UpstreamConnector:
 
 
 def _editable_products(user):
-    return get_authorized_products(Permissions.Product_Edit, user).select_related("prod_type").order_by("name")
+    return live(get_authorized_products(Permissions.Product_Edit, user)).select_related("prod_type").order_by("name")
 
 
 @require_GET
@@ -243,12 +244,12 @@ def _engagement_choices(products, records):
     Active engagements of the editable assets, plus each listed record's own engagement even when it is closed or
     past the cap, so the dialog posts it back and a state-only edit does not move the record's tests.
     """
-    choices = list(Engagement.objects.filter(product__in=products, active=True)
+    choices = list(live(Engagement.objects.filter(product__in=products, active=True))
                    .select_related("product").order_by("product__name", "name")[:ENGAGEMENT_CHOICES_LIMIT])
     listed = {e.id for e in choices}
     current = {r.engagement_id for r in records if r.engagement_id and r.engagement_id not in listed}
     if current:
-        choices += list(Engagement.objects.filter(id__in=current, product__in=products)
+        choices += list(live(Engagement.objects.filter(id__in=current, product__in=products))
                         .select_related("product").order_by("product__name", "name"))
     return choices
 
@@ -492,7 +493,7 @@ def add_findings(request):
                                         "%(test)s.") % {"new": result.new, "closed": result.closed,
                                                         "test": result.test})
             return redirect("view_test", result.test.id)
-    organizations = list(get_authorized_product_types(Permissions.Product_Type_View)
+    organizations = list(live(get_authorized_product_types(Permissions.Product_Type_View))
                          .order_by("name").values_list("name", flat=True)[:NAME_LIST_LIMIT])
     add_breadcrumb(title=_("Add Findings"), top_level=True, request=request)
     return render(request, "pro/connectors/add_findings.html", {
@@ -513,12 +514,12 @@ def add_findings_options(request):
     organization = (request.GET.get("organization") or "").strip()
     asset = (request.GET.get("asset") or "").strip()
     if asset:
-        products = get_authorized_products(Permissions.Product_View, request.user).filter(name=asset)
-        names = (get_authorized_engagements(Permissions.Engagement_View).filter(product__in=products)
+        products = live(get_authorized_products(Permissions.Product_View, request.user)).filter(name=asset)
+        names = (live(get_authorized_engagements(Permissions.Engagement_View)).filter(product__in=products)
                  .order_by("name").values_list("name", flat=True).distinct()[:NAME_LIST_LIMIT])
         return JsonResponse({"engagements": list(names)})
     if organization:
-        names = (get_authorized_products(Permissions.Product_View, request.user)
+        names = (live(get_authorized_products(Permissions.Product_View, request.user))
                  .filter(prod_type__name=organization).order_by("name")
                  .values_list("name", flat=True)[:NAME_LIST_LIMIT])
         return JsonResponse({"assets": list(names)})

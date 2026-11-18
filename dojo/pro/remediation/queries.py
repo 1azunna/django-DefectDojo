@@ -14,6 +14,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.prioritization.constants import BAND_ORDER
 from dojo.pro.remediation.constants import (
     SANKEY_TARGETS,
@@ -40,7 +41,7 @@ TOP_CAMPAIGNS = 8
 # --------------------------------------------------------------------------------------------------
 
 def authorized_actions(user):
-    return RemediationAction.objects.filter(product__in=get_authorized_products(Permissions.Product_View, user))
+    return RemediationAction.objects.filter(product__in=live(get_authorized_products(Permissions.Product_View, user)))
 
 
 def team_product_q(user) -> Q:
@@ -447,7 +448,7 @@ RISK_RANK = Case(*(When(actions__max_risk=band, then=Value(rank)) for rank, band
 def campaigns(user, params, *, day=None):
     """Campaign rows. Default: active campaigns with two or more actions (Pro's list default)."""
     day = day or today()
-    mine = Q(actions__product__in=get_authorized_products(Permissions.Product_View, user))
+    mine = Q(actions__product__in=live(get_authorized_products(Permissions.Product_View, user)))
     is_open = mine & Q(actions__suppressed=False) & ~Q(actions__status=ActionStatus.COMPLETE)
     qs = RemediationCampaign.objects.annotate(
         action_count=Count("actions", filter=mine),

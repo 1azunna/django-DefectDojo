@@ -30,6 +30,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.models import Notification_Webhooks
+from dojo.pro.archived import live
 from dojo.pro.rules import nodes, recipients, services, vex
 from dojo.pro.rules.constants import (
     MANUAL_TRIGGER,
@@ -139,7 +140,7 @@ def rule_list(request):
 
 def _builder_context(request, rule):
     user = request.user
-    products = get_authorized_products(Permissions.Product_Edit, user).order_by("name").values("id", "name")[:1000]
+    products = live(get_authorized_products(Permissions.Product_Edit, user)).order_by("name").values("id", "name")[:1000]
     users = Dojo_User.objects.filter(is_active=True).order_by("username").values("id", "username")[:1000]
     endpoints = Notification_Webhooks.objects.order_by("name").values("id", "name", "status")
     trace = {}
@@ -439,7 +440,7 @@ def run_list(request):
     for node in RuleRunNode.objects.filter(run__in=rows).order_by("run_id", "order"):
         traces.setdefault(node.run_id, []).append(node)
     changed_ids = {i for run in rows for i in (run.stats or {}).get("changed_ids", [])[:20]}
-    visible = dict(get_authorized_findings(Permissions.Finding_View, user=request.user)
+    visible = dict(live(get_authorized_findings(Permissions.Finding_View, user=request.user))
                    .filter(id__in=changed_ids).values_list("id", "title")) if changed_ids else {}
     for run in rows:
         run.trace = traces.get(run.id, [])
@@ -477,7 +478,7 @@ def delivery_list(request):
     if not sees_all:
         # A delivery can list findings of any asset its rule owner could edit: show its content only when the
         # viewer may see that asset.
-        allowed = set(get_authorized_products(Permissions.Product_View, request.user)
+        allowed = set(live(get_authorized_products(Permissions.Product_View, request.user))
                       .filter(id__in={d.product_id for d in rows if d.product_id}).values_list("id", flat=True))
         for delivery in rows:
             delivery.redacted = delivery.product_id not in allowed
@@ -534,8 +535,8 @@ def triage_settings(request):
 @login_required
 @require_GET
 def openvex_export(request):
-    products = get_authorized_products(Permissions.Product_View, request.user).order_by("name")
-    findings = get_authorized_findings(Permissions.Finding_View, user=request.user)
+    products = live(get_authorized_products(Permissions.Product_View, request.user)).order_by("name")
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=request.user))
     product = None
     product_id = _int(request.GET.get("product"))
     if product_id:

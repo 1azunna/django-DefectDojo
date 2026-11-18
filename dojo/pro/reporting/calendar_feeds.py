@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
+from dojo.pro.archived import live
 from dojo.pro.reporting.constants import (
     CALENDAR_FEED_PREFIX,
     CALENDAR_LOOKUP_LENGTH,
@@ -189,7 +190,7 @@ def _link(name, object_id):
 
 def _engagement_events(user, filters, start, end, limit):
     with impersonate(user):  # the OSS authorization query reads the current user
-        queryset = get_authorized_engagements(Permissions.Engagement_View)
+        queryset = live(get_authorized_engagements(Permissions.Engagement_View))
     queryset = queryset.filter(target_start__lte=end, target_end__gte=start)
     if filters.engagement_statuses:
         queryset = queryset.filter(status__in=filters.engagement_statuses)
@@ -215,7 +216,7 @@ def _engagement_events(user, filters, start, end, limit):
 
 def _test_events(user, filters, start, end, limit):
     with impersonate(user):
-        queryset = get_authorized_tests(Permissions.Test_View)
+        queryset = live(get_authorized_tests(Permissions.Test_View))
     window_start = datetime.combine(start, time.min, tzinfo=UTC)
     window_end = datetime.combine(end + timedelta(days=1), time.min, tzinfo=UTC)
     queryset = queryset.filter(target_start__lt=window_end, target_end__gte=window_start)

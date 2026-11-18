@@ -1,0 +1,95 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static humanize display_tags %}
+{% block pro_page_key %}archived{% endblock %}
+{% block pro_icon %}fa-solid fa-box-archive{% endblock %}
+{% block pro_title %}{% trans "Archived" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Archives you can restore. Archived records are hidden from Pro pages and kept until they are restored; nothing is deleted." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Archived' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <form method="get" class="dd-toolbar flex flex-wrap items-center gap-2" role="search">
+            {% if page_size != page_sizes.0 %}<input type="hidden" name="page_size" value="{{ page_size }}">{% endif %}
+            <label class="sr-only" for="pro-archived-model">{% trans "Type" %}</label>
+            <select id="pro-archived-model" name="model" class="dd-select" data-pro-autosubmit>
+                <option value=""{% if not kind %} selected{% endif %}>{% trans "All Types" %}</option>
+                {% for value, label in kinds %}<option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label class="sr-only" for="pro-archived-search">{% trans "Keyword Search" %}</label>
+            <span class="dd-input-icon min-w-[220px] flex-1">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="pro-archived-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+            </span>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </form>
+
+        {% include "pro/explorer/_pager.html" with pager_id="archived-top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        <th scope="col">{% trans "Reason" %}</th>
+                        <th scope="col">{% trans "Source" %}</th>
+                        <th scope="col">{% trans "Contents" %}</th>
+                        <th scope="col">{% trans "Archived" %}</th>
+                        <th scope="col">{% trans "Archived By" %}</th>
+                        <th scope="col">{% trans "Archived On" %}</th>
+                        <th scope="col">{% trans "Deleted On" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}{% with record=row.record %}
+                        <tr data-archive-id="{{ record.id }}">
+                            <td class="w-8">
+                                {% if record.state == "archived" %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with id=record.id %}Actions for archive {{ id }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <form method="post" action="{% url 'pro_archived_unarchive' record.id %}" class="dd-menu__form" data-pro-confirm-dialog="{% trans 'Restore this archive? Everything in it comes back on every page.' %}">
+                                            {% csrf_token %}
+                                            <button type="submit" class="dd-menu__item"><i class="fa-solid fa-box-open fa-fw" aria-hidden="true"></i> {% trans "Unarchive" %}</button>
+                                        </form>
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td data-col="reason"><span class="block truncate" style="max-width: 18rem;" title="{{ record.reason }}">{{ record.reason }}</span></td>
+                            <td data-col="source">{{ record.get_source_display }}</td>
+                            <td data-col="contents">{{ row.contents }}</td>
+                            <td data-col="archived">
+                                <span class="dd-tag dd-tag--neutral">{{ record.get_model_display }}</span>
+                                {% if record.label %}{{ record.label }}{% elif not record.object_id %}{% blocktrans count n=record.contents.finding|default:0 %}{{ n }} selected finding{% plural %}{{ n }} selected findings{% endblocktrans %}{% endif %}
+                                {% if record.state != "archived" %}<span class="dd-tag dd-tag--warn" data-archive-state>{{ record.get_state_display }}</span>{% endif %}
+                            </td>
+                            <td data-col="archived_by">{% if record.created_by %}{{ record.created_by.get_full_name|default:record.created_by.username }}{% endif %}</td>
+                            <td data-col="archived_on" class="whitespace-nowrap">{{ record.created_at|date:"M. d, Y, H:i" }}</td>
+                            <td data-col="deleted_on" class="whitespace-nowrap" title="{% trans 'Archives are kept until they are restored.' %}">{% trans "Never" %}</td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="8">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-box-archive dd-empty__icon" aria-hidden="true"></i>
+                                {% if filtered %}
+                                    <p class="dd-empty__title">{% trans "No archives match these filters." %}</p>
+                                    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ request.path }}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> {% trans "Clear Filters" %}</a>
+                                {% else %}
+                                    <p class="dd-empty__title">{% trans "No archived data." %}</p>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/explorer/_pager.html" with pager_id="archived-bottom" %}
+    </div>
+</section>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Please confirm" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--primary" data-pro-confirm-ok>{% trans "Confirm" %}</button></div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

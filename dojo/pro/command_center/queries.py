@@ -14,6 +14,7 @@ from django.db.models.functions import Cast, Floor
 from django.utils import timezone
 
 from dojo.models import Test, Test_Import, Test_Import_Finding_Action
+from dojo.pro.archived import live, live_q, live_risk_acceptances
 from dojo.pro.command_center import formula
 from dojo.pro.prioritization.constants import ACTIONABLE_BANDS, RiskBand
 
@@ -92,14 +93,14 @@ def scan_evidence(product_ids, now: datetime) -> dict[int, dict]:
             row["first"] = stamp if row["first"] is None else min(row["first"], stamp)
             row["last"] = stamp if row["last"] is None else max(row["last"], stamp)
 
-    tests = (Test.objects.filter(engagement__product_id__in=product_ids).order_by()
+    tests = (live(Test.objects.filter(engagement__product_id__in=product_ids)).order_by()
              .values("engagement__product_id")
              .annotate(first_created=Min("created"), last_created=Max("created"),
                        first_target=Min("target_start"), last_target=Max("target_start", filter=Q(target_start__lte=now))))
     for row in tests:
         note(row["engagement__product_id"], row["first_created"], row["last_created"], row["first_target"],
              row["last_target"])
-    imports = (Test_Import.objects.filter(test__engagement__product_id__in=product_ids).order_by()
+    imports = (Test_Import.objects.filter(live_q(Test, "test__"), test__engagement__product_id__in=product_ids).order_by()
                .values("test__engagement__product_id").annotate(last=Max("created")))
     for row in imports:
         note(row["test__engagement__product_id"], row["last"])
@@ -224,7 +225,7 @@ def source_rows(findings, product_ids, *, start: date, end: date) -> list[dict]:
     """Findings discovered in the window by scan type, joined with that scan type's import ledger."""
     volumes = (findings.filter(date__gte=start, date__lte=end).order_by()
                .values("test__test_type_id", "test__test_type__name").annotate(volume=Count("id")))
-    imports = (Test_Import.objects.filter(test__engagement__product_id__in=product_ids,
+    imports = (Test_Import.objects.filter(live_q(Test, "test__"), test__engagement__product_id__in=product_ids,
                                           created__lt=day_start(end + timedelta(days=1)))
                .order_by().values("test__test_type_id", "test__test_type__name")
                .annotate(records=Count("id", filter=between_days("created", start, end)), last_seen=Max("created")))
@@ -269,7 +270,7 @@ def risk_acceptance_counts(product_ids, *, now: datetime) -> dict:
     """Accepted risk (decision Accept, not expired) and mitigated with controls (decision Mitigate)."""
     from dojo.models import Risk_Acceptance  # noqa: PLC0415 -- app registry
 
-    acceptances = Risk_Acceptance.objects.filter(engagement__product_id__in=product_ids).order_by()
+    acceptances = live_risk_acceptances(Risk_Acceptance.objects.filter(engagement__product_id__in=product_ids)).order_by()
     not_expired = Q(expiration_date__isnull=True) | Q(expiration_date__gt=now)
     accepted = Q(decision=Risk_Acceptance.TREATMENT_ACCEPT) & not_expired
     controls = Q(decision=Risk_Acceptance.TREATMENT_MITIGATE) & not_expired

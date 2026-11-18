@@ -58,6 +58,7 @@ from dojo.models import (
     Test,
     Test_Import_Finding_Action,
 )
+from dojo.pro.archived import live
 from dojo.pro.insights.constants import (
     HIGH_EPSS,
     NOISE_ACTIONABLE,
@@ -142,7 +143,7 @@ def _is_authenticated(user) -> bool:
 def authorized_products(user):
     if not _is_authenticated(user):
         return Product.objects.none()
-    return get_authorized_products(Permissions.Product_View, user=user)
+    return live(get_authorized_products(Permissions.Product_View, user=user))
 
 
 def authorized_product_types(user):
@@ -155,7 +156,7 @@ def authorized_product_types(user):
 def authorized_findings(user):
     if not _is_authenticated(user):
         return Finding.objects.none()
-    return get_authorized_findings(Permissions.Finding_View, user=user)
+    return live(get_authorized_findings(Permissions.Finding_View, user=user))
 
 
 @dataclass
@@ -193,7 +194,7 @@ class InsightScope:
         if not _is_authenticated(self.user):
             return {}
         with impersonate(self.user):  # the OSS organization query reads the current user
-            listable = get_authorized_product_types(Permissions.Product_Type_View).order_by().values("id")
+            listable = live(get_authorized_product_types(Permissions.Product_Type_View)).order_by().values("id")
             rows = (authorized_products(self.user).exclude(prod_type_id__in=listable).order_by()
                     .values_list("prod_type_id", "id"))
             assets: dict[int, list[int]] = {}
@@ -242,7 +243,7 @@ class InsightScope:
     @cached_property
     def tests(self):
         """Tests on authorized assets, dated by when they were performed (``target_start``)."""
-        qs = Test.objects.filter(engagement__product__in=authorized_products(self.user))
+        qs = live(Test.objects.filter(engagement__product__in=authorized_products(self.user)))
         if self.start_date:
             qs = qs.filter(target_start__date__gte=self.start_date)
         if self.filters.product_type_ids:

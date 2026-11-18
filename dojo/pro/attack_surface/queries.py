@@ -59,6 +59,7 @@ from dojo.location.queries import (
 )
 from dojo.location.status import FindingLocationStatus, ProductLocationStatus
 from dojo.models import DojoMeta, Finding, Product, Product_Type
+from dojo.pro.archived import live
 from dojo.pro.attack_surface import ai
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES, SUPPORT_LEVEL_NOT_SET
 from dojo.pro.attack_surface.models import (
@@ -176,7 +177,7 @@ def permitted_location_ids(user, permission, location_ids):
 
 def can_add_locations(user):
     """Whether the user may record a location on any asset (the New URL and New Location buttons)."""
-    return get_authorized_products(Permissions.Location_Add, user).exists()
+    return live(get_authorized_products(Permissions.Location_Add, user)).exists()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -251,7 +252,7 @@ DEFAULT_FINDING_ORDER = "-severity"
 
 def open_findings(user, location):
     """The user's active findings with a reference to ``location`` (an id filter: one finding, one row)."""
-    return get_authorized_findings(Permissions.Finding_View, user=user).filter(
+    return live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
         active=True,
         id__in=authorized_finding_references(user).filter(location=location).values("finding_id"),
     )
@@ -277,7 +278,7 @@ def permitted_finding_ids(user, permission, finding_ids):
     """The subset of ``finding_ids`` the user holds ``permission`` on (one query)."""
     if not finding_ids:
         return set()
-    return set(get_authorized_findings(permission, user=user).filter(id__in=finding_ids)
+    return set(live(get_authorized_findings(permission, user=user)).filter(id__in=finding_ids)
                .values_list("id", flat=True))
 
 
@@ -316,7 +317,7 @@ def custom_fields(user, location):
     The location's custom fields the user may read: those tied to an asset the user can see, plus the unscoped ones
     when every reference of the row is the user's (``fully_authorized_locations``). At most MAX_CUSTOM_FIELDS.
     """
-    products = get_authorized_products(Permissions.Product_View, user)
+    products = live(get_authorized_products(Permissions.Product_View, user))
     readable = Q(location_product__in=products)
     if fully_authorized_locations(user).filter(pk=location.pk).exists():
         readable |= Q(location_product__isnull=True)
@@ -330,17 +331,17 @@ def custom_fields(user, location):
 
 def addable_products(user):
     """Assets the user may record a URL on (OSS add_endpoint_to_product checks Add on the asset)."""
-    return get_authorized_products(Permissions.Location_Add, user)
+    return live(get_authorized_products(Permissions.Location_Add, user))
 
 
 def editable_products(user):
     """Assets whose references to a URL the user may change (OSS edit_endpoint checks Location_Edit)."""
-    return get_authorized_products(Permissions.Location_Edit, user)
+    return live(get_authorized_products(Permissions.Location_Edit, user))
 
 
 def editable_findings(user):
     """Findings the user may tie a URL to or untie it from."""
-    return get_authorized_findings(Permissions.Finding_Edit, user=user)
+    return live(get_authorized_findings(Permissions.Finding_Edit, user=user))
 
 
 def finding_label(finding):
@@ -422,7 +423,7 @@ def component_rows(user, *, search="", conditions=(), order=None):
     duplicate and total counts (one GROUP BY; filters on the aggregates become HAVING). Returns
     ``(values queryset, effective_order)``.
     """
-    rows = (get_authorized_findings(Permissions.Finding_View, user=user).order_by()
+    rows = (live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by()
             .values("component_name")
             .annotate(component_version=StringAgg("component_version", delimiter=", ", distinct=True,
                                                   default=Value("")),
@@ -547,12 +548,12 @@ class DependencyRows:
     def __init__(self, user, *, search="", conditions=(), order=None, keys=None):
         self.user = user
         found_sql, found_params = _sql(
-            get_authorized_findings(Permissions.Finding_View, user=user).order_by().values_list(
+            live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by().values_list(
                 "id", "active", "numerical_severity", "test__engagement__product_id",
                 "test__engagement__product__prod_type_id", "component_name", "component_version"),
             FOUND_NONE)
         visible_sql, visible_params = _sql(
-            get_authorized_products(Permissions.Location_View, user).order_by().values_list("id", "prod_type_id"),
+            live(get_authorized_products(Permissions.Location_View, user)).order_by().values_list("id", "prod_type_id"),
             VISIBLE_NONE)
         reached = "TRUE" if user.is_superuser else "d.organization_id IN (SELECT org FROM visible)"
         self.base = f"""
@@ -675,7 +676,7 @@ def permitted_organization_ids(user, permission, organization_ids):
     organization_ids = set(organization_ids)
     if not organization_ids or user.is_superuser:
         return organization_ids
-    return set(get_authorized_products(permission, user).filter(prod_type_id__in=organization_ids).order_by()
+    return set(live(get_authorized_products(permission, user)).filter(prod_type_id__in=organization_ids).order_by()
                .values_list("prod_type_id", flat=True).distinct())
 
 
@@ -694,7 +695,7 @@ def deletable_dependency_ids(user, records):
     ids = {record_id for record_id, org in records if org in organizations}
     if not ids or user.is_superuser:
         return ids
-    products = get_authorized_products(Permissions.Location_Delete, user)
+    products = live(get_authorized_products(Permissions.Location_Delete, user))
     blocked = set(Dependency.objects.filter(id__in=ids).filter(
         Exists(DependencyAsset.objects.filter(dependency=OuterRef("pk")).exclude(product__in=products))
         | Exists(DependencyFinding.objects.filter(dependency=OuterRef("pk"))
@@ -714,16 +715,16 @@ def dependency_or_404(user, dependency_id, permission=Permissions.Location_Edit)
 def dependency_organizations(user, permission=Permissions.Location_Add):
     """The Organizations the New Dependency form offers: where the user holds ``permission`` on an asset."""
     return Product_Type.objects.filter(
-        id__in=get_authorized_products(permission, user).order_by().values("prod_type_id")).order_by("name", "id")
+        id__in=live(get_authorized_products(permission, user)).order_by().values("prod_type_id")).order_by("name", "id")
 
 
 def current_dependency_ties(user, record):
     """The asset and finding ids of ``record``'s ties the user may see (the edit form's initial choices)."""
     product_ids = list(DependencyAsset.objects.filter(
-        dependency=record, product__in=get_authorized_products(Permissions.Location_View, user))
+        dependency=record, product__in=live(get_authorized_products(Permissions.Location_View, user)))
         .order_by("product__name").values_list("product_id", flat=True))
     finding_ids = list(DependencyFinding.objects.filter(
-        dependency=record, finding__in=get_authorized_findings(Permissions.Finding_View, user=user))
+        dependency=record, finding__in=live(get_authorized_findings(Permissions.Finding_View, user=user)))
         .order_by("-finding_id").values_list("finding_id", flat=True))
     return product_ids, finding_ids
 
@@ -733,7 +734,7 @@ def reporting_findings(user, organization_id, identity):
     purl_type, namespace, name, version, qualifiers, subpath = identity
     if (purl_type, namespace, qualifiers, subpath) != (GENERIC, "", "", ""):
         return Finding.objects.none()
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
         test__engagement__product__prod_type_id=organization_id, component_name=name)
     if version:
         return findings.filter(component_version=version)
@@ -775,7 +776,7 @@ def code_rows(user, *, search="", conditions=(), order=None):
     HAVING), with the counts, overall status and worst open severity of those findings. ``value`` is Pro's
     ``path:line`` (the path alone without a line). Returns ``(values queryset, effective_order)``.
     """
-    rows = (get_authorized_findings(Permissions.Finding_View, user=user).order_by()
+    rows = (live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by()
             .exclude(file_path__isnull=True).exclude(file_path="")
             .values("file_path", "line")
             .annotate(total_findings=Count("id"),
@@ -847,7 +848,7 @@ DEFAULT_IMAGE_ORDER = "-id"
 
 def image_products(user, permission=Permissions.Location_View):
     """The assets whose image ties the user may see (``permission``) as an id subquery."""
-    return get_authorized_products(permission, user).order_by().values("id")
+    return live(get_authorized_products(permission, user)).order_by().values("id")
 
 
 def visible_images(user):
@@ -870,9 +871,9 @@ def annotate_images(user, images):
     Runs In assets (Active: with an active finding in the image), Built From only when the user may view that asset.
     Correlated subqueries: a fixed number of queries per page, whatever its length.
     """
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).order_by().values("id")
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by().values("id")
     products = image_products(user)
-    viewable = get_authorized_products(Permissions.Product_View, user).order_by().values("id")
+    viewable = live(get_authorized_products(Permissions.Product_View, user)).order_by().values("id")
     mine = ContainerImageFinding.objects.filter(image=OuterRef("pk"), finding__in=findings)
     runs_in = ContainerImageAsset.objects.filter(image=OuterRef("pk"), product__in=products)
     active_in = runs_in.filter(Exists(ContainerImageFinding.objects.filter(
@@ -936,7 +937,7 @@ def visible_built_from(user, image):
     """The Built From asset as ``{"id", "name"}`` when the user may view it, else None (a hidden one reads as none)."""
     if image.built_from_id is None:
         return None
-    return (get_authorized_products(Permissions.Product_View, user).filter(id=image.built_from_id)
+    return (live(get_authorized_products(Permissions.Product_View, user)).filter(id=image.built_from_id)
             .values("id", "name").first())
 
 
@@ -955,7 +956,7 @@ def repository_options(user, image):
 
 def repository_choices(user, image):
     """The assets Link Repository accepts (the picker's queryset; a posted id outside it is refused)."""
-    return get_authorized_products(Permissions.Product_Edit, user).filter(prod_type_id=image.organization_id)
+    return live(get_authorized_products(Permissions.Product_Edit, user)).filter(prod_type_id=image.organization_id)
 
 
 IMAGE_FINDING_FIELDS = FINDING_FIELDS
@@ -963,7 +964,7 @@ IMAGE_FINDING_FIELDS = FINDING_FIELDS
 
 def image_findings(user, image):
     """The user's findings a scan reported in ``image`` (an id filter: one finding, one row)."""
-    return get_authorized_findings(Permissions.Finding_View, user=user).filter(
+    return live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
         id__in=ContainerImageFinding.objects.filter(image=image).values("finding_id"))
 
 
@@ -1120,7 +1121,7 @@ def cloud_records(user):
     """The Google connector records of a project mapped to an asset the user may view."""
     return (UpstreamRecord.objects.order_by()
             .filter(connector__connector_key__in=CLOUD_CONNECTORS, kind__in=CLOUD_RECORD_KINDS,
-                    product__in=get_authorized_products(Permissions.Location_View, user).order_by().values("id"))
+                    product__in=live(get_authorized_products(Permissions.Location_View, user)).order_by().values("id"))
             .annotate(project=_project()).exclude(project=""))
 
 
@@ -1129,9 +1130,9 @@ def cloud_rows(user, *, search="", conditions=(), order=None):
     tests = (UpstreamRecordTest.objects.order_by()
              .filter(test__isnull=False, record__connector__connector_key__in=CLOUD_CONNECTORS,
                      record__kind__in=CLOUD_RECORD_KINDS,
-                     record__product__in=get_authorized_products(Permissions.Location_View, user).order_by().values("id"))
+                     record__product__in=live(get_authorized_products(Permissions.Location_View, user)).order_by().values("id"))
              .annotate(project=_project("record__")).filter(project=OuterRef(OuterRef("project"))).values("test_id"))
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).filter(test_id__in=tests)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(test_id__in=tests)
     rows = cloud_records(user)
     if search:
         rows = rows.filter(project__icontains=search)
@@ -1192,7 +1193,7 @@ def visible_certificates(user):
 
 def certificate_rows(user, *, search="", conditions=(), order=None):
     """All Certificates. Returns ``(queryset, effective_order)``."""
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).order_by().values("id")
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by().values("id")
     mine = CertificateFinding.objects.filter(certificate=OuterRef("pk"), finding__in=findings)
     seen_on = CertificateAsset.objects.filter(certificate=OuterRef("pk"), product__in=image_products(user))
     active_on = seen_on.filter(Exists(CertificateFinding.objects.filter(
@@ -1253,7 +1254,7 @@ def ai_findings(user):
     """The user's findings whose normalized component name is a catalog package."""
     normalized = Lower(Func(Trim("component_name"), Value(ai.SEPARATORS_SQL), Value("-"), Value("g"),
                             function="regexp_replace", output_field=CharField()))
-    return (get_authorized_findings(Permissions.Finding_View, user=user).order_by()
+    return (live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by()
             .annotate(ai_name=normalized).filter(ai_name__in=list(ai.CATALOG)))
 
 
@@ -1290,7 +1291,7 @@ def ai_summary(user):
     tagged ai-secret). Kinds this edition cannot detect are not counted here: the page shows them unavailable.
     """
     packages = ai_rows(user)[0].count()
-    keys = (get_authorized_findings(Permissions.Finding_View, user=user)
+    keys = (live(get_authorized_findings(Permissions.Finding_View, user=user))
             .filter(active=True, tags__name=ai.AI_SECRET_TAG).count())
     return {
         "packages": packages,

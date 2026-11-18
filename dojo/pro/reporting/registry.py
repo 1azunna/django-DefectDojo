@@ -16,6 +16,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
+from dojo.pro.archived import live
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.reporting.constants import SEVERITIES, Variable
 
@@ -116,7 +117,7 @@ def _f(key, label, kind=TEXT, *, path=None, orderable=True, filterable=True, det
 def _authorized_product_ids(user):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- lazy import, avoids circular dependency
-    return get_authorized_products(Permissions.Product_View, user).order_by().values("id")
+    return live(get_authorized_products(Permissions.Product_View, user)).order_by().values("id")
 
 
 def _count(key, label, model_path, outer, extra=None):
@@ -128,7 +129,7 @@ def _count(key, label, model_path, outer, extra=None):
     """
     def expression(user):
         from dojo.models import Finding  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        qs = Finding.objects.filter(**{model_path: OuterRef(outer)},
+        qs = live(Finding.objects.all()).filter(**{model_path: OuterRef(outer)},
                                     test__engagement__product_id__in=_authorized_product_ids(user))
         if extra is not None:
             qs = qs.filter(extra)
@@ -378,19 +379,19 @@ def base_queryset(model_key, user):
     from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, avoids circular dependency
     if model_key == "finding":
         from dojo.finding.queries import get_authorized_findings  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return get_authorized_findings(Permissions.Finding_View, user=user)
+        return live(get_authorized_findings(Permissions.Finding_View, user=user))
     if model_key == "test":
         from dojo.test.queries import get_authorized_tests  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return get_authorized_tests(Permissions.Test_View)
+        return live(get_authorized_tests(Permissions.Test_View))
     if model_key == "engagement":
         from dojo.engagement.queries import get_authorized_engagements  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return get_authorized_engagements(Permissions.Engagement_View)
+        return live(get_authorized_engagements(Permissions.Engagement_View))
     if model_key == "asset":
         from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return get_authorized_products(Permissions.Product_View, user)
+        return live(get_authorized_products(Permissions.Product_View, user))
     if model_key == "organization":
         from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return get_authorized_product_types(Permissions.Product_Type_View)
+        return live(get_authorized_product_types(Permissions.Product_Type_View))
     msg = f"Unknown model {model_key!r}"
     raise ValueError(msg)
 

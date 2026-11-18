@@ -34,6 +34,7 @@ from packaging.version import InvalidVersion, Version
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.models import Finding
+from dojo.pro.archived import live
 from dojo.pro.explorer.constants import (
     CAUSE_COMPONENT,
     CAUSE_CVE,
@@ -146,7 +147,7 @@ def highest_version(values):
 
 def active_findings(user):
     """The user's active findings (the population root causes explain)."""
-    return get_authorized_findings(Permissions.Finding_View, user=user).filter(active=True).order_by()
+    return live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(active=True).order_by()
 
 
 def _rejected(identity_key_expression, finding_ref):
@@ -464,7 +465,7 @@ def edge_status(statuses, finding_id):
 
 def all_member_ids(identity_key):
     """Every active member finding across the instance (unscoped): used only to authorize an instance-wide mute."""
-    return member_findings(Finding.objects.filter(active=True).order_by(), identity_key).values("id")
+    return member_findings(live(Finding.objects.filter(active=True)).order_by(), identity_key).values("id")
 
 
 def can_manage(user, identity_key) -> bool:
@@ -476,12 +477,12 @@ def can_manage(user, identity_key) -> bool:
     total = Finding.objects.filter(id__in=members).count()
     if not total:
         return False
-    editable = get_authorized_findings(Permissions.Finding_Edit, user=user).filter(id__in=members).count()
+    editable = live(get_authorized_findings(Permissions.Finding_Edit, user=user)).filter(id__in=members).count()
     return editable == total
 
 
 def editable_finding_ids(user, finding_ids):
-    return set(get_authorized_findings(Permissions.Finding_Edit, user=user).filter(id__in=finding_ids)
+    return set(live(get_authorized_findings(Permissions.Finding_Edit, user=user)).filter(id__in=finding_ids)
                .values_list("id", flat=True))
 
 

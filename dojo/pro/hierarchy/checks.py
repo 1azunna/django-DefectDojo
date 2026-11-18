@@ -41,7 +41,8 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
-from dojo.models import Product, Product_Type, Test
+from dojo.models import Engagement, Product, Product_Type, Test
+from dojo.pro.archived import live, live_q
 from dojo.pro.hierarchy import queries
 from dojo.pro.hierarchy.models import (
     ACTIVE_SUGGESTION_STATUSES,
@@ -266,7 +267,7 @@ def _names(organization_id, *, linked=False):
     The Organization's assets as ``[(id, name)]`` (``[(id, name, has a parent or child)]`` with ``linked``), at most
     MAX_CHECK_ASSETS (else CheckSkippedError).
     """
-    assets = Product.objects.filter(prod_type_id=organization_id).order_by("id")
+    assets = live(Product.objects.filter(prod_type_id=organization_id)).order_by("id")
     columns = ("id", "name")
     if linked:
         assets = assets.annotate(linked=_linked())
@@ -375,7 +376,7 @@ def check_name_families(organization, config, claimed):
 
 def check_flat_organization(organization, config, claimed):
     """h2: a large Organization with almost no parent links; the fix groups unlinked assets by their names."""
-    total, linked_count = flat_counts(Product.objects.filter(prod_type_id=organization.id))
+    total, linked_count = flat_counts(live(Product.objects.filter(prod_type_id=organization.id)))
     if total < max(config.flat_org_min_assets, 1):
         return []
     if linked_count * 100 > config.flat_org_max_parented_percent * total:
@@ -425,7 +426,7 @@ def check_flat_organization(organization, config, claimed):
 
 def check_empty_and_stale(organization, config, claimed):
     """h5: an Organization that holds no assets; assets with no recent test activity."""
-    assets = Product.objects.filter(prod_type_id=organization.id)
+    assets = live(Product.objects.filter(prod_type_id=organization.id))
     ref = organization_ref(organization.id, organization.name)
     if not assets.exists():
         return [Found(
@@ -443,9 +444,9 @@ def check_empty_and_stale(organization, config, claimed):
 
 def stale_assets(organization_id, config, now=None, assets=None):
     now = now or timezone.now()
-    recent = Test.objects.filter(engagement__product_id=OuterRef("pk"),
+    recent = live(Test.objects.all()).filter(engagement__product_id=OuterRef("pk"),
                                  updated__gte=now - timedelta(days=config.stale_days))
-    assets = Product.objects.all() if assets is None else assets
+    assets = live(Product.objects.all() if assets is None else assets)
     return (assets.filter(prod_type_id=organization_id, created__lte=now - timedelta(days=config.stale_min_age_days))
             .exclude(Exists(recent)))
 
@@ -471,7 +472,7 @@ def priority_missing():
 
 def check_priority_data(organization, config, claimed):
     """h6: assets without business criticality, user records or revenue."""
-    counts = priority_counts(Product.objects.filter(prod_type_id=organization.id))
+    counts = priority_counts(live(Product.objects.filter(prod_type_id=organization.id)))
     if not counts["missing"]:
         return []
     params = {"organization": organization_ref(organization.id, organization.name), "count": counts["missing"],
@@ -482,9 +483,10 @@ def check_priority_data(organization, config, claimed):
 
 
 def sprawling_assets(organization_id, config, assets=None):
-    assets = Product.objects.all() if assets is None else assets
+    assets = live(Product.objects.all() if assets is None else assets)
     return (assets.filter(prod_type_id=organization_id)
-            .annotate(ci_engagements=Count("engagement", filter=Q(engagement__engagement_type="CI/CD")))
+            .annotate(ci_engagements=Count("engagement", filter=Q(engagement__engagement_type="CI/CD")
+                                            & live_q(Engagement, "engagement__")))
             .filter(ci_engagements__gte=max(config.sprawl_min_engagements, 1)))
 
 
@@ -696,7 +698,7 @@ def run(run_id):
     try:
         config = HierarchyHealthSettings.load()
         if run.scope_type in {ScopeType.INSTANCE, ScopeType.ORGANIZATION}:
-            organizations = Product_Type.objects.order_by("id")
+            organizations = live(Product_Type.objects.order_by("id"))
             if run.scope_type == ScopeType.ORGANIZATION:
                 organizations = organizations.filter(id=run.scope_id)
             organizations = list(organizations.only("id", "name")[:MAX_RUN_ORGANIZATIONS + 1])

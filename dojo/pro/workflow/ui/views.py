@@ -15,6 +15,7 @@ from dojo.authorization.authorization import user_has_configuration_permission, 
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
+from dojo.pro.archived import live
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
 from dojo.pro.workflow import services, triage
 from dojo.pro.workflow.models import FindingMitigationPolicy, MitigationPolicy
@@ -38,7 +39,7 @@ def _page_size(request):
 
 def _visible_finding_count(user, policy):
     """Findings the user may view that use this policy, or None when the count ran past the statement timeout."""
-    findings = get_authorized_findings(Permissions.Finding_View, user)
+    findings = live(get_authorized_findings(Permissions.Finding_View, user))
     try:
         with statement_timeout():
             return FindingMitigationPolicy.objects.filter(policy=policy, finding__in=findings).count()
@@ -123,7 +124,7 @@ def policy_delete(request, policy_id):
 @require_POST
 def finding_policy(request, finding_id):
     """The finding card's Save: 404 for a finding the user cannot see, 403 without Finding_Edit."""
-    finding = get_authorized_findings(Permissions.Finding_View, request.user).filter(id=finding_id).first()
+    finding = live(get_authorized_findings(Permissions.Finding_View, request.user)).filter(id=finding_id).first()
     if finding is None:
         raise Http404
     if not user_has_permission(request.user, finding, Permissions.Finding_Edit):

@@ -45,6 +45,7 @@ from dojo.models import (
     Tool_Type,
 )
 from dojo.pro import hooks
+from dojo.pro.archived import live
 from dojo.pro.connectors import egress
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
@@ -450,7 +451,7 @@ def auto_map_record(
             return "skipped"
 
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415
-    candidate = get_authorized_products(Permissions.Product_Edit, user).filter(name__iexact=target_name).first()
+    candidate = live(get_authorized_products(Permissions.Product_Edit, user)).filter(name__iexact=target_name).first()
     if candidate is not None:
         map_record(record, product=candidate)
         return "matched"

@@ -17,6 +17,7 @@ from django.db.models.functions import Concat
 
 from dojo.authorization.authorization import user_has_configuration_permission, user_has_permission
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live
 from dojo.pro.connectors.constants import CHANGE_PERMISSION as CONNECTOR_CHANGE
 from dojo.pro.connectors.constants import VIEW_PERMISSION as CONNECTOR_VIEW
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout  # noqa: F401 -- the shared read bound
@@ -53,7 +54,7 @@ def can_manage(user) -> bool:
 def viewable_products(user):
     if not _signed_in(user):
         return Product.objects.none()
-    return get_authorized_products(Permissions.Product_View, user)
+    return live(get_authorized_products(Permissions.Product_View, user))
 
 
 def visible_sources(user):
