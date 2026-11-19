@@ -20,15 +20,18 @@ from django.utils import timezone
 
 from dojo.caching import reset_l1_cache
 from dojo.models import Alerts, Finding, Finding_Group, JIRA_Instance, JIRA_Issue, JIRA_Project, System_Settings
+from dojo.pro.reporting.constants import ReportStatus
+from dojo.pro.reporting.models import GeneratedReport
 from dojo.pro.rules import egress, nodes, services, tasks
 from dojo.pro.rules.constants import Channel, DeliveryStatus, Fidelity, Mode
-from dojo.pro.rules.models import RuleDelivery
+from dojo.pro.rules.models import RuleDelivery, RuleReport
 from dojo.pro.rules.services import RuleValidationError
 from dojo.request_cache import begin_task_cache, end_task_cache
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
 SESSION = "dojo.pro.rules.egress.make_ssrf_safe_session"
@@ -1234,3 +1237,213 @@ class JiraEgressTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
                 name="Jira Disabled Rule", enabled=True,
             )
         self.assertTrue(any("switched off" in str(e) for e in exc.exception.errors))
+
+
+class ReportEgressTest(TempMediaMixin, RulesWorldMixin, ReportingWorldMixin, DojoTestCase):
+
+    """Generate a Report: one report per asset (or the template's own scope), generated as the rule owner."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_reporting_world()
+        cls.csv_table = cls.block("Rule table", "tabular", {"model": "finding", "fields": ["id", "title"],
+                                                           "ordering": "id", "direction": "asc"})
+        cls.global_template = cls.make_template("Rule Global", [cls.csv_table])
+        cls.asset_template = cls.make_template("Rule Per Asset", [cls.block(
+            "Asset table", "tabular", {"model": "finding", "fields": ["id", "title"], "ordering": "id",
+                                       "direction": "asc"}, variables=["asset"])])
+        cls.test_template = cls.make_template("Rule Per Test", [cls.block(
+            "Test table", "tabular", {"model": "finding", "fields": ["id", "title"], "ordering": "id",
+                                      "direction": "asc"}, variables=["test"])])
+        cls.cover_only = cls.make_template("Contents Only", [cls.toc])
+        for user, address in ((cls.admin, "rr-admin@example.com"), (cls.reader, "rr-reader@example.com")):
+            user.email = address
+            user.save()
+
+    def setUp(self):
+        super().setUp()
+        system_settings = System_Settings.objects.get(no_cache=True)
+        system_settings.enable_mail_notifications = True
+        system_settings.save()
+
+    def report_node(self, template, scope="each_asset", file_format="csv", **extra):
+        return ("report.generate", {"template": template.id, "file_format": file_format, "scope": scope,
+                                    "announce_to": [], "notify_message_template": "Report ready: {{ctx.report_url}}",
+                                    "delete_after_days": 0, **extra})
+
+    def run_report_rule(self, *steps, user=None, mode=Mode.LIVE, name="Reports"):
+        rule = self.save(*steps, name=name, user=user, mode=mode)
+        run = self.run_rule(rule)
+        self.assertEqual("S", run.status, run.error)
+        return rule, run, list(RuleDelivery.objects.filter(run=run, channel=Channel.REPORT).order_by("id"))
+
+    def send(self, delivery):
+        with patch(TASKS_DISPATCH), self.captureOnCommitCallbacks(execute=True):
+            status = tasks.dispatch_delivery(delivery.id)
+        delivery.refresh_from_db()
+        return status
+
+    def test_simulate_records_without_requesting(self):
+        _rule, _run, rows = self.run_report_rule(manual(), self.report_node(self.asset_template), mode=Mode.SIMULATE)
+        self.assertEqual([DeliveryStatus.SIMULATED] * 2, [r.status for r in rows])
+        self.assertEqual({self.asset_a.id, self.asset_b.id}, {r.payload["scope_id"] for r in rows})
+        self.assertFalse(GeneratedReport.objects.exists())
+        self.assertEqual(DeliveryStatus.SIMULATED, tasks.dispatch_delivery(rows[0].id) or rows[0].status)
+        self.assertFalse(GeneratedReport.objects.exists())
+
+    def test_live_requests_one_report_per_asset(self):
+        rule, _run, rows = self.run_report_rule(manual(), self.report_node(self.asset_template))
+        self.assertEqual(2, len(rows))
+        for row in rows:
+            self.assertEqual(DeliveryStatus.SENT, self.send(row), row.last_error)
+        reports = list(GeneratedReport.objects.order_by("id"))
+        self.assertEqual({(ReportStatus.COMPLETED, "asset", self.admin.id)},
+                         {(r.status, r.scope_type, r.requested_by_id) for r in reports})
+        self.assertEqual({self.asset_a.id, self.asset_b.id}, {r.scope_id for r in reports})
+        self.assertEqual({f"{rule.name} run #{rows[0].run_id}"}, {r.name for r in reports})
+        self.assertEqual(f"report #{reports[0].id}", rows[0].external_ref)
+        self.assertTrue(rows[0].external_url.endswith(reverse("pro_reporting_generated_download", args=(reports[0].id,))))
+        # A retry of a sent delivery generates nothing more.
+        RuleDelivery.objects.filter(id=rows[0].id).update(status=DeliveryStatus.FAILED)
+        self.send(rows[0])
+        self.assertEqual(2, GeneratedReport.objects.count())
+
+    def test_owner_scope_only(self):
+        _rule, _run, rows = self.run_report_rule(manual(), self.report_node(self.asset_template), user=self.reader)
+        self.assertEqual([self.asset_a.id], [r.payload["scope_id"] for r in rows])
+        # The owner losing the asset before the send generates nothing.
+        self.asset_a.authorized_users.remove(self.reader)
+        self.assertEqual(DeliveryStatus.DEAD, self.send(rows[0]))
+        self.assertIn("The rule owner can no longer view Pro Asset A", rows[0].last_error)
+        self.assertFalse(GeneratedReport.objects.exists())
+
+    def test_runs_as_the_owner_not_the_person_who_pressed_run_now(self):
+        rule = self.save(manual(), self.report_node(self.global_template, scope="template_default"), user=self.reader,
+                         name="Reader report")
+        claimed, run = services.claim_run(rule.id, trigger="manual", event={"type": "manual"},
+                                          triggered_by_id=self.admin.id)
+        services.execute_run(claimed, run)
+        row = RuleDelivery.objects.get(run=run, channel=Channel.REPORT)
+        self.send(row)
+        self.assertEqual(self.reader.id, GeneratedReport.objects.get().requested_by_id)
+
+    def test_unfillable_template_refused_on_save(self):
+        with self.assertRaises(RuleValidationError) as caught:
+            self.save(manual(), self.report_node(self.test_template), name="Needs a test")
+        self.assertIn("Generate a Report: This template needs a test that this choice cannot supply.",
+                      caught.exception.errors)
+        with self.assertRaises(RuleValidationError) as caught:
+            self.save(manual(), self.report_node(self.asset_template, scope="template_default"), name="Needs an asset")
+        self.assertIn("Generate a Report: This template needs an asset that this choice cannot supply.",
+                      caught.exception.errors)
+        with self.assertRaises(RuleValidationError) as caught:
+            self.save(manual(), self.report_node(self.test_template, scope="trigger_tests"), name="Manual tests")
+        self.assertIn("Generate a Report: Findings of the Triggering Imports needs a When a Scan Has Landed or On "
+                      "Finding Event trigger.", caught.exception.errors)
+        self.save(("trigger.import", {"scan_types": [], "findings": "all", "products": [], "conditions": [],
+                                      "mode": "all"}), self.report_node(self.test_template, scope="trigger_tests"),
+                  name="Import tests")
+        for disabled in ("batch_findings", "each_finding"):
+            with self.subTest(scope=disabled), self.assertRaises(RuleValidationError):
+                self.save(manual(), self.report_node(self.global_template, scope=disabled), name=disabled)
+
+    def test_data_format_needs_table_block(self):
+        with self.assertRaises(RuleValidationError) as caught:
+            self.save(manual(), self.report_node(self.cover_only, scope="template_default"), name="Cover CSV")
+        self.assertIn("Generate a Report: CSV, Excel and JSON reports need a Tabular or Detail block in the template.",
+                      caught.exception.errors)
+        self.save(manual(), self.report_node(self.cover_only, scope="template_default", file_format="html"),
+                  name="Cover HTML")
+
+    def test_ceiling_writes_one_skipped_row(self):
+        with patch("dojo.pro.rules.egress.MAX_REPORTS_PER_NODE", 1):
+            _rule, _run, rows = self.run_report_rule(manual(), self.report_node(self.asset_template))
+        self.assertEqual([DeliveryStatus.PENDING, DeliveryStatus.SKIPPED], [r.status for r in rows])
+        self.assertEqual("Report ceiling reached: 1 more not generated.", rows[1].last_error)
+
+    def test_announcement_is_separate_delivery(self):
+        node = self.report_node(self.asset_template, announce_to=["rr-reader@example.com"],
+                                notify_message_template="{{ ctx.template_name }} for {{ ctx.asset_name }}: {{ ctx.report_url }}")
+        _rule, run, rows = self.run_report_rule(manual(products=[self.asset_a.id]), node)
+        # services._dispatch_deliveries imports dojo_dispatch_task inside the function.
+        with patch("dojo.celery_dispatch.dojo_dispatch_task") as dispatch:
+            self.assertEqual(DeliveryStatus.SENT, self.send(rows[0]))
+            dispatch.assert_called()
+        announcement = RuleDelivery.objects.get(run=run, channel=Channel.EMAIL)
+        report = GeneratedReport.objects.get()
+        self.assertEqual((DeliveryStatus.PENDING, report.id), (announcement.status, announcement.payload["report_id"]))
+        self.assertIn(f"Rule Per Asset for Pro Asset A: {rows[0].external_url}", announcement.payload["body"])
+        self.assertEqual(DeliveryStatus.SENT, tasks.dispatch_delivery(announcement.id))
+        self.assertEqual(1, len(mail.outbox))
+        self.assertEqual(["rr-reader@example.com"], mail.outbox[0].bcc)
+        self.assertEqual(1, len(mail.outbox[0].attachments))
+        # A retry of the report delivery does not announce twice.
+        RuleDelivery.objects.filter(id=rows[0].id).update(status=DeliveryStatus.FAILED)
+        with patch("dojo.celery_dispatch.dojo_dispatch_task"):
+            self.send(rows[0])
+        self.assertEqual(1, RuleDelivery.objects.filter(run=run, channel=Channel.EMAIL).count())
+
+    def test_announcement_refused_for_a_recipient_who_cannot_see_the_report(self):
+        node = self.report_node(self.asset_template, announce_to=["rr-reader@example.com"])
+        _rule, run, rows = self.run_report_rule(manual(products=[self.asset_b.id]), node)
+        with patch("dojo.celery_dispatch.dojo_dispatch_task"):
+            self.send(rows[0])
+        announcement = RuleDelivery.objects.get(run=run, channel=Channel.EMAIL)
+        self.assertEqual(DeliveryStatus.DEAD, tasks.dispatch_delivery(announcement.id))
+        announcement.refresh_from_db()
+        self.assertIn("who can see everything the report covers, and rr-reader@example.com is not one",
+                      announcement.last_error)
+        self.assertEqual([], mail.outbox)
+
+    def test_unknown_recipient_refused_on_save(self):
+        with self.assertRaises(RuleValidationError) as caught:
+            self.save(manual(), self.report_node(self.asset_template, announce_to=["outside@example.org"]),
+                      name="Outside")
+        self.assertIn("Generate a Report: Announcements go only to DefectDojo users, and outside@example.org is not "
+                      "the email address of an active user you can see.", caught.exception.errors)
+
+    def test_asset_items_from_a_missing_scan_get_one_report_each(self):
+        from dojo.models import Test  # noqa: PLC0415 -- test-local
+
+        Test.objects.update(target_start=timezone.now() - timedelta(days=10))
+        trigger = ("trigger.scan_absence", {"frequency": "daily", "minute": "0", "hour": "6", "weekday": "0",
+                                            "interval_days": 3, "scan_types": [], "products": []})
+        _rule, _run, rows = self.run_report_rule(trigger, self.report_node(self.asset_template))
+        self.assertEqual({self.asset_a.id, self.asset_b.id}, {r.payload["scope_id"] for r in rows})
+        with self.assertRaises(RuleValidationError):
+            self.save(trigger, self.report_node(self.test_template, scope="trigger_tests"), name="Bad")
+
+    def test_archived_scope_is_skipped(self):
+        from dojo.models import Product  # noqa: PLC0415 -- test-local
+
+        _rule, _run, rows = self.run_report_rule(manual(products=[self.asset_a.id]), self.report_node(self.asset_template))
+        Product.objects.filter(id=self.asset_a.id).update(archived_at=timezone.now())
+        self.assertEqual(DeliveryStatus.SKIPPED, self.send(rows[0]))
+        self.assertFalse(GeneratedReport.objects.exists())
+
+    def test_prune_deletes_expired_reports(self):
+        _rule, _run, rows = self.run_report_rule(manual(products=[self.asset_a.id]),
+                                                 self.report_node(self.asset_template, delete_after_days=2))
+        self.send(rows[0])
+        link = RuleReport.objects.get()
+        self.assertEqual(timezone.localdate() + timedelta(days=2), link.delete_after)
+        self.assertEqual(0, tasks.prune_rule_reports())
+        RuleReport.objects.update(delete_after=timezone.localdate() - timedelta(days=1))
+        self.assertEqual(1, tasks.prune_rule_reports())
+        self.assertFalse(GeneratedReport.objects.exists())
+
+    def test_non_finding_items_limit_the_report_scope(self):
+        from dojo.pro.rules.graph import validate_graph  # noqa: PLC0415 -- test-local
+        from unittests.pro.test_rules_fixtures import chain  # noqa: PLC0415 -- test-local
+
+        webhook = ("trigger.webhook", {"receiver": 1, "items_from": "", "fields": [], "drop_missing": False})
+        absence = ("trigger.scan_absence", {"frequency": "daily", "minute": "0", "hour": "6", "weekday": "0",
+                                            "interval_days": 3, "scan_types": [], "products": []})
+        _clean, errors = validate_graph(chain(webhook, self.report_node(self.asset_template)))
+        self.assertIn("Generate a Report: with webhook items, a report covers the template's own scope.", errors)
+        _clean, errors = validate_graph(chain(absence, self.report_node(self.test_template, scope="trigger_tests")))
+        self.assertIn("Generate a Report: with assets, a report covers the template's own scope or one asset per "
+                      "item.", errors)
+        for trigger, scope in ((webhook, "template_default"), (absence, "each_asset")):
+            _clean, errors = validate_graph(chain(trigger, self.report_node(self.global_template, scope=scope)))
+            self.assertEqual([], errors)

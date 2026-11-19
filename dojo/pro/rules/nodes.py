@@ -21,6 +21,8 @@ from dojo.pro.rules.constants import (
     MAX_DIGEST_ITEMS,
     MAX_LIMIT_COUNT,
     MAX_LOOKUP_MATCHES,
+    MAX_REPORT_KEEP_DAYS,
+    REPORT_NODE,
     SCAN_ABSENCE_TRIGGER,
     SCHEDULE_MINUTES,
     WEBHOOK_TRIGGER,
@@ -304,6 +306,44 @@ NODE_TYPES = {n["type"]: n for n in (
           ]),
 )}
 
+_REPORT_FINDINGS_UNAVAILABLE = _("Not available in this build: reports are scoped to an organization, asset, "
+                                 "engagement or test, not to a list of findings.")
+REPORT_SCOPES = (
+    {"value": "batch_findings", "label": _("Findings in This Batch"), "disabled": True,
+     "help": _REPORT_FINDINGS_UNAVAILABLE},
+    {"value": "template_default", "label": _("Whatever the Template Selects")},
+    {"value": "trigger_tests", "label": _("Findings of the Triggering Imports")},
+    {"value": "each_finding", "label": _("One Report per Finding"), "disabled": True,
+     "help": _REPORT_FINDINGS_UNAVAILABLE},
+    {"value": "each_asset", "label": _("One Report per Asset")},
+)
+NODE_TYPES[REPORT_NODE] = _node(
+    REPORT_NODE, _("Generate a Report"), "Egress",
+    _("Generates a report from a template, as the rule owner, once for the run or once per asset or triggering "
+      "import, and can email the recipients that it is ready."), config=[
+        {"key": "template", "label": _("Report Template"), "type": "report_template", "default": None,
+         "help": _("Which report template to generate from.")},
+        {"key": "file_format", "label": _("Format"), "type": "select", "default": "pdf",
+         "options": [], "options_source": "report_formats",
+         "help": _("The file the report is generated as. CSV, Excel and JSON carry only the table and detail blocks of "
+                   "the template: cover pages, charts and widgets are left out.")},
+        {"key": "scope", "label": _("Findings Included"), "type": "select", "default": "each_asset",
+         "options": [{"value": o["value"], "label": o["label"], **({"disabled": True, "help": o["help"]}
+                                                                    if o.get("disabled") else {})}
+                     for o in REPORT_SCOPES],
+         "help": _("The template uses its own filters, the triggering imports' tests, or one report per asset that "
+                   "reached this node.")},
+        {"key": "announce_to", "label": _("Announce To"), "type": "chip_list", "default": [],
+         "help": _("Email addresses of active DefectDojo users to tell when the report is ready. Each must be able to "
+                   "see everything the report covers, or nothing is sent. Leave empty to only generate.")},
+        {"key": "notify_message_template", "label": _("Announcement"), "type": "template",
+         "default": "Report ready: {{ctx.report_url}}",
+         "help": _("{{ctx.report_url}} is the download link, {{ctx.template_name}} the report template and "
+                   "{{ctx.asset_name}} the asset of a one-per-asset report.")},
+        {"key": "delete_after_days", "label": _("Delete Generated Reports After (Days)"), "type": "number",
+         "default": 0, "help": _("0 keeps them.")},
+    ])
+
 # Pro node types that are not available in this build, shown greyed with the reason.
 _NEEDS = _("Not available in this build.")
 UNAVAILABLE_CATALOGUE = (
@@ -312,11 +352,10 @@ UNAVAILABLE_CATALOGUE = (
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
     ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
-    ("report.generate", _("Generate a Report"), "Egress"),
 )
 TRIGGERS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Triggers")
 # Egress nodes that can carry non-finding items (webhook payload items, asset items); the rest need findings.
-ITEM_EGRESS = frozenset({"notify.alert", "notify.email", "notify.webhook"})
+ITEM_EGRESS = frozenset({"notify.alert", "notify.email", "notify.webhook", REPORT_NODE})
 ACTIONS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Findings")
 EGRESS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Egress")
 
@@ -406,6 +445,10 @@ def _options(field):
         from dojo.pro.workflow.models import MitigationPolicy  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
         return _opts(MitigationPolicy.objects.order_by("title").values_list("id", "title")[:500])
+    if field.get("options_source") == "report_formats":
+        from dojo.pro.reporting.constants import OutputFormat  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        return _opts(OutputFormat.choices)
     return field.get("options", [])
 
 
@@ -415,7 +458,7 @@ def _jsonable(field):
         if key in {"label", "help"}:
             out[key] = str(value)
         elif key == "options":
-            out[key] = _options(field)
+            out[key] = [{k: str(v) if k in {"label", "help"} else v for k, v in o.items()} for o in _options(field)]
         elif key != "options_source":
             out[key] = value
     return out
@@ -451,6 +494,15 @@ def validate_config(type_, config):
         errors.append(str(_("A title cannot be empty.")))
     if type_ == SCAN_ABSENCE_TRIGGER and not errors and not 1 <= clean["interval_days"] <= 365:
         errors.append(str(_("Expected within (days) must be between 1 and 365.")))
+    if type_ == REPORT_NODE:
+        if not clean.get("template"):
+            errors.append(str(_("Pick a report template.")))
+        if not 0 <= clean.get("delete_after_days", 0) <= MAX_REPORT_KEEP_DAYS:
+            errors.append(str(_("Delete Generated Reports After must be between 0 and %(n)s days.")
+                              % {"n": MAX_REPORT_KEEP_DAYS}))
+        bad = [a for a in clean.get("announce_to") or [] if "@" not in a]
+        if bad:
+            errors.append(str(_("Announce To: not an email address: %(a)s") % {"a": ", ".join(bad)}))
     if type_ == WEBHOOK_TRIGGER and not clean.get("receiver"):
         errors.append(str(_("Pick a webhook receiver.")))
     if type_ == LOOKUP_NODE:
@@ -490,7 +542,7 @@ def _clean_value(kind, value, field):
         return val
     if kind == "select":
 
-        allowed = {o["value"] for o in _options(field)}
+        allowed = {o["value"] for o in _options(field) if not o.get("disabled")}
         value = str(value)
         if value not in allowed:
             raise conditions.ConditionError(_("Pick one of the options."))
@@ -527,7 +579,7 @@ def _clean_value(kind, value, field):
         from dojo.pro.rules import webhooks  # noqa: PLC0415 -- see above
 
         return webhooks.clean_mappings(value)
-    if kind in {"webhook_endpoint", "webhook_receiver"}:
+    if kind in {"webhook_endpoint", "webhook_receiver", "report_template"}:
         if value in {None, ""}:
             return None
         try:

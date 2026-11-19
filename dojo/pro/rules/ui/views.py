@@ -31,6 +31,7 @@ from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.archived import live
+from dojo.pro.reporting.models import ReportTemplate
 from dojo.pro.rules import nodes, recipients, services, vex, webhooks
 from dojo.pro.rules.constants import (
     MANUAL_TRIGGER,
@@ -184,6 +185,8 @@ def _builder_context(request, rule):
             "endpoints": list(endpoints),
             "connections": connections,
             "webhook_receivers": list(webhooks.visible_receivers(user).order_by("name").values("id", "name")[:500]),
+            # Report templates are shared configuration, as on the Report Templates page.
+            "report_templates": list(ReportTemplate.objects.order_by("name").values("id", "name")[:500]),
         },
         "trace": trace, "last_run": None if last_run is None else {
             "id": last_run.id, "status": last_run.get_status_display(), "status_code": last_run.status,

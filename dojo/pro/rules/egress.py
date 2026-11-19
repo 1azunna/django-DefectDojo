@@ -19,9 +19,11 @@ import hmac
 import json
 import logging
 import re
+from datetime import timedelta
 from urllib.parse import urlparse
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMessage
 from django.db import transaction
 from django.db.models import Prefetch, prefetch_related_objects
@@ -42,6 +44,8 @@ from dojo.pro.rules.constants import (
     MAX_DIGEST_ITEMS,
     MAX_ITEM_DELIVERIES,
     MAX_PAYLOAD_ITEMS,
+    MAX_REPORTS_PER_NODE,
+    REPORT_NODE,
     Channel,
     DeliveryStatus,
     Fidelity,
@@ -411,6 +415,8 @@ def record(node, findings, ctx, *, rule, run, mode):
     elif type_ == "ticket.downstream":
         rows, counts = _record_downstream(findings[:MAX_ITEM_DELIVERIES], config, common, status)
         skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES)
+    elif type_ == REPORT_NODE:
+        rows, skipped = _record_reports(report_scopes(config, findings=findings), config, common), 0
     else:
         values = token_values(None, ctx)
         entries = [finding_entry(f) for f in findings[:MAX_PAYLOAD_ITEMS]]
@@ -483,7 +489,9 @@ def record_items(node, items, ctx, *, rule, run, mode):
         "signing_secret": secret, "mode": mode, "status": status,
     }
     rows, skipped = [], 0
-    if type_ == "notify.webhook" and config.get("per_item"):
+    if type_ == REPORT_NODE:
+        rows = _record_reports(report_scopes(config, items=items), config, common)
+    elif type_ == "notify.webhook" and config.get("per_item"):
         for item in items[:MAX_ITEM_DELIVERIES]:
             payload = {**_webhook_payload(ctx, [], len(items)), "entity": entity, "items": [item_entry(item)]}
             title = item.get("title") or _("Item %(n)s from %(rule)s") % {
@@ -518,6 +526,54 @@ def record_items(node, items, ctx, *, rule, run, mode):
     if skipped:
         summary["skipped_limit"] = skipped
     return rows, summary
+
+
+def report_scopes(config, *, findings=(), items=()):
+    """
+    [(scope type, object id, label, asset id)] of the reports a Generate a Report node produces: one with the template's
+    own scope, one per distinct asset (of the findings or the asset items), or one per triggering import's test.
+    """
+    if config.get("scope") == "each_asset":
+        seen = {}
+        for finding in findings:
+            product = finding.test.engagement.product
+            seen.setdefault(product.id, product.name)
+        for item in items:
+            if item.get("product_id"):
+                seen.setdefault(item["product_id"], (item.get("public") or {}).get("name", ""))
+        return [("asset", pid, name, pid) for pid, name in seen.items()]
+    if config.get("scope") == "trigger_tests":
+        seen = {}
+        for finding in findings:
+            test = finding.test
+            seen.setdefault(test.id, (f"{test.engagement.product.name} / {test.engagement.name} / {test}",
+                                      test.engagement.product_id))
+        return [("test", tid, label, pid) for tid, (label, pid) in seen.items()]
+    return [("", None, "", None)]
+
+
+def _record_reports(scopes, config, common):
+    """One Report delivery per report to produce, up to MAX_REPORTS_PER_NODE, then one skipped row for the rest."""
+    from dojo.pro.reporting.models import ReportTemplate  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    template = ReportTemplate.objects.filter(id=config.get("template")).values("id", "name").first()
+    name = template["name"] if template else str(_("Deleted template"))
+    rows = []
+    for scope_type, scope_id, label, product_id in scopes[:MAX_REPORTS_PER_NODE]:
+        payload = {"template_id": config.get("template"), "template_name": name, "format": config.get("file_format"),
+                   "scope_type": scope_type, "scope_id": scope_id, "scope_label": label,
+                   "announce_to": list(config.get("announce_to") or []),
+                   "message": config.get("notify_message_template") or "",
+                   "delete_after_days": int(config.get("delete_after_days") or 0)}
+        rows.append(RuleDelivery(**{**common, "target": (label or str(_("Template scope")))[:500],
+                                    "destination": {}}, title=name[:500], payload=payload,
+                                 payload_fidelity=Fidelity.SUMMARY, product_id=product_id))
+    if len(scopes) > MAX_REPORTS_PER_NODE:
+        more = len(scopes) - MAX_REPORTS_PER_NODE
+        rows.append(RuleDelivery(**{**common, "status": DeliveryStatus.SKIPPED, "destination": {}}, title=name[:500],
+                                 payload={"skipped": more}, payload_fidelity=Fidelity.SUMMARY,
+                                 last_error=str(_("Report ceiling reached: %(n)s more not generated.") % {"n": more})))
+    return rows
 
 
 def _record_downstream(findings, config, common, status):
@@ -629,6 +685,8 @@ def send(delivery, system_settings=None):
         return _send_jira(delivery)
     if delivery.channel == Channel.DOWNSTREAM:
         return _send_downstream(delivery)
+    if delivery.channel == Channel.REPORT:
+        return _send_report(delivery)
     return _send_webhook(delivery, system_settings)
 
 
@@ -656,6 +714,8 @@ def _send_email(delivery, system_settings):
     if not addresses:
         raise PermanentError(_("No email address to send to."), skip=True)
     payload = delivery.payload or {}
+    if payload.get("report_id"):
+        return _send_announcement(delivery, addresses, system_settings)
     if recipients.restricted():
         finding_ids = [e["id"] for e in payload.get("findings") or [] if isinstance(e, dict) and e.get("id")]
         product_ids = [e["id"] for e in payload.get("items") or []
@@ -677,6 +737,113 @@ def _send_email(delivery, system_settings):
     email.content_subtype = "html"
     email.send(fail_silently=False)
     return {"recipients": len(addresses)}
+
+
+def _send_report(delivery):
+    """
+    Generate one report as the rule owner (never the person who pressed Run Now), synchronously in this Celery task, as
+    Report Schedules do. The owner must still be active and able to view the report's object (``resolve_scope``); a
+    retry reuses the report it already made. When the node names recipients, a separate Email delivery announces it.
+    """
+    from dojo.pro.diagnostics.constants import Trigger  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.reporting import services as reporting  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.constants import ReportStatus  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.models import ReportTemplate  # noqa: PLC0415 -- see above
+    from dojo.pro.rules.models import RuleReport  # noqa: PLC0415 -- see above
+
+    payload = delivery.payload or {}
+    owner = delivery.rule.owner if delivery.rule_id and delivery.rule else None
+    if owner is None or not owner.is_active:
+        raise PermanentError(_("The rule owner no longer exists or is inactive, so no report was generated."))
+    template = ReportTemplate.objects.filter(id=payload.get("template_id")).first()
+    if template is None:
+        raise PermanentError(_("The report template was deleted."), skip=True)
+    try:
+        scope = reporting.resolve_scope(owner, payload.get("scope_type") or "", payload.get("scope_id"))
+    except reporting.ScopeArchivedError as exc:
+        raise PermanentError(str(exc), skip=True) from exc
+    except PermissionDenied as exc:
+        raise PermanentError(_("The rule owner can no longer view %(scope)s, so no report was generated.")
+                             % {"scope": payload.get("scope_label") or _("the report's object")}) from exc
+    days = int(payload.get("delete_after_days") or 0)
+    link, _created = RuleReport.objects.get_or_create(
+        delivery=delivery, defaults={"delete_after": timezone.localdate() + timedelta(days=days) if days else None})
+    report = link.report
+    if report is None:
+        report = reporting.new_report(template=template, user=owner, file_format=payload.get("format") or "pdf",
+                                      scope=scope, name=f"{delivery.rule_name} run #{delivery.run_id}")
+        RuleReport.objects.filter(id=link.id).update(report=report)
+    if report.status == ReportStatus.PENDING:
+        report = reporting.run_report(report.id, trigger=Trigger.AUTO)
+    if report.status != ReportStatus.COMPLETED:
+        raise PermanentError(_("Not generated: %(error)s") % {"error": report.error_message or report.status})
+    delivery.external_ref = f"report #{report.id}"
+    delivery.external_url = settings.SITE_URL.rstrip("/") + reverse("pro_reporting_generated_download",
+                                                                   args=(report.id,))
+    announced = _announce_report(delivery, report, owner, payload)
+    return {"report_id": report.id, "announcement": announced}
+
+
+def _announce_report(delivery, report, owner, payload):
+    """The announcement: a separate live Email delivery, queued after commit. None when nobody is named."""
+    from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    addresses = list(payload.get("announce_to") or [])
+    if not addresses or RuleDelivery.objects.filter(run_id=delivery.run_id, node_id=delivery.node_id,
+                                                    payload__report_id=report.id).exists():
+        return None
+    values = token_values(None, {"report_url": delivery.external_url, "template_name": payload.get("template_name", ""),
+                                 "asset_name": payload.get("scope_label", "") if payload.get("scope_type") == "asset"
+                                 else "", "rule_name": delivery.rule_name})
+    body = render_template(payload.get("message") or "Report ready: {{ctx.report_url}}", values)
+    announcement = RuleDelivery.objects.create(
+        rule=delivery.rule, rule_name=delivery.rule_name, run=delivery.run, node_id=delivery.node_id,
+        channel=Channel.EMAIL, target=", ".join(addresses)[:500], destination={"recipients": addresses},
+        title=str(_("Report ready: %(name)s") % {"name": report.name})[:500], mode=Mode.LIVE,
+        status=DeliveryStatus.PENDING, payload_fidelity=Fidelity.RENDERED, product_id=delivery.product_id,
+        payload={"subject": str(_("Report ready: %(name)s") % {"name": report.name}), "body": body,
+                 "url": delivery.external_url, "report_id": report.id, "findings": [],
+                 "coverage": schedules.coverage(owner, report.scope_type, report.scope_id)})
+
+    def queue():
+        from dojo.pro.rules.services import _dispatch_deliveries  # noqa: PLC0415 -- services imports this module
+
+        _dispatch_deliveries([announcement.id])
+
+    transaction.on_commit(queue, robust=True)
+    return announcement.id
+
+
+def _send_announcement(delivery, addresses, system_settings):
+    """
+    Email that a report is ready, to recipients who pass Report Schedules' rule: active users who can see every asset,
+    organization and finding the report covers (``schedules.refused_recipients``). One refusal stops the whole email.
+    The report is attached up to the Report Schedules attachment limit; it is never linked for a download.
+    """
+    from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.reporting import services as reporting  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.constants import FORMAT_FILE, ReportStatus  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.models import GeneratedReport  # noqa: PLC0415 -- see above
+
+    payload = delivery.payload or {}
+    if refused := schedules.refused_recipients(addresses, payload.get("coverage") or {}):
+        raise PermanentError(_("Not sent: report announcements go only to active DefectDojo users who can see "
+                               "everything the report covers, and %(a)s is not one.") % {"a": ", ".join(refused)})
+    report = GeneratedReport.objects.filter(id=payload["report_id"], status=ReportStatus.COMPLETED).first()
+    if report is None or not report.file:
+        raise PermanentError(_("The report no longer exists."), skip=True)
+    lines = [payload.get("body") or ""]
+    attach = (report.file_size or 0) <= schedules.attachment_max_bytes()
+    lines.append(_("The report is attached.") if attach else _(
+        "The report is larger than the attachment limit, so it is not attached. Ask the rule owner for it."))
+    email = EmailMessage(f"{system_settings.team_name} notification: {payload.get('subject') or delivery.title}",
+                         "\n\n".join(str(line) for line in lines), system_settings.email_from, bcc=addresses,
+                         headers={"From": f"{system_settings.email_from}"})
+    if attach:
+        with report.file.open("rb") as handle:
+            email.attach(reporting.file_name(report), handle.read(), FORMAT_FILE[report.file_format][1])
+    email.send(fail_silently=False)
+    return {"recipients": len(addresses), "attached": attach}
 
 
 def _send_slack(delivery, system_settings):

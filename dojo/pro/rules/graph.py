@@ -20,6 +20,7 @@ from dojo.pro.rules.constants import (
     LOOKUP_NODE,
     MAX_GRAPH_NODES,
     MAX_NODE_ID_LENGTH,
+    REPORT_NODE,
 )
 
 
@@ -155,6 +156,12 @@ def entity_errors(graph, order):
         if kind not in {None, ENTITY_FINDING} and _needs_findings(type_):
             errors.append(_("%(label)s works on findings; this rule's trigger emits %(kind)s.")
                           % {"label": label, "kind": _kind_label(kind)})
+        report_scope = node["config"].get("scope")
+        if type_ == REPORT_NODE and kind not in {None, ENTITY_FINDING} and report_scope not in {
+                "template_default", *({"each_asset"} if kind == ENTITY_ASSET else ())}:
+            errors.append(_("%(label)s: with %(kind)s, a report covers the template's own scope%(asset)s.")
+                          % {"label": label, "kind": _kind_label(kind),
+                             "asset": _(" or one asset per item") if kind == ENTITY_ASSET else ""})
         emitted[node["id"]] = dict.fromkeys(meta["outputs"], kind)
     return errors
 

@@ -26,6 +26,7 @@ from dojo.pro.rules import egress, nodes, recipients
 from dojo.pro.rules.constants import (
     PREVIEW_DEFAULT_LIMIT,
     PREVIEW_MAX_LIMIT,
+    REPORT_NODE,
     SCHEDULE_MINUTES,
     SCHEDULED_TRIGGERS,
     STALL_MINUTES,
@@ -212,6 +213,8 @@ def _check_references(graph, secrets, rule, user):
             # The same words for a receiver that does not exist and one the author may not see.
             if not webhooks.visible_receivers(user).filter(id=config["receiver"]).exists():
                 errors.append(f"{label}: {_('pick a webhook receiver you can see.')}")
+        if node["type"] == REPORT_NODE:
+            errors.extend(f"{label}: {e}" for e in _report_problems(config, graph, user))
         if node["type"] == "notify.email":
             bad = [a for a in config.get("recipients") or [] if "@" not in a]
             if bad:
@@ -223,6 +226,41 @@ def _check_references(graph, secrets, rule, user):
                                                "turn this restriction off under Triage Engine Settings.")
                               % {"a": ", ".join(outside)})
     return errors
+
+
+def _report_problems(config, graph, user):
+    """Generate a Report: the template exists and the chosen scope can fill it; recipients pass the save rule."""
+    from dojo.pro.reporting import schedules  # noqa: PLC0415 -- lazy import, avoids loading reporting with rules
+    from dojo.pro.reporting import services as reporting  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.constants import BlockType, OutputFormat, Variable  # noqa: PLC0415 -- see above
+    from dojo.pro.reporting.models import ReportTemplate  # noqa: PLC0415 -- see above
+
+    problems = []
+    template = ReportTemplate.objects.filter(id=config.get("template")).first() if config.get("template") else None
+    if config.get("template") and template is None:
+        return [_("the report template does not exist.")]
+    if template is not None:
+        blocks = reporting.template_blocks(template)
+        variable = reporting.scope_variable(reporting.template_variables(blocks))
+        fillable = {"template_default": {""}, "each_asset": {"", Variable.ASSET, Variable.ORGANIZATION},
+                    "trigger_tests": {"", *Variable.values}}.get(config.get("scope"), set())
+        if variable not in fillable:
+            label = Variable(variable).label.lower()
+            problems.append(_("This template needs %(article)s %(variable)s that this choice cannot supply.")
+                            % {"article": "an" if label[:1] in "aeiou" else "a", "variable": label})
+        if config.get("file_format") in {OutputFormat.CSV, OutputFormat.XLSX, OutputFormat.JSON} and not any(
+                b.block_type in {BlockType.TABULAR, BlockType.DETAIL} for b in blocks):
+            problems.append(_("CSV, Excel and JSON reports need a Tabular or Detail block in the template."))
+    trigger = trigger_node(graph)
+    if config.get("scope") == "trigger_tests" and (trigger or {}).get("type") not in {"trigger.import",
+                                                                                     "trigger.finding"}:
+        problems.append(_("Findings of the Triggering Imports needs a When a Scan Has Landed or On Finding Event "
+                          "trigger."))
+    # Report Schedules' recipient rule (owner answer Q23, the Triage Engine email rule), whatever the email setting.
+    if outside := schedules.unknown_recipients(config.get("announce_to") or [], user):
+        problems.append(_("Announcements go only to DefectDojo users, and %(a)s is not the email address of an active "
+                          "user you can see.") % {"a": ", ".join(outside)})
+    return problems
 
 
 def url_problem(url):

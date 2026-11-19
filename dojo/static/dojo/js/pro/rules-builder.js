@@ -391,7 +391,8 @@
     function selectEl(options, value, onchange, extra) {
         var select = el('select', Object.assign({ className: 'dd-select dd-select--sm', disabled: readOnly }, extra || {}));
         options.forEach(function (o) {
-            var option = el('option', { value: o.value, text: o.label });
+            var option = el('option', { value: o.value, text: o.label + (o.disabled && o.help ? ' (' + o.help + ')' : '') });
+            if (o.disabled) { option.disabled = true; }
             if (String(o.value) === String(value)) { option.selected = true; }
             select.appendChild(option);
         });
@@ -470,6 +471,13 @@
                 return { value: String(r.id), label: r.name };
             }));
             return field(schema.label, selectEl(receivers, value === null || value === undefined ? '' : value, function (s) {
+                config[key] = s.value === '' ? null : parseInt(s.value, 10); changed(true);
+            }), schema.help);
+        case 'report_template':
+            var templates = [{ value: '', label: '— Pick a template —' }].concat((data.options.report_templates || []).map(function (t) {
+                return { value: String(t.id), label: t.name };
+            }));
+            return field(schema.label, selectEl(templates, value === null || value === undefined ? '' : value, function (s) {
                 config[key] = s.value === '' ? null : parseInt(s.value, 10); changed(true);
             }), schema.help);
         case 'item_path':

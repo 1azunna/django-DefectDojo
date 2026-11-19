@@ -38,6 +38,7 @@ class Channel(models.TextChoices):
     MSTEAMS = "msteams", _("Microsoft Teams")
     JIRA = "jira", _("Jira")
     DOWNSTREAM = "downstream", _("Downstream Connector")
+    REPORT = "report", _("Report")
 
 
 class Fidelity(models.TextChoices):
@@ -132,7 +133,13 @@ CHANNEL_FOR_NODE = {
     "notify.msteams": Channel.MSTEAMS,
     "ticket.jira": Channel.JIRA,
     "ticket.downstream": Channel.DOWNSTREAM,
+    "report.generate": Channel.REPORT,
 }
+
+REPORT_NODE = "report.generate"
+# Generate a Report: reports one node may produce in a run; the rest become one skipped delivery.
+MAX_REPORTS_PER_NODE = 1000
+MAX_REPORT_KEEP_DAYS = 3650
 
 
 # --------------------------------------------------------------------------------------------------

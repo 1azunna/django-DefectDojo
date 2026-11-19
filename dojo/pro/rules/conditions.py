@@ -628,6 +628,8 @@ TEMPLATE_TOKENS = {
     "ctx.changed_fields": _("Changed Fields"),
     "ctx.receipt_id": _("Webhook Receipt ID"), "ctx.item_index": _("Webhook Item Index"),
     "webhook.receiver": _("Webhook Receiver"),
+    "ctx.report_url": _("Report Download Link"), "ctx.template_name": _("Report Template"),
+    "ctx.asset_name": _("Report Asset"),
 }
 _TOKEN = re.compile(r"\{\{\s*([a-z_]+\.[a-z_]+(?:\.[a-z0-9_]+)?)\s*\}\}")
 _ANY_TOKEN = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")

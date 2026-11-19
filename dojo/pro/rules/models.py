@@ -399,6 +399,22 @@ class WebhookReceipt(models.Model):
         return self.status != ReceiptStatus.REJECTED and self.body is not None
 
 
+class RuleReport(models.Model):
+
+    """The report a Generate a Report delivery produced (a side table: reporting's GeneratedReport stays untouched)."""
+
+    delivery = models.OneToOneField(RuleDelivery, on_delete=models.CASCADE, related_name="rule_report")
+    report = models.ForeignKey("pro_reporting.GeneratedReport", null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="+")
+    delete_after = models.DateField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["delete_after"], name="pro_rules_report_delete_after")]
+
+    def __str__(self):
+        return f"{self.delivery_id}:{self.report_id}"
+
+
 @receiver(post_delete, sender=Rule)
 def _clear_listener_cache_on_rule_delete(sender, **kwargs):
     from dojo.pro.rules.events import clear_listener_cache  # noqa: PLC0415

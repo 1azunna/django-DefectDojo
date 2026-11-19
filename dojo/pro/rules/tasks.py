@@ -43,7 +43,7 @@ from dojo.pro.rules.constants import (
     Mode,
     ReceiptStatus,
 )
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, WebhookReceipt
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleReport, RuleRun, WebhookReceipt
 
 logger = logging.getLogger(__name__)
 
@@ -379,7 +379,18 @@ def prune_rule_history(**kwargs):
     deliveries, _ = RuleDelivery.objects.filter(created_at__lt=cutoff).delete()
     runs, _ = RuleRun.objects.filter(started__lt=cutoff).delete()
     receipts, _ = WebhookReceipt.objects.filter(received_at__lt=cutoff).delete()
-    return {"runs": runs, "deliveries": deliveries, "receipts": receipts}
+    return {"runs": runs, "deliveries": deliveries, "receipts": receipts, "reports": prune_rule_reports()}
+
+
+def prune_rule_reports(limit=500):
+    """Delete the reports Generate a Report made whose Delete Generated Reports After has passed (file included)."""
+    from dojo.pro.reporting.services import delete_report  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    expired = list(RuleReport.objects.filter(delete_after__lt=timezone.localdate(), report__isnull=False)
+                   .select_related("report").order_by("id")[:limit])
+    for link in expired:
+        delete_report(link.report)
+    return len(expired)
 
 
 # --------------------------------------------------------------------------------------------------

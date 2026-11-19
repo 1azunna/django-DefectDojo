@@ -40,8 +40,10 @@ from dojo.pro.rules.constants import (
     LOOKUP_NODE,
     MAX_ITEM_DELIVERIES,
     MAX_RECORDED_IDS,
+    MAX_REPORTS_PER_NODE,
     MAX_SCAN_ABSENCE_ITEMS,
     PREVIEW_SAMPLE_CHANGES,
+    REPORT_NODE,
     SCAN_ABSENCE_TRIGGER,
     WEBHOOK_TRIGGER,
     NodeStatus,
@@ -471,7 +473,10 @@ class Executor:
     def _egress_items(self, node, keys, trace):
         items = [self.items[k] for k in keys if k in self.items]
         ctx = {**self.ctx, "count": len(items)}
-        if self.preview:
+        if self.preview and node["type"] == REPORT_NODE:
+            trace.summary = {"would_record": min(len(egress.report_scopes(node["config"], items=items)),
+                                                 MAX_REPORTS_PER_NODE)}
+        elif self.preview:
             per_item = node["type"] == "notify.webhook" and node["config"].get("per_item")
             trace.summary = {"would_record": min(len(items), MAX_ITEM_DELIVERIES) if per_item else 1}
         else:
@@ -529,6 +534,9 @@ class Executor:
                 trace.summary = summary
             elif node["type"] == "ticket.downstream":
                 trace.summary = {"would_record": min(len(findings), MAX_ITEM_DELIVERIES)}
+            elif node["type"] == REPORT_NODE:
+                trace.summary = {"would_record": min(len(egress.report_scopes(node["config"], findings=findings)),
+                                                     MAX_REPORTS_PER_NODE)}
             else:
                 per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
                 trace.summary = {"would_record": len(findings) if per_item else 1}
