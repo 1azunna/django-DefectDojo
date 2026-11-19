@@ -5,6 +5,8 @@
  *  - [data-rules-open-dialog="id"] opens a <dialog>; [data-rules-close-dialog] closes its dialog.
  *  - form[data-rules-confirm] asks for confirmation before submitting.
  *  - [data-rules-expand="row-id"] toggles the hidden detail row of a table row.
+ *  - [data-pro-copy="id"] copies the text of the element it names (a webhook receiver URL).
+ *  - [data-pro-webhook-auth] shows only the fields of the chosen receiver authentication.
  */
 (function () {
     'use strict';
@@ -59,6 +61,29 @@
 
     document.querySelectorAll('[data-pro-autosubmit]').forEach(function (select) {
         select.addEventListener('change', function () { if (select.form) { select.form.submit(); } });
+    });
+
+    document.querySelectorAll('[data-pro-copy]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            var source = document.getElementById(button.getAttribute('data-pro-copy'));
+            if (!source || !navigator.clipboard || !navigator.clipboard.writeText) { return; }
+            navigator.clipboard.writeText(source.textContent.trim()).then(function () {
+                if (window.DDPro && window.DDPro.toast) { window.DDPro.toast(button.getAttribute('data-copied') || 'Copied', 'success'); }
+            }).catch(function () {
+                if (window.DDPro && window.DDPro.toast) { window.DDPro.toast('Copy failed: select the URL and copy it.', 'error'); }
+            });
+        });
+    });
+
+    document.querySelectorAll('[data-pro-webhook-auth]').forEach(function (select) {
+        var form = select.closest('form');
+        function apply() {
+            form.querySelectorAll('[data-pro-webhook-auth-for]').forEach(function (block) {
+                block.hidden = block.getAttribute('data-pro-webhook-auth-for').split(' ').indexOf(select.value) === -1;
+            });
+        }
+        select.addEventListener('change', apply);
+        apply();
     });
 
     // A dialog closes when its backdrop is clicked.

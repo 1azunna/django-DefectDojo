@@ -4,6 +4,7 @@ Celery tasks of the Triage Engine.
 Beat entries this app needs (CELERY_BEAT_SCHEDULE):
   pro-rules-schedule-tick   dojo.pro.rules.tasks.schedule_tick         timedelta(minutes=15)  (or crontab(minute="*/15"))
   pro-rules-prune-history   dojo.pro.rules.tasks.prune_rule_history    crontab(hour=4, minute=15)
+  pro-rules-retry-receipts  dojo.pro.rules.tasks.retry_dispatch_failed crontab(minute="*/15")
 """
 from __future__ import annotations
 
@@ -32,13 +33,17 @@ from dojo.pro.rules.constants import (
     PENDING_REDISPATCH_MINUTES,
     QUEUE_MAX_WAITS,
     QUEUE_RETRY_SECONDS,
+    RECEIPT_RETRY_LIMIT,
+    RECEIPT_RETRY_MINUTES,
     RETENTION_DAYS,
     RETRY_BACKOFF_SECONDS,
     SCHEDULE_TRIGGER,
+    WEBHOOK_TRIGGER,
     DeliveryStatus,
     Mode,
+    ReceiptStatus,
 )
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, WebhookReceipt
 
 logger = logging.getLogger(__name__)
 
@@ -369,8 +374,102 @@ def sweep_stalled_deliveries(**kwargs):
 
 @app.task(base=ProTask)
 def prune_rule_history(**kwargs):
-    """Delete runs (with their node traces) and deliveries older than the retention window."""
+    """Delete runs (with their node traces), deliveries and webhook receipts older than the retention window."""
     cutoff = timezone.now() - timedelta(days=RETENTION_DAYS)
     deliveries, _ = RuleDelivery.objects.filter(created_at__lt=cutoff).delete()
     runs, _ = RuleRun.objects.filter(started__lt=cutoff).delete()
-    return {"runs": runs, "deliveries": deliveries}
+    receipts, _ = WebhookReceipt.objects.filter(received_at__lt=cutoff).delete()
+    return {"runs": runs, "deliveries": deliveries, "receipts": receipts}
+
+
+# --------------------------------------------------------------------------------------------------
+# Webhook receipts
+# --------------------------------------------------------------------------------------------------
+
+def _give_up(receipt, reason):
+    record_event(source=Source.RULES, operation="webhook_receipt", status=Status.FAILED,
+                 summary=_('Webhook receipt #%(id)s of "%(name)s": %(reason)s')
+                 % {"id": receipt.id, "name": receipt.receiver.name, "reason": reason},
+                 provider=receipt.receiver.name, detail={"receiver_id": receipt.receiver_id, "receipt_id": receipt.id})
+
+
+@app.task(base=ProTask)
+def run_rules_for_receipt(receipt_id, **kwargs):
+    """
+    Wake every enabled rule that listens to the receipt's receiver: one run task each, run as the rule's owner.
+
+    The receipt row is locked while its rules are queued, and rules already queued for it are remembered in
+    ``rules_dispatched``, so a retry or a duplicate task never queues a rule twice (and ``claim_run`` refuses a
+    second run of a rule for the same receipt). A refused queue leaves it Dispatch Failed for the 15-minute retry.
+    """
+    from dojo.pro.rules import webhooks  # noqa: PLC0415 -- webhooks imports this module lazily
+
+    with transaction.atomic():
+        receipt = (WebhookReceipt.objects.select_for_update(of=("self",)).select_related("receiver")
+                   .filter(id=receipt_id).first())
+        if receipt is None or receipt.status not in {ReceiptStatus.RECEIVED, ReceiptStatus.DISPATCH_FAILED}:
+            return None
+        receiver = receipt.receiver
+        receipt.dispatch_attempts += 1
+        if not receiver.enabled or not webhooks.receivers_enabled():
+            receipt.status = ReceiptStatus.NO_LISTENERS
+            receipt.reason = _("The receiver was turned off before its rules were woken.")
+            receipt.save(update_fields=["status", "reason", "dispatch_attempts"])
+            return receipt.status
+        rules = [r for r in Rule.objects.filter(enabled=True, trigger_type=WEBHOOK_TRIGGER,
+                                                trigger_event=str(receiver.id)).select_related("owner").order_by("id")
+                 if webhooks.can_listen(r.owner, receiver)]
+        done = set(receipt.rules_dispatched or [])
+        failed = False
+        for rule in rules:
+            if rule.id in done:
+                continue
+            event = {"type": "webhook", "source": "webhook", "receipt_id": receipt.id, "receiver_id": receiver.id,
+                     "occurred_at": receipt.received_at.isoformat(), "hand_started": False, "depth": 0,
+                     "rule_path": []}
+            try:
+                dojo_dispatch_task(run_rule_task, rule.id, trigger="webhook", event=event, force_async=True)
+            except Exception:
+                logger.exception("Could not queue rule %s for webhook receipt %s", rule.id, receipt.id)
+                failed = True
+                break
+            done.add(rule.id)
+        receipt.rules_dispatched = sorted(done)
+        if failed:
+            receipt.status = ReceiptStatus.DISPATCH_FAILED
+            receipt.reason = _("The task queue refused the delivery. It is retried every 15 minutes.")
+            if receipt.dispatch_attempts >= RECEIPT_RETRY_LIMIT:
+                receipt.reason = _("Gave up after %(n)s attempts: the task queue kept refusing the delivery.") % {
+                    "n": receipt.dispatch_attempts}
+                _give_up(receipt, receipt.reason)
+        elif done:
+            receipt.status, receipt.reason = ReceiptStatus.DISPATCHED, ""
+        else:
+            receipt.status = ReceiptStatus.NO_LISTENERS
+            receipt.reason = _("No enabled rule listens to this receiver.")
+        receipt.save(update_fields=["status", "reason", "rules_dispatched", "dispatch_attempts"])
+    return receipt.status
+
+
+@app.task(base=ProTask)
+def retry_dispatch_failed(**kwargs):
+    """Every 15 minutes: queue again the receipts the task queue refused, and those whose task was lost."""
+    lost_before = timezone.now() - timedelta(minutes=RECEIPT_RETRY_MINUTES)
+    receipts = list(WebhookReceipt.objects.filter(
+        Q(status=ReceiptStatus.DISPATCH_FAILED, dispatch_attempts__lt=RECEIPT_RETRY_LIMIT)
+        | Q(status=ReceiptStatus.RECEIVED, received_at__lt=lost_before)).order_by("id").select_related("receiver")[:500])
+    queued = 0
+    for receipt in receipts:
+        try:
+            dojo_dispatch_task(run_rules_for_receipt, receipt.id, force_async=True)
+            queued += 1
+        except Exception:
+            logger.exception("Could not queue webhook receipt %s again", receipt.id)
+            attempts = receipt.dispatch_attempts + 1
+            reason = _("The task queue refused the delivery. It is retried every 15 minutes.")
+            if attempts >= RECEIPT_RETRY_LIMIT:
+                reason = _("Gave up after %(n)s attempts: the task queue kept refusing the delivery.") % {"n": attempts}
+                _give_up(receipt, reason)
+            WebhookReceipt.objects.filter(id=receipt.id).update(status=ReceiptStatus.DISPATCH_FAILED,
+                                                                dispatch_attempts=attempts, reason=reason)
+    return queued

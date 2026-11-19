@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 
 import pghistory
+from django.db.models import Q
 from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
@@ -29,12 +30,17 @@ from dojo.pro.archived import live
 from dojo.pro.rules import actions, conditions, egress
 from dojo.pro.rules.constants import (
     CHUNK_SIZE,
+    ENTITY_FINDING,
+    ENTITY_PAYLOAD,
     FINDING_TRIGGER,
     IMPORT_TRIGGER,
+    LOOKUP_NODE,
     MAX_ITEM_DELIVERIES,
     MAX_RECORDED_IDS,
     PREVIEW_SAMPLE_CHANGES,
+    WEBHOOK_TRIGGER,
     NodeStatus,
+    ReceiptStatus,
 )
 from dojo.pro.rules.graph import topological_order, trigger_node
 
@@ -69,10 +75,11 @@ class Result:
     truncated: bool = False
     changed_fields: dict = field(default_factory=dict)
     changed_field_values: dict = field(default_factory=dict)
+    entity: str = ENTITY_FINDING
 
     @property
     def stats(self):
-        return {"entity": "finding", "scanned": self.scanned, "changed": len(self.changed_ids),
+        return {"entity": self.entity, "scanned": self.scanned, "changed": len(self.changed_ids),
                 "left_alone": max(0, self.scanned - len(self.changed_ids)), "cascaded_events": [],
                 "changed_ids": sorted(self.changed_ids)[:MAX_RECORDED_IDS]}
 
@@ -130,6 +137,22 @@ class Executor:
         # the ids whose in-memory state differs from the database.
         self._cache = {}
         self._modified = set()
+        # Non-finding items (webhook payload items) by key; their keys are strings, finding ids are ints.
+        self.items = {}
+        # The webhook item each finding was found for by "Find Findings by a Value" (its webhook.fields).
+        self.finding_items = {}
+        self.trigger_summary = {}
+
+    @staticmethod
+    def _is_items(ids):
+        return bool(ids) and isinstance(ids[0], str)
+
+    def _item_ctx(self, item):
+        return {**self.ctx, **item.get("ctx", {}), "webhook_fields": item.get("fields", {})}
+
+    def _finding_ctx(self, finding_id):
+        item = self.finding_items.get(finding_id)
+        return self._item_ctx(item) if item is not None else self.ctx
 
     # -------------------------------------------------------------------------------------------- items
 
@@ -164,6 +187,43 @@ class Executor:
             ids = ids[:self.preview_limit]
         return ids
 
+    def scope_webhook_items(self, node):
+        """
+        The payload items of the receipt that woke the rule (preview: the receiver's saved sample payload).
+
+        The receipt must belong to the trigger's receiver, and the rule owner must still be allowed to listen to that
+        receiver (its owner, or a superuser); otherwise the rule sees nothing.
+        """
+        from dojo.pro.rules import webhooks  # noqa: PLC0415 -- webhooks imports the dispatcher and the models
+        from dojo.pro.rules.models import WebhookReceipt, WebhookReceiver  # noqa: PLC0415 -- see above
+
+        config = node["config"]
+        self.result.entity = ENTITY_PAYLOAD
+        receiver = WebhookReceiver.objects.filter(id=config.get("receiver")).first()
+        if not webhooks.can_listen(self.owner, receiver):
+            self.trigger_summary = {"receiver_unavailable": 1}
+            return []
+        if self.preview:
+            body, headers, receipt_id = receiver.sample_payload, {}, None
+        else:
+            receipt = (WebhookReceipt.objects.filter(id=self.event.get("receipt_id"), receiver=receiver)
+                       .exclude(status=ReceiptStatus.REJECTED).first())
+            if receipt is None:
+                self.trigger_summary = {"receipt_missing": 1}
+                return []
+            body, headers, receipt_id = receipt.body, receipt.headers, receipt.id
+        if body is None:
+            return []
+        limit = self.preview_limit if self.preview else None
+        items, stats = webhooks.build_items(config, body, headers=headers, receiver_name=receiver.name,
+                                            receipt_id=receipt_id, **({"limit": limit} if limit else {}))
+        if self.preview and stats.get("truncated"):
+            self.result.truncated = True
+        self.trigger_summary = stats
+        for item in items:
+            self.items[item["key"]] = item
+        return [item["key"] for item in items]
+
     # -------------------------------------------------------------------------------------------- nodes
 
     def node_filter(self, node, ids, trace):
@@ -173,6 +233,11 @@ class Executor:
         if not rows:
             trace.output_counts = {"true": len(ids), "false": 0}
             return {"true": ids, "false": []}
+        if self._is_items(ids):
+            true_ids = [k for k in ids if conditions.matches_item(rows, mode, self.items[k], self.now)]
+            false_ids = [k for k in ids if k not in set(true_ids)]
+            trace.output_counts = {"true": len(true_ids), "false": len(false_ids)}
+            return {"true": true_ids, "false": false_ids}
         q, python_rows = conditions.conditions_q(rows, mode, self.now)
         # Preview findings may carry unsaved planned changes, which SQL cannot see.
         if self.preview and any(i in self._modified for i in ids):
@@ -185,7 +250,7 @@ class Executor:
                 candidates = [i for i in chunk if i in candidates]
             if python_rows:
                 candidates = [f.id for f in self._findings(candidates)
-                              if conditions.matches(python_rows, mode, f, self.now, ctx=self.ctx)]
+                              if conditions.matches(python_rows, mode, f, self.now, ctx=self._finding_ctx(f.id))]
             passed.update(candidates)
         true_ids = [i for i in ids if i in passed]
         false_ids = [i for i in ids if i not in passed]
@@ -224,8 +289,9 @@ class Executor:
         extra = ("notes",) if type_ == "finding.add_note" else ("reviewers",) if type_ == "finding.set_reviewers" else ()
         for chunk in _chunks(ids):
             for finding in self._findings(chunk, extra_prefetch=extra):
+                ctx = self._finding_ctx(finding.id)
                 try:
-                    change = actions.plan(type_, finding, config, self.ctx)
+                    change = actions.plan(type_, finding, config, ctx)
                     if change is None:
                         summary["unchanged"] += 1
                         continue
@@ -237,7 +303,7 @@ class Executor:
                     else:
                         with pghistory.context(rule_id=self.ctx["rule_id"], rule_run_id=self.ctx["run_id"],
                                                node_id=node["id"], source="pro_rules"):
-                            actions.apply(type_, finding, config, self.ctx, change, self.owner)
+                            actions.apply(type_, finding, config, ctx, change, self.owner)
                 except actions.Skip as skip:
                     summary[skip.key] = summary.get(skip.key, 0) + 1
                     continue
@@ -255,11 +321,103 @@ class Executor:
         trace.output_counts = {"out": len(ids)}
         return {"out": ids}
 
+    def node_lookup(self, node, keys, trace):
+        """
+        Find Findings by a Value: render Value (then Fallback Value) for each webhook item and look the findings up
+        among those the rule owner may edit (archived ones are absent). Matching values go through one query per
+        chunk of values, never one per item, and only by an exact, parameterized match on the chosen column.
+        """
+        config = node["config"]
+        items = [self.items[k] for k in keys if k in self.items]
+        wanted = []
+        for item in items:
+            values = conditions.token_values(None, self._item_ctx(item))
+            candidates = [conditions.render_template(config[key], values).strip()[:500]
+                          for key in ("value", "fallback_value") if config.get(key)]
+            wanted.append((item, [c for c in candidates if c]))
+        mapping = self._lookup(config, {v for _, vs in wanted for v in vs})
+        found, not_found, seen, limited = [], [], set(), 0
+        for item, candidates in wanted:
+            ids = next((mapping[v] for v in candidates if mapping.get(v)), [])
+            fresh = [i for i in ids if i not in seen]
+            if not ids:
+                not_found.append(item["key"])
+                continue
+            if len(seen) + len(fresh) > config["limit"]:
+                limited += 1
+                not_found.append(item["key"])
+                continue
+            for finding_id in fresh:
+                seen.add(finding_id)
+                found.append(finding_id)
+                self.finding_items[finding_id] = item
+        trace.output_counts = {"found": len(found), "not_found": len(not_found)}
+        trace.summary = {"items_found": len(items) - len(not_found), "items_not_found": len(not_found),
+                         **({"limited": limited} if limited else {})}
+        return {"found": found, "not_found": not_found}
+
+    def _lookup(self, config, values):
+        """{value: [finding id, ...]} for ``values`` under ``config["match_by"]``, within the owner's findings."""
+        from dojo.models import JIRA_Issue  # noqa: PLC0415 -- app registry
+        from dojo.pro.connectors.models import DownstreamTicket  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        match_by, groups = config["match_by"], config.get("include_group_members", True)
+        allowed = live(get_authorized_findings(Permissions.Finding_Edit, user=self.owner))
+        values = sorted(values)
+        candidates = {}  # value -> finding ids or ("group", id) markers, before the authorization filter
+        for chunk in (values[i:i + CHUNK_SIZE] for i in range(0, len(values), CHUNK_SIZE)):
+            if match_by == "finding_id":
+                rows = [(str(v), int(v)) for v in chunk if v.isdigit() and len(v) <= 18]
+            elif match_by in {"unique_id_from_tool", "hash_code"}:
+                rows = list(allowed.filter(**{f"{match_by}__in": chunk}).values_list(match_by, "id"))
+            elif match_by == "tag":
+                rows = list(allowed.filter(tags__name__in=chunk).values_list("tags__name", "id"))
+            elif match_by == "jira_issue":
+                rows = []
+                for jira_id, jira_key, finding_id, group_id in JIRA_Issue.objects.filter(
+                        Q(jira_id__in=chunk) | Q(jira_key__in=chunk)).values_list(
+                        "jira_id", "jira_key", "finding_id", "finding_group_id"):
+                    for value in {jira_id, jira_key} & set(chunk):
+                        rows.extend(_target_rows(value, finding_id, group_id, groups))
+            else:  # downstream_ticket
+                rows = []
+                for external_id, finding_id, group_id in DownstreamTicket.objects.filter(
+                        external_id__in=chunk).values_list("external_id", "finding_id", "finding_group_id"):
+                    rows.extend(_target_rows(external_id, finding_id, group_id, groups))
+            for value, target in rows:
+                candidates.setdefault(value, []).append(target)
+        group_ids = {t[1] for targets in candidates.values() for t in targets if isinstance(t, tuple)}
+        members = {}
+        if group_ids:
+            for finding_id, group_id in allowed.filter(finding_group__in=group_ids).values_list("id", "finding_group"):
+                members.setdefault(group_id, []).append(finding_id)
+        flat = {value: list(dict.fromkeys(i for t in targets for i in (members.get(t[1], []) if isinstance(t, tuple)
+                                                                      else [t])))
+                for value, targets in candidates.items()}
+        ids = sorted({i for found in flat.values() for i in found})
+        permitted = set()
+        for chunk in _chunks(ids):
+            permitted.update(allowed.filter(id__in=chunk).values_list("id", flat=True))
+        return {value: [i for i in found if i in permitted] for value, found in flat.items()}
+
+    def _egress_items(self, node, keys, trace):
+        items = [self.items[k] for k in keys if k in self.items]
+        ctx = {**self.ctx, "count": len(items)}
+        if self.preview:
+            per_item = node["type"] == "notify.webhook" and node["config"].get("per_item")
+            trace.summary = {"would_record": min(len(items), MAX_ITEM_DELIVERIES) if per_item else 1}
+        else:
+            _, trace.summary = egress.record_items(node, items, ctx, rule=self.rule, run=self.run, mode=self.mode)
+        trace.output_counts = {"out": len(keys)}
+        return {"out": keys}
+
     def node_egress(self, node, ids, trace):
         if not ids:
             trace.summary = {"recorded": 0}
             trace.output_counts = {"out": 0}
             return {"out": []}
+        if self._is_items(ids):
+            return self._egress_items(node, ids, trace)
         findings = [f for chunk in _chunks(ids) for f in self._findings(chunk)]
         ctx = {**self.ctx, "count": len(findings)}
         if self.preview:
@@ -326,11 +484,12 @@ class Executor:
             self.result.traces.append(trace)
             try:
                 if node is trigger:
-                    ids = self.scope_ids(node)
+                    ids = self.scope_webhook_items(node) if node["type"] == WEBHOOK_TRIGGER else self.scope_ids(node)
                     self.result.scanned = len(ids)
                     self.ctx["count"] = len(ids)
                     trace.input_count = 0
                     trace.output_counts = {"out": len(ids)}
+                    trace.summary = dict(self.trigger_summary)
                     outputs[node["id"]] = {"out": ids}
                     continue
                 ids = []
@@ -359,6 +518,8 @@ class Executor:
             return self.node_limit(node, ids, trace)
         if type_ == "flow.dedupe_batch":
             return self.node_dedupe(node, ids, trace)
+        if type_ == LOOKUP_NODE:
+            return self.node_lookup(node, ids, trace)
         if type_ in actions.ACTION_TYPES:
             return self.node_action(node, ids, trace)
         return self.node_egress(node, ids, trace)
@@ -367,3 +528,12 @@ class Executor:
 def _describe(finding, type_, change):
     shown = {k: v for k, v in change.items() if k != "fields"}
     return {"finding_id": finding.id, "title": finding.title, "severity": finding.severity, "change": shown}
+
+
+def _target_rows(value, finding_id, group_id, groups):
+    """A ticket's targets: its finding, or its finding group (expanded to members later) when groups count."""
+    if finding_id:
+        return [(value, finding_id)]
+    if group_id and groups:
+        return [(value, ("group", group_id))]
+    return []

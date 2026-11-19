@@ -29,6 +29,7 @@ from dojo.pro.rules.constants import (
     SCHEDULE_MINUTES,
     SCHEDULE_TRIGGER,
     STALL_MINUTES,
+    WEBHOOK_TRIGGER,
     DeliveryStatus,
     Frequency,
     Mode,
@@ -205,6 +206,12 @@ def _check_references(graph, secrets, rule, user):
             if config.get("secret_set") and node["id"] not in secrets and not (
                     rule is not None and rule.secrets.filter(node_id=node["id"]).exists()):
                 config.pop("secret_set", None)
+        if node["type"] == WEBHOOK_TRIGGER and config.get("receiver"):
+            from dojo.pro.rules import webhooks  # noqa: PLC0415 -- webhooks imports the dispatcher
+
+            # The same words for a receiver that does not exist and one the author may not see.
+            if not webhooks.visible_receivers(user).filter(id=config["receiver"]).exists():
+                errors.append(f"{label}: {_('pick a webhook receiver you can see.')}")
         if node["type"] == "notify.email":
             bad = [a for a in config.get("recipients") or [] if "@" not in a]
             if bad:
@@ -239,11 +246,13 @@ def url_problem(url):
     return "" if address.is_global else _("internal destinations are not allowed.")
 
 
-def update_settings(*, restrict_email_to_users, user):
+def update_settings(*, restrict_email_to_users, user, webhook_receivers_enabled=None):
     """Save the Triage Engine Settings singleton (pk=1). Superusers only: the caller checks, pghistory audits."""
     with transaction.atomic():
         row = TriageEngineSettings.objects.select_for_update().filter(pk=1).first() or TriageEngineSettings(pk=1)
         row.restrict_email_to_users = bool(restrict_email_to_users)
+        if webhook_receivers_enabled is not None:
+            row.webhook_receivers_enabled = bool(webhook_receivers_enabled)
         row.updated_by = user
         row.save()
     return row
@@ -335,6 +344,9 @@ def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0, source_
             error=_("Marked as errored: no progress for %(n)s minutes.") % {"n": STALL_MINUTES})
         if RuleRun.objects.filter(rule=rule, status=RunStatus.RUNNING).exists():
             return rule, None
+        # A webhook receipt runs each rule once, however often its run task is delivered.
+        if event.get("receipt_id") and RuleRun.objects.filter(rule=rule, event__receipt_id=event["receipt_id"]).exists():
+            return None, None
         run = RuleRun.objects.create(rule=rule, rule_name=rule.name, rule_version=rule.version, mode=rule.mode,
                                      trigger=trigger, event=event, triggered_by_id=triggered_by_id, depth=depth,
                                      source_run_id=source_run_id)

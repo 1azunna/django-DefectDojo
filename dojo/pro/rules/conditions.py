@@ -112,6 +112,18 @@ FIELDS = {f.path: f for f in (
 )}
 
 
+# A webhook item's named field (Fields of "On an Inbound Webhook"); compared as text, evaluated in Python only.
+WEBHOOK_FIELD = re.compile(r"^webhook\.fields\.([a-z][a-z0-9_]{0,49})$")
+
+
+def field_for(path):
+    """The Field of a condition path: a whitelisted finding path or ``webhook.fields.<name>``, else None."""
+    field = FIELDS.get(path)
+    if field is None and isinstance(path, str) and WEBHOOK_FIELD.match(path):
+        field = Field(path, path, STRING, None, group="webhook")
+    return field
+
+
 OPERATORS = {
     "eq": _("equals"), "neq": _("does not equal"), "contains": _("contains"), "not_contains": _("does not contain"),
     "in": _("is one of"), "not_in": _("is not one of"), "has": _("includes"), "not_has": _("does not include"),
@@ -333,7 +345,7 @@ def normalize(row):
     if not isinstance(row, dict):
         raise ConditionError(_("A condition must be an object."))
     path, op, value = row.get("path"), row.get("op"), row.get("value")
-    field = FIELDS.get(path)
+    field = field_for(path)
     if field is None:
         raise ConditionError(_("Unknown field: %(path)s") % {"path": path})
     if op not in OPS_BY_TYPE[field.type]:
@@ -382,7 +394,7 @@ def _moment(field, now):
 
 def condition_q(row, now):
     """Compile a normalized row to a Q on Finding, or None when it can only be evaluated in Python."""
-    field = FIELDS[row["path"]]
+    field = field_for(row["path"])
     op, value, lookup = row["op"], row["value"], field.lookup
     if op == "matches" or lookup is None:
         return None
@@ -472,6 +484,9 @@ def conditions_q(rows, mode, now):
 
 def field_value(path, finding, ctx=None):
     """The value of a whitelisted path on a loaded Finding (lists for list fields, None when missing)."""
+    if path.startswith("webhook.fields."):
+        # A finding found by "Find Findings by a Value" carries the webhook item it was found for.
+        return ((ctx or {}).get("webhook_fields") or {}).get(path.removeprefix("webhook.fields."))
     if path == "ctx.changed_fields":
         return list((ctx or {}).get("changed_fields") or [])
     if path == "finding.tags":
@@ -509,9 +524,36 @@ def _text(value):
 
 
 def evaluate(row, finding, now, ctx=None):
-    field = FIELDS[row["path"]]
-    op, value = row["op"], row["value"]
-    actual = field_value(field.path, finding, ctx=ctx)
+    field = field_for(row["path"])
+    return _evaluate_value(field, row["op"], row["value"], field_value(field.path, finding, ctx=ctx), now)
+
+
+def item_value(path, item):
+    """The value of a condition path on a non-finding item (a webhook payload item or an asset item)."""
+    if path.startswith("webhook.fields."):
+        value = item.get("fields", {}).get(path.removeprefix("webhook.fields."))
+    elif path.startswith("ctx."):
+        value = item.get("ctx", {}).get(path.removeprefix("ctx."))
+    else:
+        value = item.get("values", {}).get(path)
+    if isinstance(value, list) and not (field_for(path) and field_for(path).type == LIST):
+        return ", ".join(_text(v) for v in value)
+    return value
+
+
+def evaluate_item(row, item, now):
+    field = field_for(row["path"])
+    return _evaluate_value(field, row["op"], row["value"], item_value(field.path, item), now)
+
+
+def matches_item(rows, mode, item, now):
+    if not rows:
+        return True
+    results = (evaluate_item(row, item, now) for row in rows)
+    return any(results) if mode == "any" else all(results)
+
+
+def _evaluate_value(field, op, value, actual, now):
     if field.type == LIST:
         items = [_text(v).lower() for v in (actual or [])]
         if op in {"exists", "not_exists"}:
@@ -540,7 +582,12 @@ def evaluate(row, finding, now, ctx=None):
         return not result if negated else result
     if field.type == BOOLEAN:
         return (bool(actual) == value) != negated
-    if field.type == DATETIME and op not in DAY_OPS:
+    if field.type in {DATE, DATETIME} and isinstance(actual, str):
+        try:
+            actual = _as_date(actual)
+        except ConditionError:
+            return negated
+    elif field.type == DATETIME and op not in DAY_OPS:
         actual = timezone.localtime(actual).date()
     if op in DAY_OPS:
         moment = _moment(field, now)
@@ -579,13 +626,19 @@ TEMPLATE_TOKENS = {
     "ctx.rule_name": _("Rule Name"), "ctx.count": _("Item Count"), "ctx.run_id": _("Run ID"),
     "ctx.mode": _("Rule Mode"), "ctx.trigger": _("Trigger"),
     "ctx.changed_fields": _("Changed Fields"),
+    "ctx.receipt_id": _("Webhook Receipt ID"), "ctx.item_index": _("Webhook Item Index"),
+    "webhook.receiver": _("Webhook Receiver"),
 }
-_TOKEN = re.compile(r"\{\{\s*([a-z_]+\.[a-z_]+)\s*\}\}")
+_TOKEN = re.compile(r"\{\{\s*([a-z_]+\.[a-z_]+(?:\.[a-z0-9_]+)?)\s*\}\}")
 _ANY_TOKEN = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 
 
+def known_token(token):
+    return token in TEMPLATE_TOKENS or bool(WEBHOOK_FIELD.match(token))
+
+
 def unknown_tokens(text):
-    return sorted({m.group(1) for m in _ANY_TOKEN.finditer(text or "")} - set(TEMPLATE_TOKENS))
+    return sorted({m.group(1) for m in _ANY_TOKEN.finditer(text or "") if not known_token(m.group(1))})
 
 
 def check_template(text, *, allow_finding=True):
@@ -596,7 +649,8 @@ def check_template(text, *, allow_finding=True):
         raise ConditionError(_("Unknown template token: %(tokens)s") % {"tokens": ", ".join(unknown)})
     if not allow_finding:
         per_item = sorted({m.group(1) for m in _TOKEN.finditer(text or "")} - {t for t in TEMPLATE_TOKENS
-                                                                                if t.startswith("ctx.")})
+                                                                                if t.startswith("ctx.")}
+                          - {"webhook.receiver"})
         if per_item:
             raise ConditionError(_("This message covers many findings, so only ctx.* tokens apply: %(tokens)s")
                                  % {"tokens": ", ".join(per_item)})
@@ -607,6 +661,14 @@ def token_values(finding=None, ctx=None):
     if "changed_fields" in (ctx or {}):
         cf = ctx["changed_fields"]
         values["ctx.changed_fields"] = ", ".join(cf) if isinstance(cf, (list, tuple, set)) else str(cf)
+    webhook_fields = (ctx or {}).get("webhook_fields")
+    if isinstance(webhook_fields, dict):
+        values.pop("ctx.webhook_fields", None)
+        for name, value in webhook_fields.items():
+            values[f"webhook.fields.{name}"] = ", ".join(_text(v) for v in value) if isinstance(value, list) else value
+    if "webhook_receiver" in (ctx or {}):
+        values["webhook.receiver"] = ctx["webhook_receiver"]
+        values.pop("ctx.webhook_receiver", None)
     if finding is not None:
 
         test = finding.test
@@ -647,4 +709,118 @@ def vocabulary():
         ],
         "template_tokens": [{"value": k, "label": str(v), "group": k.split(".")[0]} for k, v in TEMPLATE_TOKENS.items()],
         "severities": list(SEVERITIES),
+        "transforms": [{"value": k, "label": str(v)} for k, v in TRANSFORMS.items()],
+        "field_types": [{"value": k, "label": str(v)} for k, v in FIELD_TYPES.items()],
     }
+
+
+# --------------------------------------------------------------------------------------------------
+# Webhook field transforms and types (Fields of "On an Inbound Webhook", Pro's vocabulary)
+# --------------------------------------------------------------------------------------------------
+
+TRANSFORMS = {
+    "int": _("whole number"), "float": _("decimal number"), "str": _("text"), "first": _("first entry"),
+    "list": _("as a list"), "join": _("joined with commas"), "upper": _("UPPERCASE"), "lower": _("lowercase"),
+    "strip": _("trimmed"), "cwe_int": _("CWE number"), "severity": _("normalized severity"),
+    "numerical_severity": _("sortable severity code"),
+}
+FIELD_TYPES = {
+    "string": _("Text"), "int": _("Whole Number"), "float": _("Decimal Number"), "bool": _("True or False"),
+    "datetime": _("Date and Time"), "string_list": _("List of Text"), "severity": _("Severity"),
+}
+_SEVERITY_WORDS = {
+    "critical": "Critical", "crit": "Critical", "high": "High", "important": "High", "medium": "Medium",
+    "moderate": "Medium", "med": "Medium", "low": "Low", "info": "Info", "informational": "Info", "none": "Info",
+}
+NUMERICAL_SEVERITY = {"Critical": "S0", "High": "S1", "Medium": "S2", "Low": "S3", "Info": "S4"}
+_CWE = re.compile(r"(?:cwe[-_ ]?)?(\d{1,6})", re.IGNORECASE)
+_MAX_FIELD_TEXT = 1000
+
+
+class Mismatch(ValueError):  # noqa: N818 -- a value that does not fit its transform or type
+    pass
+
+
+def _scalar_text(value):
+    if isinstance(value, (dict, list)):
+        raise Mismatch
+    return _text(value)
+
+
+def normalize_severity(value):
+    if isinstance(value, bool) or value is None:
+        raise Mismatch
+    word = _SEVERITY_WORDS.get(str(value).strip().lower())
+    if word is None:
+        raise Mismatch
+    return word
+
+
+def apply_transform(name, value):
+    """Apply one of TRANSFORMS to a payload value; raises Mismatch when it does not fit."""
+    if not name or value is None:
+        return value
+    if name == "first":
+        return value[0] if isinstance(value, list) and value else (None if isinstance(value, list) else value)
+    if name == "list":
+        return value if isinstance(value, list) else [value]
+    if name == "join":
+        return ", ".join(_scalar_text(v) for v in value) if isinstance(value, list) else _scalar_text(value)
+    if name in {"int", "float"}:
+        if isinstance(value, bool):
+            raise Mismatch
+        try:
+            number = float(_scalar_text(value).strip())
+        except ValueError as exc:
+            raise Mismatch from exc
+        if name == "float":
+            return number
+        if not number.is_integer():
+            raise Mismatch
+        return int(number)
+    if name == "cwe_int":
+        match = _CWE.fullmatch(_scalar_text(value).strip())
+        if match is None:
+            raise Mismatch
+        return int(match.group(1))
+    if name == "severity":
+        return normalize_severity(value)
+    if name == "numerical_severity":
+        return NUMERICAL_SEVERITY[normalize_severity(value)]
+    text = _scalar_text(value)
+    return {"str": text, "upper": text.upper(), "lower": text.lower(), "strip": text.strip()}[name]
+
+
+def coerce(kind, value):
+    """Turn a (transformed) payload value into a JSON value of a FIELD_TYPES type; raises Mismatch."""
+    if value is None:
+        return None
+    if kind == "string":
+        return _scalar_text(value)[:_MAX_FIELD_TEXT]
+    if kind == "int":
+        return apply_transform("int", value)
+    if kind == "float":
+        return apply_transform("float", value)
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value
+        try:
+            return _as_bool(_scalar_text(value))
+        except ConditionError as exc:
+            raise Mismatch from exc
+    if kind == "datetime":
+        from django.utils.dateparse import parse_datetime  # noqa: PLC0415 -- only the webhook path needs it
+
+        try:
+            parsed = parse_datetime(_scalar_text(value).strip())
+        except ValueError as exc:
+            raise Mismatch from exc
+        if parsed is None:
+            raise Mismatch
+        return parsed.isoformat()
+    if kind == "string_list":
+        items = value if isinstance(value, list) else [value]
+        return [_scalar_text(v)[:_MAX_FIELD_TEXT] for v in items[:100]]
+    if kind == "severity":
+        return normalize_severity(value)
+    raise Mismatch

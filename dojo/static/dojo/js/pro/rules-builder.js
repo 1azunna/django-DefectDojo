@@ -5,7 +5,8 @@
  * categories, unavailable}, options: {assets, users, endpoints}, trace, last_run, can_save, can_run,
  * preview: {default, max}, urls: {save, preview, validate, run, runs, list} }.
  *
- * A rule is edited as one chain (trigger, then steps; If / Filter continues on its "true" output) and is
+ * A rule is edited as one chain (trigger, then steps; each continues on its first output, "true" for If / Filter and
+ * "found" for Find Findings by a Value) and is
  * serialised to Pro's graph JSON: {nodes: [{id, type, name, config, position}], edges: [{id, source,
  * target, sourceHandle}]}. The server validates everything again on save. DOM is built with textContent only.
  */
@@ -88,13 +89,28 @@
         if (!trigger || !data.linear) { return nodes.map(clone); }
         var order = [trigger], current = trigger, guard = 0;
         while (guard++ < 100) {
-            var handle = current.type === 'filter.if' ? 'true' : 'out';
+            var handle = firstOutput(current.type);
             var next = edges.filter(function (e) { return e.source === current.id && e.sourceHandle === handle; })[0];
             if (!next || !byId[next.target]) { break; }
             current = byId[next.target];
             order.push(current);
         }
         return order.map(clone);
+    }
+
+    // Form mode continues a chain on each node's first output (true for If, found for Find Findings by a Value).
+    function firstOutput(type) {
+        return (types[type] && types[type].outputs && types[type].outputs[0]) || 'out';
+    }
+
+    // webhook.fields.<name> condition paths, from the Fields of an On an Inbound Webhook trigger.
+    function webhookFields() {
+        var trigger = state.steps[0];
+        if (!trigger || trigger.type !== 'trigger.webhook') { return []; }
+        return ((trigger.config && trigger.config.fields) || []).filter(function (row) { return row && row.name; }).map(function (row) {
+            return { value: 'webhook.fields.' + row.name, label: row.name, type: 'string', group: 'webhook',
+                     operators: fields['finding.title'].operators, choices: [] };
+        });
     }
 
     function nextId() {
@@ -118,7 +134,7 @@
         });
         var edges = [];
         for (var i = 1; i < nodes.length; i++) {
-            var handle = nodes[i - 1].type === 'filter.if' ? 'true' : 'out';
+            var handle = firstOutput(nodes[i - 1].type);
             edges.push({ id: 'e' + nodes[i - 1].id + '-' + nodes[i].id + '-' + handle, source: nodes[i - 1].id, target: nodes[i].id, sourceHandle: handle });
         }
         return { nodes: nodes, edges: edges };
@@ -267,7 +283,7 @@
             if (index > 0) {
                 var previous = state.steps[index - 1];
                 var edge = el('div', { className: 'pro-rules-edge', 'aria-hidden': 'true' });
-                if (data.linear && previous.type === 'filter.if') { edge.appendChild(el('span', { text: 'true' })); }
+                if (data.linear && firstOutput(previous.type) !== 'out') { edge.appendChild(el('span', { text: firstOutput(previous.type) })); }
                 els.canvas.appendChild(edge);
             }
             var stats = statsText(step);
@@ -449,6 +465,18 @@
                 oninput: function (e) { config.secret = e.target.value; changed(false); } }), schema.help);
         case 'conditions':
             return renderConditions(step, schema);
+        case 'webhook_receiver':
+            var receivers = [{ value: '', label: '— Pick a receiver —' }].concat((data.options.webhook_receivers || []).map(function (r) {
+                return { value: String(r.id), label: r.name };
+            }));
+            return field(schema.label, selectEl(receivers, value === null || value === undefined ? '' : value, function (s) {
+                config[key] = s.value === '' ? null : parseInt(s.value, 10); changed(true);
+            }), schema.help);
+        case 'item_path':
+            return field(schema.label, el('input', { className: 'dd-input dd-input--sm font-mono', value: value || '', placeholder: 'data.alerts', disabled: readOnly,
+                oninput: function (e) { config[key] = e.target.value; changed(false); } }), schema.help);
+        case 'mappings':
+            return renderMappings(step, schema);
         default:
             return field(schema.label, el('p', { className: 'pro-rules-help', text: 'Unsupported field' }));
         }
@@ -458,10 +486,12 @@
         var config = step.config, key = schema.key;
         config[key] = config[key] || [];
         var wrap = el('div', { className: 'pro-rules-field' }, [el('span', { className: 'pro-rules-field__label', text: schema.label })]);
+        var extra = webhookFields();
+        extra.forEach(function (f) { fields[f.value] = f; });
         config[key].forEach(function (row, index) {
             var meta = fields[row.path] || vocab.finding_fields[0];
             var groups = {};
-            vocab.finding_fields.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
+            extra.concat(vocab.finding_fields).forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
             var path = el('select', { className: 'dd-select dd-select--sm', disabled: readOnly, 'aria-label': 'Path' });
             Object.keys(groups).forEach(function (group) {
                 var optgroup = el('optgroup', { label: group });
@@ -497,6 +527,43 @@
                     config[key].push({ path: f.value, op: 'eq', value: defaultValue(f, 'eq') });
                     changed(true);
                 } }, [el('i', { className: 'fa-solid fa-plus', 'aria-hidden': 'true' }), 'Add Condition']));
+        }
+        if (schema.help) { wrap.appendChild(el('p', { className: 'pro-rules-help', text: schema.help })); }
+        return wrap;
+    }
+
+    function renderMappings(step, schema) {
+        var config = step.config, key = schema.key;
+        config[key] = config[key] || [];
+        var wrap = el('div', { className: 'pro-rules-field' }, [el('span', { className: 'pro-rules-field__label', text: schema.label })]);
+        var transforms = [{ value: '', label: 'No transform' }].concat(vocab.transforms || []);
+        config[key].forEach(function (row, index) {
+            function text(prop, placeholder, label) {
+                return el('input', { className: 'dd-input dd-input--sm' + (prop === 'path' ? ' font-mono' : ''), value: row[prop] || '', placeholder: placeholder,
+                    disabled: readOnly, 'aria-label': label, oninput: function (e) { row[prop] = e.target.value; changed(false); } });
+            }
+            var required = el('input', { type: 'checkbox', className: 'dd-checkbox', disabled: readOnly,
+                onchange: function (e) { row.required = e.target.checked; changed(false); } });
+            required.checked = !!row.required;
+            wrap.appendChild(el('div', { className: 'pro-rules-cond' }, [
+                el('button', { type: 'button', className: 'dd-btn dd-btn--text dd-btn--sm dd-btn--icon', 'aria-label': 'Remove field', disabled: readOnly,
+                    onclick: function () { config[key].splice(index, 1); changed(true); } }, [el('i', { className: 'fa-solid fa-xmark', 'aria-hidden': 'true' })]),
+                el('div', { className: 'pro-rules-cond__fields' }, [
+                    text('name', 'name', 'Field name'),
+                    text('path', 'webhook.payload.key', 'Path'),
+                    selectEl(transforms, row.transform || '', function (s) { row.transform = s.value; changed(false); }, { 'aria-label': 'Transform' }),
+                    selectEl(vocab.field_types || [], row.type || 'string', function (s) { row.type = s.value; changed(false); }, { 'aria-label': 'Type' }),
+                    text('default', 'Default', 'Default value'),
+                    el('label', { className: 'inline-flex items-center gap-2 text-sm' }, [required, 'Required'])
+                ])
+            ]));
+        });
+        if (!readOnly) {
+            wrap.appendChild(el('button', { type: 'button', className: 'dd-btn dd-btn--text dd-btn--sm self-start',
+                onclick: function () {
+                    config[key].push({ name: '', path: 'webhook.payload.', transform: '', type: 'string', default: '', required: false });
+                    changed(true);
+                } }, [el('i', { className: 'fa-solid fa-plus', 'aria-hidden': 'true' }), 'Add Field']));
         }
         if (schema.help) { wrap.appendChild(el('p', { className: 'pro-rules-help', text: schema.help })); }
         return wrap;

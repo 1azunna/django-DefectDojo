@@ -1,0 +1,25 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}webhook-receiver-add{% endblock %}
+{% block pro_icon %}fa-solid fa-tower-broadcast{% endblock %}
+{% block pro_title %}{% trans "New Custom Webhook Receiver" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Receive JSON from any sender, and build the rule that reads it in the editor." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card max-w-3xl" aria-labelledby="pro-wh-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-form-title"><a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_webhook_receivers' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Back" %}</a></h2>
+    </div>
+    <div class="dd-card__body">
+        {% if errors %}<div class="dd-alert dd-alert--danger mb-3" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "The receiver was not saved. Fix the fields marked below." %}</p></div>{% endif %}
+        <form method="post" action="{% url 'pro_webhook_receiver_add' %}" class="flex flex-col gap-4" novalidate data-pro-webhook-form>
+            {% csrf_token %}
+            {% include "pro/rules/_webhook_receiver_fields.html" %}
+            <button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% load i18n %}
+<div class="flex flex-col gap-1">
+    <label class="text-sm font-semibold" for="pro-wh-name">{% trans "Name" %}<span class="text-[color:var(--dd-danger)]" aria-hidden="true">*</span></label>
+    <input type="text" class="dd-input" id="pro-wh-name" name="name" maxlength="255" required value="{{ data.name|default:'' }}" placeholder="{% trans 'Jira Cloud' %}"{% if errors.name %} aria-invalid="true" aria-describedby="pro-wh-name-error"{% endif %}>
+    {% if errors.name %}<p class="text-sm text-[color:var(--dd-danger)] m-0" id="pro-wh-name-error">{{ errors.name }}</p>{% endif %}
+</div>
+<div class="flex flex-col gap-1">
+    <label class="flex items-center gap-2" for="pro-wh-enabled">
+        <input type="checkbox" class="dd-checkbox" id="pro-wh-enabled" name="enabled"{% if data.enabled %} checked{% endif %} aria-describedby="pro-wh-enabled-help">
+        <span class="font-semibold text-sm">{% trans "Enabled" %}</span>
+    </label>
+    <p class="text-xs text-text-muted m-0" id="pro-wh-enabled-help">{% trans "A receiver that is turned off answers every delivery with 404 and records it as Rejected." %}</p>
+</div>
+<div class="flex flex-col gap-1">
+    <label class="text-sm font-semibold" for="pro-wh-auth">{% trans "Authentication" %}</label>
+    <select class="dd-select" id="pro-wh-auth" name="auth_mode" data-pro-webhook-auth>
+        {% for value, label in auth_modes %}<option value="{{ value }}"{% if data.auth_mode == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    {% if errors.auth_mode %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.auth_mode }}</p>{% endif %}
+    <p class="text-xs text-text-muted m-0">{% trans "The URL's token is always required. The sender can also prove itself with a fixed secret in a header, an HMAC-SHA256 signature of the body, or HTTP Basic." %}</p>
+</div>
+<div class="flex flex-col gap-1" data-pro-webhook-auth-for="header">
+    <label class="text-sm font-semibold" for="pro-wh-secret-header">{% trans "Secret Header" %}</label>
+    <input type="text" class="dd-input font-mono" id="pro-wh-secret-header" name="secret_header" maxlength="100" value="{{ data.secret_header|default:'' }}" placeholder="X-Webhook-Secret">
+    {% if errors.secret_header %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.secret_header }}</p>{% endif %}
+</div>
+<div class="grid gap-3 md:grid-cols-2" data-pro-webhook-auth-for="hmac_sha256">
+    <div class="flex flex-col gap-1">
+        <label class="text-sm font-semibold" for="pro-wh-sig-header">{% trans "Signature Header" %}</label>
+        <input type="text" class="dd-input font-mono" id="pro-wh-sig-header" name="signature_header" maxlength="100" value="{{ data.signature_header|default:'' }}">
+        {% if errors.signature_header %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.signature_header }}</p>{% endif %}
+    </div>
+    <div class="flex flex-col gap-1">
+        <label class="text-sm font-semibold" for="pro-wh-sig-prefix">{% trans "Signature Prefix" %}</label>
+        <input type="text" class="dd-input font-mono" id="pro-wh-sig-prefix" name="signature_prefix" maxlength="50" value="{{ data.signature_prefix|default:'' }}">
+        <p class="text-xs text-text-muted m-0">{% trans "The text before the hex digest, for example sha256= (Jira Cloud)." %}</p>
+    </div>
+</div>
+<div class="flex flex-col gap-1" data-pro-webhook-auth-for="basic">
+    <label class="text-sm font-semibold" for="pro-wh-basic-user">{% trans "Username" %}</label>
+    <input type="text" class="dd-input" id="pro-wh-basic-user" name="basic_username" maxlength="150" autocomplete="off" value="{{ data.basic_username|default:'' }}">
+    {% if errors.basic_username %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.basic_username }}</p>{% endif %}
+</div>
+<div class="flex flex-col gap-1" data-pro-webhook-auth-for="header hmac_sha256 basic">
+    <label class="text-sm font-semibold" for="pro-wh-secret">{% trans "Secret" %}{% if receiver and receiver.has_secret %} <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Secret is set" %}</span>{% endif %}</label>
+    <input type="password" class="dd-input" id="pro-wh-secret" name="secret" maxlength="500" autocomplete="new-password" value="">
+    <p class="text-xs text-text-muted m-0">{% if receiver and receiver.has_secret %}{% trans "Write-only. Leave empty to keep the saved secret." %}{% else %}{% trans "Write-only: encrypted when saved and never shown again." %}{% endif %}</p>
+    {% if errors.secret %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.secret }}</p>{% endif %}
+</div>
+<div class="flex flex-col gap-1">
+    <label class="text-sm font-semibold" for="pro-wh-dedupe">{% trans "Dedupe Header" %}</label>
+    <input type="text" class="dd-input font-mono" id="pro-wh-dedupe" name="dedupe_header" maxlength="100" value="{{ data.dedupe_header|default:'' }}" placeholder="X-Atlassian-Webhook-Identifier">
+    <p class="text-xs text-text-muted m-0">{% trans "A header the sender repeats on a retry. A delivery with the same header value and body within the dedupe window counts once; one without the header is never a repeat. Leave empty to treat identical bodies within the window as one." %}</p>
+    {% if errors.dedupe_header %}<p class="text-sm text-[color:var(--dd-danger)] m-0">{{ errors.dedupe_header }}</p>{% endif %}
+</div>

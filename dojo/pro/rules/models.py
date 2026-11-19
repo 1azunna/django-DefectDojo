@@ -7,6 +7,7 @@ A Rule stores a Pro-compatible graph (trigger -> logic -> actions / egress) as J
 A RuleRun is one execution with a per-node trace (RuleRunNode); every outbound side effect is written to
 the RuleDelivery ledger before it is sent.
 """
+import uuid
 from datetime import timedelta
 
 import pghistory
@@ -20,11 +21,13 @@ from dojo.pro.rules.constants import (
     MAX_ATTEMPTS,
     OVERDUE_MINUTES,
     RETENTION_DAYS,
+    AuthMode,
     Channel,
     DeliveryStatus,
     Fidelity,
     Mode,
     NodeStatus,
+    ReceiptStatus,
     RunStatus,
 )
 
@@ -287,6 +290,10 @@ class TriageEngineSettings(models.Model):
         default=True, verbose_name=_("Restrict Triage Engine Emails to DefectDojo Users"),
         help_text=_("Send Triage Engine emails only to active DefectDojo users, and each email only to the recipients "
                     "who can see every finding it lists. Off, a rule emails any address in its Recipients."))
+    webhook_receivers_enabled = models.BooleanField(
+        default=False, verbose_name=_("Accept Inbound Webhooks"),
+        help_text=_("Let webhook receivers accept deliveries at their public URL. Off, every receiver URL answers "
+                    "404 and nothing is recorded."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -302,6 +309,93 @@ class TriageEngineSettings(models.Model):
     def load(cls):
         """The saved row, or an unsaved instance with the defaults (GET handlers must not write)."""
         return cls.objects.filter(pk=1).first() or cls()
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["token_digest", "secret", "sample_payload", "last_received", "receipt_count"],
+)
+class WebhookReceiver(models.Model):
+
+    """
+    An inbound webhook URL (``api/webhooks/in/<public_id>/<token>/``) whose deliveries wake Triage Engine rules.
+
+    Only the SHA-256 of the URL token is stored; the token is shown once, when it is issued or rotated. The optional
+    shared secret (header value, HMAC key or Basic password) is encrypted with ``dojo_crypto_encrypt`` and never
+    rendered back. A receiver belongs to its creator; superusers see every receiver.
+    """
+
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    name = models.CharField(max_length=255, unique=True)
+    owner = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    enabled = models.BooleanField(default=True)
+    auth_mode = models.CharField(max_length=16, choices=AuthMode.choices, default=AuthMode.TOKEN)
+    token_digest = models.CharField(max_length=64)
+    token_rotated_at = models.DateTimeField(null=True, blank=True)
+    secret = models.TextField(blank=True, default="")
+    secret_header = models.CharField(max_length=100, blank=True, default="")
+    signature_header = models.CharField(max_length=100, blank=True, default="X-Hub-Signature")
+    signature_prefix = models.CharField(max_length=50, blank=True, default="sha256=")
+    basic_username = models.CharField(max_length=150, blank=True, default="")
+    dedupe_header = models.CharField(max_length=100, blank=True, default="")
+    sample_payload = models.JSONField(null=True, blank=True)
+    last_received = models.DateTimeField(null=True, blank=True)
+    receipt_count = models.PositiveIntegerField(default=0)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+        verbose_name = _("Webhook Receiver")
+        verbose_name_plural = _("Webhook Receivers")
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def has_secret(self):
+        return bool(self.secret)
+
+
+class WebhookReceipt(models.Model):
+
+    """
+    One delivery to a receiver. A rejected receipt keeps only its size, digest and reason; an accepted one keeps the
+    parsed body (values under credential-like keys redacted) and the allowlisted headers, never Authorization, cookies,
+    the secret header or the signature.
+    """
+
+    receiver = models.ForeignKey(WebhookReceiver, on_delete=models.CASCADE, related_name="receipts")
+    status = models.CharField(max_length=16, choices=ReceiptStatus.choices, default=ReceiptStatus.RECEIVED)
+    received_at = models.DateTimeField(default=timezone.now)
+    headers = models.JSONField(default=dict, blank=True)
+    body = models.JSONField(null=True, blank=True)
+    body_size = models.PositiveIntegerField(default=0)
+    body_digest = models.CharField(max_length=64, blank=True, default="")
+    dedupe_key = models.CharField(max_length=255, blank=True, default="")
+    reason = models.CharField(max_length=500, blank=True, default="")
+    rules_dispatched = models.JSONField(default=list, blank=True)
+    dispatch_attempts = models.PositiveSmallIntegerField(default=0)
+    replayed_from = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    replayed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+
+    class Meta:
+        ordering = ("-received_at", "-id")
+        indexes = [
+            models.Index(fields=["receiver", "-received_at"], name="pro_rules_receipt_received"),
+            models.Index(fields=["receiver", "dedupe_key"], name="pro_rules_receipt_dedupe"),
+            models.Index(fields=["status"], name="pro_rules_receipt_status"),
+        ]
+
+    def __str__(self):
+        return f"#{self.id} {self.status}"
+
+    @property
+    def can_replay(self):
+        return self.status != ReceiptStatus.REJECTED and self.body is not None
 
 
 @receiver(post_delete, sender=Rule)

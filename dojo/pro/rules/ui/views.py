@@ -31,12 +31,13 @@ from dojo.finding.queries import get_authorized_findings
 from dojo.models import Dojo_User, System_Settings
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.archived import live
-from dojo.pro.rules import nodes, recipients, services, vex
+from dojo.pro.rules import nodes, recipients, services, vex, webhooks
 from dojo.pro.rules.constants import (
     MANUAL_TRIGGER,
     PREVIEW_DEFAULT_LIMIT,
     PREVIEW_MAX_LIMIT,
     RETENTION_DAYS,
+    WEBHOOK_TRIGGER,
     Channel,
     DeliveryStatus,
     Mode,
@@ -182,11 +183,13 @@ def _builder_context(request, rule):
             "users": list(users),
             "endpoints": list(endpoints),
             "connections": connections,
+            "webhook_receivers": list(webhooks.visible_receivers(user).order_by("name").values("id", "name")[:500]),
         },
         "trace": trace, "last_run": None if last_run is None else {
             "id": last_run.id, "status": last_run.get_status_display(), "status_code": last_run.status,
             "trigger": last_run.trigger},
-        "can_save": can_save, "can_run": rule is not None and _perm(user, "change"),
+        # A webhook rule has no Run Now (Pro): it runs when its receiver records a delivery.
+        "can_save": can_save, "can_run": rule is not None and _perm(user, "change") and rule.trigger_type != WEBHOOK_TRIGGER,
         "preview": {"default": PREVIEW_DEFAULT_LIMIT, "max": PREVIEW_MAX_LIMIT},
         "urls": {
             "save": reverse("pro_rule", args=(rule.id,)) if rule else reverse("pro_rule_add"),
@@ -307,6 +310,13 @@ def rule_run_now(request, rule_id):
     _require(request, "change")
     rule = get_object_or_404(Rule, id=rule_id)
     services.check_control_permission(request.user, rule)
+    if rule.trigger_type == WEBHOOK_TRIGGER:
+        # Pro: a webhook rule has no Run Now; it runs when its receiver records a delivery (Replay re-sends one).
+        text = _("A webhook rule runs when its receiver records a delivery. Replay a receipt to run it again.")
+        if request.headers.get("Accept", "").startswith("application/json"):
+            return JsonResponse({"ok": False, "message": text}, status=400)
+        messages.error(request, text)
+        return redirect(_safe_next(request, reverse("pro_rules")))
     event = {"type": "manual", "source": "manual", "hand_started": True, "actor_user_id": request.user.id,
              "occurred_at": timezone.now().isoformat(), "depth": 0, "rule_path": []}
     if rule.trigger_type not in {MANUAL_TRIGGER, "trigger.schedule"}:
@@ -521,7 +531,8 @@ def triage_settings(request):
         raise PermissionDenied
     form = TriageEngineSettingsForm(request.POST if request.method == "POST" else None, instance=TriageEngineSettings.load())
     if request.method == "POST" and form.is_valid():
-        services.update_settings(restrict_email_to_users=form.cleaned_data["restrict_email_to_users"], user=request.user)
+        services.update_settings(restrict_email_to_users=form.cleaned_data["restrict_email_to_users"], user=request.user,
+                                 webhook_receivers_enabled=form.cleaned_data["webhook_receivers_enabled"])
         messages.success(request, _("Triage Engine Settings saved."))
         return redirect("pro_rule_settings")
     add_breadcrumb(title=_("Rules"), top_level=True, request=request, url=reverse("pro_rules"))

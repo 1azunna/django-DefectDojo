@@ -1,6 +1,6 @@
 from django.urls import re_path
 
-from dojo.pro.rules.ui import views
+from dojo.pro.rules.ui import views, webhook_views
 
 urlpatterns = [
     re_path(r"^rules-engine-v2/all$", views.rule_list, name="pro_rules"),
@@ -23,4 +23,24 @@ urlpatterns = [
     re_path(r"^rules-engine-v2/(?P<rule_id>\d+)/history/(?P<version>\d+)/restore$", views.rule_restore,
             name="pro_rule_restore"),
     re_path(r"^openvex/export$", views.openvex_export, name="pro_openvex_export"),
+    # Webhook receivers. The public URL takes any path segments, so a malformed id or token gets the same 404 body
+    # as an unknown receiver.
+    re_path(r"^api/webhooks/in/(?P<public_id>[^/]{1,100})/(?P<token>[^/]{1,200})/$", webhook_views.webhook_receive,
+            name="pro_webhook_receive"),
+    re_path(r"^rules-engine-v2/webhook-receivers$", webhook_views.receiver_list, name="pro_webhook_receivers"),
+    re_path(r"^rules-engine-v2/webhook-receivers/add$", webhook_views.receiver_add, name="pro_webhook_receiver_add"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)$", webhook_views.receiver_detail,
+            name="pro_webhook_receiver"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/edit$", webhook_views.receiver_edit,
+            name="pro_webhook_receiver_edit"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/rotate$", webhook_views.receiver_rotate,
+            name="pro_webhook_receiver_rotate"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/delete$", webhook_views.receiver_delete,
+            name="pro_webhook_receiver_delete"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/sample$", webhook_views.receiver_sample,
+            name="pro_webhook_receiver_sample"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/new-rule$", webhook_views.receiver_new_rule,
+            name="pro_webhook_receiver_new_rule"),
+    re_path(r"^rules-engine-v2/webhook-receivers/(?P<receiver_id>\d+)/receipts/(?P<receipt_id>\d+)/replay$",
+            webhook_views.receipt_replay, name="pro_webhook_receipt_replay"),
 ]

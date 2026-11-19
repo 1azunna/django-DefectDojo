@@ -450,6 +450,75 @@ def record(node, findings, ctx, *, rule, run, mode):
     return rows, summary
 
 
+def item_entry(item):
+    """A non-finding item as it appears in a delivery payload: its index or id and its named values."""
+    entry = {"entity": item["entity"]}
+    if item.get("fields") is not None and item["entity"] == "payload":
+        entry.update({"index": item["ctx"].get("item_index"), "fields": item["fields"]})
+    else:
+        entry.update(item.get("public") or {})
+    return entry
+
+
+def record_items(node, items, ctx, *, rule, run, mode):
+    """
+    Write the deliveries of an In-App Alert, Email or Webhook node over non-finding items (webhook payload items).
+
+    Batch messages render ctx tokens only and list at most MAX_PAYLOAD_ITEMS items; a webhook with "One Message per
+    Item" writes one row per item, up to MAX_ITEM_DELIVERIES. Payloads carry ``"entity"``, ``"items"`` and an empty
+    ``"findings"`` list (Pro's shape for non-finding rules).
+    """
+    type_, config = node["type"], node["config"]
+    status = DeliveryStatus.SIMULATED if mode == Mode.SIMULATE else DeliveryStatus.PENDING
+    system_settings = System_Settings.objects.get()
+    destination, target = _destination(type_, config, run_owner=getattr(rule, "owner", None),
+                                       system_settings=system_settings)
+    secret = ""
+    if type_ == "notify.webhook" and rule is not None and getattr(rule, "pk", None):
+        secret = RuleSecret.objects.filter(rule=rule, node_id=node["id"]).values_list("value", flat=True).first() or ""
+    entity = items[0]["entity"] if items else "payload"
+    common = {
+        "rule": rule if getattr(rule, "pk", None) else None, "rule_name": ctx["rule_name"], "run": run,
+        "node_id": node["id"], "channel": CHANNEL_FOR_NODE[type_], "target": target[:500], "destination": destination,
+        "signing_secret": secret, "mode": mode, "status": status,
+    }
+    rows, skipped = [], 0
+    if type_ == "notify.webhook" and config.get("per_item"):
+        for item in items[:MAX_ITEM_DELIVERIES]:
+            payload = {**_webhook_payload(ctx, [], len(items)), "entity": entity, "items": [item_entry(item)]}
+            title = _("Item %(n)s from %(rule)s") % {"n": item["ctx"].get("item_index", ""), "rule": ctx["rule_name"]}
+            rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                     product_id=item.get("product_id")))
+        skipped = max(0, len(items) - MAX_ITEM_DELIVERIES)
+    else:
+        values = token_values(None, {**ctx, "webhook_receiver": (items[0]["ctx"].get("webhook_receiver", "")
+                                                                 if items else "")})
+        entries = [item_entry(i) for i in items[:MAX_PAYLOAD_ITEMS]]
+        if type_ == "notify.alert":
+            title = render_template(config["title"], values)
+            payload = {"title": title, "description": render_template(config["description"], values),
+                       "url": _runs_url(run), "count": len(items), "entity": entity, "items": entries, "findings": []}
+            fidelity = Fidelity.RENDERED
+        elif type_ == "notify.email":
+            title = render_template(config["subject"], values)
+            payload = {"subject": title, "body": render_template(config["body"], values), "url": _runs_url(run),
+                       "count": len(items), "entity": entity, "items": entries, "findings": []}
+            fidelity = Fidelity.RENDERED
+        else:
+            title = _("%(n)s item(s) from %(rule)s") % {"n": len(items), "rule": ctx["rule_name"]}
+            payload = {**_webhook_payload(ctx, [], len(items)), "entity": entity, "items": entries}
+            fidelity = Fidelity.EXACT
+        product_ids = {i.get("product_id") for i in items}
+        rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=fidelity,
+                                 product_id=next(iter(product_ids)) if len(product_ids) == 1 else None))
+    if run is not None and rows:
+        RuleDelivery.objects.bulk_create(rows)
+    summary = {"recorded": len(rows)}
+    if skipped:
+        summary["skipped_limit"] = skipped
+    return rows, summary
+
+
 def _record_downstream(findings, config, common, status):
     """One row per finding (one per finding group) for "Create a Downstream Ticket"; skips like ticket.jira."""
     from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency

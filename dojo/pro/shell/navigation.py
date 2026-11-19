@@ -239,6 +239,9 @@ def _act() -> NavSection:
                     visible=lambda ctx: ctx.config("pro_rules.view_rule")),
             NavItem("triage.deliveries", _("Deliveries"), "fa-paper-plane", ("pro_rule_deliveries",),
                     visible=lambda ctx: ctx.config("pro_rules.view_rule")),
+            NavItem("triage.webhook_receivers", _("Webhook Receivers"), "fa-tower-broadcast", ("pro_webhook_receivers",),
+                    active_for=("pro_webhook_receiver", "pro_webhook_receiver_add"),
+                    visible=lambda ctx: ctx.config("pro_rules.view_rule")),
             # The export is scoped to the viewer's findings, so any signed-in user may use it.
             NavItem("triage.openvex", _("Export OpenVEX"), "fa-file-export", ("pro_openvex_export",), keywords=("vex",)),
         )),

@@ -12,11 +12,16 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.rules import conditions
 from dojo.pro.rules.constants import (
+    ENTITY_FINDING,
+    ENTITY_PAYLOAD,
     FINDING_EVENTS,
+    LOOKUP_NODE,
     MAX_CONDITIONS,
     MAX_DIGEST_ITEMS,
     MAX_LIMIT_COUNT,
+    MAX_LOOKUP_MATCHES,
     SCHEDULE_MINUTES,
+    WEBHOOK_TRIGGER,
     Frequency,
 )
 
@@ -55,12 +60,20 @@ def _scope_fields():
     ]
 
 
-def _node(type_, label, category, description, *, inputs=1, outputs=("out",), output_labels=None, config=()):
+def _node(type_, label, category, description, *, inputs=1, outputs=("out",), output_labels=None, config=(),
+          entity=ENTITY_FINDING):
     return {
         "type": type_, "label": label, "category": category, "description": description, "inputs": inputs,
         "outputs": list(outputs), "output_labels": output_labels or {}, "config_schema": list(config),
-        "entity": "finding",
+        "entity": entity,
     }
+
+
+LOOKUP_MATCH_BY = (
+    ("downstream_ticket", _("Downstream Connector Ticket")), ("jira_issue", _("Classic Jira Issue (ID or Key)")),
+    ("finding_id", _("Finding ID")), ("unique_id_from_tool", _("Unique ID From Tool")), ("hash_code", _("Hash Code")),
+    ("tag", _("Tag")),
+)
 
 
 NODE_TYPES = {n["type"]: n for n in (
@@ -100,6 +113,21 @@ NODE_TYPES = {n["type"]: n for n in (
                "help": _("Everything the scan reported includes new, reactivated and unchanged findings.")},
               *_scope_fields(),
           ]),
+    _node(WEBHOOK_TRIGGER, _("On an Inbound Webhook"), "Triggers",
+          _("Runs when a webhook receiver records a delivery. Each payload object becomes an item."), inputs=0,
+          entity=ENTITY_PAYLOAD, config=[
+              {"key": "receiver", "label": _("Webhook Receiver"), "type": "webhook_receiver", "default": None,
+               "help": _("The receiver whose deliveries wake this rule.")},
+              {"key": "items_from", "label": _("Items From"), "type": "item_path", "default": "",
+               "help": _("Dot path to the object, or list of objects, that become items, for example issues or "
+                         "data.alerts. Leave empty to make the whole payload one item.")},
+              {"key": "fields", "label": _("Fields"), "type": "mappings", "default": [],
+               "help": _("Named values read from each item into webhook.fields.<name>, optionally typed. Paths start "
+                         "with webhook.payload.")},
+              {"key": "drop_missing", "label": _("Drop Items Missing a Required Field"), "type": "boolean",
+               "default": False,
+               "help": _("Skip an item when a field marked required has no value, instead of passing it on.")},
+          ]),
     # Logic -----------------------------------------------------------------------------------------
     _node("filter.if", _("If / Filter"), "Logic",
           _("Routes each item down the true or the false branch."), outputs=("true", "false"),
@@ -118,6 +146,23 @@ NODE_TYPES = {n["type"]: n for n in (
     _node("flow.dedupe_batch", _("De-duplicate Within Run"), "Logic",
           _("Keeps the first item for each value of the key; items without a value pass through."), config=[
               {"key": "key", "label": _("Key"), "type": "select", "default": "hash_code", "options": _opts(DEDUPE_KEYS)},
+          ]),
+    _node(LOOKUP_NODE, _("Find Findings by a Value"), "Logic",
+          _("Looks up the Findings a value names (a ticket key, a Finding id, a tag) and passes them on."),
+          outputs=("found", "not_found"), output_labels={"found": _("found"), "not_found": _("not found")},
+          entity=ENTITY_PAYLOAD, config=[
+              {"key": "match_by", "label": _("Match By"), "type": "select", "default": "finding_id",
+               "options": _opts(LOOKUP_MATCH_BY), "help": _("What the value identifies.")},
+              {"key": "value", "label": _("Value"), "type": "template", "default": "",
+               "help": _("The value to look up, for example {{webhook.fields.issue_key}}.")},
+              {"key": "fallback_value", "label": _("Fallback Value"), "type": "template", "default": "",
+               "help": _("Looked up instead when Value renders empty or finds nothing, for example "
+                         "{{webhook.fields.issue_id}}.")},
+              {"key": "include_group_members", "label": _("Include Finding Group Members"), "type": "boolean",
+               "default": True,
+               "help": _("A ticket or classic Jira issue for a Finding Group finds every Finding in the group.")},
+              {"key": "limit", "label": _("Limit"), "type": "number", "default": MAX_LOOKUP_MATCHES,
+               "help": _("The most Findings one run may find. Items past it leave on Not Found.")},
           ]),
     # Findings --------------------------------------------------------------------------------------
     _node("finding.set_severity", _("Set Severity"), "Findings",
@@ -244,14 +289,14 @@ UNAVAILABLE_CATALOGUE = (
     ("trigger.asset", _("On Asset Event"), "Triggers"),
     ("trigger.scan_absence", _("On a Missing Scan"), "Triggers"),
     ("trigger.import_group", _("When a Group of Scans Has Landed"), "Triggers"),
-    ("trigger.webhook", _("On an Inbound Webhook"), "Triggers"),
-    ("lookup.finding", _("Find Findings by a Value"), "Logic"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
     ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
     ("report.generate", _("Generate a Report"), "Egress"),
 )
 TRIGGERS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Triggers")
+# Egress nodes that can carry non-finding items (webhook payload items, asset items); the rest need findings.
+ITEM_EGRESS = frozenset({"notify.alert", "notify.email", "notify.webhook"})
 ACTIONS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Findings")
 EGRESS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Egress")
 
@@ -280,6 +325,12 @@ def unavailable_nodes(system_settings=None):
                                           "Turn them on under System Settings."))
     elif not system_settings.msteams_url:
         reasons["notify.msteams"] = str(_("No Microsoft Teams webhook URL is set in System Settings."))
+
+    from dojo.pro.rules.models import TriageEngineSettings  # noqa: PLC0415 -- models import this module's callers
+
+    if not TriageEngineSettings.load().webhook_receivers_enabled:
+        reasons[WEBHOOK_TRIGGER] = str(_("Inbound webhooks are turned off. A superuser turns them on under Triage "
+                                         "Engine Settings."))
 
     from dojo.jira import services as jira_services  # noqa: PLC0415 -- lazy import, avoids circular dependency
     if not jira_services.is_enabled():
@@ -378,6 +429,13 @@ def validate_config(type_, config):
         errors.append(str(_("Pick at least one reviewer.")))
     if type_ == "finding.set_field" and clean["field"] == "title" and not clean["value"].strip():
         errors.append(str(_("A title cannot be empty.")))
+    if type_ == WEBHOOK_TRIGGER and not clean.get("receiver"):
+        errors.append(str(_("Pick a webhook receiver.")))
+    if type_ == LOOKUP_NODE:
+        if not clean["value"].strip():
+            errors.append(str(_("Value: give the value to look up.")))
+        if not errors and not 1 <= clean["limit"] <= MAX_LOOKUP_MATCHES:
+            errors.append(str(_("Limit must be between 1 and %(n)s.") % {"n": MAX_LOOKUP_MATCHES}))
     if type_ == "notify.webhook" and not clean.get("endpoint") and not clean.get("url"):
         errors.append(str(_("Pick an endpoint or give a URL.")))
     if type_ in {"notify.slack", "notify.msteams"}:
@@ -439,7 +497,15 @@ def _clean_value(kind, value, field):
         except (TypeError, ValueError) as exc:
             raise conditions.ConditionError(_("Invalid selection.")) from exc
         return list(dict.fromkeys(ids))
-    if kind == "webhook_endpoint":
+    if kind == "item_path":
+        from dojo.pro.rules import webhooks  # noqa: PLC0415 -- webhooks imports the models, which import nothing here
+
+        return webhooks.clean_item_path(value)
+    if kind == "mappings":
+        from dojo.pro.rules import webhooks  # noqa: PLC0415 -- see above
+
+        return webhooks.clean_mappings(value)
+    if kind in {"webhook_endpoint", "webhook_receiver"}:
         if value in {None, ""}:
             return None
         try:
@@ -466,4 +532,7 @@ def trigger_event(type_, config):
         return config.get("on", "created") if config.get("on") in FINDING_EVENTS else "created"
     if type_ == "trigger.import":
         return "landed"
+    if type_ == WEBHOOK_TRIGGER:
+        # The receiver id, so a receipt finds its listening rules with one indexed query.
+        return str(config.get("receiver") or "")
     return ""

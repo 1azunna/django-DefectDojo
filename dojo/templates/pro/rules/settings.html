@@ -6,32 +6,50 @@
 {% block pro_title %}{% trans "Triage Engine Settings" %}{% endblock %}
 {% block pro_subtitle %}{% trans "Instance-wide safeguards for what Triage Engine rules may send. Only superusers can change them." %}{% endblock %}
 {% block pro_content %}
+<form method="post" class="flex flex-col gap-4" novalidate>
+{% csrf_token %}
 <section class="dd-card" aria-labelledby="pro-rule-settings-title">
     <div class="dd-card__header">
         <h2 class="dd-card__title" id="pro-rule-settings-title">{% trans "Email" %}</h2>
     </div>
-    <div class="dd-card__body">
-        <form method="post" class="flex flex-col gap-4" novalidate>
-            {% csrf_token %}
-            {% with field=form.restrict_email_to_users %}
-                <div>
-                    <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
-                        <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-rule-settings-email-help">
-                        <span class="font-semibold">{{ field.label }}</span>
-                    </label>
-                    <p class="text-sm text-text-muted mt-1 mb-0" id="pro-rule-settings-email-help">{{ field.help_text }}</p>
-                </div>
-            {% endwith %}
-            <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Turning this off lets a rule email any address, including people outside DefectDojo." %}</p></div>
-            {% if saved and saved.updated_by %}
-                <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
-            {% endif %}
-            <div class="flex flex-wrap gap-2">
-                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.restrict_email_to_users %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-rule-settings-email-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-rule-settings-email-help">{{ field.help_text }}</p>
             </div>
-        </form>
+        {% endwith %}
+        <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Turning this off lets a rule email any address, including people outside DefectDojo." %}</p></div>
     </div>
 </section>
+<section class="dd-card" aria-labelledby="pro-rule-settings-webhooks">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rule-settings-webhooks">{% trans "Inbound Webhooks" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.webhook_receivers_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-rule-settings-webhooks-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-rule-settings-webhooks-help">{{ field.help_text }}</p>
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Turning this on lets anyone who holds a receiver's URL send it JSON without signing in. Each URL carries its own secret token; give receivers an HMAC or header secret where the sender supports one." %}</p></div>
+        <p class="m-0"><a href="{% url 'pro_webhook_receivers' %}">{% trans "Webhook Receivers" %}</a></p>
+    </div>
+</section>
+{% if saved and saved.updated_by %}
+    <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+{% endif %}
+<div class="flex flex-wrap gap-2">
+    <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+</div>
+</form>
 
 <section class="dd-card" aria-labelledby="pro-rule-settings-outside">
     <div class="dd-card__header">

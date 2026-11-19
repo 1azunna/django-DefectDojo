@@ -1,0 +1,204 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}webhook-receiver{% endblock %}
+{% block pro_icon %}fa-solid fa-tower-broadcast{% endblock %}
+{% block pro_title %}{{ receiver.name }}{% endblock %}
+{% block pro_subtitle %}{% trans "Custom Webhook" %} &middot; {% if receiver.enabled %}{% trans "Enabled" %}{% else %}{% trans "Turned off" %}{% endif %} &middot; {% blocktrans count n=receiver.receipt_count %}{{ n }} receipt{% plural %}{{ n }} receipts{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+{% if not receivers_on %}
+    <div class="dd-alert dd-alert--warn mb-3" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Inbound webhooks are turned off: this receiver's URL answers 404 and records nothing." %} {% if request.user.is_superuser %}<a href="{% url 'pro_rule_settings' %}">{% trans "Turn them on under Triage Engine Settings." %}</a>{% else %}{% trans "A superuser turns them on under Triage Engine Settings." %}{% endif %}</p></div>
+{% endif %}
+<nav class="dd-tabs mb-3" aria-label="{% trans 'Receiver sections' %}">
+    {% for key, label in tabs %}<a class="dd-tab{% if key == tab %} is-active{% endif %}" href="{% url 'pro_webhook_receiver' receiver.id %}?tab={{ key }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+
+{% if tab == "setup" %}
+<section class="dd-card" aria-labelledby="pro-wh-url-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-url-title">{% trans "Receiver URL" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if new_url %}
+            <div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-key" aria-hidden="true"></i><p class="m-0">{% trans "Copy this URL now: it is shown only once. Anyone who has it can send this receiver deliveries." %}</p></div>
+            <div class="flex flex-wrap items-center gap-2">
+                <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-wh-url" data-pro-webhook-url>{{ new_url }}</code>
+                <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-copy="pro-wh-url" data-copied="{% trans 'Receiver URL copied' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy URL" %}</button>
+            </div>
+        {% else %}
+            <p class="m-0 text-sm">{% trans "Give the sender this receiver's URL. Only a fingerprint of its token is stored, so the URL is shown once, when it is issued; rotate the token to issue a new one." %}</p>
+            <p class="m-0 text-sm text-text-muted">{% if receiver.token_rotated_at %}{% blocktrans with when=receiver.token_rotated_at|date:"M. j, Y h:i A" %}Token last rotated {{ when }}.{% endblocktrans %}{% else %}{% blocktrans with when=receiver.created|date:"M. j, Y h:i A" %}Token issued {{ when }}.{% endblocktrans %}{% endif %}</p>
+        {% endif %}
+        <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm m-0">
+            <dt class="font-semibold">{% trans "Method" %}</dt><dd class="m-0 font-mono">POST, application/json</dd>
+            <dt class="font-semibold">{% trans "Largest Body" %}</dt><dd class="m-0">{{ max_body|filesizeformat }}</dd>
+            <dt class="font-semibold">{% trans "Authentication" %}</dt><dd class="m-0">{{ receiver.get_auth_mode_display }}{% if receiver.has_secret %} <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Secret is set" %}</span>{% endif %}</dd>
+            {% if receiver.auth_mode == "hmac_sha256" %}<dt class="font-semibold">{% trans "Signature" %}</dt><dd class="m-0 font-mono">{{ receiver.signature_header }}: {{ receiver.signature_prefix }}&lt;{% trans "hex HMAC-SHA256 of the body" %}&gt;</dd>{% endif %}
+            {% if receiver.auth_mode == "header" %}<dt class="font-semibold">{% trans "Secret Header" %}</dt><dd class="m-0 font-mono">{{ receiver.secret_header }}</dd>{% endif %}
+            {% if receiver.auth_mode == "basic" %}<dt class="font-semibold">{% trans "Username" %}</dt><dd class="m-0">{{ receiver.basic_username }}</dd>{% endif %}
+            {% if receiver.dedupe_header %}<dt class="font-semibold">{% trans "Dedupe Header" %}</dt><dd class="m-0 font-mono">{{ receiver.dedupe_header }}</dd>{% endif %}
+            <dt class="font-semibold">{% trans "Owner" %}</dt><dd class="m-0">{{ receiver.owner.username|default:_("No owner") }}</dd>
+        </dl>
+        {% if can_change %}
+            <form method="post" action="{% url 'pro_webhook_receiver_rotate' receiver.id %}" class="m-0" data-rules-confirm="{% trans 'Issue a new URL? The current URL stops working at once.' %}">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--outlined"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Rotate Token" %}</button>
+            </form>
+        {% endif %}
+    </div>
+</section>
+{% if can_change %}
+<section class="dd-card" aria-labelledby="pro-wh-edit-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-edit-title">{% trans "Edit" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        {% if errors %}<div class="dd-alert dd-alert--danger mb-3" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "The receiver was not saved. Fix the fields marked below." %}</p></div>{% endif %}
+        <form method="post" action="{% url 'pro_webhook_receiver_edit' receiver.id %}" class="flex flex-col gap-4 max-w-3xl" novalidate data-pro-webhook-form>
+            {% csrf_token %}
+            {% include "pro/rules/_webhook_receiver_fields.html" %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+            </div>
+        </form>
+        {% if can_delete %}
+            <form method="post" action="{% url 'pro_webhook_receiver_delete' receiver.id %}" class="mt-4" data-rules-confirm="{% blocktrans with name=receiver.name %}Delete the receiver {{ name }}? Its URL stops working and its receipts are deleted.{% endblocktrans %}">
+                {% csrf_token %}
+                <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Receiver" %}</button>
+            </form>
+        {% endif %}
+    </div>
+</section>
+{% endif %}
+
+{% elif tab == "sample" %}
+<section class="dd-card" aria-labelledby="pro-wh-sample-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-sample-title">{% trans "Sample Payload" %}</h2>
+        <p class="dd-card__subtitle">{% trans "A sample lets the rule builder preview this receiver's rules and lists the paths their Fields can read." %}</p>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if can_change %}
+            <form method="post" action="{% url 'pro_webhook_receiver_sample' receiver.id %}" class="flex flex-col gap-2">
+                {% csrf_token %}
+                <label class="text-sm font-semibold" for="pro-wh-sample">{% trans "Sample JSON" %}</label>
+                <textarea class="dd-input font-mono text-sm" id="pro-wh-sample" name="sample" rows="10"{% if errors.sample %} aria-invalid="true" aria-describedby="pro-wh-sample-error"{% endif %}>{{ sample_text }}</textarea>
+                {% if errors.sample %}<p class="text-sm text-[color:var(--dd-danger)] m-0" id="pro-wh-sample-error">{{ errors.sample }}</p>{% endif %}
+                <div class="flex flex-wrap gap-2">
+                    <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save Sample" %}</button>
+                    <button type="submit" class="dd-btn dd-btn--outlined" name="source" value="last">{% trans "Use Last Receipt" %}</button>
+                </div>
+            </form>
+        {% elif sample_text %}
+            <pre class="pro-rules-payload">{{ sample_text }}</pre>
+        {% endif %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Path" %}</th><th scope="col">{% trans "Example" %}</th></tr></thead>
+                <tbody>
+                    {% for path, example in paths %}
+                        <tr><td class="font-mono text-sm">{{ path }}</td><td class="break-all text-sm">{{ example }}</td></tr>
+                    {% empty %}
+                        <tr><td colspan="2"><p class="text-text-muted m-0">{% trans "No sample yet." %}</p></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+{% elif tab == "receipts" %}
+<section class="dd-card" aria-labelledby="pro-wh-receipts-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-receipts-title">{% trans "Receipts" %}</h2>
+        <p class="dd-card__subtitle">{% blocktrans with days=retention_days %}Each delivery and what became of it, kept {{ days }} days. A rejected delivery keeps only its size, fingerprint and reason.{% endblocktrans %}</p>
+    </div>
+    <div class="dd-card__body">
+        {% include "pro/rules/_pager.html" with pager_id="receipts" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col" class="pro-rules-expander"><span class="sr-only">{% trans "Details" %}</span></th>
+                    <th scope="col" class="num">{% trans "ID" %}</th><th scope="col">{% trans "Status" %}</th>
+                    <th scope="col">{% trans "Received" %}</th><th scope="col" class="num">{% trans "Size" %}</th>
+                    <th scope="col">{% trans "Rules Woken" %}</th><th scope="col">{% trans "Reason" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                    {% for receipt in rows %}
+                        <tr data-receipt-row="{{ receipt.id }}">
+                            <td>{% if receipt.body_text %}<button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rules-expand="pro-wh-receipt-{{ receipt.id }}" aria-expanded="false" aria-label="{% trans 'Show the body' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>{% endif %}</td>
+                            <td class="num">#{{ receipt.id }}</td>
+                            <td><span class="dd-tag dd-tag--sm {% if receipt.status == 'dispatched' %}dd-tag--ok{% elif receipt.status == 'rejected' or receipt.status == 'dispatch_failed' %}dd-tag--danger{% elif receipt.status == 'no_listeners' %}dd-tag--warn{% else %}dd-tag--neutral{% endif %}">{{ receipt.get_status_display }}</span>{% if receipt.replayed_from_id %} <span class="text-text-muted text-sm">{% blocktrans with id=receipt.replayed_from_id %}replay of #{{ id }}{% endblocktrans %}</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ receipt.received_at|date:"M. j, Y h:i:s A" }}</td>
+                            <td class="num">{{ receipt.body_size|filesizeformat }}</td>
+                            <td>{{ receipt.rule_names|join:", "|default:"—" }}</td>
+                            <td class="text-sm">{{ receipt.reason }}</td>
+                            <td>{% if can_change and receipt.can_replay %}
+                                <form method="post" action="{% url 'pro_webhook_receipt_replay' receiver.id receipt.id %}" class="m-0">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> {% trans "Replay" %}</button></form>
+                            {% endif %}</td>
+                        </tr>
+                        {% if receipt.body_text %}
+                            <tr class="pro-rules-expand-row" id="pro-wh-receipt-{{ receipt.id }}" hidden><td colspan="8">
+                                {% if receipt.headers %}<p class="text-sm m-0 mb-2">{% for name, value in receipt.headers.items %}<span class="font-mono">{{ name }}: {{ value }}</span>{% if not forloop.last %} &middot; {% endif %}{% endfor %}</p>{% endif %}
+                                <pre class="pro-rules-payload">{{ receipt.body_text }}</pre>
+                            </td></tr>
+                        {% endif %}
+                    {% empty %}
+                        <tr><td colspan="8"><p class="text-text-muted m-0">{% trans "No receipts yet." %}</p></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+{% elif tab == "rules" %}
+<section class="dd-card" aria-labelledby="pro-wh-rules-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-rules-title">{% trans "Rules" %}</h2>
+        <p class="dd-card__subtitle">{% trans "Rules whose trigger is this receiver. Each runs as its owner and sees only the findings that owner can edit." %}</p>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if can_add %}
+            <form method="post" action="{% url 'pro_webhook_receiver_new_rule' receiver.id %}" class="m-0">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Rule From This Receiver" %}</button></form>
+        {% endif %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Rule" %}</th><th scope="col">{% trans "Enabled" %}</th><th scope="col">{% trans "Mode" %}</th><th scope="col">{% trans "Owner" %}</th><th scope="col">{% trans "Last Run" %}</th></tr></thead>
+                <tbody>
+                    {% for rule in rules %}
+                        <tr>
+                            <td><a href="{% url 'pro_rule' rule.id %}">{{ rule.name }}</a></td>
+                            <td>{% if rule.enabled %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</td>
+                            <td>{{ rule.get_mode_display }}</td>
+                            <td>{{ rule.owner.username|default:"—" }}</td>
+                            <td>{% if rule.last_run %}<a href="{% url 'pro_rule_runs' %}?run={{ rule.last_run.id }}">#{{ rule.last_run.id }}</a>{% else %}<span class="text-text-muted">{% trans "Never run" %}</span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="5"><p class="text-text-muted m-0">{% trans "No rule listens to this receiver yet." %}</p></td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+{% else %}
+<section class="dd-card" aria-labelledby="pro-wh-gateway-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-wh-gateway-title">{% trans "Gateway" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-empty">
+            <i class="fa-solid fa-tower-broadcast dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "Not available in this build" %}</p>
+            <p class="dd-empty__text">{% trans "Receipts are taken directly by DefectDojo; a refused dispatch is retried every 15 minutes. There is no separate gateway with dead letters." %}</p>
+        </div>
+    </div>
+</section>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

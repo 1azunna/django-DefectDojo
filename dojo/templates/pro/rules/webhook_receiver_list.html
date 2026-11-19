@@ -1,0 +1,112 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block add_css %}{{ block.super }}{% include "pro/rules/_styles.html" %}{% endblock %}
+{% block pro_page_key %}webhook-receivers{% endblock %}
+{% block pro_icon %}fa-solid fa-tower-broadcast{% endblock %}
+{% block pro_title %}{% trans "Webhook Receivers" %}{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_subtitle %}{% trans "Inbound webhook URLs whose deliveries wake Triage Engine rules." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-webhooks-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-webhooks-title">{% trans "Webhook Receivers" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <p class="flex flex-wrap items-center gap-2 m-0 mb-3 text-sm">
+            <span>{% trans "Webhook Gateway" %}</span>
+            <span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% trans 'Receipts are taken directly by DefectDojo; a refused dispatch is retried every 15 minutes.' %}">{% trans "Not available in this build" %}</span>
+            <span aria-hidden="true">&middot;</span>
+            <span>{% trans "Inbound Webhooks" %}</span>
+            {% if receivers_on %}
+                <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Accepting Deliveries" %}</span>
+            {% else %}
+                <span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Turned Off" %}</span>
+                {% if request.user.is_superuser %}<a href="{% url 'pro_rule_settings' %}">{% trans "Turn on under Triage Engine Settings" %}</a>{% else %}<span class="text-text-muted">{% trans "A superuser turns them on under Triage Engine Settings." %}</span>{% endif %}
+            {% endif %}
+        </p>
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            {% if can_add %}
+                <button type="button" class="dd-btn dd-btn--primary" data-rules-open-dialog="pro-webhook-new"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Webhook Receiver" %}</button>
+            {% endif %}
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-webhooks-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon w-full">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-webhooks-q" type="search" name="q" value="{{ query }}" class="dd-input" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+            <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{% url 'pro_webhook_receivers' %}" title="{% trans 'Clear filters' %}" aria-label="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col">{% trans "Receiver" %}</th>
+                        <th scope="col">{% trans "Type" %}</th>
+                        <th scope="col">{% trans "Connection" %}</th>
+                        <th scope="col">{% trans "Enabled" %}</th>
+                        <th scope="col">{% trans "Last Received" %}</th>
+                        <th scope="col" class="num">{% trans "Receipts" %}</th>
+                        <th scope="col">{% trans "Gateway" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for receiver in page %}
+                        <tr data-receiver-row="{{ receiver.id }}">
+                            <td class="min-w-[14rem]"><a href="{% url 'pro_webhook_receiver' receiver.id %}">{{ receiver.name }}</a>{% if request.user.is_superuser and receiver.owner_id != request.user.id %} <span class="text-text-muted text-sm">({{ receiver.owner.username|default:_("no owner") }})</span>{% endif %}</td>
+                            <td>{% trans "Custom Webhook" %}</td>
+                            <td><span class="text-text-muted">&mdash;</span></td>
+                            <td>{% if receiver.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Yes" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "No" %}</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{% if receiver.last_received %}{{ receiver.last_received|date:"M. j, Y h:i A" }}{% else %}<span class="text-text-muted">{% trans "Never" %}</span>{% endif %}</td>
+                            <td class="num">{{ receiver.receipt_count }}</td>
+                            <td><span class="text-text-muted">&mdash;</span></td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="7">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-tower-broadcast dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No webhook receivers match" %}{% else %}{% trans "No webhook receivers yet." %}{% endif %}</p>
+                                {% if can_add and not query %}
+                                    <button type="button" class="dd-btn dd-btn--primary" data-rules-open-dialog="pro-webhook-new"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Webhook Receiver" %}</button>
+                                {% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/rules/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% if can_add %}
+<dialog class="dd-dialog pro-rules-gallery" id="pro-webhook-new" aria-labelledby="pro-webhook-new-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="pro-webhook-new-title">{% trans "New Webhook Receiver" %}</h2>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-rules-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <div class="dd-dialog__body">
+        <div class="grid gap-3 md:grid-cols-2">
+            <article class="dd-card dd-card--small pro-rules-template opacity-70" aria-labelledby="pro-webhook-card-jira" aria-disabled="true">
+                <div class="dd-card__body flex flex-col gap-2 h-full">
+                    <h3 class="font-semibold text-text m-0" id="pro-webhook-card-jira"><i class="fa-brands fa-jira" aria-hidden="true"></i> {% trans "Jira" %}</h3>
+                    <p class="text-sm text-text-muted m-0">{% trans "Close, reopen and annotate Findings from their Jira tickets. Status changes and comments made in Jira land on the linked Finding, with no Jira write access needed by anyone in DefectDojo." %}</p>
+                    <p class="mt-auto pt-2 m-0"><span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not available in this build" %}</span></p>
+                </div>
+            </article>
+            <article class="dd-card dd-card--small pro-rules-template" aria-labelledby="pro-webhook-card-custom">
+                <div class="dd-card__body flex flex-col gap-2 h-full">
+                    <h3 class="font-semibold text-text m-0" id="pro-webhook-card-custom"><i class="fa-solid fa-code" aria-hidden="true"></i> {% trans "Custom Webhook" %}</h3>
+                    <p class="text-sm text-text-muted m-0">{% trans "Receive JSON from any sender, and build the rule that reads it in the editor." %}</p>
+                    <p class="mt-auto pt-2 m-0"><a class="dd-btn dd-btn--primary dd-btn--sm" href="{% url 'pro_webhook_receiver_add' %}">{% trans "Choose" %}</a></p>
+                </div>
+            </article>
+        </div>
+    </div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/rules.js" %}?v={% static_v "dojo/js/pro/rules.js" %}"></script>
+{% endblock %}

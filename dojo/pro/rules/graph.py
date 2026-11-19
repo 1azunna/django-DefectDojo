@@ -13,7 +13,14 @@ from itertools import pairwise
 from django.utils.translation import gettext as _
 
 from dojo.pro.rules import nodes
-from dojo.pro.rules.constants import MAX_GRAPH_NODES, MAX_NODE_ID_LENGTH
+from dojo.pro.rules.constants import (
+    ENTITY_ASSET,
+    ENTITY_FINDING,
+    ENTITY_PAYLOAD,
+    LOOKUP_NODE,
+    MAX_GRAPH_NODES,
+    MAX_NODE_ID_LENGTH,
+)
 
 
 class GraphError(ValueError):
@@ -99,7 +106,57 @@ def validate_graph(graph, *, unavailable=None):
             orphans = [n["id"] for n in order if n["id"] not in reachable]
             if orphans:
                 errors.append(_("These nodes are not connected to the trigger: %(ids)s") % {"ids": ", ".join(orphans)})
+            errors.extend(entity_errors(clean, order))
     return clean, errors
+
+
+def _kind_label(entity):
+    return {ENTITY_PAYLOAD: _("webhook items"), ENTITY_ASSET: _("assets")}.get(entity, _("findings"))
+
+
+def _needs_findings(type_):
+    meta = nodes.NODE_TYPES[type_]
+    return (meta["category"] == "Findings" or type_ == "flow.dedupe_batch"
+            or (meta["category"] == "Egress" and type_ not in nodes.ITEM_EGRESS))
+
+
+def entity_errors(graph, order):
+    """
+    Check that every node gets the kind of item it works on (Engine item kinds).
+
+    A trigger emits its ``entity``; Find Findings by a Value turns webhook items into findings on ``found`` and passes
+    the rest on ``not_found``; every other node passes its input kind on. A node that changes or tickets findings
+    downstream of webhook items or assets, or a node fed two kinds at once, is refused.
+    """
+    errors, emitted = [], {}
+    incoming = defaultdict(list)
+    for edge in graph["edges"]:
+        incoming[edge["target"]].append((edge["source"], edge["sourceHandle"]))
+    for node in order:
+        type_ = node["type"]
+        meta = nodes.NODE_TYPES[type_]
+        label = str(meta["label"])
+        if type_ in nodes.TRIGGERS:
+            emitted[node["id"]] = dict.fromkeys(meta["outputs"], meta["entity"])
+            continue
+        kinds = {emitted.get(source, {}).get(handle) for source, handle in incoming[node["id"]]} - {None}
+        if len(kinds) > 1:
+            errors.append(_("%(label)s receives both findings and other items; give each kind its own path.")
+                          % {"label": label})
+            emitted[node["id"]] = {}
+            continue
+        kind = next(iter(kinds), None)
+        if type_ == LOOKUP_NODE:
+            if kind not in {None, ENTITY_PAYLOAD}:
+                errors.append(_("%(label)s reads webhook items; this rule's trigger emits %(kind)s.")
+                              % {"label": label, "kind": _kind_label(kind)})
+            emitted[node["id"]] = {"found": ENTITY_FINDING, "not_found": ENTITY_PAYLOAD}
+            continue
+        if kind not in {None, ENTITY_FINDING} and _needs_findings(type_):
+            errors.append(_("%(label)s works on findings; this rule's trigger emits %(kind)s.")
+                          % {"label": label, "kind": _kind_label(kind)})
+        emitted[node["id"]] = dict.fromkeys(meta["outputs"], kind)
+    return errors
 
 
 def _num(value):
@@ -159,13 +216,14 @@ def scoped_product_ids(graph):
 
 
 def is_linear(graph):
-    """True when the builder's form mode can edit the graph: one chain, If nodes continuing on ``true``."""
+    """True when the builder's form mode can edit the graph: one chain, each node continuing on its first output."""
     order = topological_order(graph)
     edges = graph.get("edges") or []
     if len(edges) != max(0, len(order) - 1):
         return False
     for upstream, downstream in pairwise(order):
-        expected = "true" if upstream["type"] == "filter.if" else "out"
+        meta = nodes.NODE_TYPES.get(upstream["type"])
+        expected = meta["outputs"][0] if meta else "out"
         if not any(e["source"] == upstream["id"] and e["target"] == downstream["id"] and e["sourceHandle"] == expected
                    for e in edges):
             return False
