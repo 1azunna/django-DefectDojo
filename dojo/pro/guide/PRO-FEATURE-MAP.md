@@ -656,3 +656,9 @@ The owner accepted every recommended answer above (questions 1-28) except questi
   - Q5 (Package Analysis): not built and not listed anywhere (there is no Feature Flags page to list it on).
   - Flags in the map with no page of their own are recorded as "Not built (feature flags excluded)" rather than planned.
 - All other answers stand as written, including Q7 (RBAC is its own programme; Groups, Roles, Unowned Content, Access Administration and View As stay LOCKED meanwhile), Q15 (PSIRT stays locked), Q19 (Dependency and Container Image records per Organization, confirmed), Q26 and Q27 (walkthroughs and Risk Acceptances 2.0 stay unbuilt).
+
+## Owner answers (2026-11-19)
+
+- **Dedupe Pools across Organizations: keep Pro's behaviour.** A superuser may build a pool spanning Organizations, as the Pro demo allows. Accepted consequence: a finding in one Organization can be marked a duplicate of an original in another, and the OSS finding pages then show that original's asset name to users who cannot open it. This is a deliberate exception to the fork's hidden-data rule, limited to superuser-configured pools.
+- **False-positive history across a pool: off.** `FINDING_FALSE_POSITIVE_HISTORY_SCOPE_METHOD` stays unset (the built `fp_history_scope` is not wired), so OSS's false-positive history and its query counts are unchanged.
+- **Order of work:** Phase 4 (identity and access), then Phase 5 (workspace).
