@@ -155,10 +155,11 @@ class ShellPrefsEndpointTests(DojoTestCase):
 
     def test_stored_garbage_is_ignored_when_reading(self):
         UserContactInfo.objects.update_or_create(user=self.reader, defaults={"user_state_details": {PREFS_KEY: {
-            "pins": [{"to": 5}, "x"], "collapsed_sections": ["act", "bogus"], "rail_collapsed": "true", "theme": "neon"}}})
+            "pins": [{"to": 5}, "x"], "collapsed_sections": ["act", "bogus"], "rail_collapsed": "true", "theme": "neon",
+            "whats_new_seen": "<script>"}}})
         prefs = services.get_shell_prefs(self.reader)
         self.assertEqual({"pins": [], "collapsed_sections": ["act"], "rail_collapsed": False, "theme": "system",
-                          "sidebar_preset": None}, prefs)
+                          "sidebar_preset": None, "whats_new_seen": None}, prefs)
 
 
 @versioned_fixtures

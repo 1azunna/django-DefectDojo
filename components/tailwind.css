@@ -2334,6 +2334,21 @@ input[type="radio"] {
     border-radius: 6px; background: var(--p-red-600); color: #fff; font-size: 10px; font-weight: 700; line-height: 1rem; text-align: center;
   }
   .dd-count-badge.is-zero { display: none; }
+  /* What's New (P5 5.6): the rail footer button while this release's notes are unread, and the drawer panel */
+  .dd-rail__actions:has(.dd-rail-btn--whats-new) { flex-wrap: wrap; }
+  .dd-rail-btn--whats-new { flex: 1 0 100%; justify-content: flex-start; color: var(--dd-text); }
+  .dd-rail-btn--whats-new > .fa-gift { color: var(--dd-accent); }
+  .dd-rail-btn--whats-new > .dd-count-badge { position: static; margin-inline-start: auto; background: var(--dd-accent); color: var(--dd-on-accent); }
+  .dd-whats-new { display: flex; flex-direction: column; gap: 1rem; }
+  .dd-whats-new__version { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin: 0; color: var(--dd-text); }
+  .dd-whats-new__version time { color: var(--dd-muted); font-size: .9rem; }
+  .dd-whats-new__list { margin: 0; padding: 0; list-style: none; }
+  .dd-whats-new__entry { display: flex; flex-direction: column; gap: .4rem; padding: .9rem 0; border-top: 1px solid var(--dd-line); }
+  .dd-whats-new__entry:first-child { padding-top: 0; border-top: 0; }
+  .dd-whats-new__head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .dd-whats-new__open { color: var(--dd-link); font-size: .9rem; }
+  .dd-whats-new__text { margin: 0; color: var(--dd-text); line-height: 1.6; overflow-wrap: anywhere; }
+  .dd-whats-new__empty { margin: 0; color: var(--dd-muted); }
   .dd-theme-icon--light { display: none; }
   html:not(.dojo-dark) .dd-theme-icon--dark { display: none; }
   html:not(.dojo-dark) .dd-theme-icon--light { display: inline-block; }
@@ -2667,6 +2682,8 @@ input[type="radio"] {
   html.dd-rail-collapsed .dd-rail__actions { flex-direction: column; align-items: stretch; }
   html.dd-rail-collapsed .dd-rail__actions .dd-rail-btn { justify-content: center; padding: 0; width: 100%; }
   html.dd-rail-collapsed .dd-rail-btn__label { display: none; }
+  html.dd-rail-collapsed .dd-rail-btn--whats-new { flex-basis: auto; }
+  html.dd-rail-collapsed .dd-rail-btn--whats-new > .dd-count-badge { position: absolute; }
 }
 @media (max-width: 991.98px) {
   .dd-topbar {

@@ -17,4 +17,5 @@ urlpatterns = [
     re_path(r"^shell/prefs$", views.shell_prefs, name="pro_shell_prefs"),
     re_path(r"^shell/search$", views.shell_search, name="pro_shell_search"),
     re_path(r"^shell/language$", views.shell_language, name="pro_shell_language"),
+    re_path(r"^shell/whats-new$", views.whats_new_panel, name="pro_shell_whats_new"),
 ]

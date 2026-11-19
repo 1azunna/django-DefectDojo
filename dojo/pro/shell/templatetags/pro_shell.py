@@ -12,8 +12,9 @@ from django import template
 from django.conf import settings
 from django.contrib.messages import constants as message_constants
 from django.urls import reverse
+from django.utils.translation import gettext
 
-from dojo.pro.shell import services
+from dojo.pro.shell import services, whats_new
 from dojo.pro.shell.constants import THEME_DARK
 from dojo.pro.shell.queries import search_types
 
@@ -52,6 +53,14 @@ def shell_state(context):
                     "simpleSearchUrl": reverse("simple_search"),
                 },
             })
+            bundle = whats_new.current()
+            if bundle is not None:
+                state["client"]["whatsNew"] = {
+                    "url": reverse("pro_shell_whats_new"), "version": bundle["version"],
+                    "unseen": whats_new.is_unseen(bundle, nav["prefs"]), "badge": whats_new.badge(bundle),
+                    "label": gettext("What's New"),
+                    "unseenLabel": gettext("What's New: unread highlights for this release"),
+                }
         except Exception:
             logger.exception("shell: navigation could not be built")
             state["nav"] = None

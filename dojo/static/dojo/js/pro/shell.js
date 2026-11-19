@@ -484,6 +484,62 @@
     syncAlertBadge();
     document.addEventListener('htmx:afterSwap', function (e) { if (e.target && e.target.id === 'alert_count') { syncAlertBadge(); } });
 
+    /* ---------------- What's New (P5 5.6) ---------------- */
+    // The account menu gets a "What's New" item (after Documentation, as in Pro) and, while this release's notes are
+    // unread, the rail footer a button with the entry count. Either opens the server-rendered (autoescaped) panel in
+    // the drawer; opening it marks the release seen through the prefs endpoint. Labels come from the server config
+    // and are set with textContent.
+    var whatsNew = config.whatsNew;
+    if (whatsNew && whatsNew.url && window.DDPro) {
+        var whatsNewButton = null;
+        var giftIcon = function () {
+            var i = document.createElement('i');
+            i.className = 'fa-solid fa-gift fa-fw';
+            i.setAttribute('aria-hidden', 'true');
+            return i;
+        };
+        var accountMenu = document.getElementById('dd-account-menu');
+        if (accountMenu) {
+            var menuItem = document.createElement('button');
+            menuItem.type = 'button';
+            menuItem.className = 'dd-menu__item';
+            menuItem.setAttribute('role', 'menuitem');
+            menuItem.setAttribute('data-dd-whats-new', '');
+            menuItem.append(giftIcon(), document.createTextNode(' ' + whatsNew.label));
+            accountMenu.insertBefore(menuItem, accountMenu.querySelector('.dd-menu__sep'));
+        }
+        var railActions = document.querySelector('.dd-rail__actions');
+        if (whatsNew.unseen && railActions) {
+            whatsNewButton = document.createElement('button');
+            whatsNewButton.type = 'button';
+            whatsNewButton.className = 'dd-rail-btn dd-rail-btn--whats-new';
+            whatsNewButton.setAttribute('data-dd-whats-new', '');
+            whatsNewButton.setAttribute('aria-label', whatsNew.unseenLabel);
+            whatsNewButton.setAttribute('data-dd-tip', whatsNew.label);
+            var label = document.createElement('span');
+            label.className = 'dd-rail-btn__label';
+            label.textContent = whatsNew.label;
+            var count = document.createElement('span');
+            count.className = 'dd-count-badge';
+            count.setAttribute('aria-hidden', 'true');
+            count.textContent = whatsNew.badge;
+            whatsNewButton.append(giftIcon(), label, count);
+            railActions.insertBefore(whatsNewButton, railActions.firstChild);
+        }
+        document.addEventListener('click', function (e) {
+            if (!e.target.closest('[data-dd-whats-new]')) { return; }
+            e.preventDefault();
+            closePopover(false);
+            setDrawer(false);
+            window.DDPro.drawer.open(whatsNew.url, { title: whatsNew.label });
+            if (whatsNew.unseen) {
+                whatsNew.unseen = false;
+                DDShell.savePrefs({ whats_new_seen: whatsNew.version });
+                if (whatsNewButton) { whatsNewButton.remove(); whatsNewButton = null; hideTip(); }
+            }
+        });
+    }
+
     /* ---------------- keyboard: Cmd/Ctrl+B ---------------- */
 
     document.addEventListener('keydown', function (e) {

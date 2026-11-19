@@ -15,7 +15,7 @@ from django.urls import NoReverseMatch, Resolver404, get_script_prefix, resolve,
 from django.utils.translation import gettext as _
 
 from dojo.caching import dojo_settings_cache, invalidate_dojo_settings_cache
-from dojo.pro.shell import appearance
+from dojo.pro.shell import appearance, whats_new
 from dojo.pro.shell.constants import (
     INSTANCE_THEME_CACHE_KEY,
     MAX_PIN_PATH_LENGTH,
@@ -399,7 +399,7 @@ def palette_entries(nav: dict) -> list[dict]:
 
 def default_prefs() -> dict:
     return {"pins": [], "collapsed_sections": [], "rail_collapsed": False, "theme": THEME_SYSTEM,
-            "sidebar_preset": None}
+            "sidebar_preset": None, "whats_new_seen": None}
 
 
 def _is_preset_id(value) -> bool:
@@ -427,6 +427,8 @@ def _normalize_stored(raw) -> dict:
         prefs["theme"] = raw["theme"]
     if _is_preset_id(raw.get("sidebar_preset")):
         prefs["sidebar_preset"] = raw["sidebar_preset"]
+    if isinstance(raw.get("whats_new_seen"), str) and whats_new.VERSION.match(raw["whats_new_seen"]):
+        prefs["whats_new_seen"] = raw["whats_new_seen"]
     return prefs
 
 
@@ -578,6 +580,15 @@ def validate_prefs_patch(user, patch, *, allowed: set[str] | None = None) -> dic
                 raise ShellPrefsError(_("Unknown sidebar preset."))
             value = None
         clean["sidebar_preset"] = value
+    if "whats_new_seen" in patch:
+        # Only the release this instance bundles can be marked seen (What's New, P5 5.6); the stored value is
+        # accepted back unchanged, so a tab opened before an upgrade is not refused.
+        bundle = whats_new.current()
+        value = patch["whats_new_seen"]
+        if bundle is not None and value == bundle["version"]:
+            clean["whats_new_seen"] = value
+        elif value is None or value != _stored_prefs(user)["whats_new_seen"]:
+            raise ShellPrefsError(_("Unknown release."))
     return clean
 
 

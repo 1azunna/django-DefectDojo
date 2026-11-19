@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "version": "3.5.100-pro.1",
+  "date": "2026-11-19",
+  "entries": [
+    {
+      "area": "Navigation",
+      "text": "A new sidebar with pinned pages, collapsible sections and a light and dark theme. Press Ctrl+K (Cmd+K on a Mac) to search findings, assets, engagements, tests and locations, or to jump to any page. Sidebar Presets hide the entries you do not use; they never change what you can open.",
+      "nav_key": "ui_defaults.sidebar_presets"
+    },
+    {
+      "area": "Connectors",
+      "text": "Upstream connectors pull findings and assets from GitHub, GitLab, SonarQube, Wiz, Google Cloud, Cloudflare and Backstage on a schedule. Each connection has a records page, records can be moved to another asset, and a sync that fails part way never closes findings.",
+      "nav_key": "upstream"
+    },
+    {
+      "area": "Triage Engine",
+      "text": "Rules run when scans are imported, when findings change, when a webhook arrives, when an expected scan is missing and when a group of scans has landed. They can update findings, notify Slack, Microsoft Teams, email or Jira, and generate a report. Emails go to DefectDojo users only, unless a superuser turns that off.",
+      "nav_key": "triage.rules"
+    },
+    {
+      "area": "Prioritization",
+      "text": "Every finding gets a risk score from its severity, exploit data (EPSS and CISA KEV), reachability evidence and the asset it belongs to. Service level agreements can follow the risk instead of the severity.",
+      "nav_key": "finding_workflow.prioritization"
+    },
+    {
+      "area": "Remediation",
+      "text": "The Remediation Center groups findings into actions and campaigns, tracks due dates and sends due-date alerts. Mitigation Policies set how long each kind of finding may stay open.",
+      "nav_key": "remediation.overview"
+    },
+    {
+      "area": "Findings",
+      "text": "Keyboard Triage works through a queue of findings without the mouse, and the finding page edits title, tags, severity, planned remediation date and description in place. Custom Fields, Dedupe Pools and Matching Configuration tune what is recorded and how duplicates are found.",
+      "nav_key": "findings.active"
+    },
+    {
+      "area": "Assets",
+      "text": "The Asset Hierarchy links assets into a tree, with change plans that show the effect of a move before it is applied and suggestions for missing links. Archive hides retired assets from lists without deleting them.",
+      "nav_key": "assets.hierarchy"
+    },
+    {
+      "area": "Attack Surface",
+      "text": "Attack Surface lists locations, URLs, components, dependencies, source code, container images, cloud resources, AI inventory, domains, IP addresses and certificates, and links them to the assets they belong to.",
+      "nav_key": "attack_surface.locations"
+    },
+    {
+      "area": "Dashboards",
+      "text": "Dashboards are built from widgets and can rotate on a TV wall. The Insights pages cover executive, priority, program, remediation and tool views, and widgets can be added to reports.",
+      "nav_key": "dashboards"
+    },
+    {
+      "area": "Reporting",
+      "text": "Report Schedules generate reports on a timetable and email them to DefectDojo users. Calendar Feeds publish your engagements and tests to a calendar application through a private link.",
+      "nav_key": "reporting.schedules"
+    },
+    {
+      "area": "Authentication",
+      "text": "Sign in with OpenID Connect or OAuth 2.0 providers, protect accounts with multi-factor authentication, and create Service Users for automation. Login Settings are editable on their own page, and every sign-in attempt is recorded.",
+      "nav_key": "authorization.providers"
+    },
+    {
+      "area": "Governance",
+      "text": "The Audit Log shows who changed what and when. Access Administration explains why each user can reach each Organization and Asset. Ingestion Health and Scan Cadence warn when a scan source goes quiet or a scan is overdue.",
+      "nav_key": "operations.audit_logs"
+    },
+    {
+      "area": "Settings",
+      "text": "All Settings lists every settings page in one place. Appearance sets instance-wide colors for the interface, severities, risk, grades and CVSS scores, with a legibility check for each theme. Email settings can be edited and tested from the browser.",
+      "nav_key": "system.appearance"
+    },
+    {
+      "area": "AI",
+      "text": "Sensei Advisor reviews your program, Threat Modeling builds a model from an architecture diagram, and the fix agent proposes dependency upgrades. AI assistants can connect through MCP with OAuth 2.1.",
+      "nav_key": "advisor"
+    }
+  ]
+}

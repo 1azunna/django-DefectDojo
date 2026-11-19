@@ -1,0 +1,27 @@
+{% load i18n %}
+{# The What's New drawer (P5 5.6). Every value comes from the bundled whats_new.json and is autoescaped: the notes are plain text. #}
+<div class="dd-whats-new" data-dd-whats-new-panel>
+    {% if bundle %}
+        <div class="dd-alert dd-alert--info" role="note">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            <div>{% trans "Showing the release notes bundled with this version." %}</div>
+        </div>
+        <p class="dd-whats-new__version">
+            <strong>{% blocktrans with version=bundle.version %}Version {{ version }}{% endblocktrans %}</strong>
+            <time datetime="{{ bundle.date }}">{{ released|date:"N j, Y" }}</time>
+        </p>
+        <ul class="dd-whats-new__list">
+            {% for entry in entries %}
+                <li class="dd-whats-new__entry">
+                    <div class="dd-whats-new__head">
+                        <span class="dd-tag dd-tag--neutral">{{ entry.area }}</span>
+                        {% if entry.href %}<a class="dd-whats-new__open" href="{{ entry.href }}">{% trans "Open" %}</a>{% endif %}
+                    </div>
+                    <p class="dd-whats-new__text">{{ entry.text }}</p>
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="dd-whats-new__empty">{% trans "No release notes are bundled with this version." %}</p>
+    {% endif %}
+</div>

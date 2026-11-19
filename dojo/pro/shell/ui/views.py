@@ -1,3 +1,4 @@
+import datetime
 import json
 import logging
 
@@ -13,7 +14,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.pro.shell import appearance, services
+from dojo.pro.shell import appearance, services, whats_new
 from dojo.pro.shell.constants import (
     MAX_APPEARANCE_BODY,
     SEARCH_DEFAULT_LIMIT,
@@ -123,6 +124,18 @@ def settings_appearance_colors(request):
     except appearance.AppearanceError as e:
         return JsonResponse({"error": str(e)}, status=400)
     return JsonResponse(appearance_state(theme))
+
+
+@login_required
+@require_GET
+def whats_new_panel(request):
+    """The What's New drawer: this release's bundled notes. Reading never marks them seen (the page POSTs that)."""
+    bundle = whats_new.current()
+    entries = whats_new.panel_entries(bundle, services.build_nav(request, apply_preset=False)) if bundle else []
+    return render(request, "pro/shell/_whats_new_panel.html", {
+        "bundle": bundle, "entries": entries,
+        "released": datetime.date.fromisoformat(bundle["date"]) if bundle else None,
+    })
 
 
 @login_required
