@@ -1,0 +1,3 @@
+{% load i18n %}{# One editor switch: on = shown. Every toggleable entry is "listed"; the unchecked ones are hidden. #}
+<input type="hidden" name="listed" value="{{ entry.key }}"{% if not editable %} disabled{% endif %}>
+<input type="checkbox" class="dd-switch dd-preset-row__switch" role="switch" name="shown" value="{{ entry.key }}"{% if not entry.hidden %} checked{% endif %}{% if not editable %} disabled{% endif %} aria-label="{% blocktrans with entry=entry.label %}Show {{ entry }}{% endblocktrans %}" data-sp-switch>

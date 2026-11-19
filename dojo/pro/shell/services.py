@@ -26,7 +26,14 @@ from dojo.pro.shell.constants import (
     THEME_SYSTEM,
     THEMES,
 )
-from dojo.pro.shell.navigation import SECTION_KEYS, NavItem, registry
+from dojo.pro.shell.navigation import (
+    ALWAYS_SHOWN_KEYS,
+    SECTION_KEY_PREFIX,
+    SECTION_KEYS,
+    NavItem,
+    preset_keys,
+    registry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +155,12 @@ def _tag_for(item: NavItem) -> tuple[str | None, str]:
 
 
 def _build_node(item: NavItem, ctx: NavContext, path: tuple[str, ...], depth: int, section_key: str,
-                *, parent_locked: bool = False) -> dict | None:
+                *, parent_locked: bool = False, hidden_keys: frozenset[str] = frozenset(),
+                parent_hidden: bool = False) -> dict | None:
+    # Permission filtering comes first and never depends on hidden_keys: a preset only marks nodes already built.
     if item.visible is not None and not item.locked and not item.visible(ctx):
         return None
+    hidden = parent_hidden or item.key in hidden_keys
     label = _text(item.label)
     tag, tag_title = _tag_for(item)
     if parent_locked:
@@ -179,11 +189,14 @@ def _build_node(item: NavItem, ctx: NavContext, path: tuple[str, ...], depth: in
         "query": {},
         "pin_key": None,
         "pinned": False,
+        # Hidden by the user's sidebar preset (cosmetic: the page stays reachable by URL).
+        "hidden": hidden and item.key not in ALWAYS_SHOWN_KEYS,
     }
     if item.is_group:
         children = [
             child for child in (
-                _build_node(c, ctx, (*path, label), depth + 1, section_key, parent_locked=item.locked)
+                _build_node(c, ctx, (*path, label), depth + 1, section_key, parent_locked=item.locked,
+                            hidden_keys=hidden_keys, parent_hidden=hidden)
                 for c in item.children
             ) if child is not None
         ]
@@ -219,19 +232,36 @@ def _walk(nodes):
         yield from _walk(node["children"])
 
 
-def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
+def build_nav(request=None, *, user=None, prefs: dict | None = None, apply_preset: bool = True) -> dict:
     """
     Resolve the registry for one user: visible sections and items, the current page,
     the user's pins and collapsed sections (Pinned included). ``prefs`` defaults to the stored preferences.
+
+    With ``apply_preset``, the entries the user's sidebar preset hides are left out of ``sections`` and ``pinned``
+    (so out of the rail and the palette). Hiding runs after permission filtering, so a preset never shows an entry;
+    the hidden pages stay pinned in ``prefs`` and come back when the preset shows them again.
     """
     ctx = NavContext(request=request, user=user)
     if prefs is None:
         prefs = _stored_prefs(ctx.user)
+    hidden_keys = frozenset()
+    if apply_preset and prefs["sidebar_preset"] is not None:
+        found = _preset_hidden_keys(ctx.user, prefs["sidebar_preset"])
+        if found is None:
+            # A deleted or no longer usable preset: the full sidebar, and the choice is dropped on the next save.
+            prefs = {**prefs, "sidebar_preset": None}
+        else:
+            hidden_keys = found
     sections = []
     for section in registry():
         section_label = _text(section.label)
+        section_hidden = SECTION_KEY_PREFIX + section.key in hidden_keys
         nodes = [
-            n for n in (_build_node(item, ctx, (section_label,), 0, section.key) for item in section.items)
+            n for n in (
+                _build_node(item, ctx, (section_label,), 0, section.key, hidden_keys=hidden_keys,
+                            parent_hidden=section_hidden)
+                for item in section.items
+            )
             if n is not None
         ]
         if nodes:
@@ -242,34 +272,57 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None) -> dict:
                 "collapsed": section.key in prefs["collapsed_sections"],
             })
 
-    # Exactly one current item: the first match in tree order.
-    seen_active = False
+    # Exactly one current item: the first match in tree order (hidden entries included, for the breadcrumb).
+    current = None
     leaves_by_pin = {}
     for section in sections:
         for node in _walk(section["items"]):
             if node["active"]:
-                if seen_active:
+                if current is not None:
                     node["active"] = False
-                seen_active = True
+                else:
+                    current = node
             if node["pin_key"]:
                 leaves_by_pin.setdefault(node["pin_key"], node)
-    for section in sections:
-        _recompute_open(section["items"])
 
     pinned = []
     for pin in prefs["pins"]:
         node = leaves_by_pin.get(pin_key(pin["to"], pin["query"]))
         if node is not None and not node["pinned"]:
             node["pinned"] = True
-            pinned.append(node)
+            if not node["hidden"]:
+                pinned.append(node)
+
+    if hidden_keys:
+        sections = [
+            {**section, "items": items} for section in sections
+            if (items := _without_hidden(section["items"]))
+        ]
+    for section in sections:
+        _recompute_open(section["items"])
 
     return {
         "sections": sections,
         "pinned": pinned,
         "pinned_collapsed": PINNED_SECTION_KEY in prefs["collapsed_sections"],
-        # Pins that no longer resolve to a visible leaf never reach the client, which echoes its pins back.
+        "current": current,
+        # Pins that no longer resolve to a leaf the user may open never reach the client, which echoes its pins
+        # back. Pins of entries the preset hides are kept: they return when the preset shows the entry again.
         "prefs": _prune_pins(prefs, set(leaves_by_pin)),
     }
+
+
+def _without_hidden(nodes) -> list[dict]:
+    """``nodes`` without the entries a preset hides; a group stays while any child is shown (always-shown ones)."""
+    kept = []
+    for node in nodes:
+        if node["children"]:
+            children = _without_hidden(node["children"])
+            if children:
+                kept.append({**node, "children": children})
+        elif not node["hidden"]:
+            kept.append(node)
+    return kept
 
 
 def _recompute_open(nodes) -> bool:
@@ -306,6 +359,9 @@ def registry_leaves():
 
 
 def active_node(nav: dict) -> dict | None:
+    if "current" in nav:
+        # Set by build_nav even when the user's preset hides the current page.
+        return nav["current"]
     for _section, node in iter_leaves(nav):
         if node["active"]:
             return node
@@ -339,7 +395,12 @@ def palette_entries(nav: dict) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 def default_prefs() -> dict:
-    return {"pins": [], "collapsed_sections": [], "rail_collapsed": False, "theme": THEME_SYSTEM}
+    return {"pins": [], "collapsed_sections": [], "rail_collapsed": False, "theme": THEME_SYSTEM,
+            "sidebar_preset": None}
+
+
+def _is_preset_id(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _normalize_stored(raw) -> dict:
@@ -361,6 +422,8 @@ def _normalize_stored(raw) -> dict:
         prefs["rail_collapsed"] = raw["rail_collapsed"]
     if raw.get("theme") in THEMES:
         prefs["theme"] = raw["theme"]
+    if _is_preset_id(raw.get("sidebar_preset")):
+        prefs["sidebar_preset"] = raw["sidebar_preset"]
     return prefs
 
 
@@ -377,9 +440,25 @@ def _stored_prefs(user) -> dict:
     return _normalize_stored((state or {}).get(PREFS_KEY) if isinstance(state, dict) else None)
 
 
+def _preset_hidden_keys(user, preset_id) -> frozenset[str] | None:
+    """
+    The registry keys preset ``preset_id`` hides, or None when ``user`` may not use it (deleted, or another user's
+    personal preset). Stored keys the registry no longer has are ignored. One query.
+    """
+    if not _authenticated(user) or not _is_preset_id(preset_id):
+        return None
+    from dojo.pro.shell.models import SidebarPreset  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.shell.presets import usable_q  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    row = SidebarPreset.objects.filter(usable_q(user), pk=preset_id).values_list("pk", "hidden_keys").first()
+    if row is None:
+        return None
+    stored = row[1] if isinstance(row[1], list) else []
+    return frozenset(k for k in stored if isinstance(k, str)) & preset_keys()
+
+
 def _allowed_pin_keys(user) -> set[str]:
     """Pin keys of every nav leaf ``user`` may see (independent of the current page and their preferences)."""
-    nav = build_nav(user=user, prefs=default_prefs())
+    nav = build_nav(user=user, prefs=default_prefs(), apply_preset=False)
     return {node["pin_key"] for _section, node in iter_leaves(nav)}
 
 
@@ -388,9 +467,16 @@ def _prune_pins(prefs: dict, allowed: set[str]) -> dict:
     return {**prefs, "pins": [pin for pin in prefs["pins"] if pin_key(pin["to"], pin["query"]) in allowed]}
 
 
+def _prune_preset(user, prefs: dict) -> dict:
+    """``prefs`` without a sidebar preset ``user`` may no longer use."""
+    if prefs["sidebar_preset"] is None or _preset_hidden_keys(user, prefs["sidebar_preset"]) is not None:
+        return prefs
+    return {**prefs, "sidebar_preset": None}
+
+
 def get_shell_prefs(user) -> dict:
-    """The user's preferences as the client may see them: stale pins are left out."""
-    prefs = _stored_prefs(user)
+    """The user's preferences as the client may see them: stale pins and an unusable preset are left out."""
+    prefs = _prune_preset(user, _stored_prefs(user))
     if not prefs["pins"]:
         return prefs
     return _prune_pins(prefs, _allowed_pin_keys(user))
@@ -478,6 +564,17 @@ def validate_prefs_patch(user, patch, *, allowed: set[str] | None = None) -> dic
         if patch["theme"] not in THEMES:
             raise ShellPrefsError(_("'theme' must be one of system, light or dark."))
         clean["theme"] = patch["theme"]
+    if "sidebar_preset" in patch:
+        value = patch["sidebar_preset"]
+        if value is not None and not _is_preset_id(value):
+            raise ShellPrefsError(_("'sidebar_preset' must be a preset id or null."))
+        if value is not None and _preset_hidden_keys(user, value) is None:
+            # The stored choice whose preset has gone is dropped silently (a client may echo it back);
+            # any other preset the user cannot use is refused.
+            if value != _stored_prefs(user)["sidebar_preset"]:
+                raise ShellPrefsError(_("Unknown sidebar preset."))
+            value = None
+        clean["sidebar_preset"] = value
     return clean
 
 
@@ -494,8 +591,9 @@ def update_shell_prefs(user, patch) -> dict:
         state = contact.user_state_details if isinstance(contact.user_state_details, dict) else {}
         prefs = _normalize_stored(state.get(PREFS_KEY))
         prefs.update(clean)
-        # Pins whose page has left the user's navigation are dropped on every save.
-        prefs = _prune_pins(prefs, allowed)
+        # Pins whose page has left the user's navigation, and a preset they can no longer use, are dropped on
+        # every save.
+        prefs = _prune_preset(user, _prune_pins(prefs, allowed))
         state[PREFS_KEY] = prefs
         contact.user_state_details = state
         contact.save(update_fields=["user_state_details"])

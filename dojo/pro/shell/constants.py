@@ -16,6 +16,12 @@ MAX_PIN_QUERY_KEYS = 10
 MAX_PIN_VALUE_LENGTH = 200
 MAX_PIN_PATH_LENGTH = 512
 
+# Sidebar presets (P5 5.3)
+MAX_PERSONAL_PRESETS = 25  # per user
+MAX_SHARED_PRESETS = 50
+MAX_PRESET_NAME_LENGTH = 100
+MAX_PRESET_DESCRIPTION_LENGTH = 500
+
 # Lifecycle tags a nav item may carry (rendered as dd-tag--<tag>).
 TAG_NEW = "new"
 TAG_BETA = "beta"

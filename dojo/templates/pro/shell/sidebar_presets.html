@@ -1,0 +1,171 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}sidebar-presets{% endblock %}
+{% block pro_icon %}fa-solid fa-table-list{% endblock %}
+{% block pro_title %}{% trans "Sidebar Presets" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Named sets of hidden sidebar entries, shared with everyone or kept to yourself." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{{ docs_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-sp-page>
+    {% if read_only_mode %}
+        <div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i><div>{% trans "Read-only mode is on, so presets cannot be created, changed or applied." %}</div></div>
+    {% endif %}
+
+    <div class="dd-preset-bar" role="group" aria-label="{% trans 'Sidebar Preset' %}">
+        <label class="sr-only" for="sp-picker">{% trans "Select a Preset" %}</label>
+        <select id="sp-picker" class="dd-select" data-sp-picker>
+            <option value=""{% if not preset %} selected{% endif %}>{% if creating %}{% trans "New Preset" %}{% else %}{% trans "Select a Preset" %}{% endif %}</option>
+            {% for p in presets %}
+                <option value="{% url 'pro_sidebar_preset' p.id %}"{% if preset and p.id == preset.id %} selected{% endif %}>{{ p.name }}{% if p.is_shared %} &middot; {% trans "Shared" %}{% endif %}{% if p.id == current_choice %} &middot; {% trans "In Use" %}{% endif %}</option>
+            {% endfor %}
+        </select>
+        <noscript><span class="dd-preset-bar__links">{% for p in presets %}<a class="dd-link" href="{% url 'pro_sidebar_preset' p.id %}">{{ p.name }}</a> {% endfor %}</span></noscript>
+        {% if preset %}
+            {% if preset.id == current_choice %}
+                <form method="post" action="{% url 'pro_sidebar_preset_use' %}" class="contents">
+                    {% csrf_token %}
+                    <input type="hidden" name="preset" value="">
+                    <input type="hidden" name="back" value="{{ preset.id }}">
+                    <button type="submit" class="dd-preset-bar__btn is-active" title="{% trans 'Stop using this preset. The sidebar shows every entry again.' %}"{% if read_only_mode %} disabled{% endif %} data-sp-stop><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "In Use" %}</button>
+                </form>
+            {% else %}
+                <form method="post" action="{% url 'pro_sidebar_preset_use' %}" class="contents">
+                    {% csrf_token %}
+                    <input type="hidden" name="preset" value="{{ preset.id }}">
+                    <button type="submit" class="dd-preset-bar__btn" title="{% trans 'Make this preset shape the sidebar.' %}"{% if read_only_mode %} disabled{% endif %} data-sp-use><i class="fa-solid fa-circle" aria-hidden="true"></i> {% trans "Use for Me" %}</button>
+                </form>
+            {% endif %}
+            <form method="post" action="{% url 'pro_sidebar_preset_duplicate' preset.id %}" class="contents">
+                {% csrf_token %}
+                <button type="submit" class="dd-preset-bar__btn dd-preset-bar__btn--icon" aria-label="{% trans 'Duplicate' %}" title="{% trans 'Duplicate' %}"{% if read_only_mode %} disabled{% endif %} data-sp-duplicate><i class="fa-solid fa-copy" aria-hidden="true"></i></button>
+            </form>
+            {% if editable %}
+                <form method="post" action="{% url 'pro_sidebar_preset_delete' preset.id %}" class="contents" data-sp-confirm="{% trans 'Delete this preset? Users who picked it see the full sidebar again.' %}" data-sp-confirm-title="{% trans 'Delete Sidebar Preset' %}" data-sp-confirm-ok="{% trans 'Delete' %}">
+                    {% csrf_token %}
+                    <button type="submit" class="dd-preset-bar__btn dd-preset-bar__btn--icon dd-preset-bar__btn--danger" aria-label="{% trans 'Delete' %}" title="{% trans 'Delete' %}" data-sp-delete><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+                </form>
+            {% endif %}
+        {% endif %}
+        {% if not read_only_mode %}<a class="dd-preset-bar__btn dd-preset-bar__btn--icon" href="{% url 'pro_sidebar_presets' %}?new=1" aria-label="{% trans 'New Preset' %}" title="{% trans 'New Preset' %}" data-sp-new><i class="fa-solid fa-plus" aria-hidden="true"></i></a>{% endif %}
+    </div>
+
+    <section class="dd-card" aria-labelledby="sp-yours-title">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="sp-yours-title">{% trans "Your Sidebar" %}</h2></div>
+        <div class="dd-card__body">
+            <form method="post" action="{% url 'pro_sidebar_preset_use' %}" class="flex flex-wrap items-end gap-3" data-sp-choice>
+                {% csrf_token %}
+                <div class="flex-1 min-w-[220px]">
+                    <label class="block font-semibold mb-1" for="sp-choice">{% trans "Sidebar Preset" %}</label>
+                    <select id="sp-choice" name="preset" class="dd-select w-full"{% if read_only_mode %} disabled{% endif %}>
+                        <option value=""{% if not current_choice %} selected{% endif %}>{% trans "Full Sidebar" %}</option>
+                        {% for p in presets %}<option value="{{ p.id }}"{% if p.id == current_choice %} selected{% endif %}>{{ p.name }}{% if p.is_shared %} &middot; {% trans "Shared" %}{% endif %}</option>{% endfor %}
+                    </select>
+                </div>
+                {% if preset %}<input type="hidden" name="back" value="{{ preset.id }}">{% endif %}
+                <button type="submit" class="dd-btn dd-btn--primary"{% if read_only_mode %} disabled{% endif %}><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+            </form>
+            <p class="text-sm text-text-muted mt-2 mb-0">{% trans "Hiding an entry removes it from the sidebar and the menu search. It does not remove access: direct links, bookmarks and the API keep working, and permissions decide who can open a page. A preset only hides entries you are already allowed to see, and a page it hides also leaves the Pinned section until the preset shows it again." %}</p>
+        </div>
+    </section>
+
+    {% if not editor %}
+        {% if not presets %}<p class="text-text-muted m-0 px-2" data-sp-empty>{% trans "No sidebar presets yet." %}</p>{% endif %}
+    {% else %}
+    <form method="post" action="{% if creating %}{% url 'pro_sidebar_presets' %}{% else %}{% url 'pro_sidebar_preset' preset.id %}{% endif %}" novalidate class="flex flex-col gap-4" data-sp-form>
+        {% csrf_token %}
+        <section class="dd-card" aria-labelledby="sp-preset-title">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="sp-preset-title">{% if creating %}{% trans "New Preset" %}{% else %}{{ preset.name }}{% endif %}</h2>
+                <div class="dd-card__actions">
+                    {% if preset and preset.id == current_choice %}<span class="dd-tag dd-tag--ok">{% trans "In Use" %}</span>{% endif %}
+                    {% if preset.is_shared %}<span class="dd-tag dd-tag--neutral">{% trans "Shared" %}</span>{% endif %}
+                    {% if preset and not editable %}<span class="dd-tag dd-tag--neutral" data-sp-readonly>{% trans "Read-Only" %}</span>{% endif %}
+                </div>
+            </div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if errors.form %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{{ errors.form }}</div></div>{% endif %}
+                {% if errors.hidden_keys %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{{ errors.hidden_keys }}</div></div>{% endif %}
+                {% if errors.is_shared %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{{ errors.is_shared }}</div></div>{% endif %}
+                <div class="grid gap-4 md:grid-cols-2">
+                    <div>
+                        <label class="block font-semibold mb-1" for="sp-name">{% trans "Name" %}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span></label>
+                        <input id="sp-name" type="text" name="name" class="dd-input w-full" maxlength="{{ max_name }}" value="{{ form.name }}" required{% if not editable %} disabled{% endif %} aria-describedby="sp-name-help">
+                        <p class="text-sm text-text-muted mt-1 mb-0" id="sp-name-help">{% trans "The name shown in the preset list and in the Your Sidebar picker." %}</p>
+                        {% if errors.name %}<p class="text-sm mt-1 mb-0" style="color: var(--dd-danger, #b3261e);" role="alert">{{ errors.name }}</p>{% endif %}
+                    </div>
+                    <div>
+                        <label class="block font-semibold mb-1" for="sp-description">{% trans "Description" %}</label>
+                        <input id="sp-description" type="text" name="description" class="dd-input w-full" maxlength="{{ max_description }}" value="{{ form.description }}"{% if not editable %} disabled{% endif %} aria-describedby="sp-description-help">
+                        <p class="text-sm text-text-muted mt-1 mb-0" id="sp-description-help">{% trans "What the preset is for, shown beside its name." %}</p>
+                        {% if errors.description %}<p class="text-sm mt-1 mb-0" style="color: var(--dd-danger, #b3261e);" role="alert">{{ errors.description }}</p>{% endif %}
+                    </div>
+                </div>
+                {% if can_share %}
+                    <div>
+                        <label class="inline-flex items-center gap-2 font-semibold" for="sp-shared"><input id="sp-shared" type="checkbox" class="dd-checkbox" name="is_shared"{% if form.is_shared %} checked{% endif %}{% if not editable %} disabled{% endif %}> {% trans "Shared" %}</label>
+                        <p class="text-sm text-text-muted mt-1 mb-0">{% trans "Shared presets appear in every user's list. Only superusers can create, change or delete them." %}</p>
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="dd-card" aria-labelledby="sp-entries-title" data-sp-entries>
+            <div class="dd-card__header flex-wrap gap-2">
+                <h2 class="dd-card__title" id="sp-entries-title">{% trans "Sidebar Entries" %}</h2>
+                <div class="dd-card__actions flex-wrap">
+                    <span class="text-sm text-text-muted" data-sp-summary data-template="{% trans 'Hides %(hidden)s of %(total)s entries' %}">{% blocktrans with hidden=editor.hidden total=editor.total %}Hides {{ hidden }} of {{ total }} entries{% endblocktrans %}</span>
+                    {% if editor.new %}<span class="text-sm text-text-muted" data-sp-new-count>{% blocktrans count counter=editor.new %}{{ counter }} entry is new since this preset was last saved.{% plural %}{{ counter }} entries are new since this preset was last saved.{% endblocktrans %}</span>{% endif %}
+                    <span class="dd-input-icon">
+                        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                        <input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search entries' %}" aria-label="{% trans 'Search entries' %}" data-sp-search>
+                    </span>
+                </div>
+            </div>
+            <div class="dd-preset-tree" role="list" data-hidden-with="{% trans 'Hidden with %(group)s' %}" data-shown-template="{% trans '%(shown)s of %(total)s Shown' %}">
+                {% for section in editor.sections %}
+                    <div class="dd-preset-row dd-preset-row--section{% if section.effective %} is-hidden{% endif %}" role="listitem" data-sp-row data-key="{{ section.key }}" data-kind="section" data-label="{{ section.label }}">
+                        <button type="button" class="dd-preset-row__caret" aria-expanded="{% if section.effective %}false{% else %}true{% endif %}" aria-label="{% blocktrans with entry=section.label %}Collapse {{ entry }}{% endblocktrans %}" data-sp-caret data-label-collapse="{% blocktrans with entry=section.label %}Collapse {{ entry }}{% endblocktrans %}" data-label-expand="{% blocktrans with entry=section.label %}Expand {{ entry }}{% endblocktrans %}"><i class="fa-solid fa-angle-down" aria-hidden="true"></i></button>
+                        <span class="dd-preset-row__label">{{ section.label }}</span>
+                        <span class="dd-tag dd-tag--sm dd-tag--accent" data-sp-count>{% blocktrans with shown=section.shown total=section.total %}{{ shown }} of {{ total }} Shown{% endblocktrans %}</span>
+                        {% if section.is_new %}<span class="dd-tag dd-tag--sm dd-tag--new">{% trans "New Since Last Saved" %}</span>{% endif %}
+                        {% if not section.visible_to_viewer %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Not visible to the current user" %}</span>{% endif %}
+                        {% include "pro/shell/_preset_switch.html" with entry=section %}
+                    </div>
+                    {% for row in section.rows %}
+                        <div class="dd-preset-row{% if row.kind == 'group' %} dd-preset-row--group{% endif %}{% if row.effective %} is-hidden{% endif %}{% if row.inherited_from %} is-inherited{% endif %}" role="listitem" data-sp-row data-key="{{ row.key }}" data-parent="{{ row.parent }}" data-section="{{ section.key }}" data-kind="{{ row.kind }}" data-label="{{ row.label }}"{% if row.always_shown %} data-always-shown{% endif %} style="--dd-preset-depth: {{ row.depth }};">
+                            {% if row.kind == "group" %}<button type="button" class="dd-preset-row__caret" aria-expanded="true" aria-label="{% blocktrans with entry=row.label %}Collapse {{ entry }}{% endblocktrans %}" data-sp-caret data-label-collapse="{% blocktrans with entry=row.label %}Collapse {{ entry }}{% endblocktrans %}" data-label-expand="{% blocktrans with entry=row.label %}Expand {{ entry }}{% endblocktrans %}"><i class="fa-solid fa-angle-down" aria-hidden="true"></i></button>{% else %}<span class="dd-preset-row__caret" aria-hidden="true"></span>{% endif %}
+                            <i class="{{ row.icon }} fa-fw dd-preset-row__icon" aria-hidden="true"></i>
+                            <span class="dd-preset-row__label">{{ row.label }}</span>
+                            {% if row.always_shown %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Always Shown" %}</span>{% endif %}
+                            {% if row.locked %}<span class="dd-tag dd-tag--sm dd-tag--locked">{% trans "Locked" %}</span>{% endif %}
+                            {% if row.is_new %}<span class="dd-tag dd-tag--sm dd-tag--new">{% trans "New Since Last Saved" %}</span>{% endif %}
+                            {% if not row.visible_to_viewer %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Not visible to the current user" %}</span>{% endif %}
+                            <span class="dd-tag dd-tag--sm dd-tag--neutral" data-sp-inherited{% if not row.inherited_from %} hidden{% endif %}>{% if row.inherited_from %}{% blocktrans with group=row.inherited_from %}Hidden with {{ group }}{% endblocktrans %}{% endif %}</span>
+                            {% if not row.always_shown %}{% include "pro/shell/_preset_switch.html" with entry=row %}{% endif %}
+                        </div>
+                    {% endfor %}
+                {% endfor %}
+            </div>
+        </section>
+
+        {% if editable %}
+            <div class="flex items-center gap-2" data-sp-actions>
+                <button type="submit" class="dd-btn dd-btn--primary" data-sp-save><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% if creating %}{% trans "Create Preset" %}{% else %}{% trans "Submit" %}{% endif %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% if creating %}{% url 'pro_sidebar_presets' %}{% else %}{% url 'pro_sidebar_preset' preset.id %}{% endif %}">{% trans "Discard" %}</a>
+            </div>
+        {% endif %}
+    </form>
+    {% endif %}
+</div>
+<dialog class="dd-dialog" data-sp-confirm-box aria-labelledby="sp-confirm-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="sp-confirm-title" data-sp-confirm-heading></h2></div>
+    <div class="dd-dialog__body"><p class="m-0" data-sp-confirm-message></p></div>
+    <div class="dd-dialog__footer">
+        <button type="button" class="dd-btn dd-btn--secondary" data-sp-dialog-cancel>{% trans "Cancel" %}</button>
+        <button type="button" class="dd-btn dd-btn--danger" data-sp-dialog-ok></button>
+    </div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/sidebar-presets.js" %}?v={% static_v "dojo/js/pro/sidebar-presets.js" %}"></script>
+{% endblock %}

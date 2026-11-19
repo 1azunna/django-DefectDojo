@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING
 
 from django.utils.translation import gettext_lazy as _
@@ -351,6 +352,12 @@ def _settings() -> NavSection:
                     keywords=("smtp", "mail server"),
                     description=_("The SMTP server DefectDojo sends notifications and reports through.")),
         )),
+        NavItem("ui_defaults", _("UI Defaults"), "fa-table-cells", children=(
+            # Every signed-in user may open it: personal presets are anyone's, shared ones are read-only (P5 5.3)
+            NavItem("ui_defaults.sidebar_presets", _("Sidebar Presets"), "fa-table-list", ("pro_sidebar_presets",),
+                    active_for=("pro_sidebar_preset",), keywords=("hide", "sidebar", "navigation", "preset"),
+                    description=_("Named sets of hidden sidebar entries, shared with everyone or kept to yourself.")),
+        )),
         NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
             NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),
                     description=_("People with an account, their status, and what each can reach.")),
@@ -495,3 +502,24 @@ def registry() -> tuple[NavSection, ...]:
 
 
 SECTION_KEYS = ("overview", "sensei", "connect", "act", "explore", "settings")
+
+# A sidebar preset names a section as "section:<key>" (section and item keys overlap, e.g. "sensei").
+SECTION_KEY_PREFIX = "section:"
+
+# Entries a sidebar preset never hides, as in Pro (Home, All Settings, Sidebar Presets): the way back stays visible.
+ALWAYS_SHOWN_KEYS = frozenset({"home", "all_settings", "ui_defaults.sidebar_presets"})
+
+
+@cache
+def preset_keys() -> frozenset[str]:
+    """Every key a sidebar preset may hide: each section (prefixed) and each item, group or locked feature."""
+    def walk(items):
+        for item in items:
+            yield item.key
+            yield from walk(item.children)
+
+    keys = set()
+    for section in registry():
+        keys.add(SECTION_KEY_PREFIX + section.key)
+        keys.update(walk(section.items))
+    return frozenset(keys - ALWAYS_SHOWN_KEYS)

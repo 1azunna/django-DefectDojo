@@ -157,7 +157,8 @@ class ShellPrefsEndpointTests(DojoTestCase):
         UserContactInfo.objects.update_or_create(user=self.reader, defaults={"user_state_details": {PREFS_KEY: {
             "pins": [{"to": 5}, "x"], "collapsed_sections": ["act", "bogus"], "rail_collapsed": "true", "theme": "neon"}}})
         prefs = services.get_shell_prefs(self.reader)
-        self.assertEqual({"pins": [], "collapsed_sections": ["act"], "rail_collapsed": False, "theme": "system"}, prefs)
+        self.assertEqual({"pins": [], "collapsed_sections": ["act"], "rail_collapsed": False, "theme": "system",
+                          "sidebar_preset": None}, prefs)
 
 
 @versioned_fixtures

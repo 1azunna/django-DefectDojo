@@ -34,7 +34,8 @@ MAX_PREFS_BODY = 16 * 1024
 @login_required
 @require_GET
 def settings_all(request):
-    nav = services.build_nav(request)
+    # The hub lists every settings page the user may open; a sidebar preset hides entries from the rail only.
+    nav = services.build_nav(request, apply_preset=False)
     hub = services.settings_hub(nav)
     return render(request, "pro/shell/settings_all.html", {"hub": hub, "shell_nav": nav})
 
