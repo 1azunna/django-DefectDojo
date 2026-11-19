@@ -377,6 +377,11 @@ def _settings() -> NavSection:
                     description=_("What counts as mitigated, and the policy applied by default.")),
         )),
         NavItem("configuration", _("Configuration"), "fa-wrench", dom_id="menu_configuration", children=(
+            # The page and every definition write check the configuration permission (Pro's CustomFieldManage).
+            NavItem("configuration.custom_fields", _("Custom Fields"), "fa-list-ul", ("pro_custom_fields",),
+                    visible=lambda ctx: ctx.config("pro_custom_fields.change_customfielddefinition"),
+                    keywords=("custom fields", "typed fields", "metadata"),
+                    description=_("Define typed custom fields per entity and manage their options.")),
             NavItem("configuration.environments", _("Environments"), "fa-database", ("dev_env",),
                     description=_("The deployment environments engagements and tests are tagged with.")),
             # Upstream's editable lookup tables (dojo/product_attributes): the lists need only a sign-in, and add/edit

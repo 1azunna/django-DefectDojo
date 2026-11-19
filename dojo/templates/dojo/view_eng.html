@@ -870,6 +870,8 @@
                     </table>
                 </div>
             </div>
+            {# Pro: Custom Fields card #}
+            {% load pro_custom_fields %}{% record_custom_fields eng %}
             {% if eng.engagement_type == "CI/CD" %}
                 <div>
                     <div class="panel panel-default-secondary">

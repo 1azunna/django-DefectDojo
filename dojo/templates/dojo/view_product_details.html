@@ -421,6 +421,8 @@
   </div>
 
 <!-- End metadata -->
+{# Pro: Custom Fields card #}
+{% load pro_custom_fields %}{% record_custom_fields prod %}
 <!-- SLA -->
     {% if system_settings.enable_finding_sla %}
     <div class="panel panel-default panel-default-secondary">

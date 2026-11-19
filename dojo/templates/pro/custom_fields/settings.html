@@ -1,0 +1,148 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}custom-fields{% endblock %}
+{% block pro_icon %}fa-solid fa-list-ul{% endblock %}
+{% block pro_title %}{% trans "Custom Fields" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Define typed custom fields per entity and manage their options." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/asset_modelling/pro__custom_fields/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-cf-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cf-title">{% trans "Custom Fields" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <p class="m-0">{% blocktrans %}Define custom fields per entity and set each field's data type. Fields defined for Findings, Assets and Engagements are filled in from the record's page; values on every entity can be read and written through the API. A required field cannot be cleared from the record's page. Values that do not match the data type are treated as empty.{% endblocktrans %}</p>
+
+        <form id="cf-entity-form" method="get" action="{% url 'pro_custom_fields' %}">
+            <noscript><button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm">{% trans "Show" %}</button></noscript>
+        </form>
+        <form method="post" action="{% url 'pro_custom_field_add' %}" class="flex flex-col gap-3" data-cf-add>
+            {% csrf_token %}
+            <input type="hidden" name="entity_type" value="{{ entity_key }}">
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+                <div class="flex flex-col gap-1">
+                    <label class="text-sm font-semibold m-0" for="new-custom-field-entity">{% trans "Entity" %}</label>
+                    <select id="new-custom-field-entity" name="entity" form="cf-entity-form" class="dd-select" data-cf-entity>
+                        {% for key, label in entity_choices %}<option value="{{ key }}"{% if key == entity_key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-sm font-semibold m-0" for="new-custom-field-type">{% trans "Data Type" %}</label>
+                    <select id="new-custom-field-type" name="field_type" class="dd-select" data-cf-type>
+                        {% for key, label in type_choices %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-sm font-semibold m-0" for="new-custom-field-name">{% trans "Name" %} <span class="dd-required" aria-hidden="true">*</span> <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'The key used in URLs, columns, and filters. Lowercase letters, digits, and underscores only.' %}" aria-hidden="true"></i></label>
+                    <input id="new-custom-field-name" name="name" type="text" class="dd-input w-full" placeholder="custom_field_name" required maxlength="120" pattern="[a-z0-9_]+" aria-describedby="new-custom-field-name-help" data-cf-name>
+                    <span id="new-custom-field-name-help" class="sr-only">{% trans "The key used in URLs, columns, and filters. Lowercase letters, digits, and underscores only." %}</span>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-sm font-semibold m-0" for="new-custom-field-label">{% trans "Label" %} <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Human-readable display name shown in tables and on forms (optional).' %}" aria-hidden="true"></i></label>
+                    <input id="new-custom-field-label" name="label" type="text" class="dd-input w-full" placeholder="{% trans 'Custom field label' %}" maxlength="120" data-cf-label>
+                </div>
+                <div class="flex flex-col gap-1 md:col-span-2 xl:col-span-4" data-cf-select-only hidden>
+                    <label class="text-sm font-semibold m-0" for="new-custom-field-options">{% trans "Options" %} <span class="dd-required" aria-hidden="true">*</span></label>
+                    <select id="new-custom-field-options" name="options" class="dd-select" multiple data-dd-creatable data-placeholder="{% trans 'Press Enter or comma to add an option' %}" data-dd-create-placeholder="{% trans 'Press Enter or comma to add an option' %}"></select>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-4">
+                <label class="m-0 inline-flex items-center gap-2 font-normal" data-cf-select-only hidden>
+                    <input type="checkbox" name="allow_other" class="dd-checkbox"> {% trans "Allow Other" %}
+                    <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Adds an Other choice that takes a typed value.' %}" aria-hidden="true"></i>
+                </label>
+                <label class="m-0 inline-flex items-center gap-2 font-normal">
+                    <input type="checkbox" name="required" class="dd-checkbox"> {% trans "Required" %}
+                    <i class="fa-solid fa-circle-question text-text-muted" title="{% trans 'Cannot be cleared from the record page once filled in.' %}" aria-hidden="true"></i>
+                </label>
+                <button type="submit" class="dd-btn dd-btn--primary ml-auto"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Custom Field" %}</button>
+            </div>
+        </form>
+
+        {% if not has_editor %}
+            <div class="dd-alert dd-alert--info" role="note">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>{% blocktrans with record=entity_label %}{{ record }} values are read and written through /api/v2/custom_fields/values/; their page has no Custom Fields card yet.{% endblocktrans %}</span>
+            </div>
+        {% endif %}
+
+        {% if definitions %}
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-cf-table>
+                <thead>
+                    <tr>
+                        <th scope="col">{% trans "Name" %}</th>
+                        <th scope="col">{% trans "Label" %}</th>
+                        <th scope="col">{% trans "Data Type" %}</th>
+                        <th scope="col">{% trans "Required" %}</th>
+                        <th scope="col">{% trans "Options" %}</th>
+                        <th scope="col">{% trans "Other" %}</th>
+                        <th scope="col">{% trans "Actions" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for definition in definitions %}
+                    <tr data-cf-row="{{ definition.id }}">
+                        <td class="font-mono text-sm">{{ definition.name }}</td>
+                        <td><input type="text" name="label" form="cf-row-{{ definition.id }}" class="dd-input dd-input--sm w-full min-w-[10rem]" value="{{ definition.label }}" maxlength="120" aria-label="{% blocktrans with field=definition.name %}Label for {{ field }}{% endblocktrans %}"></td>
+                        <td>
+                            <select name="field_type" form="cf-row-{{ definition.id }}" class="dd-select dd-select--sm" aria-label="{% blocktrans with field=definition.name %}Data type for {{ field }}{% endblocktrans %}">
+                                {% for key, label in type_choices %}<option value="{{ key }}"{% if key == definition.field_type %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                            </select>
+                        </td>
+                        <td><input type="checkbox" name="required" form="cf-row-{{ definition.id }}" class="dd-checkbox"{% if definition.required %} checked{% endif %} aria-label="{% blocktrans with field=definition.name %}Required for {{ field }}{% endblocktrans %}"></td>
+                        <td class="min-w-[14rem]">
+                            {% if definition.field_type in select_types %}
+                                <select name="options" form="cf-row-{{ definition.id }}" class="dd-select dd-select--sm" multiple data-dd-creatable data-dd-create-placeholder="{% trans 'Press Enter or comma to add an option' %}" aria-label="{% blocktrans with field=definition.name %}Options for {{ field }}{% endblocktrans %}">
+                                    {% for option in definition.options %}<option value="{{ option }}" selected>{{ option }}</option>{% endfor %}
+                                </select>
+                            {% else %}
+                                <span class="text-text-muted">{% trans "Not Applicable" %}</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if definition.field_type in select_types %}
+                                <input type="checkbox" name="allow_other" form="cf-row-{{ definition.id }}" class="dd-checkbox"{% if definition.allow_other %} checked{% endif %} aria-label="{% blocktrans with field=definition.name %}Allow Other for {{ field }}{% endblocktrans %}">
+                            {% else %}
+                                <input type="checkbox" class="dd-checkbox" disabled title="{% trans 'Only Single Select and Multi Select fields offer Other.' %}" aria-label="{% trans 'Only Single Select and Multi Select fields offer Other.' %}">
+                            {% endif %}
+                        </td>
+                        <td>
+                            <div class="flex items-center gap-1">
+                                <form id="cf-row-{{ definition.id }}" method="post" action="{% url 'pro_custom_field_edit' definition.id %}" data-cf-autosubmit>
+                                    {% csrf_token %}
+                                    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" data-cf-row-save aria-label="{% blocktrans with field=definition.name %}Save {{ field }}{% endblocktrans %}" title="{% trans 'Save' %}"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i></button>
+                                </form>
+                                <form method="post" action="{% url 'pro_custom_field_delete' definition.id %}" data-cf-confirm="{% blocktrans with name=definition.name record=entity_label %}Delete the custom field &quot;{{ name }}&quot;? This permanently deletes the field and every value stored for it on {{ record }} records.{% endblocktrans %}">
+                                    {% csrf_token %}
+                                    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon text-[color:var(--dd-danger,#b3261e)]" aria-label="{% blocktrans with field=definition.name %}Delete {{ field }}{% endblocktrans %}" title="{% trans 'Delete' %}"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+            <div class="dd-empty">
+                <i class="fa-solid fa-list-ul" aria-hidden="true"></i>
+                <p class="dd-empty__title">{% blocktrans with value=entity_label %}No custom fields yet for {{ value }}. Add one above.{% endblocktrans %}</p>
+            </div>
+        {% endif %}
+    </div>
+</section>
+<dialog class="dd-dialog" data-cf-confirm-box aria-labelledby="cf-confirm-title">
+    <div class="dd-dialog__header">
+        <h2 class="dd-dialog__title" id="cf-confirm-title"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Custom Field" %}</h2>
+    </div>
+    <div class="dd-dialog__body"><p class="m-0" data-cf-confirm-message></p></div>
+    <div class="dd-dialog__footer">
+        <button type="button" class="dd-btn dd-btn--secondary" data-cf-confirm-cancel>{% trans "Cancel" %}</button>
+        <button type="button" class="dd-btn dd-btn--danger" data-cf-confirm-ok>{% trans "Delete" %}</button>
+    </div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/custom-fields.js" %}?v={% static_v "dojo/js/pro/custom-fields.js" %}"></script>
+{% endblock %}

@@ -1047,6 +1047,7 @@ INSTALLED_APPS = (
     "dojo.pro.compliance",  # Pro: Scan Cadence (pro_compliance side tables)
     "dojo.pro.ingestion",  # Pro: Ingestion Health (pro_ingestion side tables)
     "dojo.pro.workflow",  # Pro: Mitigation Policies (pro_workflow side tables)
+    "dojo.pro.custom_fields",  # Pro: Custom Fields (pro_custom_fields side tables)
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",

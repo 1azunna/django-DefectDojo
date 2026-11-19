@@ -457,6 +457,8 @@
     {% load pro_explorer %}{% finding_root_causes finding %}
     {# Pro: Mitigation Policy card #}
     {% load pro_workflow %}{% finding_mitigation_policy finding %}
+    {# Pro: Custom Fields card #}
+    {% load pro_custom_fields %}{% record_custom_fields finding %}
 
     {% with finding|additional_vulnerability_ids as additional_vulnerability_ids %}
     {% if additional_vulnerability_ids %}
