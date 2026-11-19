@@ -31,6 +31,7 @@ from dojo.pro.rules.constants import (
     SCHEDULED_TRIGGERS,
     STALL_MINUTES,
     WEBHOOK_TRIGGER,
+    CycleStatus,
     DeliveryStatus,
     Frequency,
     Mode,
@@ -38,7 +39,15 @@ from dojo.pro.rules.constants import (
 )
 from dojo.pro.rules.engine import Executor, RunError
 from dojo.pro.rules.graph import scoped_product_ids, trigger_node, validate_graph
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode, RuleVersion, TriageEngineSettings
+from dojo.pro.rules.models import (
+    ImportGroupCycle,
+    Rule,
+    RuleDelivery,
+    RuleRun,
+    RuleRunNode,
+    RuleVersion,
+    TriageEngineSettings,
+)
 from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
@@ -375,6 +384,11 @@ def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0, source_
     with transaction.atomic():
         rule = Rule.objects.select_for_update(of=("self",)).select_related("owner").filter(id=rule_id).first()
         if rule is None:
+            return None, None
+        # A scan group's run only once its close has committed: a run task delivered before that (or for a cycle
+        # that was deleted) records nothing, and the post-commit dispatch or the close tick's redelivery delivers it.
+        if event.get("cycle_id") and not ImportGroupCycle.objects.filter(id=event["cycle_id"]).exclude(
+                status=CycleStatus.OPEN).exists():
             return None, None
         stalled_before = timezone.now() - timedelta(minutes=STALL_MINUTES)
         RuleRun.objects.filter(rule=rule, status=RunStatus.RUNNING, started__lt=stalled_before).update(

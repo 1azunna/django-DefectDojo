@@ -1167,7 +1167,8 @@ class ImportGroupTest(RulesWorldMixin, DojoTestCase):
                                   now=now or timezone.now()), test
 
     def close(self, now):
-        with patch(GROUP_DISPATCH) as dispatch:
+        """Close due groups (the beat) with the post-commit dispatches executed; returns (closed, queued events)."""
+        with patch(GROUP_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
             closed = import_groups.close(now)
         return closed, [c.kwargs["event"] for c in dispatch.call_args_list]
 
@@ -1250,12 +1251,12 @@ class ImportGroupTest(RulesWorldMixin, DojoTestCase):
         self.land(self.asset_b)
         self.land(self.asset_b, self.zap)
         self.client.force_login(self.admin)
-        with patch(GROUP_DISPATCH) as dispatch:
+        with patch(GROUP_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
             self.client.post(reverse("pro_rule_run_now", args=(rule.id,)))
         statuses = sorted(c.kwargs["event"]["status"] for c in dispatch.call_args_list)
         self.assertEqual(["complete", "incomplete"], statuses)
         self.assertFalse(ImportGroupCycle.objects.filter(status=CycleStatus.OPEN).exists())
-        with patch(GROUP_DISPATCH) as dispatch:
+        with patch(GROUP_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
             self.client.post(reverse("pro_rule_run_now", args=(rule.id,)))
         dispatch.assert_not_called()
 
@@ -1339,3 +1340,54 @@ class ImportGroupTest(RulesWorldMixin, DojoTestCase):
                       caught.exception.errors)
         with self.assertRaises(services.RuleValidationError):
             self.save(import_group(on_failure="fail_fast"), GROUP_ALERT, name="Fail fast")
+
+    def test_two_closers_racing_only_one_wins(self):
+        self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        stale = ImportGroupCycle.objects.get()  # both closers read the cycle while it was open
+        now = timezone.now()
+        with patch(GROUP_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            first = import_groups.close_one(stale, CycleStatus.INCOMPLETE, now)
+            second = import_groups.close_one(stale, CycleStatus.COMPLETE, now)
+        self.assertEqual((True, False), (first, second))
+        self.assertEqual(1, dispatch.call_count)
+        self.assertEqual(CycleStatus.INCOMPLETE, ImportGroupCycle.objects.get().status)
+
+    def test_close_queues_the_run_only_after_commit(self):
+        self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        with patch(GROUP_DISPATCH) as dispatch, self.captureOnCommitCallbacks(execute=False) as callbacks:
+            self.assertEqual(1, import_groups.close(timezone.now() + timedelta(hours=2)))
+            dispatch.assert_not_called()
+        with patch(GROUP_DISPATCH) as dispatch:
+            for callback in callbacks:
+                callback()
+        self.assertEqual(ImportGroupCycle.objects.get().id, dispatch.call_args.kwargs["event"]["cycle_id"])
+
+    def test_a_run_delivered_before_the_close_commits_cannot_consume_the_cycle(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        self.land(self.asset_a, self.zap)
+        cycle = ImportGroupCycle.objects.get()
+        early = {"type": "import_group.closed", "cycle_id": cycle.id, "status": "complete"}
+        # The cycle is still open (its close has not committed): the task records nothing and runs nothing.
+        self.assertIsNone(tasks.run_rule_task(rule.id, trigger="import_group", event=early))
+        self.assertFalse(RuleRun.objects.filter(rule=rule).exists())
+        _closed, events = self.close(timezone.now() + timedelta(minutes=5))
+        run = self.run_rule(rule, event=events[0], trigger="import_group")
+        self.assertEqual((2, 1), (run.stats["scanned"], RuleDelivery.objects.filter(run=run).count()))
+
+    def test_a_refused_queue_is_redelivered_by_the_tick(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        now = timezone.now() + timedelta(hours=2)
+        with patch(GROUP_DISPATCH, side_effect=RuntimeError("broker down")), \
+                self.captureOnCommitCallbacks(execute=True):
+            import_groups.close(now)
+        cycle = ImportGroupCycle.objects.get()
+        self.assertEqual(CycleStatus.INCOMPLETE, cycle.status)
+        self.assertEqual((0, []), self.close(now + timedelta(minutes=5)))  # too early: its run may be on its way
+        _closed, events = self.close(now + timedelta(minutes=11))
+        self.assertEqual([cycle.id], [e["cycle_id"] for e in events])
+        self.run_rule(rule, event=events[0], trigger="import_group")
+        self.assertEqual((0, []), self.close(now + timedelta(minutes=12)))  # it ran: nothing more to deliver

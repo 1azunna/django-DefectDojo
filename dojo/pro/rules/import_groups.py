@@ -38,6 +38,9 @@ from dojo.pro.rules.models import ImportGroupCycle, Rule
 from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
+# A closed cycle with no run is queued again once it is this old, for this long after closing.
+REDELIVER_AFTER = timedelta(minutes=10)
+REDELIVER_WINDOW = timedelta(days=2)
 
 
 def _config(rule):
@@ -140,13 +143,63 @@ def closing_status(cycle, config, now, *, force=False):
     return None
 
 
+def _dispatch_run(rule_id, cycle_id, status, product_id, closed_at):
+    from dojo.pro.rules.tasks import run_rule_task  # noqa: PLC0415 -- tasks import this module
+
+    event = {"type": "import_group.closed", "source": "import_group", "cycle_id": cycle_id, "status": status,
+             "product_ids": [product_id], "occurred_at": closed_at.isoformat(), "hand_started": False, "depth": 0,
+             "rule_path": []}
+    dojo_dispatch_task(run_rule_task, rule_id, trigger="import_group", event=event, force_async=True)
+
+
+def close_one(cycle, status, now, *, listening=True):
+    """
+    Close ``cycle`` with ``status`` unless another closer already did (a conditional update: exactly one closer wins),
+    and queue its run after the close commits, so the run always sees the cycle closed. True when this call won.
+    """
+    with transaction.atomic():
+        won = ImportGroupCycle.objects.filter(id=cycle.id, status=CycleStatus.OPEN).update(status=status, closed_at=now)
+        if won and listening:
+            rule_id, cycle_id, product_id = cycle.rule_id, cycle.id, cycle.product_id
+            # robust: a refused queue is logged and the cycle is redelivered by the next tick (redeliver()).
+            transaction.on_commit(lambda: _dispatch_run(rule_id, cycle_id, status, product_id, now), robust=True)
+    return bool(won)
+
+
+def redeliver(now):
+    """
+    Queue again the closed cycles of enabled rules that have no run yet (their queue refused, or the task was lost),
+    closed between REDELIVER_WINDOW and REDELIVER_AFTER ago, at most MAX_GROUP_CYCLES_PER_TICK. claim_run refuses a
+    second run of a rule for one cycle, so a cycle whose run is merely queued is not run twice.
+    """
+    from dojo.pro.rules.models import RuleRun  # noqa: PLC0415 -- models import nothing from here; kept local for clarity
+
+    candidates = list(ImportGroupCycle.objects.exclude(status=CycleStatus.OPEN).filter(
+        rule__enabled=True, rule__trigger_type=IMPORT_GROUP_TRIGGER, closed_at__gte=now - REDELIVER_WINDOW,
+        closed_at__lte=now - REDELIVER_AFTER).order_by("closed_at", "id")
+        .values_list("id", "rule_id", "status", "product_id", "closed_at")[:MAX_GROUP_CYCLES_PER_TICK])
+    if not candidates:
+        return 0
+    ran = set(RuleRun.objects.filter(event__cycle_id__in=[c[0] for c in candidates])
+              .values_list("event__cycle_id", flat=True))
+    queued = 0
+    for cycle_id, rule_id, status, product_id, closed_at in candidates:
+        if cycle_id in ran:
+            continue
+        try:
+            _dispatch_run(rule_id, cycle_id, status, product_id, closed_at)
+            queued += 1
+        except Exception:
+            logger.exception("Could not queue the run of scan group %s again", cycle_id)
+    return queued
+
+
 def close(now=None, *, rule_ids=None, force=False):
     """
     Close the open cycles that are due (all of ``rule_ids``' open cycles when ``force``), at most
-    MAX_GROUP_CYCLES_PER_TICK, and queue one run per closure. A disabled or changed rule's cycles close without a run.
+    MAX_GROUP_CYCLES_PER_TICK, and queue one run per closure after it commits. A disabled or changed rule's cycles
+    close without a run. The beat's call (no ``rule_ids``) also redelivers closed cycles whose run never started.
     """
-    from dojo.pro.rules.tasks import run_rule_task  # noqa: PLC0415 -- tasks import this module
-
     now = now or timezone.now()
     cycles = ImportGroupCycle.objects.filter(status=CycleStatus.OPEN).select_related("rule")
     if rule_ids is not None:
@@ -156,20 +209,10 @@ def close(now=None, *, rule_ids=None, force=False):
         config = _config(cycle.rule)
         listening = cycle.rule.enabled and config is not None
         status = closing_status(cycle, config or {}, now, force=force or not listening)
-        if status is None:
-            continue
-        with transaction.atomic():
-            if not ImportGroupCycle.objects.filter(id=cycle.id, status=CycleStatus.OPEN).update(status=status,
-                                                                                                 closed_at=now):
-                continue
-            if listening:
-                event = {"type": "import_group.closed", "source": "import_group", "cycle_id": cycle.id,
-                         "status": status, "product_ids": [cycle.product_id], "occurred_at": now.isoformat(),
-                         "hand_started": False, "depth": 0, "rule_path": []}
-                # Inside the transaction: a refused queue leaves the cycle open for the next tick.
-                dojo_dispatch_task(run_rule_task, cycle.rule_id, trigger="import_group", event=event,
-                                   force_async=True)
-                closed += 1
+        if status is not None and close_one(cycle, status, now, listening=listening) and listening:
+            closed += 1
+    if rule_ids is None:
+        redeliver(now)
     return closed
 
 
