@@ -3089,28 +3089,30 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 .dd-inline-field--cell > .dd-inline-field__editor { position: static; flex-basis: 100%; min-width: 14rem; margin-top: .35rem; box-shadow: none; }
 
 /* Sidebar Presets (Settings > UI Defaults > Sidebar Presets, P5 5.3): Pro's picker bar, entry tree and row switches. */
-.dd-switch {
-  appearance: none; -webkit-appearance: none; position: relative; display: inline-block; flex: 0 0 auto;
-  width: 2.5rem; height: 1.4rem; margin: 0; border: 0; border-radius: 1rem; cursor: pointer;
-  background: var(--dd-line-2); transition: background-color .15s; vertical-align: middle;
+/* input[type=checkbox] sizes every checkbox with !important (above), so the switch restates its box the same way. */
+input.dd-switch[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; position: relative; display: inline-block !important; flex: 0 0 auto;
+  width: 2.5rem !important; height: 1.4rem !important; margin: 0; border: 0 !important; border-radius: 1rem; cursor: pointer;
+  background: var(--dd-line-2); background-image: none; color: transparent; transition: background-color .15s;
+  vertical-align: middle;
 }
 .dd-switch::after {
   content: ""; position: absolute; top: .2rem; inset-inline-start: .2rem; width: 1rem; height: 1rem; border-radius: 50%;
   background: var(--dd-card-bg); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: inset-inline-start .15s;
 }
-.dd-switch:checked { background: var(--dd-accent); }
+input.dd-switch[type="checkbox"]:checked { background: var(--dd-accent); background-image: none; }
 .dd-switch:checked::after { inset-inline-start: 1.3rem; }
 .dd-switch:focus-visible { outline: 2px solid var(--dd-accent); outline-offset: 2px; }
 .dd-switch:disabled, .dd-switch[aria-disabled="true"] { cursor: default; opacity: .55; }
 .dd-preset-bar {
-  display: flex; align-items: stretch; min-height: 2.5rem; border: 1px solid var(--dd-line-2); border-radius: .5rem;
+  display: flex; flex-wrap: wrap; align-items: stretch; min-height: 2.5rem; border: 1px solid var(--dd-line-2); border-radius: .5rem;
   background: var(--dd-card-bg); overflow: hidden;
 }
-.dd-preset-bar > .dd-listbox, .dd-preset-bar > select { flex: 1 1 auto; min-width: 0; }
+.dd-preset-bar > .dd-listbox, .dd-preset-bar > select { flex: 1 1 12rem; min-width: 0; }
 .dd-preset-bar > .dd-listbox { display: block; }
 .dd-preset-bar .dd-listbox__trigger, .dd-preset-bar > select { height: 100%; border: 0; border-radius: 0; box-shadow: none; }
 .dd-preset-bar__btn {
-  display: inline-flex; align-items: center; gap: .45rem; padding: 0 .9rem; border: 0; border-inline-start: 1px solid var(--dd-line-2);
+  display: inline-flex; align-items: center; gap: .45rem; min-height: 2.5rem; padding: 0 .9rem; border: 0; border-inline-start: 1px solid var(--dd-line-2);
   background: var(--dd-segmented-bg); color: var(--dd-text); font-size: .9rem; white-space: nowrap; cursor: pointer; text-decoration: none;
 }
 .dd-preset-bar__btn:hover { background: var(--dd-hover); color: var(--dd-text); text-decoration: none; }
@@ -3122,11 +3124,12 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 .dd-preset-bar__links { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: 0 .75rem; }
 .dd-preset-tree { display: flex; flex-direction: column; }
 .dd-preset-row {
-  --dd-preset-depth: 0; display: flex; align-items: center; gap: .5rem; min-height: 2rem;
+  --dd-preset-depth: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; min-height: 2rem;
   padding: .2rem 1rem .2rem calc(1rem + var(--dd-preset-depth) * 1.6rem); border-top: 1px solid var(--dd-line); color: var(--dd-text);
 }
 .dd-preset-row[hidden] { display: none; }
-.dd-preset-row--section { font-size: .8rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: var(--dd-segmented-bg); }
+.dd-preset-row--section { font-size: .8rem; font-weight: 700; letter-spacing: .04em; background: var(--dd-segmented-bg); }
+.dd-preset-row--section > .dd-preset-row__label { text-transform: uppercase; }
 .dd-preset-row--group > .dd-preset-row__label { font-weight: 600; }
 .dd-preset-row__caret {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 1.25rem; width: 1.25rem; height: 1.25rem;
@@ -3135,8 +3138,15 @@ details.dd-plan-section:not([open]) > .dd-plan-section__head { border-bottom: 0;
 span.dd-preset-row__caret { cursor: default; }
 .dd-preset-row__caret[aria-expanded="false"] > i { transform: rotate(-90deg); }
 .dd-preset-row__icon { color: var(--dd-muted); }
-.dd-preset-row__label { min-width: 0; overflow-wrap: anywhere; }
-.dd-preset-row__switch { margin-inline-start: auto; }
+.dd-preset-row__label { min-width: 0; overflow-wrap: break-word; }
+@media (max-width: 575px) {
+  .dd-preset-row { padding-inline-start: calc(.75rem + var(--dd-preset-depth) * .9rem); }
+  .dd-preset-bar > .dd-listbox, .dd-preset-bar > select { flex-basis: 100%; border-bottom: 1px solid var(--dd-line-2); }
+  .dd-preset-bar > form, .dd-preset-bar > a { flex: 1 1 auto; display: flex; }
+  .dd-preset-bar__btn { flex: 1 1 auto; justify-content: center; }
+  .dd-preset-bar > noscript + form .dd-preset-bar__btn, .dd-preset-bar > noscript + .dd-preset-bar__btn { border-inline-start: 0; }
+}
+.dd-preset-row > input.dd-preset-row__switch { margin-inline-start: auto; }
 .dd-preset-row.is-hidden > .dd-preset-row__label { color: var(--dd-muted); text-decoration: line-through; }
 .dd-preset-row.is-inherited > .dd-preset-row__switch { opacity: .55; }
 .dd-preset-row .dd-tag[hidden] { display: none; }

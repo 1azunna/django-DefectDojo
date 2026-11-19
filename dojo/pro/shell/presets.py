@@ -255,7 +255,8 @@ def editor_sections(user, hidden, known=()) -> dict:
             # Name the outermost section or group whose own switch is off.
             row["inherited_from"] = _hiding_ancestor(row["parent"], section, hidden) if inherited else ""
             row["effective"] = row["hidden"] or inherited
-            row["is_new"] = bool(known) and row["key"] not in known
+            # Always-shown entries are not preset keys, so a saved preset never lists them as known.
+            row["is_new"] = bool(known) and not row["always_shown"] and row["key"] not in known
             effective[row["key"]] = row["effective"]
         section["shown"] = sum(1 for r in section["rows"] if not r["effective"])
         section["total"] = len(section["rows"])

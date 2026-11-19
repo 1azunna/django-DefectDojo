@@ -262,6 +262,15 @@ class SidebarPresetTests(DojoTestCase):
         self.assertTrue(rows["findings.all"]["visible_to_viewer"])
         self.assertTrue(rows["home"]["always_shown"])
 
+    def test_editor_marks_entries_new_since_last_saved(self):
+        preset = presets.create_preset(self.reader, name="Fresh", hidden_keys=["tests"])
+        editor = presets.editor_sections(self.reader, preset.hidden_keys, preset.known_keys)
+        self.assertEqual(0, editor["new"])
+        preset.known_keys = [key for key in preset.known_keys if key != "archived"]
+        editor = presets.editor_sections(self.reader, preset.hidden_keys, preset.known_keys)
+        new = [row["key"] for section in editor["sections"] for row in section["rows"] if row["is_new"]]
+        self.assertEqual((1, ["archived"]), (editor["new"], new))
+
     # --- the requests -----------------------------------------------------
 
     def test_writes_need_csrf(self):
