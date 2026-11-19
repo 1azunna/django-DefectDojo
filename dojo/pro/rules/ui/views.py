@@ -34,6 +34,7 @@ from dojo.pro.archived import live
 from dojo.pro.reporting.models import ReportTemplate
 from dojo.pro.rules import nodes, recipients, services, vex, webhooks
 from dojo.pro.rules.constants import (
+    IMPORT_GROUP_TRIGGER,
     MANUAL_TRIGGER,
     PREVIEW_DEFAULT_LIMIT,
     PREVIEW_MAX_LIMIT,
@@ -319,6 +320,19 @@ def rule_run_now(request, rule_id):
         if request.headers.get("Accept", "").startswith("application/json"):
             return JsonResponse({"ok": False, "message": text}, status=400)
         messages.error(request, text)
+        return redirect(_safe_next(request, reverse("pro_rules")))
+    if rule.trigger_type == IMPORT_GROUP_TRIGGER:
+        # Run Now closes the rule's open groups (complete when every expected scan arrived, else incomplete); each
+        # closure queues one run.
+        from dojo.pro.rules import import_groups  # noqa: PLC0415 -- import_groups imports the task module
+
+        closed = import_groups.close(rule_ids=[rule.id], force=True)
+        text = (_("%(n)s open group(s) of %(rule)s closed. Their runs appear under Runs.") % {"n": closed, "rule": rule.name}
+                if closed else _("No group of %(rule)s is open, so there is nothing to run.") % {"rule": rule.name})
+        if request.headers.get("Accept", "").startswith("application/json"):
+            return JsonResponse({"ok": bool(closed), "message": text,
+                                 "runs_url": reverse("pro_rule_runs") + f"?rule={rule.id}"})
+        (messages.success if closed else messages.info)(request, text)
         return redirect(_safe_next(request, reverse("pro_rules")))
     event = {"type": "manual", "source": "manual", "hand_started": True, "actor_user_id": request.user.id,
              "occurred_at": timezone.now().isoformat(), "depth": 0, "rule_path": []}

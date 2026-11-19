@@ -16,7 +16,7 @@ def _chain(*steps):
                             "position": {"x": 0, "y": (index - 1) * 140}})
         if index > 1:
             previous = graph_nodes[index - 2]
-            handle = "true" if previous["type"] == "filter.if" else "out"
+            handle = {"filter.if": "true", "trigger.import_group": "complete"}.get(previous["type"], "out")
             edges.append({"id": f"en{index - 1}-n{index}-{handle}", "source": previous["id"], "target": node_id,
                           "sourceHandle": handle})
     return {"nodes": graph_nodes, "edges": edges}
@@ -141,6 +141,25 @@ TEMPLATES = (
             ("notify.alert", {"title": "Missing scans: {{ ctx.rule_name }}",
                               "description": "{{ ctx.count }} asset and scan type pair(s) have had no scan within "
                                              "the expected interval.",
+                              "recipients": []}),
+        ),
+    },
+)
+TEMPLATES += (
+    {
+        "slug": "scan-group-landed", "category": _("Imports"),
+        "name": _("Report when a group of scans has landed"),
+        "description": _("Waits for every scan type an asset received in the last 30 days to land again (or the types "
+                         "you list), then raises an in-app alert with what arrived."),
+        "steps": (_("Every listed scan landed"), _("Raise an in-app alert")),
+        "setup": (_("Keep 'Every scan type seen recently', or list the scan types your pipeline runs."),
+                  _("Pick the alert recipients.")),
+        "graph": _chain(
+            ("trigger.import_group", {"products": [], "membership_mode": "learned", "members": [],
+                                      "lookback_days": 30, "correlate_by": "none", "tag_prefix": "",
+                                      "cycle_mode": "rolling", "max_wait_minutes": 1440, "settle_minutes": 2,
+                                      "on_failure": "wait_for_deadline"}),
+            ("notify.alert", {"title": "Scans landed: {{ ctx.rule_name }}", "description": "{{ ctx.import_summary }}",
                               "recipients": []}),
         ),
     },

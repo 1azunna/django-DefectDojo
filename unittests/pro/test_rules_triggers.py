@@ -5,11 +5,11 @@ from unittest.mock import patch
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Product, Test
+from dojo.models import Product, Test, Test_Import, Test_Type
 from dojo.pro.hooks import ImportEvent
-from dojo.pro.rules import services, signals, tasks
-from dojo.pro.rules.constants import DeliveryStatus
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode
+from dojo.pro.rules import import_groups, services, signals, tasks
+from dojo.pro.rules.constants import CycleStatus, DeliveryStatus
+from dojo.pro.rules.models import ImportGroupCycle, Rule, RuleDelivery, RuleRun, RuleRunNode
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
@@ -1124,3 +1124,218 @@ class ScanAbsenceTest(RulesWorldMixin, DojoTestCase):
                 self.save(scan_absence(days), ABSENCE_ALERT, name=f"Interval {days}")
             self.assertIn("On a Missing Scan: Expected within (days) must be between 1 and 365.", caught.exception.errors)
         self.save(scan_absence(365), ABSENCE_ALERT, name="Interval 365")
+
+
+GROUP_DISPATCH = "dojo.pro.rules.import_groups.dojo_dispatch_task"
+
+
+def import_group(members=("Pro Unit Scan", "ZAP Scan"), **extra):
+    config = {"products": [], "membership_mode": "explicit", "members": list(members), "lookback_days": 30,
+              "correlate_by": "none", "tag_prefix": "", "cycle_mode": "rolling", "max_wait_minutes": 60,
+              "settle_minutes": 2, "on_failure": "wait_for_deadline", **extra}
+    return ("trigger.import_group", config)
+
+
+GROUP_ALERT = ("notify.alert", {"title": "Group {{ ctx.cycle_status }}", "description": "{{ ctx.import_summary }}",
+                                "recipients": []})
+
+
+class ImportGroupTest(RulesWorldMixin, DojoTestCase):
+
+    """When a Group of Scans Has Landed: cycles opened by imports, closed complete or incomplete, one run each."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.zap, _ = Test_Type.objects.get_or_create(name="ZAP Scan")
+
+    @classmethod
+    def save(cls, *steps, name="Rule", user=None, mode="live", enabled=True):
+        """As RulesWorldMixin.save, but the chain continues on the trigger's first output (complete)."""
+        from unittests.pro.test_rules_webhooks import flow  # noqa: PLC0415 -- shared graph helper
+
+        return services.save_rule(user=user or cls.admin, name=name, mode=mode, enabled=enabled, graph=flow(*steps))
+
+    def land(self, asset, test_type=None, *, now=None, build_id=None, tags=()):
+        test = Test.objects.create(engagement=self.test_a.engagement if asset == self.asset_a else self.test_b.engagement,
+                                   test_type=test_type or self.test_type, scan_type=(test_type or self.test_type).name,
+                                   target_start=timezone.now(), target_end=timezone.now())
+        if tags:
+            test.tags.add(*tags)
+        test_import = Test_Import.objects.create(test=test, type="import", build_id=build_id)
+        return import_groups.feed({"test_id": test.id, "test_import_id": test_import.id},
+                                  now=now or timezone.now()), test
+
+    def close(self, now):
+        with patch(GROUP_DISPATCH) as dispatch:
+            closed = import_groups.close(now)
+        return closed, [c.kwargs["event"] for c in dispatch.call_args_list]
+
+    def test_first_arrival_opens_cycle(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        now = timezone.now()
+        touched, test = self.land(self.asset_a, now=now)
+        self.assertEqual(1, touched)
+        cycle = ImportGroupCycle.objects.get()
+        self.assertEqual((rule.id, self.asset_a.id, "", CycleStatus.OPEN, ["Pro Unit Scan", "ZAP Scan"]),
+                         (cycle.rule_id, cycle.product_id, cycle.group_key, cycle.status, cycle.expected))
+        self.assertEqual(test.id, cycle.members["Pro Unit Scan"]["test_id"])
+        self.assertEqual(now + timedelta(minutes=60), cycle.deadline)
+
+    def test_same_type_replaces_member(self):
+        self.save(import_group(), GROUP_ALERT, name="Group")
+        _touched, first = self.land(self.asset_a)
+        later = timezone.now() + timedelta(minutes=5)
+        _touched, second = self.land(self.asset_a, now=later)
+        cycle = ImportGroupCycle.objects.get()
+        self.assertEqual(second.id, cycle.members["Pro Unit Scan"]["test_id"])
+        self.assertEqual(later, cycle.last_arrival_at)
+        self.assertNotEqual(first.id, second.id)
+
+    def test_complete_after_settle(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        now = timezone.now()
+        self.land(self.asset_a, now=now)
+        self.land(self.asset_a, self.zap, now=now + timedelta(minutes=1))
+        self.assertEqual((0, []), self.close(now + timedelta(minutes=2)))  # settling
+        closed, events = self.close(now + timedelta(minutes=3, seconds=1))
+        self.assertEqual(1, closed)
+        self.assertEqual("complete", events[0]["status"])
+        self.assertEqual((0, []), self.close(now + timedelta(minutes=4)))  # closed once
+        run = self.run_rule(rule, event=events[0], trigger="import_group")
+        self.assertEqual("S", run.status, run.error)
+        trigger = RuleRunNode.objects.get(run=run, node_id="n1")
+        self.assertEqual(({"complete": 2}, {"arrived": 2, "expected": 2}), (trigger.output_counts, trigger.summary))
+        delivery = RuleDelivery.objects.get(run=run)
+        self.assertEqual("Group complete", delivery.title)
+        self.assertEqual("2 of 2 scans landed: Pro Unit Scan, ZAP Scan", delivery.payload["description"])
+        self.assertEqual(("scan", ["arrived", "arrived"]),
+                         (delivery.payload["entity"], [i["status"] for i in delivery.payload["items"]]))
+        # The same closure delivered twice runs the rule once.
+        self.assertIsNone(tasks.run_rule_task(rule.id, trigger="import_group", event=events[0]))
+
+    def test_incomplete_at_deadline(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        now = timezone.now()
+        self.land(self.asset_a, now=now)
+        self.assertEqual((0, []), self.close(now + timedelta(minutes=59)))
+        closed, events = self.close(now + timedelta(minutes=60))
+        self.assertEqual((1, "incomplete"), (closed, events[0]["status"]))
+        run = self.run_rule(rule, event=events[0], trigger="import_group")
+        trigger = RuleRunNode.objects.get(run=run, node_id="n1")
+        self.assertEqual(({"incomplete": 2}, {"arrived": 1, "expected": 2}), (trigger.output_counts, trigger.summary))
+        # The alert hangs off "complete", so an incomplete group sends nothing.
+        self.assertFalse(RuleDelivery.objects.filter(run=run).exists())
+        self.assertEqual(0, RuleRunNode.objects.get(run=run, node_id="n2").input_count)
+
+    def test_group_by_build_id_separates_cycles(self):
+        self.save(import_group(correlate_by="build_id"), GROUP_ALERT, name="Group")
+        self.land(self.asset_a, build_id="b1")
+        self.land(self.asset_a, build_id="b2")
+        self.land(self.asset_a, self.zap, build_id="b1")
+        cycles = {c.group_key: c for c in ImportGroupCycle.objects.all()}
+        self.assertEqual({"b1", "b2"}, set(cycles))
+        self.assertEqual({"Pro Unit Scan", "ZAP Scan"}, set(cycles["b1"].members))
+        self.assertEqual({"Pro Unit Scan"}, set(cycles["b2"].members))
+
+    def test_group_by_test_tag_prefix(self):
+        self.save(import_group(correlate_by="test_tag", tag_prefix="pipeline:"), GROUP_ALERT, name="Group")
+        self.land(self.asset_a, tags=("alpha", "pipeline:42"))
+        self.land(self.asset_a, self.zap, tags=("pipeline:43",))
+        self.assertEqual({"pipeline:42", "pipeline:43"}, set(ImportGroupCycle.objects.values_list("group_key", flat=True)))
+
+    def test_run_now_closes_open_cycles(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        self.land(self.asset_b)
+        self.land(self.asset_b, self.zap)
+        self.client.force_login(self.admin)
+        with patch(GROUP_DISPATCH) as dispatch:
+            self.client.post(reverse("pro_rule_run_now", args=(rule.id,)))
+        statuses = sorted(c.kwargs["event"]["status"] for c in dispatch.call_args_list)
+        self.assertEqual(["complete", "incomplete"], statuses)
+        self.assertFalse(ImportGroupCycle.objects.filter(status=CycleStatus.OPEN).exists())
+        with patch(GROUP_DISPATCH) as dispatch:
+            self.client.post(reverse("pro_rule_run_now", args=(rule.id,)))
+        dispatch.assert_not_called()
+
+    def test_out_of_scope_import_ignored(self):
+        self.save(import_group(products=[self.asset_a.id]), GROUP_ALERT, name="Scoped")
+        self.assertEqual(0, self.land(self.asset_b)[0])
+        other, _ = Test_Type.objects.get_or_create(name="Other Scan")
+        self.assertEqual(0, self.land(self.asset_a, other)[0])
+        self.assertFalse(ImportGroupCycle.objects.exists())
+
+    def test_owner_who_cannot_see_the_asset_is_not_fed(self):
+        self.save(import_group(), GROUP_ALERT, name="Reader group", user=self.reader)
+        self.assertEqual(0, self.land(self.asset_b)[0])
+        self.assertEqual(1, self.land(self.asset_a)[0])
+
+    def test_archived_asset_not_fed(self):
+        self.save(import_group(), GROUP_ALERT, name="Group")
+        Product.objects.filter(id=self.asset_b.id).update(archived_at=timezone.now())
+        self.assertEqual(0, self.land(self.asset_b)[0])
+
+    def test_asset_archived_after_closing_runs_with_no_items(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        self.land(self.asset_a, self.zap)
+        _closed, events = self.close(timezone.now() + timedelta(minutes=5))
+        Product.objects.filter(id=self.asset_a.id).update(archived_at=timezone.now())
+        run = self.run_rule(rule, event=events[0], trigger="import_group")
+        self.assertEqual((0, {"asset_unavailable": 1}),
+                         (run.stats["scanned"], RuleRunNode.objects.get(run=run, node_id="n1").summary))
+        self.assertFalse(RuleDelivery.objects.filter(run=run).exists())
+
+    def test_learned_mode_expects_recent_types(self):
+        Test_Import.objects.create(test=self.test_a, type="import")
+        old = Test.objects.create(engagement=self.test_a.engagement, test_type=self.zap, scan_type="ZAP Scan",
+                                  target_start=timezone.now(), target_end=timezone.now())
+        Test_Import.objects.filter(id=Test_Import.objects.create(test=old, type="import").id).update(
+            created=timezone.now() - timedelta(days=40))
+        self.save(import_group(membership_mode="learned", members=[], lookback_days=30), GROUP_ALERT, name="Learned")
+        self.land(self.asset_a)
+        self.assertEqual(["Pro Unit Scan"], ImportGroupCycle.objects.get().expected)
+
+    def test_hook_queues_the_feed_after_commit_only_with_a_group_rule(self):
+        event = ImportEvent(test_id=self.test_a.id, product_id=self.asset_a.id, test_import_id=None, reimport=False,
+                            user_id=self.admin.id)
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            signals.on_import(event)
+        self.assertEqual([], callbacks)
+        self.save(import_group(), GROUP_ALERT, name="Group")
+        with patch("dojo.pro.rules.signals.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=False) as callbacks:
+            signals.on_import(event)
+            dispatch.assert_not_called()
+        with patch("dojo.pro.rules.signals.dojo_dispatch_task") as dispatch:
+            callbacks[0]()
+        self.assertEqual(tasks.feed_import_groups, dispatch.call_args.args[0])
+        self.assertEqual(self.test_a.id, dispatch.call_args.args[1]["test_id"])
+        self.assertTrue(dispatch.call_args.kwargs["force_async"])
+
+    def test_one_open_cycle_per_rule_asset_and_key(self):
+        from django.db import IntegrityError, transaction  # noqa: PLC0415 -- test-local
+
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ImportGroupCycle.objects.create(rule=rule, product=self.asset_a, group_key="", deadline=timezone.now())
+
+    def test_disabled_rule_closes_without_a_run(self):
+        rule = self.save(import_group(), GROUP_ALERT, name="Group")
+        self.land(self.asset_a)
+        Rule.objects.filter(id=rule.id).update(enabled=False)
+        self.assertEqual((0, []), self.close(timezone.now()))
+        self.assertEqual(CycleStatus.INCOMPLETE, ImportGroupCycle.objects.get().status)
+
+    def test_finding_node_after_group_trigger_refused(self):
+        with self.assertRaises(services.RuleValidationError) as caught:
+            self.save(import_group(), ("finding.add_tags", {"tags": ["x"]}), name="Bad")
+        self.assertIn("Add Tags works on findings; this rule's trigger emits scans.", caught.exception.errors)
+        with self.assertRaises(services.RuleValidationError) as caught:
+            self.save(import_group(members=()), GROUP_ALERT, name="Empty")
+        self.assertIn("When a Group of Scans Has Landed: List the scan types the group waits for.",
+                      caught.exception.errors)
+        with self.assertRaises(services.RuleValidationError):
+            self.save(import_group(on_failure="fail_fast"), GROUP_ALERT, name="Fail fast")

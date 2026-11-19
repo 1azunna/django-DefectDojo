@@ -57,6 +57,7 @@ class Frequency(models.TextChoices):
 ENTITY_FINDING = "finding"
 ENTITY_PAYLOAD = "payload"
 ENTITY_ASSET = "asset"
+ENTITY_SCAN = "scan"
 
 # Trigger node types whose runs are started by an import (see signals.on_import).
 FINDING_TRIGGER = "trigger.finding"
@@ -70,6 +71,12 @@ SCAN_ABSENCE_TRIGGER = "trigger.scan_absence"
 SCHEDULED_TRIGGERS = (SCHEDULE_TRIGGER, SCAN_ABSENCE_TRIGGER)
 # On a Missing Scan: asset and scan type pairs one run may report (never-imported pairs first, then most overdue).
 MAX_SCAN_ABSENCE_ITEMS = 5000
+IMPORT_GROUP_TRIGGER = "trigger.import_group"
+# When a Group of Scans Has Landed: cycles one close_import_groups tick looks at, and the bounds of its fields.
+MAX_GROUP_CYCLES_PER_TICK = 500
+MAX_GROUP_WAIT_MINUTES = 43_200
+MAX_GROUP_SETTLE_MINUTES = 1440
+MAX_GROUP_MEMBERS = 50
 LOOKUP_NODE = "lookup.finding"
 FINDING_EVENTS = ("created", "updated", "closed", "reopened", "any")
 MAX_CASCADE_DEPTH = 3
@@ -151,6 +158,12 @@ class AuthMode(models.TextChoices):
     HEADER = "header", _("Shared Secret Header")
     HMAC_SHA256 = "hmac_sha256", _("HMAC-SHA256 Signature")
     BASIC = "basic", _("HTTP Basic")
+
+
+class CycleStatus(models.TextChoices):
+    OPEN = "open", _("Open")
+    COMPLETE = "complete", _("Complete")
+    INCOMPLETE = "incomplete", _("Incomplete")
 
 
 class ReceiptStatus(models.TextChoices):

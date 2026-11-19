@@ -35,7 +35,9 @@ from dojo.pro.rules.constants import (
     ENTITY_ASSET,
     ENTITY_FINDING,
     ENTITY_PAYLOAD,
+    ENTITY_SCAN,
     FINDING_TRIGGER,
+    IMPORT_GROUP_TRIGGER,
     IMPORT_TRIGGER,
     LOOKUP_NODE,
     MAX_ITEM_DELIVERIES,
@@ -150,6 +152,8 @@ class Executor:
         # The webhook item each finding was found for by "Find Findings by a Value" (its webhook.fields).
         self.finding_items = {}
         self.trigger_summary = {}
+        # The trigger's output the items leave on (When a Group of Scans Has Landed: complete or incomplete).
+        self.trigger_handle = None
 
     @staticmethod
     def _is_items(ids):
@@ -293,6 +297,28 @@ class Executor:
             self.items[item["key"]] = item
             keys.append(item["key"])
         return keys
+
+    def scope_import_group(self):
+        """The scan items of the closed cycle that woke the rule: on ``complete`` or ``incomplete`` (preview: none)."""
+        from dojo.pro.rules import import_groups  # noqa: PLC0415 -- import_groups imports the task module
+        from dojo.pro.rules.models import ImportGroupCycle  # noqa: PLC0415 -- see above
+
+        self.result.entity = ENTITY_SCAN
+        cycle = ImportGroupCycle.objects.select_related("rule").filter(
+            id=self.event.get("cycle_id"), rule_id=getattr(self.rule, "id", None)).first()
+        if cycle is None:
+            self.trigger_summary = {"no_closed_group": 1}
+            return []
+        status, scan_items, ctx = import_groups.items(cycle, self.owner)
+        if status is None:
+            self.trigger_summary = {"asset_unavailable": 1}
+            return []
+        self.trigger_handle = status
+        self.ctx.update(ctx)
+        for item in scan_items:
+            self.items[item["key"]] = item
+        self.trigger_summary = {"arrived": ctx["arrived_count"], "expected": ctx["expected_count"]}
+        return [item["key"] for item in scan_items]
 
     # -------------------------------------------------------------------------------------------- nodes
 
@@ -564,14 +590,17 @@ class Executor:
                         ids = self.scope_webhook_items(node)
                     elif node["type"] == SCAN_ABSENCE_TRIGGER:
                         ids = self.scope_scan_absence(node)
+                    elif node["type"] == IMPORT_GROUP_TRIGGER:
+                        ids = self.scope_import_group()
                     else:
                         ids = self.scope_ids(node)
                     self.result.scanned = len(ids)
                     self.ctx["count"] = len(ids)
                     trace.input_count = 0
-                    trace.output_counts = {"out": len(ids)}
+                    handle = self.trigger_handle or "out"
+                    trace.output_counts = {handle: len(ids)}
                     trace.summary = dict(self.trigger_summary)
-                    outputs[node["id"]] = {"out": ids}
+                    outputs[node["id"]] = {handle: ids}
                     continue
                 ids = []
                 for source, handle in incoming.get(node["id"], []):

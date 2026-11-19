@@ -382,9 +382,10 @@ def claim_run(rule_id, *, trigger, event, triggered_by_id=None, depth=0, source_
             error=_("Marked as errored: no progress for %(n)s minutes.") % {"n": STALL_MINUTES})
         if RuleRun.objects.filter(rule=rule, status=RunStatus.RUNNING).exists():
             return rule, None
-        # A webhook receipt runs each rule once, however often its run task is delivered.
-        if event.get("receipt_id") and RuleRun.objects.filter(rule=rule, event__receipt_id=event["receipt_id"]).exists():
-            return None, None
+        # A webhook receipt or a closed scan group runs each rule once, however often its run task is delivered.
+        for key in ("receipt_id", "cycle_id"):
+            if event.get(key) and RuleRun.objects.filter(rule=rule, **{f"event__{key}": event[key]}).exists():
+                return None, None
         run = RuleRun.objects.create(rule=rule, rule_name=rule.name, rule_version=rule.version, mode=rule.mode,
                                      trigger=trigger, event=event, triggered_by_id=triggered_by_id, depth=depth,
                                      source_run_id=source_run_id)

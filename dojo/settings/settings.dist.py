@@ -1314,6 +1314,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.rules.tasks.retry_dispatch_failed",
         "schedule": crontab(minute="*/15"),
     },
+    "pro-rules-close-import-groups": {
+        "task": "dojo.pro.rules.tasks.close_import_groups",
+        "schedule": crontab(minute="*/5"),
+    },
     "pro-hierarchy-fail-stalled-plans": {
         "task": "dojo.pro.hierarchy.tasks.fail_stalled_change_plans",
         "schedule": timedelta(minutes=10),

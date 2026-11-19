@@ -24,6 +24,7 @@ from dojo.pro.rules.constants import (
     SCHEDULED_TRIGGERS,
     AuthMode,
     Channel,
+    CycleStatus,
     DeliveryStatus,
     Fidelity,
     Mode,
@@ -397,6 +398,36 @@ class WebhookReceipt(models.Model):
     @property
     def can_replay(self):
         return self.status != ReceiptStatus.REJECTED and self.body is not None
+
+
+class ImportGroupCycle(models.Model):
+
+    """
+    One wait of a "When a Group of Scans Has Landed" rule for one asset (and group key): the first expected scan opens
+    it, later ones of the same type replace earlier ones, and close_import_groups closes it complete or incomplete.
+    """
+
+    rule = models.ForeignKey(Rule, on_delete=models.CASCADE, related_name="import_group_cycles")
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    group_key = models.CharField(max_length=255, blank=True, default="")
+    status = models.CharField(max_length=16, choices=CycleStatus.choices, default=CycleStatus.OPEN)
+    # The scan types the group waits for, fixed when it opens: ["Trivy Scan", ...]
+    expected = models.JSONField(default=list, blank=True)
+    # {scan type: {"test_import_id", "test_id", "arrived_at"}}
+    members = models.JSONField(default=dict, blank=True)
+    opened_at = models.DateTimeField(default=timezone.now)
+    last_arrival_at = models.DateTimeField(default=timezone.now)
+    deadline = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "deadline"], name="pro_rules_cycle_status")]
+        constraints = [models.UniqueConstraint(fields=["rule", "product", "group_key"],
+                                               condition=models.Q(status=CycleStatus.OPEN),
+                                               name="pro_rules_one_open_cycle")]
+
+    def __str__(self):
+        return f"{self.rule_id}:{self.product_id}:{self.group_key} {self.status}"
 
 
 class RuleReport(models.Model):

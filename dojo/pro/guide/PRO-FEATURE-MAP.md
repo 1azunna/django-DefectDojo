@@ -105,10 +105,10 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 
 | Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
 |---|---|---|---|---|---|---|---|
-| Act | Triage Engine › Rules (builder, versions, templates) | `/ui/rules-engine-v2/all` | `rules_engine_v2` | Built with deviations | rules `pro_rules` (rules/ui/urls.py:6-24); nav (nav:228-231) | rules-engine.md:45-453; PROG:13-15, PROG:24 | 9 palette nodes are greyed out as "Not available in this build" (`dojo/pro/rules/nodes.py:236-246`). The visual canvas is unclear against Pro (rules-engine.md:371). Accept Risk into an existing acceptance (:218), Preview with planned tags (:269) and engine item kinds (:528) are missing. There is no Rules REST API (:959). |
+| Act | Triage Engine › Rules (builder, versions, templates) | `/ui/rules-engine-v2/all` | `rules_engine_v2` | Built with deviations | rules `pro_rules` (rules/ui/urls.py:6-24); nav (nav:228-231) | rules-engine.md:45-453; PROG:13-15, PROG:24 | 4 palette nodes are greyed out as "Not available in this build" (`nodes.UNAVAILABLE_CATALOGUE`: On Asset Event, Add Asset Tags, Set SLA Configuration, Publish to an SNS Topic); On an Inbound Webhook, Find Findings by a Value, On a Missing Scan, When a Group of Scans Has Landed and Generate a Report are built (P3 3.9, PROGRESS rows). The visual canvas is unclear against Pro (rules-engine.md:371). Accept Risk into an existing acceptance (:218) and Preview with planned tags (:269) are missing; engine item kinds (:528) are built for webhook, asset and scan items only as far as those triggers need (no asset fields vocabulary in the builder). There is no Rules REST API (:959). |
 | Act | Triage Engine › Runs | `/ui/rules-engine-v2/runs` | `rules_engine_v2` | Built (matches Pro) | `pro_rule_runs` (rules/ui/urls.py:8); nav:232 | first wave | — |
 | Act | Triage Engine › Deliveries | `/ui/rules-engine-v2/deliveries` | `rules_engine_v2` | Built (matches Pro) | `pro_rule_deliveries` (rules/ui/urls.py:9); nav:234 | PROG:13 | — |
-| Act | Triage Engine › Webhook Receivers and the Inbound Webhooks gateway | `/ui/rules-engine-v2/webhook-receivers` | `inbound_webhooks` (OFF on the demo) | Locked/stub in fork | palette stubs `trigger.webhook`, `lookup.finding` (nodes.py:240-241); no page | rules-engine.md:620; IG:200 (open) | The demo shows the page with a "Webhook Gateway Turned Off" banner. |
+| Act | Triage Engine › Webhook Receivers and the Inbound Webhooks gateway | `/ui/rules-engine-v2/webhook-receivers` | `inbound_webhooks` (OFF on the demo) | Built with deviations | `pro_webhook_receivers` and the public `pro_webhook_receive` (rules/ui/urls.py); `dojo/pro/rules/webhooks.py`; nodes `trigger.webhook`, `lookup.finding`; nav `triage.webhook_receivers` | rules-engine.md:620; IG:200 (approved, Q24); PROGRESS "Webhook Receivers, On an Inbound Webhook, Find Findings by a Value" | Off until a superuser turns receivers on (Triage Engine Settings, Q24/Q18). Every refusal of a known receiver answers the same 404; the token is shown once; no Webhook Gateway, no Jira receiver card, no Vendor Scheme, no REST API (deviations listed in PROGRESS). |
 | Act | Triage Engine › Classic Rules | `/ui/rules-engine/all` | `rules_engine` | Not applicable | — | rules-engine.md, Deliberately not planned | This is Pro's legacy v1 engine, which Pro converts to v2. The fork never had a classic engine, so there is nothing to convert. |
 | Act | Vulnerability Explorer | `/ui/vulnerability-explorer` | — | Built with deviations | explorer `pro_vulnerability_explorer` (explorer/ui/urls.py:8-12); nav (nav:239) | remediation-explorer.md:602 | "Sync KEV/EPSS Data" is present (`vulnerability_list.html:19`). Link as Alias / Unlink is missing (:602). Source Ratings shows Pro's empty state. |
 | Act | Root Causes | `/ui/root-cause/all/` | `finding_correlation` | Built with deviations | `pro_root_causes` (explorer/ui/urls.py:22-27); nav (nav:241) | remediation-explorer.md:662 | The Domain and Sensei columns are not feasible. It is unclear whether the list runs in SQL (:662). |
@@ -258,15 +258,15 @@ several Pro pages (PSIRT's 10 pages, the 6 Findings lists, and similar) counts o
 | Status | Rows |
 |---|---|
 | Built (matches Pro) | 14 |
-| Built with deviations | 42 |
+| Built with deviations | 43 |
 | Partial | 7 |
-| Locked/stub in fork | 6 |
+| Locked/stub in fork | 5 |
 | Missing | 54 |
 | OSS-equivalent | 21 |
 | Not applicable | 7 |
 | **Total** | **151** |
 
-Built in some form (the first three rows): 63 of 151 (42%). Locked or missing: 60 (40%).
+Built in some form (the first three rows): 64 of 151 (42%). Locked or missing: 59 (39%).
 
 ### 2.2 By area
 
@@ -276,7 +276,7 @@ Built in some form (the first three rows): 63 of 151 (42%). Locked or missing: 6
 | Sensei + AI | 0 | 7 | 0 | 1 | 3 | 0 | 2 | 13 |
 | Agent Shield | 0 | 0 | 1 | 0 | 5 | 0 | 0 | 6 |
 | Connect | 0 | 7 | 0 | 2 | 1 | 0 | 0 | 10 |
-| Act | 3 | 6 | 0 | 2 | 3 | 0 | 1 | 15 |
+| Act | 3 | 7 | 0 | 1 | 3 | 0 | 1 | 15 |
 | Explore | 3 | 11 | 1 | 0 | 1 | 5 | 0 | 21 |
 | Settings | 1 | 5 | 2 | 0 | 17 | 10 | 3 | 38 |
 | Off-nav, cross-cutting, flags | 0 | 1 | 3 | 1 | 22 | 5 | 1 | 33 |
@@ -426,7 +426,7 @@ All P1 items are small, need no new data, and are already settled by specs or fo
 | 3.6 | **Matching Configuration and the global dedup flags** | prioritization.md:846; the three `global_*_dedup` flags | L | 3.5 | Rehash progress on big tables; Celery batches. | — | IG:208 (open) |
 | 3.7 | **Archive** | Archive and unarchive services writing upstream's `archived_at`/`archive_batch`. An Archived page. Pro pages hide archived rows; OSS lists stay unchanged. Built: PROGRESS "Archive". | M | — | Two list behaviours (Pro pages hide, OSS lists show) until upstream defines one. | hierarchy bulk actions | Q8 |
 | 3.8 | **Inline Editing** on finding and asset views | Pro JS enhancement of OSS view pages through a `Pro:` include. PATCH through `/api/v2/findings/` with permission checks. Offer reload on conflict. | L | — | The OSS template touch point; optimistic locking. | `DDPro` fetch with CSRF | Q17 |
-| 3.9 | **Webhook Receivers and Inbound Webhooks, plus the remaining rule stubs** | rules-engine.md:620 (receivers, `trigger.webhook`, `lookup.finding`); `trigger.scan_absence` after 2.3; `trigger.import_group`; `report.generate` after 2.5; asset nodes (rules-engine.md:905) | L | 2.3, 2.5 | A public URL: rate limits and payload caps. | rules engine runner | Q24 (IG:200), IG:202 |
+| 3.9 | **Webhook Receivers and Inbound Webhooks, plus the remaining rule stubs** | rules-engine.md:620 (receivers, `trigger.webhook`, `lookup.finding`); `trigger.scan_absence` after 2.3; `trigger.import_group`; `report.generate` after 2.5; asset nodes (rules-engine.md:905). Built: PROGRESS "Webhook Receivers, On an Inbound Webhook, Find Findings by a Value", "On a Missing Scan trigger", "Generate a Report egress", "When a Group of Scans Has Landed trigger". Asset nodes and On Asset Event not built (their owner decision is open). | L | 2.3, 2.5 | A public URL: rate limits and payload caps. | rules engine runner | Q24 (IG:200), IG:202 |
 
 ### P4: Identity and access
 

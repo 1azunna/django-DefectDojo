@@ -15,7 +15,12 @@ from django.db import transaction
 from django.utils import timezone
 
 from dojo.celery_dispatch import dojo_dispatch_task
-from dojo.pro.rules.constants import FINDING_LISTENER_CACHE_KEY, FINDING_TRIGGER, LISTENER_CACHE_SECONDS
+from dojo.pro.rules.constants import (
+    FINDING_LISTENER_CACHE_KEY,
+    FINDING_TRIGGER,
+    IMPORT_GROUP_TRIGGER,
+    LISTENER_CACHE_SECONDS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +33,13 @@ _rechecks_driven = False  # a request or a worker task has re-checked in this pr
 
 
 def on_import(event):
-    from dojo.pro.rules.tasks import run_rules_for_import  # noqa: PLC0415 -- celery app import order
+    from dojo.pro.rules.models import Rule  # noqa: PLC0415 -- app registry
+    from dojo.pro.rules.tasks import feed_import_groups, run_rules_for_import  # noqa: PLC0415 -- celery app import order
 
+    # Any import, with or without findings, can complete a group of scans: one indexed check, then a queued task.
+    if Rule.objects.filter(enabled=True, trigger_type=IMPORT_GROUP_TRIGGER).exists():
+        group = {"test_id": event.test_id, "test_import_id": event.test_import_id, "product_id": event.product_id}
+        transaction.on_commit(lambda: dojo_dispatch_task(feed_import_groups, group, force_async=True))
     if not (event.new_finding_ids or event.closed_finding_ids or event.reactivated_finding_ids
             or event.untouched_finding_ids):
         return

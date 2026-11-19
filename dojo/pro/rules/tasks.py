@@ -5,6 +5,7 @@ Beat entries this app needs (CELERY_BEAT_SCHEDULE):
   pro-rules-schedule-tick   dojo.pro.rules.tasks.schedule_tick         timedelta(minutes=15)  (or crontab(minute="*/15"))
   pro-rules-prune-history   dojo.pro.rules.tasks.prune_rule_history    crontab(hour=4, minute=15)
   pro-rules-retry-receipts  dojo.pro.rules.tasks.retry_dispatch_failed crontab(minute="*/15")
+  pro-rules-close-import-groups dojo.pro.rules.tasks.close_import_groups crontab(minute="*/5")
 """
 from __future__ import annotations
 
@@ -39,11 +40,12 @@ from dojo.pro.rules.constants import (
     RETRY_BACKOFF_SECONDS,
     SCHEDULED_TRIGGERS,
     WEBHOOK_TRIGGER,
+    CycleStatus,
     DeliveryStatus,
     Mode,
     ReceiptStatus,
 )
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleReport, RuleRun, WebhookReceipt
+from dojo.pro.rules.models import ImportGroupCycle, Rule, RuleDelivery, RuleReport, RuleRun, WebhookReceipt
 
 logger = logging.getLogger(__name__)
 
@@ -379,7 +381,9 @@ def prune_rule_history(**kwargs):
     deliveries, _ = RuleDelivery.objects.filter(created_at__lt=cutoff).delete()
     runs, _ = RuleRun.objects.filter(started__lt=cutoff).delete()
     receipts, _ = WebhookReceipt.objects.filter(received_at__lt=cutoff).delete()
-    return {"runs": runs, "deliveries": deliveries, "receipts": receipts, "reports": prune_rule_reports()}
+    cycles, _ = ImportGroupCycle.objects.exclude(status=CycleStatus.OPEN).filter(closed_at__lt=cutoff).delete()
+    return {"runs": runs, "deliveries": deliveries, "receipts": receipts, "cycles": cycles,
+            "reports": prune_rule_reports()}
 
 
 def prune_rule_reports(limit=500):
@@ -484,3 +488,23 @@ def retry_dispatch_failed(**kwargs):
             WebhookReceipt.objects.filter(id=receipt.id).update(status=ReceiptStatus.DISPATCH_FAILED,
                                                                 dispatch_attempts=attempts, reason=reason)
     return queued
+
+
+# --------------------------------------------------------------------------------------------------
+# When a Group of Scans Has Landed
+# --------------------------------------------------------------------------------------------------
+
+@app.task(base=ProTask)
+def feed_import_groups(payload, **kwargs):
+    """Add a landed import to the group rules' open cycles (queued after the import commits, never in the request)."""
+    from dojo.pro.rules import import_groups  # noqa: PLC0415 -- import_groups imports this module lazily
+
+    return import_groups.feed(payload)
+
+
+@app.task(base=ProTask)
+def close_import_groups(**kwargs):
+    """Every 5 minutes: close the scan groups that completed and settled, or reached their deadline."""
+    from dojo.pro.rules import import_groups  # noqa: PLC0415 -- import_groups imports this module lazily
+
+    return import_groups.close()

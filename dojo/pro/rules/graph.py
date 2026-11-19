@@ -17,6 +17,7 @@ from dojo.pro.rules.constants import (
     ENTITY_ASSET,
     ENTITY_FINDING,
     ENTITY_PAYLOAD,
+    ENTITY_SCAN,
     LOOKUP_NODE,
     MAX_GRAPH_NODES,
     MAX_NODE_ID_LENGTH,
@@ -112,7 +113,8 @@ def validate_graph(graph, *, unavailable=None):
 
 
 def _kind_label(entity):
-    return {ENTITY_PAYLOAD: _("webhook items"), ENTITY_ASSET: _("assets")}.get(entity, _("findings"))
+    return {ENTITY_PAYLOAD: _("webhook items"), ENTITY_ASSET: _("assets"), ENTITY_SCAN: _("scans")}.get(
+        entity, _("findings"))
 
 
 def _needs_findings(type_):

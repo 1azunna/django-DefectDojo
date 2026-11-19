@@ -15,10 +15,15 @@ from dojo.pro.rules.constants import (
     ENTITY_ASSET,
     ENTITY_FINDING,
     ENTITY_PAYLOAD,
+    ENTITY_SCAN,
     FINDING_EVENTS,
+    IMPORT_GROUP_TRIGGER,
     LOOKUP_NODE,
     MAX_CONDITIONS,
     MAX_DIGEST_ITEMS,
+    MAX_GROUP_MEMBERS,
+    MAX_GROUP_SETTLE_MINUTES,
+    MAX_GROUP_WAIT_MINUTES,
     MAX_LIMIT_COUNT,
     MAX_LOOKUP_MATCHES,
     MAX_REPORT_KEEP_DAYS,
@@ -135,6 +140,55 @@ NODE_TYPES = {n["type"]: n for n in (
                          "never wired up.")},
               {"key": "products", "label": _("Assets"), "type": "assets", "default": [],
                "help": _("Leave empty to check every asset the rule owner can edit.")},
+          ]),
+    _node(IMPORT_GROUP_TRIGGER, _("When a Group of Scans Has Landed"), "Triggers",
+          _("Waits for a set of scan types to finish importing into an asset, then fires once: down complete when they "
+            "all arrived, down incomplete when the deadline passed first."), inputs=0,
+          outputs=("complete", "incomplete"), output_labels={"complete": _("complete"), "incomplete": _("incomplete")},
+          entity=ENTITY_SCAN, config=[
+              {"key": "products", "label": _("Scope"), "type": "assets", "default": [],
+               "help": _("Which assets this rule watches imports on. Leave empty for every asset the rule owner can "
+                         "see.")},
+              {"key": "membership_mode", "label": _("Expected Scans"), "type": "select", "default": "explicit",
+               "options": _opts((("explicit", _("The scan types listed below")),
+                                 ("learned", _("Every scan type seen recently")))),
+               "help": _("Listed: the group is exactly the scan types below. Seen recently: the group is every scan "
+                         "type the asset has received within the lookback, which finds scanners that stopped but "
+                         "cannot find one that was never wired up.")},
+              {"key": "members", "label": _("Scan Types"), "type": "chip_list", "default": [],
+               "visible_when": {"field": "membership_mode", "equals": "explicit"},
+               "help": _("Scan type names, for example Trivy Scan, ZAP Scan. Every listed type is required.")},
+              {"key": "lookback_days", "label": _("Lookback (days)"), "type": "number", "default": 30,
+               "visible_when": {"field": "membership_mode", "equals": "learned"},
+               "help": _("How far back to look for the scan types the asset receives.")},
+              {"key": "correlate_by", "label": _("Group Imports By"), "type": "select", "default": "none",
+               "options": _opts((("none", _("Arrival time only")), ("build_id", _("Build ID")),
+                                 ("commit_hash", _("Commit hash")), ("branch_tag", _("Branch or tag")),
+                                 ("test_tag", _("A test tag")))),
+               "help": _("With a key, imports sharing the same build id, commit, branch or tag wait together and "
+                         "different keys wait separately. Without one, the first arrival opens the group and later "
+                         "arrivals of missing scan types join it.")},
+              {"key": "tag_prefix", "label": _("Tag Prefix"), "type": "string", "default": "",
+               "visible_when": {"field": "correlate_by", "equals": "test_tag"},
+               "help": _("Only test tags starting with this correlate, for example pipeline:. Leave empty to use the "
+                         "first tag.")},
+              {"key": "cycle_mode", "label": _("Gives Up"), "type": "select", "default": "rolling",
+               "options": [{"value": "rolling", "label": _("After the maximum wait")},
+                           {"value": "anchored", "label": _("At each tick of this rule's schedule"), "disabled": True,
+                            "help": _("Not available in this build: this trigger has no schedule of its own.")}],
+               "help": _("How a group that never completes is closed.")},
+              {"key": "max_wait_minutes", "label": _("Maximum Wait (minutes)"), "type": "number", "default": 1440,
+               "help": _("How long after the first arrival the group waits for the rest before firing incomplete.")},
+              {"key": "settle_minutes", "label": _("Settle (minutes)"), "type": "number", "default": 2,
+               "help": _("A quiet period after the last expected scan lands before the rule fires, so a report is not "
+                         "built while that import is still being deduplicated. Zero fires at the next check.")},
+              {"key": "on_failure", "label": _("When a Scan Fails"), "type": "select", "default": "wait_for_deadline",
+               "options": [{"value": "wait_for_deadline", "label": _("Keep waiting for the deadline")},
+                           *({"value": v, "label": label, "disabled": True,
+                              "help": _("Not available in this build: failed imports are not recorded.")}
+                             for v, label in (("fail_fast", _("Fire incomplete immediately")),
+                                              ("count_as_arrived", _("Count it as arrived"))))],
+               "help": _("DefectDojo records no failed imports, so a failed scan simply never arrives.")},
           ]),
     _node(WEBHOOK_TRIGGER, _("On an Inbound Webhook"), "Triggers",
           _("Runs when a webhook receiver records a delivery. Each payload object becomes an item."), inputs=0,
@@ -348,7 +402,6 @@ NODE_TYPES[REPORT_NODE] = _node(
 _NEEDS = _("Not available in this build.")
 UNAVAILABLE_CATALOGUE = (
     ("trigger.asset", _("On Asset Event"), "Triggers"),
-    ("trigger.import_group", _("When a Group of Scans Has Landed"), "Triggers"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
     ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
@@ -492,6 +545,17 @@ def validate_config(type_, config):
         errors.append(str(_("Pick at least one reviewer.")))
     if type_ == "finding.set_field" and clean["field"] == "title" and not clean["value"].strip():
         errors.append(str(_("A title cannot be empty.")))
+    if type_ == IMPORT_GROUP_TRIGGER and not errors:
+        if clean["membership_mode"] == "explicit" and not clean["members"]:
+            errors.append(str(_("List the scan types the group waits for.")))
+        if len(clean["members"]) > MAX_GROUP_MEMBERS:
+            errors.append(str(_("At most %(n)s scan types.") % {"n": MAX_GROUP_MEMBERS}))
+        if not 1 <= clean["lookback_days"] <= 365:
+            errors.append(str(_("Lookback must be between 1 and 365 days.")))
+        if not 1 <= clean["max_wait_minutes"] <= MAX_GROUP_WAIT_MINUTES:
+            errors.append(str(_("Maximum Wait must be between 1 and %(n)s minutes.") % {"n": MAX_GROUP_WAIT_MINUTES}))
+        if not 0 <= clean["settle_minutes"] <= MAX_GROUP_SETTLE_MINUTES:
+            errors.append(str(_("Settle must be between 0 and %(n)s minutes.") % {"n": MAX_GROUP_SETTLE_MINUTES}))
     if type_ == SCAN_ABSENCE_TRIGGER and not errors and not 1 <= clean["interval_days"] <= 365:
         errors.append(str(_("Expected within (days) must be between 1 and 365.")))
     if type_ == REPORT_NODE:
