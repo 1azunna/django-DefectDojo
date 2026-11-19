@@ -3,6 +3,7 @@ import hashlib
 import logging
 import re
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import vobject
@@ -27,6 +28,17 @@ WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)\b", re.IGNOREC
 TOKEN_IN_PAGE = re.compile(r"ddcal_[A-Za-z0-9]{12}_[A-Za-z0-9_-]{43}")
 HOST = urlsplit(settings.SITE_URL).hostname
 BASE = settings.SITE_URL.rstrip("/")
+REAL_TOKEN_URLSAFE = calendar_feeds.secrets.token_urlsafe
+
+
+def underscored_secret(nbytes):
+    """A real token_urlsafe secret whose second character is "_" (the URL-safe alphabet includes it)."""
+    return "e_" + REAL_TOKEN_URLSAFE(nbytes)[2:]
+
+
+def secret_of(token):
+    """The whole secret: ``<prefix>_<lookup>_<secret>``, where only the secret may contain "_"."""
+    return token.split("_", 2)[2]
 
 
 def parse(body):
@@ -132,6 +144,7 @@ class CalendarIcsTest(CalendarWorldMixin, DojoTestCase):
 
 class CalendarFeedTest(CalendarWorldMixin, DojoTestCase):
 
+    @patch.object(calendar_feeds.secrets, "token_urlsafe", underscored_secret)
     def test_token_is_stored_hashed_and_never_shown_again(self):
         self.client.force_login(self.reader)
         response = self.client.post(reverse("pro_calendar_feed_add"), {"name": "Mine", "include_engagements": "on",
@@ -144,13 +157,13 @@ class CalendarFeedTest(CalendarWorldMixin, DojoTestCase):
         self.assertIn("no-store", response["Cache-Control"])
         feed = CalendarFeed.objects.get(user=self.reader)
         self.assertEqual(feed.token_hash, hashlib.sha256(token.encode()).hexdigest())
-        self.assertEqual(token.split("_")[1], feed.lookup)
+        self.assertEqual(token.split("_", 2)[1], feed.lookup)
         stored = [str(v) for v in CalendarFeed.objects.filter(pk=feed.pk).values().get().values()]
-        self.assertFalse([value for value in stored if token in value or token.split("_")[2] in value])
+        self.assertFalse([value for value in stored if token in value or secret_of(token) in value])
         page = self.client.get(reverse("pro_calendar_exports")).content.decode()
         self.assertIn("Mine", page)
         self.assertEqual(TOKEN_IN_PAGE.findall(page), [])
-        self.assertNotIn(token.split("_")[2], page)
+        self.assertNotIn(secret_of(token), page)
 
     def test_feed_lists_only_what_the_token_user_can_see(self):
         body = self.fetch(self.feed_for(self.reader)[1]).content.decode()
@@ -302,6 +315,7 @@ class CalendarFeedTest(CalendarWorldMixin, DojoTestCase):
                                                      today - timedelta(days=60), today, limit=50)
         self.assertFalse(truncated)
 
+    @patch.object(calendar_feeds.secrets, "token_urlsafe", underscored_secret)
     def test_token_is_never_logged(self):
         records = []
 
@@ -327,8 +341,8 @@ class CalendarFeedTest(CalendarWorldMixin, DojoTestCase):
                 lg.removeHandler(handler)
                 lg.setLevel(level)
         self.assertTrue(any("Not Found" in r for r in records), records)
-        secret = token.split("_")[2]
-        self.assertEqual([r for r in records if secret in r or token.split("_")[1] in r], [])
+        self.assertIn("_", secret_of(token))
+        self.assertEqual([r for r in records if secret_of(token) in r or token.split("_", 2)[1] in r], [])
 
 
 class CalendarPagesTest(CalendarWorldMixin, DojoTestCase):
