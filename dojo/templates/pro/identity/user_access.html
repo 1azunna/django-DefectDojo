@@ -1,0 +1,79 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}user-access{% endblock %}
+{% block pro_icon %}fa-solid fa-key{% endblock %}
+{% block pro_title %}{% if own %}{% trans "My Access" %}{% else %}{% trans "Access" %}{% endif %}{% endblock %}
+{% block pro_tag %}{% if summary.service_user %} <span class="dd-tag dd-tag--sm dd-tag--info align-middle">{% trans "Service User" %}</span>{% endif %}{% if not target.is_active %} <span class="dd-tag dd-tag--sm dd-tag--neutral align-middle">{% trans "Disabled" %}</span>{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if target.first_name or target.last_name %}{{ target.first_name }} {{ target.last_name }} ({{ target.username }}){% else %}{{ target.username }}{% endif %}{% endblock %}
+{% block pro_actions %}
+    {% if audit %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_permission_audit' %}"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "Permission Audit" %}</a>
+    <a class="dd-btn dd-btn--secondary" href="{% url 'view_user' target.id %}"><i class="fa-solid fa-user" aria-hidden="true"></i> {% trans "View User" %}</a>{% endif %}
+    <a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/admin/user_management/pro__permission_audit/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% if timeout %}
+<div class="dd-alert dd-alert--danger" role="alert" data-pro-access-timeout>{{ timeout }}</div>
+{% else %}
+<div class="flex flex-col gap-4" data-pro-access>
+<section class="dd-card" aria-labelledby="pro-access-summary-title" data-pro-access-summary>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-access-summary-title"><i class="fa-solid fa-key text-accent" aria-hidden="true"></i> {% trans "Access Summary" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold">{% trans "Flags" %}</span>
+            {% for flag in flags %}<span class="dd-tag dd-tag--sm dd-tag--{{ flag.tag }}" data-flag="{{ flag.key }}">{{ flag.label }}</span>{% empty %}<span class="text-text-muted">{% trans "None" %}</span>{% endfor %}
+        </div>
+        <div class="dd-alert dd-alert--info m-0" data-pro-access-reach="{% if summary.superuser %}superuser{% elif summary.reaches_everything %}staff{% else %}members{% endif %}">
+            {% if summary.superuser %}{% trans "A superuser reaches everything." %}
+            {% elif summary.reaches_everything %}{% trans "Staff reach every Organization and Asset and may delete; superuser-only actions are refused." %}
+            {% else %}{% trans "Reaches only the Organizations and Assets listed below. Membership allows view, edit, add and import on their records; delete needs staff." %}{% endif %}
+        </div>
+        {% if not target.is_active %}<div class="dd-alert dd-alert--warn m-0">{% trans "This account is disabled: it cannot sign in or use API tokens, and holds no configuration permission. The access below is what it would have if enabled." %}</div>{% endif %}
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold">{% trans "Global Roles" %}</span>
+            <span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles. Staff is the nearest: it reaches every Organization and Asset.' %}">{% trans "Unavailable" %}</span>
+        </div>
+        <div class="flex flex-col gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold">{% trans "Configuration Permissions" %}</span>
+                {% if summary.permission_count is None %}<span data-pro-access-permissions="all">{% if summary.superuser %}{% trans "All (superuser)" %}{% else %}{% trans "All (staff)" %}{% endif %}</span>
+                {% elif summary.permission_count %}<span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-access-permissions="{{ summary.permission_count }}">{{ summary.permission_count }}</span>
+                {% else %}<span class="text-text-muted" data-pro-access-permissions="0">{% trans "None" %}</span>{% endif %}
+            </div>
+            {% if summary.permissions %}
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Permission" %}</th><th scope="col">{% trans "Code" %}</th><th scope="col">{% trans "Via" %}</th></tr></thead>
+                    <tbody>
+                        {% for perm in summary.permissions %}
+                        <tr><td>{{ perm.name }}</td><td><code class="font-mono text-sm">{{ perm.content_type__app_label }}.{{ perm.codename }}</code></td>
+                            <td>{% if perm.via == "group" %}{% blocktrans with name=perm.via_name %}Group: {{ name }}{% endblocktrans %}{% else %}{% trans "Direct" %}{% endif %}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if summary.permission_count > summary.permissions|length %}<p class="text-sm text-text-muted m-0">{% blocktrans count n=summary.permissions|length %}Showing the first {{ n }}.{% plural %}Showing the first {{ n }}.{% endblocktrans %}</p>{% endif %}
+            {% endif %}
+        </div>
+    </div>
+</section>
+
+{% include "pro/identity/_access_table.html" with table=organizations prefix="organizations" title_id="pro-access-organizations-title" kind="organizations" query=organizations_q pages=organizations_pages vias=None %}
+{% include "pro/identity/_access_table.html" with table=assets prefix="assets" title_id="pro-access-assets-title" kind="assets" query=assets_q pages=assets_pages vias=assets_vias %}
+
+<section class="dd-card" aria-labelledby="pro-access-groups-title" data-pro-access-groups>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-access-groups-title"><i class="fa-solid fa-users text-accent" aria-hidden="true"></i> {% trans "Groups" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-empty">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "Groups are not available in this edition." %}</p>
+            <p class="dd-empty__text">{% trans "OSS authorization grants access per user only; group memberships grant nothing, so none are listed." %}</p>
+        </div>
+    </div>
+</section>
+</div>
+{% endif %}
+{% endblock %}

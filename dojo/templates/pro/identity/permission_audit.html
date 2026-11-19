@@ -1,0 +1,84 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}permission-audit{% endblock %}
+{% block pro_icon %}fa-solid fa-user-shield{% endblock %}
+{% block pro_title %}{% trans "Permission Audit" %}{% endblock %}
+{% block pro_subtitle %}{% trans "What each user can reach and why, from their memberships and permissions." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/admin/user_management/pro__permission_audit/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-audit-title" data-pro-permission-audit>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-audit-title">{% trans "Permission Audit" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <a class="dd-btn dd-btn--primary" href="{{ export_url }}" data-pro-audit-export><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Export" %}</a>
+            <form method="get" class="flex flex-wrap items-center gap-2 flex-1" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-audit-status">{% trans "Users" %}</label>
+                <select id="pro-audit-status" name="status" class="dd-select" style="width: 200px;" data-pro-autosubmit>
+                    {% for key, label in statuses %}<option value="{{ key }}"{% if key == status %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <label class="sr-only" for="pro-audit-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon flex-1" style="min-width: 220px;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-audit-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+        </div>
+        <p class="text-sm text-text-muted">{% trans "Permission Audit shows what each user can reach: their configuration permissions, and the Organizations and Assets their memberships open. Flags mark accounts with elevated access, no access, or no sign-in in 90 days. Counts include only what you can see. Open a user to see where each grant comes from." %}</p>
+        {% if timeout %}<div class="dd-alert dd-alert--danger" role="alert" data-pro-access-timeout>{{ timeout }}</div>{% else %}
+        {% include "pro/prioritization/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        {% for key, label, sortable in columns %}
+                            <th scope="col"{% if sortable %} aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}"{% endif %}>
+                                {% if sortable %}
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>{% else %}{{ label }}{% endif %}
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    {% with u=row.user %}
+                    <tr data-user-id="{{ u.id }}">
+                        <td style="min-width: 180px"><a href="{% url 'pro_user_access' u.id %}">{{ u.username }}</a>
+                            {% if u.first_name or u.last_name %}<div class="text-sm text-text-muted">{{ u.first_name }} {{ u.last_name }}</div>{% endif %}
+                            {% if u.audit_service_user %} <span class="dd-tag dd-tag--sm dd-tag--info">{% trans "Service User" %}</span>{% endif %}
+                            {% if not u.is_active %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
+                        <td><span class="inline-flex flex-wrap gap-1">{% for flag in row.flags %}<span class="dd-tag dd-tag--sm dd-tag--{{ flag.tag }}" data-flag="{{ flag.key }}">{{ flag.label }}</span>{% endfor %}</span></td>
+                        <td><span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles.' %}"></span></td>
+                        <td data-col="configuration">{% if row.configuration is None %}{% trans "All" %}{% else %}{{ row.configuration }}{% endif %}</td>
+                        <td data-col="organizations">{% if row.everything %}{% trans "All" %}{% else %}{{ u.audit_organizations }}{% endif %}</td>
+                        <td data-col="assets">{% if row.everything %}{% trans "All" %}{% else %}{{ u.audit_assets }}{% endif %}</td>
+                        <td><span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization does not consult groups.' %}"></span></td>
+                        <td class="whitespace-nowrap">{{ u.last_login|date:"M. d, Y h:i A"|default:_("Never") }}</td>
+                    </tr>
+                    {% endwith %}
+                    {% empty %}
+                    <tr><td colspan="8">
+                        <div class="dd-empty">
+                            <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                            <p class="dd-empty__title">{% trans "No users match" %}</p>
+                            <p class="dd-empty__text">{% trans "Clear the keyword search or choose All Users." %}</p>
+                        </div>
+                    </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="bottom" %}
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

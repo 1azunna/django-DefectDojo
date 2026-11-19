@@ -1,0 +1,326 @@
+"""
+Access Administration, read-only (PRO-FEATURE-MAP.md P4 4.4; owner answer Q7): what a user can reach under OSS
+authorization, and why, for the user Access page and the Permission Audit. Nothing here writes.
+
+What OSS 3.5 enforces (dojo/authorization/authorization.py and query_registrations.py), and so all this shows:
+
+* a superuser reaches every object and action;
+* a staff user reaches every Organization and Asset and every action but the superuser-only ones;
+* any other user reaches the Organizations (Product_Type) and Assets (Product) whose ``authorized_users`` list them,
+  an Organization membership reaching every Asset in it; membership allows view, edit, add and import, delete needs
+  staff;
+* configuration permissions are the user's Django permissions, their own and their Django groups' (Django refuses
+  them to an inactive account); superusers and staff hold every one.
+
+OSS 3.5 has no roles, global roles or groups (RBAC was released to Pro, dojo/db_migrations/0268), so the Role
+column, Global Roles and the Groups table are shown as unavailable rather than invented.
+
+Rows come from the OSS functions themselves: the Organizations and Assets ``get_authorized_*`` returns for the user,
+split by how each is reached (Direct: the user is on its own ``authorized_users``; Organization: the user is on its
+Organization's). For a superuser or staff user they reach everything, and the tables list their explicit grants.
+
+Who may look (Pro's documented rule, docs admin/user_management/pro__permission_audit): every user may open their
+own Access page; superusers and users with permission to view users (OSS ``auth.view_user``, which staff hold) may
+open anyone's and the Permission Audit; anyone else gets 404. Rows are limited to what the viewer can reach: an
+Organization or Asset outside the viewer's own access is never named, only tallied (``hidden``).
+
+Archived Organizations and Assets are shown, marked Archived: OSS authorization still grants access to them (its
+lists show them), so hiding them would under-report what a user can reach. This departs from the Pro-page Archive
+rule (dojo/pro/archived.py) on purpose.
+"""
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from django.contrib.auth.models import Permission
+from django.db.models import (
+    BooleanField,
+    CharField,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    Func,
+    IntegerField,
+    OuterRef,
+    Q,
+    Subquery,
+    Value,
+)
+from django.db.models.functions import Cast
+from django.utils import timezone
+
+from dojo.authorization.authorization import user_has_configuration_permission, user_has_global_permission
+from dojo.authorization.query_filters import get_auth_filter
+from dojo.authorization.roles_permissions import Permissions
+from dojo.models import Dojo_User, Product, Product_Type
+from dojo.pro.archived import live_q
+from dojo.product.queries import get_authorized_products
+
+VIA_DIRECT = "direct"
+VIA_ORGANIZATION = "organization"
+ASSET_VIAS = (VIA_DIRECT, VIA_ORGANIZATION)
+# Pro's Inactive flag: no sign-in for 90 days, or never
+INACTIVE_AFTER = timedelta(days=90)
+PAGE_SIZE = 25
+# Configuration permissions listed on the Access page; the count is always exact
+MAX_PERMISSIONS_LISTED = 200
+
+ELEVATED = "elevated"
+NO_ACCESS = "no_access"
+INACTIVE = "inactive"
+FLAG_ORDER = (ELEVATED, NO_ACCESS, INACTIVE)
+
+
+def can_audit(viewer) -> bool:
+    """Superusers and users with permission to view users (OSS ``auth.view_user``; staff hold it)."""
+    if not viewer or not viewer.is_authenticated:
+        return False
+    return user_has_configuration_permission(viewer, "auth.view_user")
+
+
+def can_view(viewer, target_id) -> bool:
+    """A user's own Access page, or anyone's for an auditor."""
+    if not viewer or not viewer.is_authenticated:
+        return False
+    return viewer.pk == target_id or can_audit(viewer)
+
+
+def authorized_products(user):
+    """The Assets OSS authorization lets ``user`` view (the function every OSS list uses)."""
+    return get_authorized_products(Permissions.Product_View, user=user)
+
+
+def authorized_organizations(user):
+    """The Organizations OSS authorization lets ``user`` view (the registered OSS product-type filter)."""
+    return get_auth_filter("product_type.get_authorized_product_types")(Permissions.Product_Type_View, user=user)
+
+
+def reaches_everything(user) -> bool:
+    """Whether OSS lets ``user`` view every Organization and Asset whatever their memberships (superuser or staff)."""
+    return user_has_global_permission(user, Permissions.Product_View)
+
+
+def is_inactive(last_login, now=None) -> bool:
+    return last_login is None or last_login < (now or timezone.now()) - INACTIVE_AFTER
+
+
+def _ids(queryset):
+    return queryset.order_by().values("id")
+
+
+_ARCHIVED_PRODUCT = ExpressionWrapper(~live_q(Product), output_field=BooleanField())
+_ARCHIVED_ORGANIZATION = ExpressionWrapper(~live_q(Product_Type), output_field=BooleanField())
+
+
+def _asset_branches(target):
+    """The target's Assets as OSS authorizes them, one queryset per way they are reached."""
+    base = authorized_products(target).order_by()
+    return {VIA_DIRECT: base.filter(authorized_users=target),
+            VIA_ORGANIZATION: base.filter(prod_type__authorized_users=target)}
+
+
+def _organizations(target):
+    return authorized_organizations(target).order_by().filter(authorized_users=target)
+
+
+@dataclass
+class Table:
+    rows: list
+    count: int  # rows matching the search and Via filter that the viewer can see
+    total: int  # rows the viewer can see, unfiltered
+    hidden: int  # rows outside the viewer's access, never named
+    page: int = 1
+    num_pages: int = 1
+    vias: dict = field(default_factory=dict)  # visible rows per Via, unfiltered
+
+    @property
+    def start(self):
+        return (self.page - 1) * PAGE_SIZE + 1 if self.count else 0
+
+    @property
+    def end(self):
+        return (self.page - 1) * PAGE_SIZE + len(self.rows)
+
+
+def _page_number(page, count):
+    num_pages = max(1, -(-count // PAGE_SIZE))
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    return min(max(page, 1), num_pages), num_pages
+
+
+def organization_table(target, viewer, *, query="", page=1):
+    rows = _organizations(target)
+    visible_ids = _ids(authorized_organizations(viewer))
+    totals = rows.aggregate(total=Count("id"), visible=Count("id", filter=Q(id__in=visible_ids)))
+    visible = rows.filter(id__in=visible_ids)
+    if query:
+        visible = visible.filter(name__icontains=query)
+    count = visible.count() if query else totals["visible"]
+    page, num_pages = _page_number(page, count)
+    start = (page - 1) * PAGE_SIZE
+    listed = list(visible.annotate(archived=_ARCHIVED_ORGANIZATION).order_by("name", "id")
+                  .values("id", "name", "archived")[start:start + PAGE_SIZE])
+    for row in listed:
+        row["via"] = VIA_DIRECT
+    return Table(rows=listed, count=count, total=totals["visible"], hidden=totals["total"] - totals["visible"],
+                 page=page, num_pages=num_pages, vias={VIA_DIRECT: totals["visible"]} if totals["visible"] else {})
+
+
+def asset_table(target, viewer, *, query="", via="", page=1):
+    """
+    One row per Asset and way it is reached (an Asset reached directly and through its Organization is listed
+    twice, as on Pro). An Organization named in Via that the viewer cannot see is not named.
+    """
+    branches = _asset_branches(target)
+    visible_ids = _ids(authorized_products(viewer))
+    totals, vias, parts = 0, {}, []
+    for name, rows in branches.items():
+        counted = rows.aggregate(total=Count("id", distinct=True),
+                                 visible=Count("id", distinct=True, filter=Q(id__in=visible_ids)))
+        totals += counted["total"]
+        if counted["visible"]:
+            vias[name] = counted["visible"]
+        if via and via != name:
+            continue
+        visible = rows.filter(id__in=visible_ids)
+        if query:
+            visible = visible.filter(name__icontains=query)
+        if name == VIA_DIRECT:
+            # A bare NULL would be typed text in the UNION's first branch
+            visible = visible.annotate(via=Value(VIA_DIRECT, CharField()), via_id=Cast(Value(None), IntegerField()),
+                                       via_name=Value("", CharField()))
+        else:
+            visible = visible.annotate(via=Value(VIA_ORGANIZATION, CharField()), via_id=F("prod_type_id"),
+                                       via_name=F("prod_type__name"))
+        parts.append(visible.annotate(archived=_ARCHIVED_PRODUCT)
+                     .values("id", "name", "via", "via_id", "via_name", "archived"))
+    visible_total = sum(vias.values())
+    if not parts:
+        return Table(rows=[], count=0, total=visible_total, hidden=totals - visible_total, vias=vias)
+    combined = parts[0].union(*parts[1:], all=True) if len(parts) > 1 else parts[0]
+    count = visible_total if not query and not via else combined.count()
+    page, num_pages = _page_number(page, count)
+    start = (page - 1) * PAGE_SIZE
+    listed = list(combined.order_by("name", "id", "via")[start:start + PAGE_SIZE])
+    via_ids = {row["via_id"] for row in listed if row["via_id"]}
+    named = set(_ids(authorized_organizations(viewer)).filter(id__in=via_ids).values_list("id", flat=True)) \
+        if via_ids else set()
+    for row in listed:
+        if row["via"] == VIA_ORGANIZATION and row["via_id"] not in named:
+            row["via_id"], row["via_name"] = None, ""
+    return Table(rows=listed, count=count, total=visible_total, hidden=totals - visible_total, page=page,
+                 num_pages=num_pages, vias=vias)
+
+
+def configuration_permissions(target):
+    """
+    ``(rows, count)``: the Django permissions OSS's configuration checks consult for ``target``, each with where it
+    comes from (Direct, or a named Django group); ``None`` rows for superusers and staff, who hold every one.
+    """
+    if target.is_superuser or target.is_staff:
+        return None, None
+    direct = Permission.objects.filter(user=target).annotate(via=Value(VIA_DIRECT, CharField()),
+                                                             via_name=Value("", CharField()))
+    grouped = Permission.objects.filter(group__user=target).annotate(via=Value("group", CharField()),
+                                                                     via_name=F("group__name"))
+    columns = ("id", "content_type__app_label", "codename", "name", "via", "via_name")
+    rows = direct.values(*columns).union(grouped.values(*columns), all=True)
+    count = Permission.objects.filter(Q(user=target) | Q(group__user=target)).distinct().count()
+    return list(rows.order_by("content_type__app_label", "codename", "via")[:MAX_PERMISSIONS_LISTED]), count
+
+
+@dataclass
+class Summary:
+    target: Dojo_User
+    superuser: bool
+    staff: bool
+    reaches_everything: bool
+    service_user: bool
+    flags: list
+    permissions: list | None
+    permission_count: int | None
+
+
+def summary(target):
+    from dojo.pro.identity.service_users import is_service_user  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    everything = reaches_everything(target)
+    permissions, permission_count = configuration_permissions(target)
+    has_access = everything or _organizations(target).exists() or authorized_products(target).exists()
+    flags = []
+    if target.is_superuser or target.is_staff or permission_count:
+        flags.append(ELEVATED)
+    if not has_access:
+        flags.append(NO_ACCESS)
+    if is_inactive(target.last_login):
+        flags.append(INACTIVE)
+    return Summary(target=target, superuser=target.is_superuser, staff=target.is_staff, reaches_everything=everything,
+                   service_user=is_service_user(target), flags=flags, permissions=permissions,
+                   permission_count=permission_count)
+
+
+# Permission Audit -------------------------------------------------------------------------------------------------
+
+AUDIT_STATUSES = ("active", "disabled", "all")
+AUDIT_ORDERING = {"username": "username", "organizations": "audit_organizations", "assets": "audit_assets",
+                  "configuration": "audit_configuration", "last_login": "last_login"}
+
+
+class _CountDistinct(Func):
+    function = "COUNT"
+    template = "COUNT(DISTINCT %(expressions)s)"
+    output_field = IntegerField()
+
+
+def _count(queryset):
+    """A correlated subquery counting ``queryset``'s distinct ids (0 for none)."""
+    return Subquery(queryset.order_by().values(n=_CountDistinct("id")), output_field=IntegerField())
+
+
+def audit_users(viewer, *, status="active", query=""):
+    """
+    The users on the Permission Audit, each annotated with what ``viewer`` may see of their access: Organization and
+    Asset counts limited to the viewer's own access, the configuration permission count and whether they have any
+    access at all. Every count is a subquery, so a page costs the same whatever its users hold. The Asset count uses
+    OSS's authorized-products condition (direct or through the Organization), checked against
+    ``authorized_products`` by the parity tests.
+    """
+    from dojo.pro.identity.models import ServiceUser  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    users = Dojo_User.objects.all()
+    if status == "active":
+        users = users.filter(is_active=True)
+    elif status == "disabled":
+        users = users.filter(is_active=False)
+    if query:
+        users = users.filter(Q(username__icontains=query) | Q(first_name__icontains=query)
+                             | Q(last_name__icontains=query) | Q(email__icontains=query))
+    visible_products = _ids(authorized_products(viewer))
+    visible_organizations = _ids(authorized_organizations(viewer))
+    member = OuterRef("pk")
+    reached = Q(authorized_users=member) | Q(prod_type__authorized_users=member)
+    return users.annotate(
+        audit_organizations=_count(Product_Type.objects.filter(authorized_users=member,
+                                                               id__in=visible_organizations)),
+        audit_assets=_count(Product.objects.filter(reached, id__in=visible_products)),
+        audit_configuration=_count(Permission.objects.filter(Q(user=member) | Q(group__user=member))),
+        audit_organization_member=Exists(Product_Type.objects.filter(authorized_users=member)),
+        audit_asset_member=Exists(Product.objects.filter(authorized_users=member)),
+        audit_service_user=Exists(ServiceUser.objects.filter(user=member)),
+    )
+
+
+def audit_flags(user, now=None):
+    """Pro's flags for one ``audit_users`` row (no query)."""
+    everything = reaches_everything(user)
+    flags = []
+    if user.is_superuser or user.is_staff or user.audit_configuration:
+        flags.append(ELEVATED)
+    if not everything and not user.audit_organization_member and not user.audit_asset_member:
+        flags.append(NO_ACCESS)
+    if is_inactive(user.last_login, now):
+        flags.append(INACTIVE)
+    return flags

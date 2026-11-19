@@ -8,6 +8,7 @@
  * - Login Attempts card: see the second block below; the Login Settings page's card (every kind): the third.
  * - Service Users: "Copy Token" copies the token shown once; forms with data-pro-confirm ask first; the page-size
  *   select submits on change; New Service User fills the username (svc-...) from the label until it is typed in.
+ * - Permission Audit: the users and page-size selects submit on change.
  */
 (function () {
     "use strict";
@@ -46,7 +47,7 @@
         if (message && !window.confirm(message)) { event.preventDefault(); }
     });
 
-    if (document.querySelector("[data-pro-service-users]")) {
+    if (document.querySelector("[data-pro-service-users], [data-pro-permission-audit]")) {
         document.querySelectorAll("[data-pro-autosubmit]").forEach(function (select) {
             select.addEventListener("change", function () { if (select.form) { select.form.submit(); } });
         });

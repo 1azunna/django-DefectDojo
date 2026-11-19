@@ -1,6 +1,6 @@
 from django.urls import include, path
 
-from dojo.pro.identity.ui import service_user_views, sso_views, views
+from dojo.pro.identity.ui import access_views, service_user_views, sso_views, views
 
 urlpatterns = [
     path("settings/mfa", views.mfa_settings, name="pro_mfa_settings"),
@@ -38,4 +38,10 @@ urlpatterns = [
          name="pro_service_user_status"),
     path("settings/service-users/<int:service_user_id>/delete", service_user_views.service_user_delete,
          name="pro_service_user_delete"),
+    # Access Administration, read-only (P4 4.4)
+    path("user/<int:uid>/access", access_views.user_access, name="pro_user_access"),
+    path("user/access", access_views.my_access, name="pro_my_access"),
+    path("user/permission-audit", access_views.permission_audit, name="pro_permission_audit"),
+    path("user/permission-audit/export.csv", access_views.permission_audit_export,
+         name="pro_permission_audit_export"),
 ]

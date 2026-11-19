@@ -339,6 +339,10 @@ def _settings() -> NavSection:
             NavItem("system.appearance", _("Appearance"), "fa-palette", ("pro_settings_appearance",), tag=TAG_NEW,
                     keywords=("theme", "dark mode", "light mode"),
                     description=_("Your theme preference: follow the system, or always light or dark.")),
+            # Every signed-in user may open their own Access page (P4 4.4)
+            NavItem("system.my_access", _("My Access"), "fa-key", ("pro_my_access",),
+                    keywords=("my permissions", "effective access"),
+                    description=_("The Organizations, Assets and permissions your account can reach, and why.")),
             NavItem("system.announcement", _("Announcement Banner"), "fa-bullhorn", ("configure_announcement",),
                     description=_("The message shown across the top of the app to everyone signed in.")),
             NavItem("system.login_banner", _("Login Banner"), "fa-sign-hanging", ("configure_banner",),
@@ -350,6 +354,12 @@ def _settings() -> NavSection:
         NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
             NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),
                     description=_("People with an account, their status, and what each can reach.")),
+            # The view's own check (dojo.pro.identity.access.can_audit): superusers and anyone who may view users (P4 4.4)
+            NavItem("users_permissions.permission_audit", _("Permission Audit"), "fa-user-shield",
+                    ("pro_permission_audit",), visible=lambda ctx: ctx.config("auth.view_user"),
+                    active_for=("pro_user_access",),
+                    keywords=("access administration", "effective access", "who can see", "access review"),
+                    description=_("What each user can reach and why, from their memberships and permissions.")),
             # Every service user page is superuser-only (P4 4.1)
             NavItem("users_permissions.service_users", _("Service Users"), "fa-robot", ("pro_service_users",),
                     visible=_superuser,

@@ -1,0 +1,54 @@
+{% load i18n %}{# One Access table (Organizations or Assets): search, Via filter, NAME | ROLE | VIA, hidden tally and pager. #}
+<section class="dd-card" aria-labelledby="{{ title_id }}" data-pro-access-table="{{ kind }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="{{ title_id }}">{% if kind == "organizations" %}<i class="fa-solid fa-briefcase text-accent" aria-hidden="true"></i> {% trans "Organizations" %}{% else %}<i class="fa-solid fa-cubes text-accent" aria-hidden="true"></i> {% trans "Assets" %}{% endif %}</h2>
+        <div class="dd-card__actions"><span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-access-total>{{ table.total }}</span></div>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <form method="get" class="flex-1" style="min-width: 220px; max-width: 420px;" role="search">
+                {% for key, values in request.GET.lists %}{% if key != prefix|add:"_q" and key != prefix|add:"_page" %}{% for value in values %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}{% endif %}{% endfor %}
+                <label class="sr-only" for="pro-access-{{ prefix }}-q">{% trans "Search by name" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-access-{{ prefix }}-q" type="search" name="{{ prefix }}_q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Search by name' %}">
+                </span>
+            </form>
+            {% if vias %}
+            <nav class="dd-segmented" aria-label="{% trans 'Filter by how access is reached' %}">
+                {% for via in vias %}<a class="dd-segmented__item no-underline{% if via.active %} is-active{% endif %}" href="{{ via.url }}"{% if via.active %} aria-current="true"{% endif %}>{{ via.label }}</a>{% endfor %}
+            </nav>
+            {% endif %}
+        </div>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Role" %}</th><th scope="col">{% trans "Via" %}</th></tr></thead>
+                <tbody>
+                    {% for row in table.rows %}
+                    <tr data-row-id="{{ row.id }}" data-via="{{ row.via }}">
+                        <td>{% if kind == "organizations" %}<a href="{% url 'view_product_type' row.id %}">{{ row.name }}</a>{% else %}<a href="{% url 'view_product' row.id %}">{{ row.name }}</a>{% endif %}
+                            {% if row.archived %} <span class="dd-tag dd-tag--sm dd-tag--neutral" title="{% trans 'Archived. OSS authorization still grants this access.' %}">{% trans "Archived" %}</span>{% endif %}</td>
+                        <td><span class="dd-unavailable" title="{% trans 'OSS authorization has no per-object roles: membership allows view, edit, add and import; delete needs staff.' %}"></span></td>
+                        <td>{% if row.via == "organization" %}{% if row.via_id %}{% trans "Organization" %}: <a href="{% url 'view_product_type' row.via_id %}">{{ row.via_name }}</a>{% else %}{% trans "Organization" %}: <span class="text-text-muted">{% trans "one you cannot see" %}</span>{% endif %}{% else %}{% trans "Direct" %}{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3" class="text-text-muted">{% if query %}{% trans "Nothing matches the search." %}{% elif kind == "organizations" %}{% trans "No organizations." %}{% else %}{% trans "No assets." %}{% endif %}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-text-muted">
+            <div>
+                {% if table.count %}{% blocktrans with start=table.start end=table.end n=table.count %}Showing <strong class="text-text">{{ start }}</strong> to <strong class="text-text">{{ end }}</strong> of <strong class="text-text">{{ n }}</strong>{% endblocktrans %}{% endif %}
+                {% if table.hidden %}<span data-pro-access-hidden="{{ table.hidden }}">{% blocktrans count n=table.hidden %}And {{ n }} more you cannot see.{% plural %}And {{ n }} more you cannot see.{% endblocktrans %}</span>{% endif %}
+            </div>
+            {% if pages.previous or pages.next %}
+            <nav class="flex items-center gap-1" aria-label="{% trans 'Pagination' %}">
+                {% if pages.previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pages.previous }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+                <span class="px-1">{% blocktrans with page=table.page pages=table.num_pages %}Page {{ page }} of {{ pages }}{% endblocktrans %}</span>
+                {% if pages.next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pages.next }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+            </nav>
+            {% endif %}
+        </div>
+    </div>
+</section>
