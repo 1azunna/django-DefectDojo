@@ -134,6 +134,9 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
                 "product_id": self.asset_a.id, "scan_type": "Pro Unit Scan", "reimport": False, "findings": 1,
                 "imported_at": "2026-01-01T00:00:00+00:00"}),
             "dojo.pro.workflow.tasks.apply_default_to_findings": ((ids,), {}),
+            "dojo.pro.workflow.tasks.rerun_pool_dedupe": ((1, "same_tool", "signature"), {"user_id": self.admin.id}),
+            "dojo.pro.workflow.tasks.reset_external_links": ((1, "same_tool", [self.asset_a.id], "signature"),
+                                                             {"user_id": self.admin.id}),
             "dojo.pro.prioritization.tasks.recompute_sla_dates": (([1],), {}),
         }
 

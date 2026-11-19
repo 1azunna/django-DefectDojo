@@ -352,6 +352,13 @@ def _settings() -> NavSection:
                     description=_("People with an account, their status, and what each can reach.")),
         )),
         NavItem("finding_workflow", _("Finding Workflow"), "fa-diagram-project", children=(
+            # The page checks the view permission (Pro's Dedupe Pool View); every change is superuser-only.
+            NavItem("finding_workflow.dedupe_pools", _("Dedupe Pools"), "fa-object-group", ("pro_dedupe_pools",),
+                    visible=lambda ctx: ctx.config("pro_workflow.view_dedupepool"),
+                    active_for=("pro_dedupe_pool", "pro_dedupe_pool_members_preview", "pro_dedupe_pool_apply_preview",
+                                "pro_dedupe_pool_reset_preview"),
+                    keywords=("deduplication", "dedupe", "duplicates", "pools"),
+                    description=_("Which assets share deduplication scope, and where their originals collect.")),
             NavItem("finding_workflow.enrichment", _("Finding Enrichment"), "fa-lightbulb", ("pro_finding_enrichment",),
                     visible=_superuser, keywords=("epss", "kev"),
                     description=_("EPSS, KEV, and vulnerability-alias feeds that enrich imported findings.")),

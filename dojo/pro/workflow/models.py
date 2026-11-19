@@ -1,5 +1,5 @@
 """
-Mitigation Policies (Pro: Settings > Finding Workflow > Mitigation Policies).
+Mitigation Policies and Dedupe Pools (Pro: Settings > Finding Workflow).
 
 ``MitigationPolicy``         a named statement of how to remediate a finding: steps, checks, people to inform. At
                              most one is the default, which new findings and findings without a policy receive.
@@ -7,13 +7,20 @@ Mitigation Policies (Pro: Settings > Finding Workflow > Mitigation Policies).
                              dojo_finding. Deleting a policy deletes its rows, so its findings have no policy.
 
 A policy is guidance only: nothing here reads or changes a finding's status, SLA or risk acceptance.
-Both models are tracked by pghistory, so the Audit Log lists every change.
+
+``DedupePool``               a named group of assets whose findings deduplicate against each other, and where their
+                             originals collect (``originals_policy``, ``designated_product``).
+``DedupePoolMembership``     side table: one asset in one pool for one matching kind. An asset is in at most one pool
+                             per kind. Deleting a pool or an asset deletes its rows. No column on dojo_product.
+
+What a pool changes, and how deduplication reads it, is in ``dojo/pro/workflow/dedupe.py``.
+All four models are tracked by pghistory, so the Audit Log lists every change.
 """
 import pghistory
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.workflow.constants import TITLE_MAX_LENGTH
+from dojo.pro.workflow.constants import POOL_NAME_MAX_LENGTH, TITLE_MAX_LENGTH
 
 _AUDIT_META = {
     "indexes": [
@@ -81,3 +88,64 @@ class FindingMitigationPolicy(models.Model):
 
     def __str__(self):
         return f"{self.finding_id} -> {self.policy_id}"
+
+
+class MatchingKind(models.TextChoices):
+    SAME_TOOL = "same_tool", _("Same Tool")
+    CROSS_TOOL = "cross_tool", _("Cross Tool")
+
+
+class OriginalsPolicy(models.TextChoices):
+    OLDEST = "oldest", _("Oldest Finding Wins")
+    DESIGNATED_THEN_OLDEST = "designated_then_oldest", _("Designated Asset, Then Oldest")
+
+
+class MembershipOrigin(models.TextChoices):
+    USER = "user", _("By Hand")
+    SUBTREE = "subtree", _("From Parent")
+    RULE = "rule", _("By Rule")
+
+
+@_tracked
+class DedupePool(models.Model):
+    name = models.CharField(_("Name"), max_length=POOL_NAME_MAX_LENGTH, unique=True)
+    description = models.TextField(_("Why these deduplicate together"), blank=True, default="")
+    originals_policy = models.CharField(_("Original Placement"), max_length=32, choices=OriginalsPolicy.choices,
+                                        default=OriginalsPolicy.OLDEST)
+    # Must be a member when the placement is designated (services.set_placement); cleared when it leaves the pool.
+    designated_product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL,
+                                           related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+        verbose_name = _("Dedupe Pool")
+        verbose_name_plural = _("Dedupe Pools")
+
+    def __str__(self):
+        return self.name
+
+
+@_tracked
+class DedupePoolMembership(models.Model):
+    pool = models.ForeignKey(DedupePool, on_delete=models.CASCADE, related_name="memberships")
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(_("Matching Kind"), max_length=16, choices=MatchingKind.choices,
+                            default=MatchingKind.SAME_TOOL)
+    origin = models.CharField(_("Added By"), max_length=16, choices=MembershipOrigin.choices,
+                              default=MembershipOrigin.USER)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("Dedupe Pool Membership")
+        verbose_name_plural = _("Dedupe Pool Memberships")
+        constraints = [
+            models.UniqueConstraint(fields=["product", "kind"], name="pro_wf_dedupe_one_pool_per_kind"),
+        ]
+        indexes = [models.Index(fields=["pool", "kind"], name="pro_wf_dedupe_pool_kind")]
+
+    def __str__(self):
+        return f"{self.pool_id}:{self.kind}:{self.product_id}"

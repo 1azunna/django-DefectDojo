@@ -2537,6 +2537,15 @@ input[type="radio"] {
   .dd-settings-group__icon { color: var(--dd-faint); }
   .dd-settings-group__title { margin: 0; font-size: .9rem; font-weight: 700; color: var(--dd-text); }
   .dd-settings-tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+  /* Dedupe Pools: one pool in the list (Pro's pool list row: surface-100, surface-200 when selected) */
+  .dd-pool-row {
+    display: block; width: 100%; padding: .5rem; border-radius: 6px; color: var(--dd-text); text-decoration: none;
+    background: var(--dd-hover);
+  }
+  .dd-pool-row:hover { color: var(--dd-text); text-decoration: none; background: var(--dd-segmented-bg); }
+  .dd-pool-row.is-active { background: var(--dd-segmented-bg); box-shadow: inset 3px 0 0 var(--dd-accent); }
+  .dd-pool-row:focus-visible { outline: 2px solid var(--dd-accent); outline-offset: 1px; }
+  .dd-segmented__item.dd-segmented__item--locked { color: var(--dd-faint); }
   .dd-settings-tile {
     display: flex; align-items: center; gap: 1rem; padding: .85rem .95rem; border-radius: .75rem;
     background: var(--dd-ground); border: 1px solid var(--dd-card-border);

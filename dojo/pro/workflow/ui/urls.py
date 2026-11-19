@@ -1,7 +1,7 @@
 from django.urls import path
 
 from dojo.pro.workflow.api.views import FindingInlineEditView
-from dojo.pro.workflow.ui import views
+from dojo.pro.workflow.ui import dedupe_views, views
 
 urlpatterns = [
     path("mitigation-policy/all", views.policy_list, name="pro_mitigation_policies"),
@@ -14,4 +14,20 @@ urlpatterns = [
     path("finding/triage/queue", views.finding_triage_queue, name="pro_finding_triage_queue"),
     path("finding/triage/finding/<int:finding_id>", views.finding_triage_finding, name="pro_finding_triage_finding"),
     path("finding/<int:finding_id>/inline-edit", FindingInlineEditView.as_view(), name="pro_finding_inline_edit"),
+    path("settings/dedupe-pools", dedupe_views.pool_list, name="pro_dedupe_pools"),
+    path("settings/dedupe-pools/add", dedupe_views.pool_add, name="pro_dedupe_pool_add"),
+    path("settings/dedupe-pools/<int:pool_id>", dedupe_views.pool_detail, name="pro_dedupe_pool"),
+    path("settings/dedupe-pools/<int:pool_id>/delete", dedupe_views.pool_delete, name="pro_dedupe_pool_delete"),
+    path("settings/dedupe-pools/<int:pool_id>/members/preview", dedupe_views.members_preview,
+         name="pro_dedupe_pool_members_preview"),
+    path("settings/dedupe-pools/<int:pool_id>/members/add", dedupe_views.members_add, name="pro_dedupe_pool_members_add"),
+    path("settings/dedupe-pools/<int:pool_id>/members/<int:product_id>/remove", dedupe_views.member_remove,
+         name="pro_dedupe_pool_member_remove"),
+    path("settings/dedupe-pools/<int:pool_id>/placement", dedupe_views.placement, name="pro_dedupe_pool_placement"),
+    path("settings/dedupe-pools/<int:pool_id>/apply/preview", dedupe_views.apply_preview,
+         name="pro_dedupe_pool_apply_preview"),
+    path("settings/dedupe-pools/<int:pool_id>/apply", dedupe_views.apply, name="pro_dedupe_pool_apply"),
+    path("settings/dedupe-pools/<int:pool_id>/reset/preview", dedupe_views.reset_preview,
+         name="pro_dedupe_pool_reset_preview"),
+    path("settings/dedupe-pools/<int:pool_id>/reset", dedupe_views.reset, name="pro_dedupe_pool_reset"),
 ]

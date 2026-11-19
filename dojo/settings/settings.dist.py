@@ -1385,6 +1385,10 @@ CELERY_BEAT_SCHEDULE.update({
 # OSS's severity period unchanged.
 FINDING_SLA_PERIOD_METHOD = "dojo.pro.prioritization.sla.finding_sla_period"
 
+# Pro: Dedupe Pools (dojo/pro/workflow/dedupe.py). With no pool configured each hook does exactly what OSS does.
+FINDING_DEDUPE_BATCH_METHOD = "dojo.pro.workflow.dedupe.dedupe_batch"
+FINDING_DEDUPE_METHOD = "dojo.pro.workflow.dedupe.dedupe_single"
+
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,
 # and CIDRs for locations given as a bare IP. Parsed by dojo/pro/connectors/egress.py; empty refuses them all.
 PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS = env.list("DD_PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS", default=[])

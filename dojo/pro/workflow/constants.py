@@ -12,3 +12,13 @@ APPLY_LOCK_SECONDS = 1800
 IMPORT_TASK_CHUNK = 5000
 
 GENERAL_POLICY_TITLE = "General Mitigation Policy"
+
+# Dedupe Pools
+POOL_NAME_MAX_LENGTH = 255
+# Apply Now and Reset External Links: refused above this many findings in scope (the count is reported).
+DEDUPE_APPLY_CAP = 10_000
+# Findings one deduplication batch of Apply Now carries (as the post-import batches do).
+DEDUPE_APPLY_CHUNK = 1000
+# A preview's acknowledgement is accepted for this long, and only while the pool is as it was.
+DEDUPE_ACK_MAX_AGE = 3600
+DEDUPE_ACK_SALT = "pro.workflow.dedupe_pool"

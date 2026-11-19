@@ -7,6 +7,7 @@ Beat entry (CELERY_BEAT_SCHEDULE):
 The nightly run starts from the first finding; a run that stops at its bound queues the next one itself.
 """
 from crum import get_current_user
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 
 from dojo.celery import app
@@ -14,10 +15,11 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.read_only import ProTask
-from dojo.pro.workflow import services
+from dojo.pro.workflow import pools, services
 from dojo.pro.workflow.constants import APPLY_CHUNK, APPLY_MAX_CHUNKS
 
 OPERATION = "mitigation_policy.apply_default"
+DEDUPE_PROVIDER = "Dedupe Pools"
 
 
 @app.task(base=ProTask)
@@ -46,3 +48,42 @@ def apply_default_policy(trigger=Trigger.SCHEDULED, after_id=0, max_chunks=None,
 def apply_default_to_findings(finding_ids, **kwargs):
     """New findings (an import, or one created by hand) receive the default policy."""
     return services.apply_default_to_findings(finding_ids)
+
+
+def _user(user_id):
+    return get_user_model().objects.filter(pk=user_id).first() if user_id else None
+
+
+@app.task(base=ProTask)
+def rerun_pool_dedupe(pool_id, kind, signature, user_id=None, **kwargs):
+    """Apply Now: re-run deduplication over one pool and kind (bounded; see pools.rerun) and record the counts."""
+    started = timezone.now()
+    outcome = pools.rerun(pool_id, kind, signature)
+    if "skipped" in outcome:
+        status, summary = Status.SKIPPED, f"Dedupe pool re-run skipped ({outcome['skipped']})"
+    elif outcome.get("failed"):
+        status, summary = Status.FAILED, "Dedupe pool re-run failed; nothing was changed by the failed batch"
+    else:
+        status = Status.SUCCESS
+        summary = (f"{outcome['marked']:,} of {outcome['examined']:,} findings marked as duplicates across "
+                   f"{outcome['assets']:,} assets")
+    record_event(source=Source.SYSTEM, provider=DEDUPE_PROVIDER, operation="dedupe_pool.apply_now", status=status,
+                 trigger=Trigger.UI, started_at=started, actor=_user(user_id), summary=summary,
+                 detail={"pool_id": pool_id, "kind": kind, **outcome})
+    return outcome
+
+
+@app.task(base=ProTask)
+def reset_external_links(pool_id, kind, product_ids, signature, user_id=None, **kwargs):
+    """Reset External Links: left-behind duplicates become non-duplicates again (bounded; see pools.run_reset)."""
+    started = timezone.now()
+    user = _user(user_id)
+    outcome = pools.run_reset(pool_id, kind, product_ids, signature, user)
+    if "skipped" in outcome:
+        status, summary = Status.SKIPPED, f"Dedupe pool link reset skipped ({outcome['skipped']})"
+    else:
+        status, summary = Status.SUCCESS, f"{outcome['reset']:,} findings are active again; nothing was deleted"
+    record_event(source=Source.SYSTEM, provider=DEDUPE_PROVIDER, operation="dedupe_pool.reset_external_links",
+                 status=status, trigger=Trigger.UI, started_at=started, actor=user, summary=summary,
+                 detail={"pool_id": pool_id, "kind": kind, "product_ids": list(product_ids), **outcome})
+    return outcome

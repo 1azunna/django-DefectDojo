@@ -1,0 +1,236 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}dedupe-pools{% endblock %}
+{% block pro_icon %}fa-solid fa-object-group{% endblock %}
+{% block pro_title %}{% trans "Dedupe Pools" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Which assets share deduplication scope, and where their originals collect." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/triage_findings/finding_deduplication/pro__dedupe_pools/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card mb-4" aria-labelledby="dp-intro-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="dp-intro-title">{% trans "Dedupe Pools" %}</h2></div>
+    <div class="dd-card__body">
+        <p class="m-0">{% blocktrans %}A pool is a group of assets whose findings deduplicate against each other. Without a pool, a finding only deduplicates within its own asset, which is how deduplication has always worked. Membership is per matching kind, so the same asset can share same-tool matching with one group and cross-tool matching with another. A pool may span organizations; only accessible members are shown.{% endblocktrans %}</p>
+    </div>
+</section>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+    <section class="dd-card" aria-labelledby="dp-list-title" data-testid="dedupe-pool-list">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="dp-list-title">{% trans "Pools" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-3">
+            {% if pools %}
+                <ul class="list-none p-0 m-0 flex flex-col gap-1">
+                    {% for row in pools %}
+                    <li>
+                        <a class="dd-pool-row{% if pool and row.id == pool.id %} is-active{% endif %}" href="{% url 'pro_dedupe_pool' row.id %}?kind={{ kind }}"{% if pool and row.id == pool.id %} aria-current="true"{% endif %} data-testid="dedupe-pool-item">
+                            <span class="font-medium">{{ row.name }}</span>
+                            <span class="block text-sm text-text-muted">{% blocktrans with value=row.same_tool_count value2=row.cross_tool_count %}Same Tool: {{ value }}, Cross Tool: {{ value2 }}{% endblocktrans %}</span>
+                        </a>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="m-0 text-text-muted">{% trans "No pools yet: creating one changes nothing until members are added." %}</p>
+            {% endif %}
+            {% if can_edit %}
+            <form method="post" action="{% url 'pro_dedupe_pool_add' %}" class="flex flex-col gap-2 pt-3 border-t border-[color:var(--dd-line)]" data-testid="dedupe-pool-create">
+                {% csrf_token %}
+                <span class="text-sm font-semibold">{% trans "New Pool" %}</span>
+                <input type="text" name="name" class="dd-input w-full" placeholder="{% trans 'Name' %}" aria-label="{% trans 'Name' %}" required maxlength="255" data-testid="dedupe-pool-name">
+                <input type="text" name="description" class="dd-input w-full" placeholder="{% trans 'Why these deduplicate together' %}" aria-label="{% trans 'Why these deduplicate together' %}" data-testid="dedupe-pool-description">
+                <button type="submit" class="dd-btn dd-btn--primary w-full justify-center"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Create Pool" %}</button>
+            </form>
+            {% endif %}
+        </div>
+    </section>
+
+    <div class="lg:col-span-2 flex flex-col gap-4">
+    {% if not pool %}
+        <section class="dd-card"><div class="dd-card__body"><p class="m-0 text-text-muted">{% trans "Select a pool to manage its members." %}</p></div></section>
+    {% else %}
+        <section class="dd-card" aria-labelledby="dp-pool-title">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="dp-pool-title">{{ pool.name }}</h2>
+                {% if can_edit %}
+                <form method="post" action="{% url 'pro_dedupe_pool_delete' pool.id %}" class="dd-card__actions" data-dp-confirm="{% blocktrans with name=pool.name %}Delete the pool &quot;{{ name }}&quot;? Its assets stop deduplicating against each other on the next import. Findings already linked keep their links.{% endblocktrans %}" data-dp-confirm-title="{% trans 'Delete Pool' %}" data-dp-confirm-ok="{% trans 'Delete' %}">
+                    {% csrf_token %}
+                    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm text-[color:var(--dd-danger,#b3261e)]" data-testid="dedupe-pool-delete"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Pool" %}</button>
+                </form>
+                {% endif %}
+            </div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if pool.description %}<p class="m-0 text-text-muted">{{ pool.description }}</p>{% endif %}
+
+                <div class="flex flex-col gap-1" data-testid="dedupe-pool-kind">
+                    <span class="text-sm font-semibold">{% trans "Matching Kind" %}</span>
+                    <div class="dd-segmented self-start" role="group" aria-label="{% trans 'Matching Kind' %}">
+                        {% for option in kinds %}
+                            {% if option.enabled %}
+                                <a class="dd-segmented__item{% if option.value == kind %} is-active{% endif %}" href="{% url 'pro_dedupe_pool' pool.id %}?kind={{ option.value }}" aria-pressed="{% if option.value == kind %}true{% else %}false{% endif %}">{{ option.label }}</a>
+                            {% else %}
+                                <a class="dd-segmented__item dd-segmented__item--locked{% if option.value == kind %} is-active{% endif %}" href="{% url 'pro_dedupe_pool' pool.id %}?kind={{ option.value }}" aria-pressed="{% if option.value == kind %}true{% else %}false{% endif %}" title="{{ cross_tool_reason }}">{{ option.label }} <i class="fa-solid fa-lock text-xs" aria-hidden="true"></i></a>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                    <small class="text-text-muted">{{ kind_help }}</small>
+                </div>
+
+                <form method="post" action="{% url 'pro_dedupe_pool_placement' pool.id %}" class="flex flex-col gap-1" data-dp-placement data-testid="dedupe-pool-placement">
+                    {% csrf_token %}
+                    <input type="hidden" name="kind" value="{{ kind }}">
+                    <label class="text-sm font-semibold m-0" for="dp-placement">{% trans "Original Placement" %}</label>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div class="w-full md:w-80">
+                            <select id="dp-placement" name="originals_policy" class="dd-select" {% if not can_edit %}disabled{% endif %} data-dp-policy>
+                                {% for option in placements %}<option value="{{ option.value }}"{% if option.value == pool.originals_policy %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div class="w-full md:w-80" data-dp-designated-wrap{% if pool.originals_policy != "designated_then_oldest" %} hidden{% endif %}>
+                            <select name="designated_product" class="dd-select" aria-label="{% trans 'Designated Asset' %}" data-placeholder="{% trans 'Designated Asset' %}" {% if not can_edit %}disabled{% endif %} data-dp-designated data-testid="dedupe-pool-designated">
+                                <option value="">{% trans "Designated Asset" %}</option>
+                                {% if designated_hidden %}<option value="{{ pool.designated_product_id }}" selected>{% trans "Hidden: no access to this asset" %}</option>{% endif %}
+                                {% for option in designated_options %}<option value="{{ option.id }}"{% if option.id == pool.designated_product_id %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        {% if can_edit %}<button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm" data-dp-placement-save>{% trans "Save" %}</button>{% endif %}
+                    </div>
+                    <small class="text-text-muted" data-dp-placement-help>{{ placement_help }}</small>
+                    <template data-dp-placement-helps>{% for option in placements %}<span data-value="{{ option.value }}">{{ option.help }}</span>{% endfor %}</template>
+                </form>
+            </div>
+        </section>
+
+        <section class="dd-card" aria-labelledby="dp-members-title" data-testid="dedupe-pool-add-members">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="dp-members-title">{% if kind == "cross_tool" %}{% trans "Members for Cross Tool Matching" %}{% else %}{% trans "Members for Same Tool Matching" %}{% endif %}</h2>
+            </div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% if not kind_enabled %}
+                    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{{ cross_tool_reason }}</span></div>
+                {% endif %}
+                {% if members %}
+                <div class="dd-table-wrap">
+                    <table class="dd-table">
+                        <thead><tr>
+                            <th scope="col">{% trans "Asset" %}</th>
+                            <th scope="col">{% trans "Organization" %}</th>
+                            <th scope="col">{% trans "Added By" %}</th>
+                            <th scope="col">{% trans "Added" %}</th>
+                            {% if can_edit %}<th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>{% endif %}
+                        </tr></thead>
+                        <tbody>
+                        {% for member in members %}
+                            <tr data-testid="dedupe-pool-member">
+                                {% if member.accessible %}
+                                    <td><a class="dd-link" href="{% url 'view_product' member.product_id %}">{{ member.name }}</a></td>
+                                    <td>{{ member.organization }}</td>
+                                {% else %}
+                                    <td class="text-text-muted italic">{% trans "Hidden: no access to this asset" %}</td>
+                                    <td class="text-text-muted">{% trans "Hidden" %}</td>
+                                {% endif %}
+                                <td><span class="dd-tag dd-tag--sm {% if member.origin == 'user' %}dd-tag--info{% else %}dd-tag--neutral{% endif %}">{{ member.origin_label }}</span></td>
+                                <td class="whitespace-nowrap">{{ member.created|date:"DATE_FORMAT" }}</td>
+                                {% if can_edit %}
+                                <td class="text-right">
+                                    {% if member.accessible %}
+                                    <form method="post" action="{% url 'pro_dedupe_pool_member_remove' pool.id member.product_id %}" data-dp-confirm="{% trans 'Findings already linked across this pool keep their links. Removing changes what happens on the next import; use Reset External Links afterwards to clear the existing links too.' %}" data-dp-confirm-title="{% trans 'Remove From Pool' %}" data-dp-confirm-ok="{% trans 'Remove' %}">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="kind" value="{{ kind }}">
+                                        <button type="submit" class="dd-btn dd-btn--text dd-btn--sm" aria-label="{% blocktrans with name=member.name %}Remove {{ name }} from the pool{% endblocktrans %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i> {% trans "Remove From Pool" %}</button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                                {% endif %}
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                    <p class="m-0 text-text-muted">{% trans "No assets in this pool for this kind yet." %}</p>
+                {% endif %}
+
+                {% if can_edit and kind_enabled %}
+                <form method="post" action="{% url 'pro_dedupe_pool_members_add' pool.id %}" class="flex flex-col gap-2 pt-3 border-t border-[color:var(--dd-line)]">
+                    {% csrf_token %}
+                    <input type="hidden" name="kind" value="{{ kind }}">
+                    <label class="text-sm font-semibold m-0" for="dp-assets">{% trans "Add Assets" %}</label>
+                    <select id="dp-assets" name="product_ids" class="dd-select" multiple data-placeholder="{% trans 'Choose assets' %}" data-testid="dedupe-pool-assets-picker">
+                        {% for option in asset_options %}<option value="{{ option.id }}"{% if option.id in chosen %} selected{% endif %}>{{ option.name }} ({{ option.prod_type__name }})</option>{% endfor %}
+                    </select>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="submit" class="dd-btn dd-btn--secondary" formaction="{% url 'pro_dedupe_pool_members_preview' pool.id %}" data-testid="dedupe-pool-preview-assign"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview Impact" %}</button>
+                        <button type="submit" class="dd-btn dd-btn--primary" data-testid="dedupe-pool-assign"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add to Pool" %}</button>
+                    </div>
+                    {% if assign_error %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ assign_error }}</span></div>{% endif %}
+                    {% if assign_preview %}
+                        <div class="dd-alert {% if not assign_preview.ok %}dd-alert--danger{% elif assign_preview.counts.scope_change %}dd-alert--warn{% else %}dd-alert--info{% endif %}" role="status" data-testid="dedupe-pool-preview">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <span>{% if assign_preview.ok %}{% blocktrans with matching=assign_preview.counts.matching examined=assign_preview.counts.examined byHash=assign_preview.counts.by_hash byVendorId=assign_preview.counts.by_vendor_id %}<strong>{{ matching }}</strong> of {{ examined }} visible findings would become comparable with the rest of this pool ({{ byHash }} by hash, {{ byVendorId }} by vendor id).{% endblocktrans %} {% endif %}{{ assign_preview.detail }}</span>
+                        </div>
+                    {% endif %}
+                </form>
+                {% endif %}
+
+                {% if can_edit and left %}
+                <form method="post" action="{% url 'pro_dedupe_pool_reset' pool.id %}" class="flex flex-col gap-2 pt-3 border-t border-[color:var(--dd-line)]" data-testid="dedupe-pool-left-behind">
+                    {% csrf_token %}
+                    <input type="hidden" name="kind" value="{{ kind }}">
+                    {% for item in left %}<input type="hidden" name="product_ids" value="{{ item.id }}">{% endfor %}
+                    <h3 class="text-base font-semibold m-0">{% trans "Links Left Behind" %}</h3>
+                    <p class="m-0 text-sm text-text-muted">{% blocktrans with value=left_names %}{{ value }} left this pool.{% endblocktrans %} {% trans "Findings there still point at an original inside it, which is why removing a member changes nothing that already happened. Resetting makes those findings active again; it does not delete anything." %}</p>
+                    {% if reset_preview.token %}<input type="hidden" name="acknowledgement" value="{{ reset_preview.token }}">{% endif %}
+                    <div class="flex flex-wrap gap-2">
+                        <button type="submit" class="dd-btn dd-btn--secondary" formaction="{% url 'pro_dedupe_pool_reset_preview' pool.id %}" data-testid="dedupe-pool-preview-reset"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview Cleanup" %}</button>
+                        <button type="submit" class="dd-btn dd-btn--danger" {% if not reset_preview.token %}disabled title="{% trans 'Preview this before applying it to see what it would do.' %}"{% endif %} data-testid="dedupe-pool-reset"><i class="fa-solid fa-link-slash" aria-hidden="true"></i> {% trans "Reset External Links" %}</button>
+                    </div>
+                    {% if reset_error %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ reset_error }}</span></div>{% endif %}
+                    {% if reset_preview %}
+                        <div class="dd-alert {% if reset_preview.ok %}dd-alert--warn{% else %}dd-alert--danger{% endif %}" role="status">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <span>{% if reset_preview.ok %}{% blocktrans with strong=reset_preview.counts.would_reset %}<strong>{{ strong }}</strong> visible findings point at an original outside these assets.{% endblocktrans %} {% endif %}{{ reset_preview.detail }}</span>
+                        </div>
+                    {% endif %}
+                </form>
+                {% endif %}
+            </div>
+        </section>
+
+        {% if can_edit and kind_enabled %}
+        <section class="dd-card" aria-labelledby="dp-apply-title" data-testid="dedupe-pool-apply">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="dp-apply-title">{% trans "Apply to Existing Findings" %}</h2></div>
+            <div class="dd-card__body">
+                <form method="post" action="{% url 'pro_dedupe_pool_apply' pool.id %}" class="flex flex-col gap-2">
+                    {% csrf_token %}
+                    <input type="hidden" name="kind" value="{{ kind }}">
+                    <p class="m-0 text-sm text-text-muted">{% trans "Membership changes apply to future imports. This re-runs deduplication over the findings that are already here, which can mark a large number of them as duplicates. Run a preview first: this uses the acknowledgment from it." %}</p>
+                    {% if apply_preview.token %}<input type="hidden" name="acknowledgement" value="{{ apply_preview.token }}">{% endif %}
+                    <div class="flex flex-wrap gap-2">
+                        <button type="submit" class="dd-btn dd-btn--secondary" formaction="{% url 'pro_dedupe_pool_apply_preview' pool.id %}" data-testid="dedupe-pool-preview-apply"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview Re-run" %}</button>
+                        <button type="submit" class="dd-btn dd-btn--primary" {% if not apply_preview.token %}disabled title="{% trans 'Preview this before applying it to see what it would do.' %}"{% endif %} data-testid="dedupe-pool-apply-now"><i class="fa-solid fa-play" aria-hidden="true"></i> {% trans "Apply Now" %}</button>
+                    </div>
+                    {% if apply_error %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ apply_error }}</span></div>{% endif %}
+                    {% if apply_preview %}
+                        <div class="dd-alert {% if apply_preview.ok %}dd-alert--warn{% else %}dd-alert--danger{% endif %}" role="status" data-testid="dedupe-pool-apply-preview">
+                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            <span>{% if apply_preview.ok %}{% blocktrans with strong=apply_preview.counts.would_link_upper_bound %}<strong>{{ strong }}</strong> visible findings share an identity with a finding in another asset in this pool.{% endblocktrans %} {% endif %}{{ apply_preview.detail }}{% if apply_preview.counts.deduplication_disabled %} <a class="dd-link" href="{% url 'system_settings' %}">{% trans "System Settings" %}</a>{% endif %}</span>
+                        </div>
+                    {% endif %}
+                </form>
+            </div>
+        </section>
+        {% endif %}
+    {% endif %}
+    </div>
+</div>
+<dialog class="dd-dialog" data-dp-confirm-box aria-labelledby="dp-confirm-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="dp-confirm-title" data-dp-confirm-heading></h2></div>
+    <div class="dd-dialog__body"><p class="m-0" data-dp-confirm-message></p></div>
+    <div class="dd-dialog__footer">
+        <button type="button" class="dd-btn dd-btn--secondary" data-dp-dialog-cancel>{% trans "Cancel" %}</button>
+        <button type="button" class="dd-btn dd-btn--danger" data-dp-dialog-ok></button>
+    </div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/dedupe-pools.js" %}?v={% static_v "dojo/js/pro/dedupe-pools.js" %}"></script>
+{% endblock %}
