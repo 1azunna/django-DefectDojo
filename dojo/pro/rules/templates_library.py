@@ -128,6 +128,22 @@ TEMPLATES = (
             ("finding.risk_accept", {"max_severity": "Info"}),
         ),
     },
+    {
+        "slug": "fedramp-class-c-machine-cadence", "category": _("FedRAMP Class C"),
+        "name": _("FedRAMP Class C: machine-based scan cadence"),
+        "description": _("Every day, reports each asset whose machine-based scan has not arrived for 4 days (FedRAMP "
+                         "Class C asks for 3; the extra day absorbs a scanner that runs exactly every 3 days)."),
+        "steps": (_("No scan in 4 days"), _("Alert the compliance owner")),
+        "setup": (_("List the scan types your machines must report."), _("Pick the alert recipients.")),
+        "graph": _chain(
+            ("trigger.scan_absence", {"frequency": "daily", "minute": "0", "hour": "6", "weekday": "0",
+                                      "interval_days": 4, "scan_types": [], "products": []}),
+            ("notify.alert", {"title": "Missing scans: {{ ctx.rule_name }}",
+                              "description": "{{ ctx.count }} asset and scan type pair(s) have had no scan within "
+                                             "the expected interval.",
+                              "recipients": []}),
+        ),
+    },
 )
 BY_SLUG = {t["slug"]: t for t in TEMPLATES}
 

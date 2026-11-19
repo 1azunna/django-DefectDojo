@@ -27,7 +27,7 @@ from dojo.pro.rules.constants import (
     PREVIEW_DEFAULT_LIMIT,
     PREVIEW_MAX_LIMIT,
     SCHEDULE_MINUTES,
-    SCHEDULE_TRIGGER,
+    SCHEDULED_TRIGGERS,
     STALL_MINUTES,
     WEBHOOK_TRIGGER,
     DeliveryStatus,
@@ -97,7 +97,7 @@ def _extract_secrets(graph):
 
 def _schedule_from(graph):
     trigger = trigger_node(graph)
-    if not trigger or trigger["type"] != SCHEDULE_TRIGGER:
+    if not trigger or trigger["type"] not in SCHEDULED_TRIGGERS:
         return {}
     config = trigger["config"]
     return {"frequency": config["frequency"], "minute": int(config["minute"]), "hour": int(config.get("hour", 0)),

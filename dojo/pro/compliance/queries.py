@@ -12,7 +12,7 @@ here is a fixed number of queries, whatever the number of assets or policies. No
 """
 from crum import impersonate
 from django.contrib.auth.models import AnonymousUser
-from django.db.models import Case, F, IntegerField, Q, Value, When
+from django.db.models import Case, F, IntegerField, Max, Q, Value, When
 
 from dojo.authorization.authorization import user_has_global_permission
 from dojo.authorization.roles_permissions import Permissions
@@ -102,6 +102,23 @@ def last_scans(policy, product_ids, now) -> dict[int, tuple]:
             .distinct("engagement__product_id")
             .values_list("engagement__product_id", "target_start", "test_type_id"))
     return {pid: (last, type_id) for pid, last, type_id in rows}
+
+
+def last_scans_by_type(product_ids, now, scan_types=()) -> dict[tuple[int, str], object]:
+    """
+    {(product id, scan type name): last scan time} in one aggregate query, with Scan Cadence's notion of a scan: a
+    live Test whose ``target_start`` is not in the future. ``scan_types`` (names, any case) narrows the types read.
+    Used by the Triage Engine's "On a Missing Scan" trigger; ``product_ids`` is a list or an id subquery.
+    """
+    tests = live(Test.objects.filter(engagement__product__in=product_ids, target_start__lte=now))
+    if scan_types:
+        names = Q()
+        for name in scan_types:
+            names |= Q(test_type__name__iexact=name)
+        tests = tests.filter(names)
+    rows = (tests.order_by().values("engagement__product_id", "test_type__name")
+            .annotate(last=Max("target_start")).values_list("engagement__product_id", "test_type__name", "last"))
+    return {(product_id, name): last for product_id, name, last in rows}
 
 
 def visible_statuses(user):

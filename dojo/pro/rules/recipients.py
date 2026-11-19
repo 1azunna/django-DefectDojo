@@ -10,7 +10,7 @@ enforced twice:
   ``auth.view_user``) can name only their own address. Every refusal reads the same, so a save never tells such an
   author whether an address belongs to someone;
 * when the email is sent (``refused_addresses``): every recipient must be an active user who can see each finding
-  the delivery lists. One refused recipient stops the whole email, so nothing goes out to anyone and the delivery
+  and each asset (On a Missing Scan items) the delivery lists. One refused recipient stops the whole email, so nothing goes out to anyone and the delivery
   log records why. A user and an outside address are refused with the same words.
 """
 from django.db.models.functions import Lower
@@ -18,9 +18,10 @@ from django.db.models.functions import Lower
 from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
-from dojo.models import Dojo_User, Finding
+from dojo.models import Dojo_User, Finding, Product
 from dojo.pro.archived import live
 from dojo.pro.rules.models import Rule, TriageEngineSettings
+from dojo.product.queries import get_authorized_products
 
 
 def restricted():
@@ -53,14 +54,17 @@ def unknown_addresses(addresses, author):
     return [a for a in addresses if _key(a) not in known]
 
 
-def refused_addresses(addresses, finding_ids):
-    """The ``addresses`` with no active user who can see every listed finding that still exists."""
+def refused_addresses(addresses, finding_ids, product_ids=()):
+    """The ``addresses`` with no active user who can see every listed finding and asset that still exists."""
     existing = set(Finding.objects.filter(id__in=finding_ids).values_list("id", flat=True))
+    assets = set(Product.objects.filter(id__in=product_ids).values_list("id", flat=True)) if product_ids else set()
     allowed = set()
     for key, users in _active_users(addresses).items():
         for user in users:
             visible = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(id__in=existing)
-            if not existing or visible.count() == len(existing):
+            visible_assets = live(get_authorized_products(Permissions.Product_View, user)).filter(id__in=assets)
+            if (not existing or visible.count() == len(existing)) and (
+                    not assets or visible_assets.count() == len(assets)):
                 allowed.add(key)
                 break
     return [a for a in addresses if _key(a) not in allowed]

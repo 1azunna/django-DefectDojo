@@ -486,7 +486,8 @@ def record_items(node, items, ctx, *, rule, run, mode):
     if type_ == "notify.webhook" and config.get("per_item"):
         for item in items[:MAX_ITEM_DELIVERIES]:
             payload = {**_webhook_payload(ctx, [], len(items)), "entity": entity, "items": [item_entry(item)]}
-            title = _("Item %(n)s from %(rule)s") % {"n": item["ctx"].get("item_index", ""), "rule": ctx["rule_name"]}
+            title = item.get("title") or _("Item %(n)s from %(rule)s") % {
+                "n": item["ctx"].get("item_index", ""), "rule": ctx["rule_name"]}
             rows.append(RuleDelivery(**common, title=title[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
                                      product_id=item.get("product_id")))
         skipped = max(0, len(items) - MAX_ITEM_DELIVERIES)
@@ -657,12 +658,15 @@ def _send_email(delivery, system_settings):
     payload = delivery.payload or {}
     if recipients.restricted():
         finding_ids = [e["id"] for e in payload.get("findings") or [] if isinstance(e, dict) and e.get("id")]
-        if refused := recipients.refused_addresses(addresses, finding_ids):
+        product_ids = [e["id"] for e in payload.get("items") or []
+                       if isinstance(e, dict) and e.get("entity") == "asset" and e.get("id")]
+        if refused := recipients.refused_addresses(addresses, finding_ids, product_ids):
             # Dead, not Skipped: the rule names someone it may not email, and nothing was sent to anyone.
+            listed = _("every asset the email lists") if product_ids else _("every finding the email lists")
             raise PermanentError(_("Not sent: Triage Engine emails go only to active DefectDojo users who can see "
-                                   "every finding the email lists, and %(a)s is not one. Change the rule's "
-                                   "recipients, or ask a superuser to turn off this restriction under Triage Engine "
-                                   "Settings.") % {"a": ", ".join(refused)})
+                                   "%(listed)s, and %(a)s is not one. Change the rule's recipients, or ask a superuser "
+                                   "to turn off this restriction under Triage Engine Settings.")
+                                 % {"listed": listed, "a": ", ".join(refused)})
     manager = EmailNotificationManger(system_settings=system_settings)
     body = manager._create_notification_message(
         "other", None, "mail", {"title": payload.get("subject"), "description": payload.get("body", ""),

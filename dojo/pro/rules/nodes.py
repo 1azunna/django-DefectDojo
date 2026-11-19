@@ -12,6 +12,7 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.rules import conditions
 from dojo.pro.rules.constants import (
+    ENTITY_ASSET,
     ENTITY_FINDING,
     ENTITY_PAYLOAD,
     FINDING_EVENTS,
@@ -20,6 +21,7 @@ from dojo.pro.rules.constants import (
     MAX_DIGEST_ITEMS,
     MAX_LIMIT_COUNT,
     MAX_LOOKUP_MATCHES,
+    SCAN_ABSENCE_TRIGGER,
     SCHEDULE_MINUTES,
     WEBHOOK_TRIGGER,
     Frequency,
@@ -60,6 +62,21 @@ def _scope_fields():
     ]
 
 
+def _schedule_fields():
+    return [
+        {"key": "frequency", "label": _("Every"), "type": "select", "default": Frequency.DAILY,
+         "options": _opts(Frequency.choices), "help": _("How often the sweep runs.")},
+        {"key": "minute", "label": _("Minute"), "type": "select", "default": "0",
+         "options": _opts((str(m), f":{m:02d}") for m in SCHEDULE_MINUTES),
+         "help": _("Runs start on the quarter hour.")},
+        {"key": "hour", "label": _("Hour (server time)"), "type": "select", "default": "6",
+         "options": _opts((str(h), f"{h:02d}:00") for h in range(24)),
+         "visible_when": {"field": "frequency", "not_in": ["hourly"]}},
+        {"key": "weekday", "label": _("Day"), "type": "select", "default": "0", "options": _opts(WEEKDAYS),
+         "visible_when": {"field": "frequency", "in": ["weekly"]}},
+    ]
+
+
 def _node(type_, label, category, description, *, inputs=1, outputs=("out",), output_labels=None, config=(),
           entity=ENTITY_FINDING):
     return {
@@ -82,19 +99,8 @@ NODE_TYPES = {n["type"]: n for n in (
           _("Runs only when someone presses Run Now. Sweeps every finding in scope."), inputs=0,
           config=_scope_fields()),
     _node("trigger.schedule", _("On a Schedule"), "Triggers",
-          _("Sweeps the findings in scope on a schedule, at a quarter-hour minute."), inputs=0, config=[
-              {"key": "frequency", "label": _("Every"), "type": "select", "default": Frequency.DAILY,
-               "options": _opts(Frequency.choices), "help": _("How often the sweep runs.")},
-              {"key": "minute", "label": _("Minute"), "type": "select", "default": "0",
-               "options": _opts((str(m), f":{m:02d}") for m in SCHEDULE_MINUTES),
-               "help": _("Runs start on the quarter hour.")},
-              {"key": "hour", "label": _("Hour (server time)"), "type": "select", "default": "6",
-               "options": _opts((str(h), f"{h:02d}:00") for h in range(24)),
-               "visible_when": {"field": "frequency", "not_in": ["hourly"]}},
-              {"key": "weekday", "label": _("Day"), "type": "select", "default": "0", "options": _opts(WEEKDAYS),
-               "visible_when": {"field": "frequency", "in": ["weekly"]}},
-              *_scope_fields(),
-          ]),
+          _("Sweeps the findings in scope on a schedule, at a quarter-hour minute."), inputs=0,
+          config=[*_schedule_fields(), *_scope_fields()]),
     _node("trigger.finding", _("On Finding Event"), "Triggers",
           _("Wakes when findings are created, updated, closed or reopened, by an import, by hand or by another rule."),
           inputs=0, config=[
@@ -112,6 +118,21 @@ NODE_TYPES = {n["type"]: n for n in (
                "options": _opts((("all", _("Everything the scan reported")), ("new", _("Only new findings")))),
                "help": _("Everything the scan reported includes new, reactivated and unchanged findings.")},
               *_scope_fields(),
+          ]),
+    _node(SCAN_ABSENCE_TRIGGER, _("On a Missing Scan"), "Triggers",
+          _("Runs on a schedule and reports assets whose expected scan has not arrived within an interval. Emits one "
+            "item per asset and scan type, not per finding."), inputs=0, entity=ENTITY_ASSET, config=[
+              *_schedule_fields(),
+              {"key": "interval_days", "label": _("Expected within (days)"), "type": "number", "default": 3,
+               "help": _("An asset whose latest scan of the scan type is older than this is reported. Allow headroom "
+                         "above the cadence you are guarding: a scanner running exactly every 3 days sits a fraction "
+                         "over a 3-day interval on every cycle, so guard a 3-day cadence with 4.")},
+              {"key": "scan_types", "label": _("Scan types"), "type": "chip_list", "default": [],
+               "help": _("Scan types to expect (exact names, e.g. Trivy Scan). Leave empty to check every scan type an "
+                         "asset has already received, which finds scanners that stopped but cannot find one that was "
+                         "never wired up.")},
+              {"key": "products", "label": _("Assets"), "type": "assets", "default": [],
+               "help": _("Leave empty to check every asset the rule owner can edit.")},
           ]),
     _node(WEBHOOK_TRIGGER, _("On an Inbound Webhook"), "Triggers",
           _("Runs when a webhook receiver records a delivery. Each payload object becomes an item."), inputs=0,
@@ -287,7 +308,6 @@ NODE_TYPES = {n["type"]: n for n in (
 _NEEDS = _("Not available in this build.")
 UNAVAILABLE_CATALOGUE = (
     ("trigger.asset", _("On Asset Event"), "Triggers"),
-    ("trigger.scan_absence", _("On a Missing Scan"), "Triggers"),
     ("trigger.import_group", _("When a Group of Scans Has Landed"), "Triggers"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
@@ -429,6 +449,8 @@ def validate_config(type_, config):
         errors.append(str(_("Pick at least one reviewer.")))
     if type_ == "finding.set_field" and clean["field"] == "title" and not clean["value"].strip():
         errors.append(str(_("A title cannot be empty.")))
+    if type_ == SCAN_ABSENCE_TRIGGER and not errors and not 1 <= clean["interval_days"] <= 365:
+        errors.append(str(_("Expected within (days) must be between 1 and 365.")))
     if type_ == WEBHOOK_TRIGGER and not clean.get("receiver"):
         errors.append(str(_("Pick a webhook receiver.")))
     if type_ == LOOKUP_NODE:

@@ -37,7 +37,7 @@ from dojo.pro.rules.constants import (
     RECEIPT_RETRY_MINUTES,
     RETENTION_DAYS,
     RETRY_BACKOFF_SECONDS,
-    SCHEDULE_TRIGGER,
+    SCHEDULED_TRIGGERS,
     WEBHOOK_TRIGGER,
     DeliveryStatus,
     Mode,
@@ -291,7 +291,7 @@ def schedule_tick(**kwargs):
         logger.exception("Failed to redispatch pending deliveries")
 
     now = timezone.now()
-    due = list(Rule.objects.filter(enabled=True, trigger_type=SCHEDULE_TRIGGER, next_run_at__lte=now)
+    due = list(Rule.objects.filter(enabled=True, trigger_type__in=SCHEDULED_TRIGGERS, next_run_at__lte=now)
                .values_list("id", "schedule", "next_run_at"))
     started = 0
     for rule_id, schedule, slot in due:

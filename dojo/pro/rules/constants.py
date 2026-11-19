@@ -64,6 +64,11 @@ EVENT_TRIGGERS = (FINDING_TRIGGER, IMPORT_TRIGGER)
 SCHEDULE_TRIGGER = "trigger.schedule"
 MANUAL_TRIGGER = "trigger.manual"
 WEBHOOK_TRIGGER = "trigger.webhook"
+SCAN_ABSENCE_TRIGGER = "trigger.scan_absence"
+# Triggers started by schedule_tick at their booked slot.
+SCHEDULED_TRIGGERS = (SCHEDULE_TRIGGER, SCAN_ABSENCE_TRIGGER)
+# On a Missing Scan: asset and scan type pairs one run may report (never-imported pairs first, then most overdue).
+MAX_SCAN_ABSENCE_ITEMS = 5000
 LOOKUP_NODE = "lookup.finding"
 FINDING_EVENTS = ("created", "updated", "closed", "reopened", "any")
 MAX_CASCADE_DEPTH = 3

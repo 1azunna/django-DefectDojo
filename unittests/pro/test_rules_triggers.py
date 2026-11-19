@@ -2,15 +2,17 @@
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.urls import reverse
 from django.utils import timezone
 
+from dojo.models import Product, Test
 from dojo.pro.hooks import ImportEvent
-from dojo.pro.rules import signals, tasks
+from dojo.pro.rules import services, signals, tasks
 from dojo.pro.rules.constants import DeliveryStatus
-from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun
+from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleRunNode
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin
-from unittests.pro.test_rules_fixtures import RulesWorldMixin, cond, manual
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
 
@@ -953,3 +955,172 @@ class FindingChangeEventTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase)
         self.assertEqual(["title"], list(PendingFindingEvent.objects.filter(finding_id=finding.id, kind="updated")
                                           .values_list("changed_fields", flat=True)))
         self.assertEqual(2, PendingFindingEventGate.objects.filter(kind="updated").count())
+
+
+def scan_absence(interval_days=3, scan_types=(), products=()):
+    return ("trigger.scan_absence", {"frequency": "daily", "minute": "0", "hour": "6", "weekday": "0",
+                                     "interval_days": interval_days, "scan_types": list(scan_types),
+                                     "products": list(products)})
+
+
+ABSENCE_ALERT = ("notify.alert", {"title": "Missing scans", "description": "{{ ctx.count }} pair(s)", "recipients": []})
+
+
+class ScanAbsenceTest(RulesWorldMixin, DojoTestCase):
+
+    """On a Missing Scan: asset and scan type pairs whose latest scan (Scan Cadence's Test.target_start) is too old."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def setUp(self):
+        super().setUp()
+        self.age(self.test_a, days=10)
+        self.age(self.test_b, days=10)
+
+    @staticmethod
+    def age(test, *, days):
+        Test.objects.filter(id=test.id).update(target_start=timezone.now() - timedelta(days=days))
+
+    def run_absence(self, *trigger, user=None):
+        rule = self.save(scan_absence(*trigger) if not isinstance(trigger[0], tuple) else trigger[0], ABSENCE_ALERT,
+                         name=f"Absence {RuleRun.objects.count()}", user=user)
+        run = self.run_rule(rule, event={"type": "schedule"}, trigger="schedule")
+        self.assertEqual("S", run.status, run.error)
+        delivery = RuleDelivery.objects.filter(run=run).first()
+        return run, (delivery.payload["items"] if delivery else [])
+
+    def pairs(self, items):
+        return [(i["name"], i["scan_type"], i["never_imported"]) for i in items]
+
+    def test_overdue_pair_emitted(self):
+        self.age(self.test_b, days=1)
+        run, items = self.run_absence(3)
+        self.assertEqual("asset", run.stats["entity"])
+        self.assertEqual([("Pro Asset A", "Pro Unit Scan", False)], self.pairs(items))
+        self.assertEqual((7, 3, "asset"), (items[0]["days_overdue"], items[0]["expected_interval_days"],
+                                            items[0]["entity"]))
+        self.assertTrue(items[0]["url"].endswith(reverse("view_product", args=(self.asset_a.id,))))
+
+    def test_recent_import_not_emitted(self):
+        self.age(self.test_a, days=1)
+        self.age(self.test_b, days=2)
+        run, items = self.run_absence(3)
+        self.assertEqual(([], 0), (items, run.stats["scanned"]))
+
+    def test_future_test_is_not_a_scan(self):
+        self.age(self.test_b, days=1)
+        self.make_test(self.asset_a)  # target_start now: a scan
+        Test.objects.filter(engagement__product=self.asset_a).exclude(id=self.test_a.id).update(
+            target_start=timezone.now() + timedelta(days=5))
+        _run, items = self.run_absence(3)
+        self.assertEqual([("Pro Asset A", "Pro Unit Scan", False)], self.pairs(items))
+
+    def test_never_imported_listed_type_emitted_first(self):
+        _run, items = self.run_absence(3, ["zap scan", "PRO UNIT SCAN"])
+        self.assertEqual([("Pro Asset A", "zap scan", True), ("Pro Asset B", "zap scan", True),
+                          ("Pro Asset A", "PRO UNIT SCAN", False), ("Pro Asset B", "PRO UNIT SCAN", False)],
+                         self.pairs(items))
+        self.assertIsNone(items[0]["days_overdue"])
+        self.assertEqual("", items[0]["last_import"])
+
+    def test_empty_scan_types_checks_received_only(self):
+        Product.objects.create(name="Never Scanned", prod_type=self.prod_type, description="n")
+        _run, items = self.run_absence(3)
+        self.assertEqual({"Pro Asset A", "Pro Asset B"}, {i["name"] for i in items})
+        self.assertFalse(any(i["never_imported"] for i in items))
+
+    def test_owner_cannot_see_asset_not_emitted(self):
+        _run, items = self.run_absence(3, user=self.reader)
+        self.assertEqual(["Pro Asset A"], [i["name"] for i in items])
+        _run, items = self.run_absence(scan_absence(3, products=[self.asset_a.id]))
+        self.assertEqual(["Pro Asset A"], [i["name"] for i in items])
+
+    def test_archived_asset_not_emitted(self):
+        Product.objects.filter(id=self.asset_b.id).update(archived_at=timezone.now())
+        _run, items = self.run_absence(3, ["Pro Unit Scan"])
+        self.assertEqual(["Pro Asset A"], [i["name"] for i in items])
+
+    def test_schedule_tick_starts_scan_absence_rule(self):
+        rule = self.save(scan_absence(), ABSENCE_ALERT, name="Absence tick")
+        self.assertTrue(rule.is_scheduled)
+        self.assertIsNotNone(rule.next_run_at)
+        Rule.objects.filter(id=rule.id).update(next_run_at=timezone.now() - timedelta(minutes=20))
+        with patch(TASKS_DISPATCH) as dispatch:
+            self.assertEqual(1, tasks.schedule_tick())
+        self.assertEqual(rule.id, dispatch.call_args.args[1])
+        rule.refresh_from_db()
+        self.assertGreater(rule.next_run_at, timezone.now())
+
+    def test_query_count_bounded(self):
+        from django.db import connection  # noqa: PLC0415 -- test-local
+        from django.test.utils import CaptureQueriesContext  # noqa: PLC0415 -- test-local
+
+        from dojo.pro.rules.engine import Executor  # noqa: PLC0415 -- test-local
+
+        graph = services.save_rule(user=self.admin, name="Count", mode="simulate", enabled=False,
+                                   graph=chain(scan_absence(3, ["Pro Unit Scan", "ZAP Scan"]), ABSENCE_ALERT)).graph
+        counts = []
+        for extra in (0, 10):
+            for _ in range(extra):
+                self.age(self.make_test(Product.objects.create(name=f"P{extra}-{_}", prod_type=self.prod_type,
+                                                               description="x")), days=9)
+            with CaptureQueriesContext(connection) as ctx:
+                result = Executor(graph=graph, owner=self.admin, rule_name="Count", mode="simulate", preview=True,
+                                  preview_limit=500, event={"type": "preview"}).execute()
+            self.assertEqual(4 + 2 * extra, result.scanned)
+            counts.append(len(ctx.captured_queries))
+        self.assertEqual(counts[0], counts[1], counts)
+
+    def test_items_are_capped(self):
+        with patch("dojo.pro.rules.engine.MAX_SCAN_ABSENCE_ITEMS", 1):
+            run, items = self.run_absence(3)
+        self.assertEqual(1, len(items))
+        self.assertEqual({"truncated": 1}, RuleRunNode.objects.get(run=run, node_id="n1").summary)
+
+    def test_finding_node_after_scan_absence_refused(self):
+        with self.assertRaises(services.RuleValidationError) as caught:
+            self.save(scan_absence(), ("finding.add_tags", {"tags": ["x"]}), name="Bad")
+        self.assertIn("Add Tags works on findings; this rule's trigger emits assets.", caught.exception.errors)
+
+    def test_template_previews_asset_items(self):
+        from dojo.pro.rules.templates_library import BY_SLUG  # noqa: PLC0415 -- test-local
+
+        rule = services.create_from_template(BY_SLUG["fedramp-class-c-machine-cadence"], self.admin)
+        self.assertEqual((False, "simulate", "trigger.scan_absence"), (rule.enabled, rule.mode, rule.trigger_type))
+        result = services.preview(graph=rule.graph, user=self.admin, name=rule.name)
+        self.assertEqual(2, result["scanned"])
+        self.assertEqual({"would_record": 1}, result["nodes"][1]["summary"])
+
+    def test_email_recipient_must_see_every_listed_asset(self):
+        from django.core import mail  # noqa: PLC0415 -- test-local
+
+        from dojo.models import System_Settings  # noqa: PLC0415 -- test-local
+
+        system_settings = System_Settings.objects.get(no_cache=True)
+        system_settings.enable_mail_notifications = True
+        system_settings.save()
+        self.reader.email = "reader@example.com"
+        self.reader.save()
+        email = ("notify.email", {"recipients": ["reader@example.com"], "subject": "Missing", "body": "{{ ctx.count }}"})
+        both = self.save(scan_absence(3), email, name="Both assets")
+        only_a = self.save(scan_absence(3, products=[self.asset_a.id]), email, name="Asset A")
+        statuses = {}
+        for rule in (both, only_a):
+            run = self.run_rule(rule, event={"type": "schedule"}, trigger="schedule")
+            delivery = RuleDelivery.objects.get(run=run)
+            statuses[rule.name] = tasks.dispatch_delivery(delivery.id)
+            delivery.refresh_from_db()
+            if rule is both:
+                self.assertIn("who can see every asset the email lists, and reader@example.com is not one",
+                              delivery.last_error)
+        self.assertEqual({"Both assets": DeliveryStatus.DEAD, "Asset A": DeliveryStatus.SENT}, statuses)
+        self.assertEqual(1, len(mail.outbox))
+
+    def test_interval_outside_1_to_365_refused(self):
+        for days in (0, 366):
+            with self.subTest(days=days), self.assertRaises(services.RuleValidationError) as caught:
+                self.save(scan_absence(days), ABSENCE_ALERT, name=f"Interval {days}")
+            self.assertIn("On a Missing Scan: Expected within (days) must be between 1 and 365.", caught.exception.errors)
+        self.save(scan_absence(365), ABSENCE_ALERT, name="Interval 365")

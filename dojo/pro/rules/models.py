@@ -21,6 +21,7 @@ from dojo.pro.rules.constants import (
     MAX_ATTEMPTS,
     OVERDUE_MINUTES,
     RETENTION_DAYS,
+    SCHEDULED_TRIGGERS,
     AuthMode,
     Channel,
     DeliveryStatus,
@@ -76,7 +77,7 @@ class Rule(models.Model):
 
     @property
     def is_scheduled(self):
-        return self.trigger_type == "trigger.schedule" and bool(self.schedule)
+        return self.trigger_type in SCHEDULED_TRIGGERS and bool(self.schedule)
 
     @property
     def overdue(self):

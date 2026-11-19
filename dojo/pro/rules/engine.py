@@ -19,17 +19,20 @@ import logging
 from dataclasses import dataclass, field
 
 import pghistory
+from django.conf import settings
 from django.db.models import Q
+from django.urls import reverse
 from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.jira import services as jira_services
-from dojo.models import Finding
+from dojo.models import Finding, Product
 from dojo.pro.archived import live
 from dojo.pro.rules import actions, conditions, egress
 from dojo.pro.rules.constants import (
     CHUNK_SIZE,
+    ENTITY_ASSET,
     ENTITY_FINDING,
     ENTITY_PAYLOAD,
     FINDING_TRIGGER,
@@ -37,12 +40,15 @@ from dojo.pro.rules.constants import (
     LOOKUP_NODE,
     MAX_ITEM_DELIVERIES,
     MAX_RECORDED_IDS,
+    MAX_SCAN_ABSENCE_ITEMS,
     PREVIEW_SAMPLE_CHANGES,
+    SCAN_ABSENCE_TRIGGER,
     WEBHOOK_TRIGGER,
     NodeStatus,
     ReceiptStatus,
 )
 from dojo.pro.rules.graph import topological_order, trigger_node
+from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +229,68 @@ class Executor:
         for item in items:
             self.items[item["key"]] = item
         return [item["key"] for item in items]
+
+    def scope_scan_absence(self, node):
+        """
+        On a Missing Scan: one asset item per (asset, scan type) whose latest scan is older than Expected within, read
+        with Scan Cadence's query and classifier (a scan is a live Test whose target start is not in the future). The
+        assets are the ones the rule owner can edit (archived ones are absent), narrowed by Assets. With Scan types
+        listed, a pair never scanned is reported too and comes first; otherwise only types an asset already received
+        are checked. Then most overdue first, at most MAX_SCAN_ABSENCE_ITEMS items. A fixed number of queries.
+        """
+        from dojo.pro.compliance.constants import CadenceStatus  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        from dojo.pro.compliance.queries import last_scans_by_type  # noqa: PLC0415 -- see above
+        from dojo.pro.compliance.services import classify  # noqa: PLC0415 -- see above
+
+        config = node["config"]
+        self.result.entity = ENTITY_ASSET
+        products = live(get_authorized_products(Permissions.Product_Edit, user=self.owner))
+        if config.get("products"):
+            products = products.filter(id__in=config["products"])
+        wanted = list(dict.fromkeys(config.get("scan_types") or []))
+        last = last_scans_by_type(products.order_by().values("id"), self.now, wanted)
+        if wanted:
+            canonical = {name.lower(): name for name in wanted}
+            received = {(pid, name.lower()): at for (pid, name), at in last.items()}
+            pairs = [(pid, canonical[key], received.get((pid, key)))
+                     for pid in products.order_by("id").values_list("id", flat=True) for key in canonical]
+        else:
+            pairs = [(pid, name, at) for (pid, name), at in last.items()]
+        interval = config["interval_days"]
+        breaches = []
+        for product_id, scan_type, at in pairs:
+            if classify(at, interval, 0, self.now) in {CadenceStatus.OVERDUE, CadenceStatus.NEVER_SCANNED}:
+                overdue = None if at is None else max(0, (self.now - at).days - interval)
+                breaches.append((product_id, scan_type, at, overdue))
+        breaches.sort(key=lambda b: (b[2] is not None, -(b[3] or 0), b[0], b[1].lower()))
+        cap = self.preview_limit if self.preview else MAX_SCAN_ABSENCE_ITEMS
+        if len(breaches) > cap:
+            self.trigger_summary = {"truncated": len(breaches) - cap}
+            self.result.truncated = True
+            breaches = breaches[:cap]
+        details = {p.id: p for p in Product.objects.filter(id__in={b[0] for b in breaches})
+                   .select_related("prod_type").prefetch_related("tags")}
+        base = settings.SITE_URL.rstrip("/")
+        keys = []
+        for index, (product_id, scan_type, at, overdue) in enumerate(breaches):
+            product = details[product_id]
+            last_import = at.isoformat() if at else ""
+            ctx = {"scan_type": scan_type, "last_import": last_import, "days_overdue": overdue,
+                   "expected_interval_days": interval, "never_imported": at is None}
+            item = {
+                "key": f"a{index}", "entity": ENTITY_ASSET, "product_id": product_id, "fields": None, "ctx": ctx,
+                "title": f"{product.name}: {scan_type}",
+                "values": {"product.name": product.name, "product.business_criticality": product.business_criticality,
+                           "product.internet_accessible": product.internet_accessible,
+                           "product.external_audience": product.external_audience,
+                           "product.tags": [t.name for t in product.tags.all()],
+                           "product_type.name": product.prod_type.name, "test.scan_type": scan_type},
+                "public": {"id": product_id, "name": product.name, "organization": product.prod_type.name,
+                           "url": base + reverse("view_product", args=(product_id,)), **ctx},
+            }
+            self.items[item["key"]] = item
+            keys.append(item["key"])
+        return keys
 
     # -------------------------------------------------------------------------------------------- nodes
 
@@ -484,7 +552,12 @@ class Executor:
             self.result.traces.append(trace)
             try:
                 if node is trigger:
-                    ids = self.scope_webhook_items(node) if node["type"] == WEBHOOK_TRIGGER else self.scope_ids(node)
+                    if node["type"] == WEBHOOK_TRIGGER:
+                        ids = self.scope_webhook_items(node)
+                    elif node["type"] == SCAN_ABSENCE_TRIGGER:
+                        ids = self.scope_scan_absence(node)
+                    else:
+                        ids = self.scope_ids(node)
                     self.result.scanned = len(ids)
                     self.ctx["count"] = len(ids)
                     trace.input_count = 0
