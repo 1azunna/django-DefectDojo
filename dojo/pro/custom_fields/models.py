@@ -92,21 +92,22 @@ def _exactly_one_record():
     return condition
 
 
-def _record(model, related_name):
-    # Indexed through the per-record unique constraint below, which leads with the record column.
+def _record(model):
+    # Indexed through the per-record unique constraint below, which leads with the record column. No reverse accessor
+    # on the OSS model (related_name "+"): values are read through this table, never from the record.
     return models.ForeignKey(model, null=True, blank=True, on_delete=models.CASCADE, db_index=False,
-                             related_name=related_name)
+                             related_name="+")
 
 
 @_tracked
 class CustomFieldValue(models.Model):
     definition = models.ForeignKey(CustomFieldDefinition, on_delete=models.CASCADE, related_name="values")
-    finding = _record("dojo.Finding", "pro_custom_field_values")
-    product = _record("dojo.Product", "pro_custom_field_values")
-    product_type = _record("dojo.Product_Type", "pro_custom_field_values")
-    engagement = _record("dojo.Engagement", "pro_custom_field_values")
-    test = _record("dojo.Test", "pro_custom_field_values")
-    risk_acceptance = _record("dojo.Risk_Acceptance", "pro_custom_field_values")
+    finding = _record("dojo.Finding")
+    product = _record("dojo.Product")
+    product_type = _record("dojo.Product_Type")
+    engagement = _record("dojo.Engagement")
+    test = _record("dojo.Test")
+    risk_acceptance = _record("dojo.Risk_Acceptance")
     value = models.TextField(_("Value"), blank=True, default="",
                              help_text=_("The raw value as entered; the canonical form that always round-trips"))
     value_options = models.JSONField(_("Value Options"), default=list, blank=True,

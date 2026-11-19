@@ -41,6 +41,34 @@ def visible_values(user):
     return CustomFieldValue.objects.filter(visible)
 
 
+class PreviewRows:
+
+    """
+    A delete preview's rows, ``[definition, *values]``, paginated as one list (as OSS's ``DeletePreviewModelMixin``
+    paginates its flattened rows), so ``count`` and ``results`` agree on every page. Sliced lazily: a page reads only
+    its own values, and the count is one COUNT query.
+    """
+
+    def __init__(self, head, values):
+        self.head = head
+        self.values = values
+        self._count = None
+
+    def __len__(self):
+        if self._count is None:
+            self._count = 1 + self.values.count()
+        return self._count
+
+    def __getitem__(self, index):
+        if not isinstance(index, slice) or index.step not in {None, 1}:
+            raise TypeError(index)
+        start, stop, _ = index.indices(len(self))
+        rows = [self.head] if start == 0 and stop > 0 else []
+        values = self.values[max(start - 1, 0):max(stop - 1, 0)]
+        rows += [{"model": "CustomFieldValue", "id": row.id, "name": str(row)} for row in values]
+        return rows
+
+
 class DefinitionPermission(permissions.BasePermission):
     def has_permission(self, request, view):
         if not (request.user and request.user.is_authenticated):
@@ -90,10 +118,10 @@ class CustomFieldDefinitionViewSet(DojoModelViewSet):
     def delete_preview(self, request, pk=None):
         """The field and its values a delete would remove, limited to values on records the user may view."""
         definition = self.get_object()
-        page = self.paginate_queryset(visible_values(request.user).filter(definition=definition).order_by("id"))
-        rows = [{"model": "CustomFieldDefinition", "id": definition.id, "name": str(definition)}]
-        rows += [{"model": "CustomFieldValue", "id": row.id, "name": str(row)} for row in page]
-        return self.get_paginated_response(api_v2_serializers.DeletePreviewSerializer(rows, many=True).data)
+        rows = PreviewRows({"model": "CustomFieldDefinition", "id": definition.id, "name": str(definition)},
+                           visible_values(request.user).filter(definition=definition).order_by("id"))
+        page = self.paginate_queryset(rows)
+        return self.get_paginated_response(api_v2_serializers.DeletePreviewSerializer(page, many=True).data)
 
 
 class IntegerFilter(Filter):

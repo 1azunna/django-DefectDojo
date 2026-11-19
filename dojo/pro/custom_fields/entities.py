@@ -87,6 +87,9 @@ def resolve(key):
 
 
 def entity_of(obj):
-    """The Entity of a record object (Finding, Product, ...), or None."""
-    label = obj._meta.label
+    """The Entity of a record object (Finding, Product, ...), or None for None or anything that is not a model."""
+    meta = getattr(obj, "_meta", None)
+    label = getattr(meta, "label", None)
+    if label is None:
+        return None
     return next((e for e in ENTITIES.values() if e.model == label), None)

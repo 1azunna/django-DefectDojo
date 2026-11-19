@@ -375,6 +375,38 @@ class CustomFieldsTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
         admin_ids = [row["id"] for row in self.api_for(self.admin).get(list_url).json()["results"]]
         self.assertNotIn(on_b.id, admin_ids)
 
+    def test_delete_preview_count_matches_results(self):
+        team = define("team")
+        value_ids = sorted(self._value(team, finding, "red") for finding in
+                           (self.finding_a, self.finding_b, self.make_finding(self.test_a, "Low", title="Third")))
+        api = self.api_for(self.admin)
+        url = reverse("custom_field_definitions-delete-preview", args=[team.id])
+        seen = []
+        for offset in (0, 2):
+            body = api.get(url, {"limit": 2, "offset": offset}).json()
+            self.assertEqual(4, body["count"])
+            self.assertLessEqual(len(body["results"]), 2)
+            seen += [(row["model"], row["id"]) for row in body["results"]]
+        self.assertEqual([("CustomFieldDefinition", team.id)] + [("CustomFieldValue", pk) for pk in value_ids], seen)
+        self.assertEqual(1, api.get(url).json()["count"] - len(value_ids))
+
+    def test_entity_of_non_records(self):
+        from dojo.pro.custom_fields import entities  # noqa: PLC0415 -- the module under test
+        from dojo.pro.custom_fields.templatetags.pro_custom_fields import record_custom_fields  # noqa: PLC0415
+
+        define("team")
+        self.assertEqual(EntityType.FINDING, entities.entity_of(self.finding_a).key)
+        for not_a_record in (None, "finding", object(), 42):
+            self.assertIsNone(entities.entity_of(not_a_record))
+        request = type("Request", (), {"user": self.admin})()
+        self.assertEqual({"show": False}, record_custom_fields({"request": request}, None))
+
+    def test_oss_records_get_no_reverse_accessor(self):
+        from dojo.models import Engagement, Product, Product_Type, Risk_Acceptance, Test  # noqa: PLC0415
+
+        for model in (Finding, Product, Product_Type, Engagement, Test, Risk_Acceptance):
+            self.assertFalse(hasattr(model, "pro_custom_field_values"), model.__name__)
+
     def _value(self, definition, record, value):
         services.set_value(definition, record.pk, value)
         return CustomFieldValue.objects.get(definition=definition, **{f"{definition.entity_type}_id": record.pk}).pk
