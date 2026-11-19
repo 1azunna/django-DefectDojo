@@ -1,0 +1,20 @@
+{% load i18n %}{# Regenerate Token, Disable / Enable, Revoke Token and Delete for service user ``su``: menu items when ``menu``, else buttons. #}
+<form method="post" action="{% url 'pro_service_user_regenerate' su.id %}" class="{% if menu %}dd-menu__form{% else %}inline{% endif %}" data-pro-confirm="{% trans 'Regenerate this token? The current token stops working at once, and the new one is shown only once.' %}">
+    {% csrf_token %}
+    <button type="submit" class="{% if menu %}dd-menu__item{% else %}dd-btn dd-btn--secondary{% endif %}"><i class="fa-solid fa-rotate fa-fw" aria-hidden="true"></i> {% trans "Regenerate Token" %}</button>
+</form>
+<form method="post" action="{% url 'pro_service_user_status' su.id %}" class="{% if menu %}dd-menu__form{% else %}inline{% endif %}"{% if su.user.is_active %} data-pro-confirm="{% trans 'Disable this service user? Its token is refused until it is enabled again.' %}"{% endif %}>
+    {% csrf_token %}
+    <input type="hidden" name="active" value="{% if su.user.is_active %}0{% else %}1{% endif %}">
+    <button type="submit" class="{% if menu %}dd-menu__item{% else %}dd-btn dd-btn--secondary{% endif %}">{% if su.user.is_active %}<i class="fa-solid fa-user-slash fa-fw" aria-hidden="true"></i> {% trans "Disable" %}{% else %}<i class="fa-solid fa-user-check fa-fw" aria-hidden="true"></i> {% trans "Enable" %}{% endif %}</button>
+</form>
+{% if su.lookup %}
+<form method="post" action="{% url 'pro_service_user_revoke' su.id %}" class="{% if menu %}dd-menu__form{% else %}inline{% endif %}" data-pro-confirm="{% trans 'Revoke this token? It stops working at once, and the service user has no token until you regenerate one.' %}">
+    {% csrf_token %}
+    <button type="submit" class="{% if menu %}dd-menu__item dd-menu__item--danger{% else %}dd-btn dd-btn--secondary{% endif %}"><i class="fa-solid fa-ban fa-fw" aria-hidden="true"></i> {% trans "Revoke Token" %}</button>
+</form>
+{% endif %}
+<form method="post" action="{% url 'pro_service_user_delete' su.id %}" class="{% if menu %}dd-menu__form{% else %}inline{% endif %}" data-pro-confirm="{% trans 'Delete this service user? Its token, and its access to Organizations and Assets, are removed. A service user recorded on findings or other records cannot be deleted: disable it instead.' %}">
+    {% csrf_token %}
+    <button type="submit" class="{% if menu %}dd-menu__item dd-menu__item--danger{% else %}dd-btn dd-btn--danger{% endif %}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete" %}</button>
+</form>

@@ -51,3 +51,24 @@ ATTEMPT_RETENTION_DAYS = 90
 ATTEMPTS_PAGE_SIZE = 25
 ATTEMPTS_MAX_PAGE_SIZE = 100
 PURGE_BATCH = 5000
+
+# Service users (P4 4.1): API-only accounts holding one token "ddsu_<lookup>_<secret>". Only the lookup (12 letters and
+# digits, to find the row) and the SHA-256 of the whole token are stored; the secret is 256 random bits
+SERVICE_TOKEN_PREFIX = "ddsu"  # noqa: S105 -- a token prefix, not a token
+SERVICE_TOKEN_KEYWORD = "token"  # noqa: S105 -- the Authorization keyword, as for OSS tokens
+SERVICE_LOOKUP_LENGTH = 12
+SERVICE_SECRET_BYTES = 32
+SERVICE_USERNAME_PREFIX = "svc-"
+SERVICE_EXPIRY_CHOICES = (30, 60, 90, 180)  # days; None is No Expiration
+SERVICE_DEFAULT_EXPIRY_DAYS = 90
+SERVICE_EXPIRING_SOON_DAYS = 14
+SERVICE_LAST_USED_RESOLUTION_SECONDS = 60
+# Failed service tokens per client address (REMOTE_ADDR); PRO_SERVICE_USER_FAILURE_RATE overrides it. Over the limit,
+# every service token from that address gets 429 until the window passes, before any database read
+SERVICE_TOKEN_FAILURE_RATE = "30/m"  # noqa: S105 -- a rate, not a token
+SERVICE_TOKEN_RATE_GROUP = "pro.identity.service_token"  # noqa: S105 -- a rate-limit group, not a token
+SERVICE_INVALID_TOKEN = _("Invalid token.")
+SERVICE_INACTIVE = _("User inactive or deleted.")
+SERVICE_EXPIRED = _("API token has expired.")
+SERVICE_SIGN_IN_REFUSED = _("Service users cannot sign in. They use their API token only.")
+SERVICE_OSS_TOKEN_REFUSED = _("Service users authenticate only with their own token, from the Service Users page.")

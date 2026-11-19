@@ -1,0 +1,83 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}service-users{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{% trans "Service Users" %}{% endblock %}
+{% block pro_subtitle %}{% trans "API-only users for pipelines and scanners, each with one token shown once." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/admin/user_management/pro__service_users/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-su-title" data-pro-service-users>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-title">{% trans "Service Users" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <a class="dd-btn dd-btn--primary" href="{% url 'pro_service_user_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Service User" %}</a>
+            <form method="get" class="flex-1 min-w-[220px]" role="search">
+                <input type="hidden" name="o" value="{{ order }}">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-su-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-su-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
+                </span>
+            </form>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="top" %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        {% for key, label, sortable in columns %}
+                            <th scope="col"{% if sortable %} aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}"{% endif %}>
+                                {% if sortable %}
+                                <a class="inline-flex items-center gap-1 no-underline text-inherit" href="{% if order == key %}{% querystring o='-'|add:key page=1 %}{% else %}{% querystring o=key page=1 %}{% endif %}">
+                                    {{ label }}
+                                    <i class="fa-solid {% if order == key %}fa-sort-up{% elif order == '-'|add:key %}fa-sort-down{% else %}fa-sort opacity-40{% endif %}" aria-hidden="true"></i>
+                                </a>{% else %}{{ label }}{% endif %}
+                            </th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        {% with su=row.obj %}
+                        <tr data-service-user-id="{{ su.id }}">
+                            <td class="w-8">
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=su.label %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        <a class="dd-menu__item" href="{% url 'pro_service_user' su.id %}"><i class="fa-solid fa-eye fa-fw" aria-hidden="true"></i> {% trans "View" %}</a>
+                                        <a class="dd-menu__item" href="{% url 'pro_service_user_edit' su.id %}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit" %}</a>
+                                        {% include "pro/identity/_service_user_actions.html" with menu=True %}
+                                    </div>
+                                </details>
+                            </td>
+                            <td style="min-width: 200px"><a href="{% url 'pro_service_user' su.id %}">{{ su.label }}</a> <span class="text-text-muted">({{ su.user.username }})</span></td>
+                            <td>{% if row.prefix %}<code class="font-mono text-sm">{{ row.prefix }}&hellip;</code>{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{% if row.prefix %}{{ su.expires_at|date:"M. d, Y"|default:_("Never") }}{% else %}&mdash;{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ su.last_used_at|date:"M. d, Y h:i A"|default:_("Never") }}</td>
+                            <td><span class="dd-tag dd-tag--sm dd-tag--{{ row.status.tag }}">{{ row.status.label }}</span></td>
+                        </tr>
+                        {% endwith %}
+                    {% empty %}
+                        <tr><td colspan="6">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No service users match" %}{% else %}{% trans "No service users to display." %}{% endif %}</p>
+                                {% if query %}<p class="dd-empty__text">{% trans "Clear the keyword search to see every service user." %}</p>{% else %}
+                                <a class="dd-btn dd-btn--primary" href="{% url 'pro_service_user_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Service User" %}</a>{% endif %}
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="bottom" %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

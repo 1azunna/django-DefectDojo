@@ -6,6 +6,8 @@
  *   textContent; nothing is saved).
  * - Auto-Redirect: submits the sign-in form of the single enabled provider.
  * - Login Attempts card: see the second block below; the Login Settings page's card (every kind): the third.
+ * - Service Users: "Copy Token" copies the token shown once; forms with data-pro-confirm ask first; the page-size
+ *   select submits on change; New Service User fills the username (svc-...) from the label until it is typed in.
  */
 (function () {
     "use strict";
@@ -19,6 +21,50 @@
             button.classList.add("is-copied");
         });
     });
+
+    /* ---------- Service Users ---------- */
+
+    document.addEventListener("click", function (event) {
+        var button = event.target.closest ? event.target.closest("[data-pro-su-copy]") : null;
+        if (!button) { return; }
+        var source = document.getElementById(button.getAttribute("data-pro-su-copy"));
+        var toast = function (text, severity) { if (window.DDPro && window.DDPro.toast) { window.DDPro.toast(text, severity); } };
+        if (!source || !navigator.clipboard || !navigator.clipboard.writeText) {
+            toast(button.getAttribute("data-copy-failed"), "error");
+            return;
+        }
+        navigator.clipboard.writeText(source.textContent.trim()).then(function () {
+            toast(button.getAttribute("data-copied"), "success");
+        }, function () {
+            toast(button.getAttribute("data-copy-failed"), "error");
+        });
+    });
+
+    document.addEventListener("submit", function (event) {
+        var form = event.target;
+        var message = form.getAttribute && form.getAttribute("data-pro-confirm");
+        if (message && !window.confirm(message)) { event.preventDefault(); }
+    });
+
+    if (document.querySelector("[data-pro-service-users]")) {
+        document.querySelectorAll("[data-pro-autosubmit]").forEach(function (select) {
+            select.addEventListener("change", function () { if (select.form) { select.form.submit(); } });
+        });
+    }
+
+    var suLabel = document.querySelector("[data-pro-su-label]");
+    var suUsername = document.querySelector("[data-pro-su-username]");
+    if (suLabel && suUsername) {
+        var typed = suUsername.value.trim() !== "";
+        var slug = function (text) {
+            return "svc-" + text.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+                .replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 146);
+        };
+        suUsername.addEventListener("input", function () { typed = suUsername.value.trim() !== ""; });
+        suLabel.addEventListener("input", function () {
+            if (!typed) { suUsername.value = suLabel.value.trim() ? slug(suLabel.value) : ""; }
+        });
+    }
 
     var auto = document.querySelector("[data-pro-sso-autosubmit]");
     if (auto) { auto.submit(); }

@@ -844,6 +844,7 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.SessionAuthentication",
         "dojo.pro.identity.authentication.MFABasicAuthentication",  # Pro: MFA (#32), refuses Basic auth for accounts with MFA
+        "dojo.pro.identity.authentication.ServiceUserTokenAuthentication",  # Pro: Service Users (4.1), before OSS tokens
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.DjangoModelPermissions",

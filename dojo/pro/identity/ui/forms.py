@@ -194,3 +194,39 @@ class BaseClaimMappingFormSet(forms.BaseFormSet):
 
 ClaimMappingFormSet = forms.formset_factory(ClaimMappingForm, formset=BaseClaimMappingFormSet, extra=0, can_delete=True,
                                             max_num=20, validate_max=True)
+
+
+# ---------------------------------------------------------------------------
+# Service users (P4 4.1)
+# ---------------------------------------------------------------------------
+
+class ServiceUserForm(forms.Form):
+
+    """New Service User (with Username) and Edit (without: a username never changes). Rules live in service_users."""
+
+    label = forms.CharField(
+        label=_("Service User Label"), max_length=150,
+        help_text=_("The name shown for this service user, e.g. the pipeline or scanner that uses it."),
+        widget=forms.TextInput(attrs={"class": "dd-input w-full", "data-pro-su-label": True}))
+    username = forms.CharField(
+        label=_("Username"), max_length=150,
+        help_text=_("Starts with svc-, in lowercase letters, digits, dots, dashes and underscores. It cannot be "
+                    "changed later."),
+        widget=forms.TextInput(attrs={"class": "dd-input w-full font-mono", "data-pro-su-username": True,
+                                      "autocomplete": "off", "spellcheck": "false"}))
+    description = forms.CharField(
+        label=_("Description"), required=False,
+        widget=forms.Textarea(attrs={"class": "dd-input w-full", "rows": 3}))
+    expires_in_days = forms.TypedChoiceField(
+        label=_("Token Expires"), required=False, coerce=int, empty_value=None,
+        help_text=_("Counted from when the token is issued. A token past its expiry is refused until it is "
+                    "regenerated."),
+        widget=forms.Select(attrs={"class": "dd-select"}))
+
+    def __init__(self, *args, editing=False, **kwargs):
+        from dojo.pro.identity.service_users import EXPIRY_CHOICES  # noqa: PLC0415 -- lazy import, app registry
+
+        super().__init__(*args, **kwargs)
+        self.fields["expires_in_days"].choices = [*EXPIRY_CHOICES, ("", _("No Expiration"))]
+        if editing:
+            del self.fields["username"]

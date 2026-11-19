@@ -1,0 +1,27 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}service-user-token{% endblock %}
+{% block pro_icon %}fa-solid fa-key{% endblock %}
+{% block pro_title %}{% if created %}{% trans "Service User Created" %}{% else %}{% trans "Token Regenerated" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{{ service_user.label }} ({{ service_user.user.username }}){% endblock %}
+{% block pro_content %}
+<div class="dd-card max-w-3xl">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-token-title">{% trans "API Token" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-alert dd-alert--warn" role="status">{% if not created %}{% trans "The previous token no longer works. " %}{% endif %}{% trans "Copy this token now: it is shown only once, and DefectDojo keeps only a hash of it. Anyone who has it can use the API as this service user." %}</div>
+        <div class="flex flex-wrap items-center gap-2">
+            <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-su-token" data-pro-su-token>{{ token }}</code>
+            <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-su-copy="pro-su-token" data-copied="{% trans 'Token copied' %}" data-copy-failed="{% trans 'Copy failed: select the token and copy it.' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy Token" %}</button>
+        </div>
+        <p class="text-sm m-0">{% trans "Send it in the Authorization header with the Token keyword:" %}</p>
+        <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all">Authorization: Token ddsu_&hellip;</code>
+        {% if service_user.expires_at %}<p class="text-sm text-text-muted m-0">{% blocktrans with date=service_user.expires_at|date:"M. d, Y" %}The token expires on {{ date }}.{% endblocktrans %}</p>{% else %}<p class="text-sm text-text-muted m-0">{% trans "The token does not expire." %}</p>{% endif %}
+        <div><a class="dd-btn dd-btn--primary" href="{% url 'pro_service_user' service_user.id %}"><i class="fa-solid fa-check" aria-hidden="true"></i> {% if created %}{% trans "Done, Add Access" %}{% else %}{% trans "Done" %}{% endif %}</a></div>
+    </div>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

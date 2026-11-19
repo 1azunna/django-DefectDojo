@@ -1,0 +1,37 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}service-user-form{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{% if service_user %}{% trans "Edit Service User" %}{% else %}{% trans "New Service User" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if service_user %}{{ service_user.label }} ({{ service_user.user.username }}){% else %}{% trans "A service user has no email and no password, and can never sign in to the UI. It holds one API token, shown once when it is created." %}{% endif %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card max-w-3xl" aria-labelledby="pro-su-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-form-title">{% trans "Service User" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-5" data-pro-su-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% for field in form %}
+                <div>
+                    <label class="block font-semibold mb-1" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %}<span class="text-[color:var(--dd-danger,#b3261e)]">*</span>{% endif %}</label>
+                    {{ field }}
+                    {% if field.help_text %}<p class="text-sm text-text-muted mt-1">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<p class="text-sm mt-1" style="color: var(--dd-danger, #b3261e);">{{ error }}</p>{% endfor %}
+                </div>
+            {% endfor %}
+            {% if not service_user %}<p class="text-sm text-text-muted m-0">{% trans "After the token is shown, give the service user access on the Organizations and Assets it needs, as you would any user (their Authorized Users)." %}</p>{% endif %}
+            <div class="flex items-center gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% if service_user %}{% trans "Submit" %}{% else %}{% trans "Create Service User" %}{% endif %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% if service_user %}{% url 'pro_service_user' service_user.id %}{% else %}{% url 'pro_service_users' %}{% endif %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

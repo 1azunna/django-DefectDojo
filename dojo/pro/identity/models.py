@@ -225,3 +225,47 @@ class DebugCapture(models.Model):
 
     def __str__(self):
         return f"Debug capture of {self.backend}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["token_hash", "last_used_at", "last_used_ip"],
+)
+class ServiceUser(models.Model):
+
+    """
+    Marks a user as a service user (P4 4.1): API-only, no email, no usable password, never signed in to the UI, and
+    authorized like any user (OSS ``authorized_users``). It holds at most one token, ``ddsu_<lookup>_<secret>``: only
+    ``lookup`` and the SHA-256 of the whole token are stored (service_users.py), and the token is shown once. Disabling
+    is the user's ``is_active``. The audit trail never holds the hash, and Last Used changes write no event.
+    """
+
+    user = models.OneToOneField("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_service_user")
+    label = models.CharField(_("Service User Label"), max_length=150)
+    description = models.TextField(_("Description"), blank=True, default="",
+                                   help_text=_("What this service user is for, e.g. the pipeline or scanner that "
+                                               "uses it"))
+    lookup = models.CharField(max_length=16, unique=True, null=True, blank=True, editable=False,
+                              help_text=_("The public part of the token; empty once the token is revoked."))
+    token_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+    expires_in_days = models.PositiveSmallIntegerField(_("Token Expires"), null=True, blank=True,
+                                                       help_text=_("Token lifetime in days; empty is No Expiration."))
+    token_issued_at = models.DateTimeField(_("Token Issued"), null=True, blank=True)
+    token_issued_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                        related_name="+")
+    expires_at = models.DateTimeField(_("Token Expires"), null=True, blank=True)
+    last_used_at = models.DateTimeField(_("Last Used"), null=True, blank=True)
+    last_used_ip = models.GenericIPAddressField(_("Last Used From"), null=True, blank=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Service User")
+        ordering = ("label", "id")
+
+    def __str__(self):
+        return self.label

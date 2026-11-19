@@ -1,0 +1,71 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}service-user{% endblock %}
+{% block pro_icon %}fa-solid fa-robot{% endblock %}
+{% block pro_title %}{{ service_user.label }}{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--sm dd-tag--{{ status.tag }} align-middle">{{ status.label }}</span>{% endblock %}
+{% block pro_subtitle %}{{ service_user.user.username }}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_service_user_edit' service_user.id %}"><i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Edit" %}</a>
+    {% include "pro/identity/_service_user_actions.html" with su=service_user menu=False %}
+{% endblock %}
+{% block pro_content %}
+<div class="dd-grid dd-grid--2">
+<section class="dd-card" aria-labelledby="pro-su-details-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-details-title">{% trans "Service User" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <dl class="divide-y divide-border">
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Label" %}</dt><dd>{{ service_user.label }}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Username" %}</dt><dd class="font-mono">{{ service_user.user.username }}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Description" %}</dt><dd class="whitespace-pre-line">{{ service_user.description|default:_("None") }}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Status" %}</dt><dd><span class="dd-tag dd-tag--sm dd-tag--{{ status.tag }}">{{ status.label }}</span></dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Created" %}</dt><dd>{{ service_user.created_at|date:"M. d, Y h:i A" }}{% if service_user.created_by %} {% blocktrans with name=service_user.created_by.username %}by {{ name }}{% endblocktrans %}{% endif %}</dd></div>
+        </dl>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-su-token-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-token-title">{% trans "API Token" %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <dl class="divide-y divide-border">
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Token" %}</dt><dd>{% if prefix %}<code class="font-mono text-sm">{{ prefix }}&hellip;</code>{% else %}<span class="text-text-muted">{% trans "None: revoked. Regenerate the token to issue a new one." %}</span>{% endif %}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Token Issued" %}</dt><dd>{{ service_user.token_issued_at|date:"M. d, Y h:i A"|default:_("Never") }}{% if service_user.token_issued_by %} {% blocktrans with name=service_user.token_issued_by.username %}by {{ name }}{% endblocktrans %}{% endif %}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Token Expires" %}</dt><dd>{% if prefix %}{{ service_user.expires_at|date:"M. d, Y h:i A"|default:_("Never") }}{% else %}&mdash;{% endif %}{% if service_user.expires_in_days %} <span class="text-text-muted text-sm">({% blocktrans with n=service_user.expires_in_days %}{{ n }}-day lifetime{% endblocktrans %})</span>{% endif %}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Last Used" %}</dt><dd>{{ service_user.last_used_at|date:"M. d, Y h:i A"|default:_("Never") }}</dd></div>
+            <div class="grid grid-cols-[160px_minmax(0,1fr)] gap-3 py-2"><dt class="font-semibold">{% trans "Last Used From" %}</dt><dd class="font-mono">{{ service_user.last_used_ip|default:"—" }}</dd></div>
+        </dl>
+        <p class="text-sm text-text-muted mt-3 mb-0">{% trans "Send the token as Authorization: Token ddsu_… It is never shown again: regenerate it if it is lost." %}</p>
+    </div>
+</section>
+</div>
+<section class="dd-card mt-4" aria-labelledby="pro-su-access-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-su-access-title">{% trans "Access" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "A service user reaches only what it is authorized for, like any user. Add it to an Organization's or an Asset's Authorized Users. Give each pipeline or scanner its own service user, so each token's reach stays small." %}</p>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Type" %}</th><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Organization" %}</th></tr></thead>
+                <tbody>
+                    {% for org in organizations %}
+                        <tr><td>{% trans "Organization" %}</td><td><a href="{% url 'view_product_type' org.id %}">{{ org.name }}</a></td><td>&mdash;</td></tr>
+                    {% endfor %}
+                    {% for asset in assets %}
+                        <tr><td>{% trans "Asset" %}</td><td><a href="{% url 'view_product' asset.id %}">{{ asset.name }}</a></td><td>{{ asset.prod_type.name }}</td></tr>
+                    {% endfor %}
+                    {% if not organizations and not assets %}
+                        <tr><td colspan="3"><div class="dd-empty"><i class="fa-solid fa-lock" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No access yet." %}</p><p class="dd-empty__text">{% trans "This service user can reach nothing until it is added to an Organization or an Asset." %}</p></div></td></tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

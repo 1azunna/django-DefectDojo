@@ -350,6 +350,13 @@ def _settings() -> NavSection:
         NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
             NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),
                     description=_("People with an account, their status, and what each can reach.")),
+            # Every service user page is superuser-only (P4 4.1)
+            NavItem("users_permissions.service_users", _("Service Users"), "fa-robot", ("pro_service_users",),
+                    visible=_superuser,
+                    active_for=("pro_service_user_add", "pro_service_user", "pro_service_user_edit",
+                                "pro_service_user_regenerate"),
+                    keywords=("api token", "service account", "automation", "ci/cd", "pipeline", "bot"),
+                    description=_("API-only users for pipelines and scanners, each with one token shown once.")),
         )),
         NavItem("finding_workflow", _("Finding Workflow"), "fa-diagram-project", children=(
             # The page checks the view permission (Pro's Dedupe Pool View); every change is superuser-only.

@@ -1,17 +1,23 @@
 """Receivers of the identity app (connected in apps.py)."""
+import logging
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.contrib.auth.signals import user_logged_in, user_login_failed
+from django.core.exceptions import PermissionDenied
 from django.db.models import QuerySet
-from django.db.models.signals import post_delete, post_save, pre_delete
+from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.utils import timezone
+from rest_framework import exceptions as drf_exceptions
+from rest_framework.authtoken.models import Token
 from social_django.models import UserSocialAuth
 
 from dojo.caching import invalidate_dojo_settings_cache
 from dojo.models import Dojo_User
-from dojo.pro.identity import mfa, providers, sign_ins
-from dojo.pro.identity.constants import SETTINGS_CACHE_KEY
+from dojo.pro.identity import mfa, providers, service_users, sign_ins
+from dojo.pro.identity.constants import SERVICE_OSS_TOKEN_REFUSED, SERVICE_SIGN_IN_REFUSED, SETTINGS_CACHE_KEY
 from dojo.pro.identity.models import (
     IdentityProviderConfig,
     MFADevice,
@@ -19,6 +25,64 @@ from dojo.pro.identity.models import (
     SSOIdentityTombstone,
     SSOLinkedAccount,
 )
+
+logger = logging.getLogger(__name__)
+
+# Service users (P4 4.1). Connected before the sign-in receivers below, so a refused sign-in is never recorded as a
+# success or given an MFA state.
+ACCOUNT_RULE_FIELDS = frozenset({"password", "email", "is_staff", "is_superuser"})
+
+
+class ServiceUserRefused(drf_exceptions.PermissionDenied, PermissionDenied):
+
+    """403 from the REST API (DRF) and from Django views alike; a caller catching DRF's PermissionDenied sees it too."""
+
+
+@receiver(user_logged_in, dispatch_uid="pro_identity_service_user_sign_in")
+def refuse_service_user_sign_in(sender, request, user, **kwargs):
+    """
+    Every session sign-in (the login page with or without force_login_form, Django admin, SSO, remote user, the test
+    client's force_login) goes through django.contrib.auth.login, which sends user_logged_in: a service user's new
+    session is emptied, and the sign-in fails with 403. A service user has no usable password, so this is the second
+    line, after the password check itself.
+    """
+    if not service_users.is_service_user(user):
+        return
+    logger.warning("Sign-in refused for service user %s", user.pk)
+    if request is not None and hasattr(request, "session"):
+        request.session.flush()
+        request.user = AnonymousUser()
+    raise ServiceUserRefused(str(SERVICE_SIGN_IN_REFUSED))
+
+
+@receiver(pre_save, sender=settings.AUTH_USER_MODEL, dispatch_uid="pro_identity_service_user_rules_user")
+@receiver(pre_save, sender=Dojo_User, dispatch_uid="pro_identity_service_user_rules_dojo_user")
+def keep_service_user_rules(sender, instance, update_fields=None, **kwargs):
+    """
+    A service user never gets a usable password, an email or the staff or superuser flag, whatever form or API saves
+    it (the OSS user pages, Django admin, a password reset). One query per save that may change those fields.
+    """
+    if instance.pk is None or (update_fields is not None and not ACCOUNT_RULE_FIELDS & set(update_fields)):
+        return
+    if service_users.is_service_user(instance.pk):
+        service_users.enforce_account_rules(instance)
+
+
+@receiver(pre_save, sender=Token, dispatch_uid="pro_identity_service_user_no_oss_token")
+def refuse_oss_token(sender, instance, **kwargs):
+    """
+    A service user never holds an OSS API token (the Users page's Reset API Token, the users API's reset_api_token,
+    the force_token_reset command, Django admin): its own ddsu_ token is managed on the Service Users page.
+    """
+    if service_users.is_service_user(instance.user_id):
+        raise ServiceUserRefused(str(SERVICE_OSS_TOKEN_REFUSED))
+
+
+@receiver(pre_save, sender=UserSocialAuth, dispatch_uid="pro_identity_service_user_no_sso")
+def refuse_sso_association(sender, instance, **kwargs):
+    """A service user is never linked to an SSO identity (the SSO views roll the sign-in back and refuse it)."""
+    if service_users.is_service_user(instance.user_id):
+        raise ServiceUserRefused(str(SERVICE_SIGN_IN_REFUSED))
 
 
 @receiver(user_logged_in, dispatch_uid="pro_identity_mfa_sign_in")

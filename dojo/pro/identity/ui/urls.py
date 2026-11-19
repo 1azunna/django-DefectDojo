@@ -1,6 +1,6 @@
 from django.urls import include, path
 
-from dojo.pro.identity.ui import sso_views, views
+from dojo.pro.identity.ui import service_user_views, sso_views, views
 
 urlpatterns = [
     path("settings/mfa", views.mfa_settings, name="pro_mfa_settings"),
@@ -24,4 +24,18 @@ urlpatterns = [
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),
     path("settings/login/login-attempts/all", sso_views.all_login_attempts, name="pro_login_attempts_all"),
+    path("settings/service-users", service_user_views.service_user_list, name="pro_service_users"),
+    path("settings/service-users/new", service_user_views.service_user_add, name="pro_service_user_add"),
+    path("settings/service-users/<int:service_user_id>", service_user_views.service_user_view,
+         name="pro_service_user"),
+    path("settings/service-users/<int:service_user_id>/edit", service_user_views.service_user_edit,
+         name="pro_service_user_edit"),
+    path("settings/service-users/<int:service_user_id>/regenerate", service_user_views.service_user_regenerate,
+         name="pro_service_user_regenerate"),
+    path("settings/service-users/<int:service_user_id>/revoke", service_user_views.service_user_revoke,
+         name="pro_service_user_revoke"),
+    path("settings/service-users/<int:service_user_id>/status", service_user_views.service_user_status,
+         name="pro_service_user_status"),
+    path("settings/service-users/<int:service_user_id>/delete", service_user_views.service_user_delete,
+         name="pro_service_user_delete"),
 ]
