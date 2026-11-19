@@ -7,7 +7,13 @@
 {% block pro_content %}
     <div class="dd-alert dd-alert--info" role="note">
         <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-        <div>{% trans "Choose whether DefectDojo follows your system's light or dark setting, or always uses one of them. Your choice is saved to your account and applies in every browser you sign in from." %}</div>
+        <div>
+            {% if can_edit_colors %}
+                {% trans "Choose a theme, then adjust any color the Pro UI uses: the primary accent, the interface colors for light and dark mode, and the colors for severities, risk categories, grades, and CVSS scores." %}
+            {% else %}
+                {% trans "Choose whether DefectDojo follows your system's light or dark setting, or always uses one of them. Your choice is saved to your account and applies in every browser you sign in from." %}
+            {% endif %}
+        </div>
     </div>
     <section class="dd-card" aria-labelledby="dd-theme-title">
         <div class="dd-card__header">
@@ -33,35 +39,117 @@
             </form>
         </div>
     </section>
-    <section class="dd-card" aria-labelledby="dd-preview-title">
-        <div class="dd-card__header">
-            <h2 class="dd-card__title" id="dd-preview-title">{% trans "Preview" %}</h2>
-            <p class="dd-card__subtitle">{% trans "The severity and risk colors used across the app in the current theme." %}</p>
-        </div>
-        <div class="dd-card__body dd-appearance-preview">
-            <div class="dd-appearance-preview__row">
-                <span class="dd-kpi__label">{% trans "Severity" %}</span>
-                <span class="dd-tag dd-tag--critical">{% trans "Critical" %}</span>
-                <span class="dd-tag dd-tag--high">{% trans "High" %}</span>
-                <span class="dd-tag dd-tag--medium">{% trans "Medium" %}</span>
-                <span class="dd-tag dd-tag--low">{% trans "Low" %}</span>
-                <span class="dd-tag dd-tag--info">{% trans "Info" %}</span>
+
+    {% if can_edit_colors %}
+    <div class="dd-appearance" data-dd-appearance data-colors-url="{% url 'pro_settings_appearance_colors' %}"
+         data-failed="{% trans 'The colors could not be saved.' %}"
+         data-invalid="{% trans 'Enter six hexadecimal digits, such as ff6b35.' %}">
+        <section class="dd-card" aria-labelledby="dd-preset-title">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="dd-preset-title">{% trans "Theme Preset" %}</h2>
+                <div class="dd-card__actions">
+                    <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-dd-color-reset="all">
+                        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Reset All Colors" %}
+                    </button>
+                </div>
             </div>
-            <div class="dd-appearance-preview__row">
-                <span class="dd-kpi__label">{% trans "Risk" %}</span>
-                <span class="dd-tag dd-tag--urgent">{% trans "Urgent" %}</span>
-                <span class="dd-tag dd-tag--needs-action">{% trans "Needs Action" %}</span>
-                <span class="dd-tag dd-tag--risk-medium">{% trans "Medium" %}</span>
-                <span class="dd-tag dd-tag--risk-low">{% trans "Low" %}</span>
+            <div class="dd-card__body dd-theme-form">
+                <div class="dd-segmented" role="radiogroup" aria-label="{% trans 'Theme Preset' %}">
+                    <span role="radio" aria-checked="true" class="dd-segmented__item is-active">{% trans "DefectDojo" %}</span>
+                </div>
+                <p class="dd-card__subtitle">{% trans "The current DefectDojo brand: warm Dust surfaces in light mode, Deep Midnight in dark, with the brand orange accent." %}</p>
             </div>
-            <div class="dd-appearance-preview__row">
-                <span class="dd-kpi__label">{% trans "Actions" %}</span>
-                <span class="dd-btn dd-btn--primary dd-btn--sm" aria-hidden="true">{% trans "Primary" %}</span>
-                <span class="dd-btn dd-btn--secondary dd-btn--sm" aria-hidden="true">{% trans "Secondary" %}</span>
-                <span class="dd-btn dd-btn--outlined dd-btn--sm" aria-hidden="true">{% trans "Outlined" %}</span>
+        </section>
+
+        {% for entry in cards %}
+            {% if entry.card.key == "surfaces" %}
+                <div class="dd-appearance__mode">
+                    <h3 class="dd-appearance__heading">{% trans "Interface Colors" %}</h3>
+                    <p class="dd-appearance__mode-text" data-dd-edit-mode
+                       data-name-light="{% trans 'light mode' %}" data-name-dark="{% trans 'dark mode' %}"
+                       data-other-light="{% trans 'Dark' %}" data-other-dark="{% trans 'Light' %}">
+                        {% blocktrans with mode=edit_mode_name other=edit_mode_other %}Editing <strong data-dd-edit-mode-name>{{ mode }}</strong> colors. Switch the Theme above to <span data-dd-edit-mode-other>{{ other }}</span> to edit the other mode; each mode keeps its own colors.{% endblocktrans %}
+                    </p>
+                </div>
+            {% endif %}
+            {% if entry.card.key == "severity" %}
+                {% include "pro/shell/_legibility.html" %}
+            {% endif %}
+            <section class="dd-card" aria-labelledby="dd-card-{{ entry.card.key }}" data-dd-color-card="{{ entry.card.key }}">
+                <div class="dd-card__header">
+                    <h2 class="dd-card__title" id="dd-card-{{ entry.card.key }}">{{ entry.card.title }}</h2>
+                    <div class="dd-card__actions">
+                        <span class="dd-appearance__help" tabindex="0" role="img" aria-label="{{ entry.card.help }}" data-dd-tip="{{ entry.card.help }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+                        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-dd-color-reset="{{ entry.card.key }}">
+                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{ entry.card.reset_label }}
+                        </button>
+                    </div>
+                </div>
+                <div class="dd-card__body dd-swatches">
+                    {% for item in entry.swatches %}
+                        <div class="dd-swatch" data-dd-swatch="{{ item.swatch.key }}" data-scope="{{ item.swatch.scope }}" style="--dd-swatch: {{ item.value }}">
+                            <label class="dd-swatch__label" for="dd-swatch-{{ item.swatch.key }}">
+                                {{ item.swatch.label }}
+                                {% if item.swatch.help %}<span class="dd-appearance__help" tabindex="0" role="img" aria-label="{{ item.swatch.help }}" data-dd-tip="{{ item.swatch.help }}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>{% endif %}
+                            </label>
+                            <div class="dd-swatch__row">
+                                <input type="color" class="dd-swatch__picker" value="{{ item.value }}" data-dd-swatch-picker
+                                       aria-label="{% blocktrans with label=item.swatch.label %}Choose {{ label }} color{% endblocktrans %}">
+                                <span class="dd-swatch__hex">
+                                    <span class="dd-swatch__hash" aria-hidden="true">#</span>
+                                    <input type="text" class="dd-input dd-input--sm dd-swatch__input" id="dd-swatch-{{ item.swatch.key }}"
+                                           value="{{ item.value|slice:'1:' }}" maxlength="7" spellcheck="false" autocomplete="off"
+                                           pattern="#?[0-9a-fA-F]{6}" data-dd-swatch-input>
+                                </span>
+                            </div>
+                            <div class="dd-swatch__foot">
+                                <span class="dd-swatch__preset" data-dd-swatch-preset{% if item.overridden %} hidden{% endif %}>{% trans "Preset" %}</span>
+                                <button type="button" class="dd-swatch__use-preset" data-dd-swatch-use-preset{% if not item.overridden %} hidden{% endif %}>{% trans "Use Preset" %}</button>
+                            </div>
+                            {% if item.swatch.tag %}
+                                <span class="dd-tag dd-tag--{{ item.swatch.tag }}">{{ item.swatch.label }}</span>
+                            {% elif entry.tagged %}
+                                <span class="dd-tag dd-swatch__tag">{{ item.swatch.label }}</span>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                </div>
+            </section>
+        {% endfor %}
+        {{ appearance_state|json_script:"dd-appearance-state" }}
+    </div>
+    {% else %}
+        {% include "pro/shell/_legibility.html" %}
+        <section class="dd-card" aria-labelledby="dd-preview-title">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="dd-preview-title">{% trans "Preview" %}</h2>
+                <p class="dd-card__subtitle">{% trans "The severity and risk colors used across the app in the current theme." %}</p>
             </div>
-        </div>
-    </section>
+            <div class="dd-card__body dd-appearance-preview">
+                <div class="dd-appearance-preview__row">
+                    <span class="dd-kpi__label">{% trans "Severity" %}</span>
+                    <span class="dd-tag dd-tag--critical">{% trans "Critical" %}</span>
+                    <span class="dd-tag dd-tag--high">{% trans "High" %}</span>
+                    <span class="dd-tag dd-tag--medium">{% trans "Medium" %}</span>
+                    <span class="dd-tag dd-tag--low">{% trans "Low" %}</span>
+                    <span class="dd-tag dd-tag--info">{% trans "Info" %}</span>
+                </div>
+                <div class="dd-appearance-preview__row">
+                    <span class="dd-kpi__label">{% trans "Risk" %}</span>
+                    <span class="dd-tag dd-tag--urgent">{% trans "Urgent" %}</span>
+                    <span class="dd-tag dd-tag--needs-action">{% trans "Needs Action" %}</span>
+                    <span class="dd-tag dd-tag--risk-medium">{% trans "Medium" %}</span>
+                    <span class="dd-tag dd-tag--risk-low">{% trans "Low" %}</span>
+                </div>
+                <div class="dd-appearance-preview__row">
+                    <span class="dd-kpi__label">{% trans "Actions" %}</span>
+                    <span class="dd-btn dd-btn--primary dd-btn--sm" aria-hidden="true">{% trans "Primary" %}</span>
+                    <span class="dd-btn dd-btn--secondary dd-btn--sm" aria-hidden="true">{% trans "Secondary" %}</span>
+                    <span class="dd-btn dd-btn--outlined dd-btn--sm" aria-hidden="true">{% trans "Outlined" %}</span>
+                </div>
+            </div>
+        </section>
+    {% endif %}
 {% endblock %}
 {% block pro_scripts %}
     <script src="{% static "dojo/js/pro/shell-settings.js" %}?v={% static_v "dojo/js/pro/shell-settings.js" %}"></script>

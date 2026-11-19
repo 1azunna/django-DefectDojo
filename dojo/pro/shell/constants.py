@@ -40,3 +40,7 @@ SEARCH_MAX_LIMIT = 50
 SEARCH_DEFAULT_PER_TYPE = 4
 SEARCH_MAX_PER_TYPE = 20
 SEARCH_RATE_PER_MINUTE = 120
+
+# Appearance instance colours (P5 5.6): the dojo.caching key of the saved singleton, and the largest change body.
+INSTANCE_THEME_CACHE_KEY = "pro_shell.instance_theme"
+MAX_APPEARANCE_BODY = 4 * 1024

@@ -14,7 +14,10 @@ from django.db import transaction
 from django.urls import NoReverseMatch, Resolver404, get_script_prefix, resolve, reverse
 from django.utils.translation import gettext as _
 
+from dojo.caching import dojo_settings_cache, invalidate_dojo_settings_cache
+from dojo.pro.shell import appearance
 from dojo.pro.shell.constants import (
+    INSTANCE_THEME_CACHE_KEY,
     MAX_PIN_PATH_LENGTH,
     MAX_PIN_QUERY_KEYS,
     MAX_PIN_VALUE_LENGTH,
@@ -683,3 +686,43 @@ def _tile(node: dict) -> dict:
         "description": node["description"],
         "section_tag": "",
     }
+
+
+# ---------------------------------------------------------------------------
+# Instance colours (Appearance, P5 5.6)
+# ---------------------------------------------------------------------------
+
+@dojo_settings_cache(key=INSTANCE_THEME_CACHE_KEY, cache_none=True)
+def saved_instance_theme() -> dict | None:
+    """
+    The saved colours as stored, or None with no row. Request/task-scoped (dojo.caching resets it at every request
+    and task boundary, and ``update_instance_theme`` drops it), so a request reads the table at most once.
+    """
+    from dojo.pro.shell.models import InstanceTheme  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return InstanceTheme.objects.filter(pk=1).values_list("colors", flat=True).first()
+
+
+def instance_theme() -> dict:
+    """The saved colours, reduced to valid allow-listed entries: ``{shared, light, dark}``."""
+    return appearance.coerce(saved_instance_theme())
+
+
+def instance_theme_css() -> str:
+    """The override block every page renders, or "" when every colour is the preset's."""
+    return appearance.css(instance_theme())
+
+
+def update_instance_theme(user, *, mode, colors=None, reset=None) -> dict:
+    """Apply one Appearance change (see ``appearance.apply_change``) to the singleton under a row lock."""
+    from dojo.pro.shell.models import InstanceTheme  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    with transaction.atomic():
+        row = InstanceTheme.objects.select_for_update().filter(pk=1).first() or InstanceTheme(pk=1)
+        theme = appearance.apply_change(row.colors, mode=mode, colors=colors, reset=reset)
+        if theme != appearance.coerce(row.colors):  # an unchanged theme writes nothing (no audit event)
+            row.colors = theme
+            row.updated_by = user
+            row.save()
+    invalidate_dojo_settings_cache(INSTANCE_THEME_CACHE_KEY)
+    logger.info("Instance colors changed by user %s (mode=%s, reset=%s, colors=%s)", getattr(user, "pk", None), mode,
+                reset, sorted(colors) if isinstance(colors, dict) else None)
+    return theme

@@ -1511,6 +1511,8 @@ input[type="radio"] {
     --dd-warning: #8f6200;
     --dd-danger: #b3261e;
     --dd-on-status: #fff8f0;
+    --dd-selection-bg: #ffc2a9;
+    --dd-selection-text: #003038;
     --dd-hero-from: #fff8f0;
     --dd-hero-to: #f6e7d6;
     --dd-hero-glow: rgba(204, 58, 0, .14);
@@ -1661,6 +1663,8 @@ input[type="radio"] {
     --dd-warning: #ffb71b;
     --dd-danger: #ff6b6b;
     --dd-on-status: #001215;
+    --dd-selection-bg: #a62f00;
+    --dd-selection-text: #fff8f0;
     --dd-hero-from: #001215;
     --dd-hero-to: #003038;
     --dd-hero-glow: rgba(255, 107, 53, .22);
@@ -2564,6 +2568,45 @@ input[type="radio"] {
   .dd-appearance-preview { display: flex; flex-direction: column; gap: .85rem; }
   .dd-appearance-preview__row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
   .dd-appearance-preview__row > .dd-kpi__label { width: 6rem; }
+  /* Appearance instance colours (P5 5.6): Pro's swatch cards and Legibility card */
+  ::selection { background: var(--dd-selection-bg); color: var(--dd-selection-text); }
+  .dd-appearance { display: flex; flex-direction: column; gap: inherit; }
+  .dd-appearance__mode { display: flex; flex-direction: column; gap: .25rem; }
+  .dd-appearance__heading { margin: .25rem 0 0; font-size: 1.05rem; font-weight: 700; color: var(--dd-text); }
+  .dd-appearance__mode-text { margin: 0; color: var(--dd-muted); }
+  .dd-appearance__mode-text strong { color: var(--dd-text); }
+  .dd-appearance__help { display: inline-flex; align-items: center; color: var(--dd-muted); font-size: .9rem; cursor: help; }
+  .dd-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 1rem 1.25rem; }
+  .dd-swatch { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
+  .dd-swatch__label { display: inline-flex; align-items: center; gap: .35rem; margin: 0; font-weight: 500; color: var(--dd-text); }
+  .dd-swatch__row { display: flex; align-items: center; gap: .5rem; }
+  .dd-swatch__picker {
+    flex: 0 0 2rem; width: 2rem; height: 2rem; padding: 0; border: 1px solid var(--dd-field-border); border-radius: .375rem;
+    background: var(--dd-field-bg); cursor: pointer;
+  }
+  .dd-swatch__picker::-webkit-color-swatch-wrapper { padding: 2px; }
+  .dd-swatch__picker::-webkit-color-swatch { border: 0; border-radius: .25rem; }
+  .dd-swatch__picker::-moz-color-swatch { border: 0; border-radius: .25rem; }
+  .dd-swatch__hex { display: inline-flex; align-items: stretch; width: 7rem; }
+  .dd-swatch__hash {
+    display: inline-flex; align-items: center; padding: 0 .5rem; border: 1px solid var(--dd-field-border); border-inline-end: 0;
+    border-start-start-radius: .375rem; border-end-start-radius: .375rem; color: var(--dd-muted); background: var(--dd-field-bg);
+  }
+  .dd-swatch__input.dd-input { width: 100%; min-width: 0; border-start-start-radius: 0; border-end-start-radius: 0; font-family: var(--font-family-monospace); }
+  .dd-swatch__input[aria-invalid="true"] { border-color: var(--dd-danger); }
+  .dd-swatch__foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-height: 1.25rem; font-size: .8rem; color: var(--dd-muted); }
+  .dd-swatch__foot [hidden] { display: none; }
+  .dd-swatch__use-preset { padding: 0; border: 0; background: none; color: var(--dd-link); font-size: .8rem; cursor: pointer; text-decoration: underline; }
+  .dd-swatch > .dd-tag { align-self: flex-start; max-width: 100%; }
+  .dd-swatch__tag { --dd-tag-bg: color-mix(in srgb, var(--dd-swatch) 18%, var(--dd-panel)); --dd-tag-fg: color-mix(in srgb, var(--dd-swatch) 55%, var(--dd-text)); }
+  .dd-legibility { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1rem 2rem; }
+  .dd-legibility__title { margin: 0 0 .5rem; font-size: .9rem; font-weight: 700; color: var(--dd-text); }
+  .dd-legibility__list { display: flex; flex-direction: column; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+  .dd-legibility__row { display: flex; align-items: center; gap: .5rem; color: var(--dd-text); }
+  .dd-legibility__row > i { color: var(--dd-success); }
+  .dd-legibility__row.is-failing > i { color: var(--dd-danger); }
+  .dd-legibility__label { flex: 1 1 auto; min-width: 0; }
+  .dd-legibility__ratio { font-family: var(--font-family-monospace); font-size: .85rem; color: var(--dd-muted); }
 
 
 /* ---- Shell responsive states (outside layers: they must beat legacy layout rules) ---- */

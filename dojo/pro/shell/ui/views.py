@@ -13,8 +13,9 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.pro.shell import services
+from dojo.pro.shell import appearance, services
 from dojo.pro.shell.constants import (
+    MAX_APPEARANCE_BODY,
     SEARCH_DEFAULT_LIMIT,
     SEARCH_DEFAULT_PER_TYPE,
     SEARCH_MAX_LIMIT,
@@ -52,7 +53,76 @@ def settings_appearance(request):
         messages.add_message(request, messages.SUCCESS, _("Theme preference saved."), extra_tags="alert-success")
         return HttpResponseRedirect(reverse("pro_settings_appearance"))
     prefs = services.get_shell_prefs(request.user)
-    return render(request, "pro/shell/settings_appearance.html", {"theme_pref": prefs["theme"], "themes": THEMES})
+    theme = services.instance_theme()
+    # The mode being edited follows the Theme control (as in Pro); "system" is settled by the page script.
+    mode = "dark" if prefs["theme"] == "dark" else "light"
+    return render(request, "pro/shell/settings_appearance.html", {
+        "theme_pref": prefs["theme"], "themes": THEMES,
+        "can_edit_colors": request.user.is_superuser,
+        "edit_mode_name": _("dark mode") if mode == "dark" else _("light mode"),
+        "edit_mode_other": _("Light") if mode == "dark" else _("Dark"),
+        "cards": _appearance_cards(theme, mode),
+        "legibility": _legibility_columns(theme),
+        "appearance_state": appearance_state(theme),
+    })
+
+
+def _appearance_cards(theme: dict, mode: str) -> list[dict]:
+    cards = []
+    for card in appearance.CARDS:
+        swatches = []
+        for swatch in appearance.SWATCHES:
+            if swatch.card != card.key:
+                continue
+            value = appearance.override(theme, swatch.key, mode)
+            swatches.append({"swatch": swatch, "value": value or swatch.default(mode), "overridden": value is not None})
+        cards.append({"card": card, "swatches": swatches, "tagged": card.key in appearance.TAGGED_CARDS})
+    return cards
+
+
+def _legibility_columns(theme: dict) -> list[dict]:
+    checks = appearance.legibility(theme)
+    return [{"mode": "light", "title": _("Light Mode"), "rows": checks["light"]},
+            {"mode": "dark", "title": _("Dark Mode"), "rows": checks["dark"]}]
+
+
+def appearance_state(theme: dict) -> dict:
+    """What the Appearance page's script needs: every swatch's value, override and preset per mode, and the checks."""
+    return {
+        "colors": {mode: appearance.resolved(theme, mode) for mode in appearance.MODES},
+        "overrides": {mode: {key: appearance.override(theme, key, mode) for key in appearance.TOKENS}
+                      for mode in appearance.MODES},
+        "presets": {mode: {key: swatch.default(mode) for key, swatch in appearance.TOKENS.items()}
+                    for mode in appearance.MODES},
+        "tokens": {key: list(swatch.tokens) for key, swatch in appearance.TOKENS.items()},
+        "legibility": appearance.legibility(theme),
+        "css": appearance.css(theme),
+    }
+
+
+@login_required
+@require_POST
+def settings_appearance_colors(request):
+    """
+    Superuser only. Body: ``{"mode": "light"|"dark", "colors": {swatch: "#rrggbb"|null}}`` or
+    ``{"mode": ..., "reset": "<card>"|"all"}``. Returns the page state after the change.
+    """
+    if not request.user.is_superuser:
+        return JsonResponse({"error": _("Only a superuser can change the instance colors.")}, status=403)
+    if len(request.body) > MAX_APPEARANCE_BODY:
+        return JsonResponse({"error": _("Request too large.")}, status=413)
+    try:
+        body = json.loads(request.body or b"{}")
+    except ValueError:
+        return JsonResponse({"error": _("Body must be JSON.")}, status=400)
+    if not isinstance(body, dict) or set(body) - {"mode", "colors", "reset"}:
+        return JsonResponse({"error": _("Send mode with either colors or reset.")}, status=400)
+    try:
+        theme = services.update_instance_theme(request.user, mode=body.get("mode"), colors=body.get("colors"),
+                                               reset=body.get("reset"))
+    except appearance.AppearanceError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    return JsonResponse(appearance_state(theme))
 
 
 @login_required

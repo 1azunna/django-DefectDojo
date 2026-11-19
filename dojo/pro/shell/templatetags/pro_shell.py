@@ -33,7 +33,7 @@ def shell_state(context):
         return cached
     user = getattr(request, "user", None)
     authenticated = bool(user is not None and getattr(user, "is_authenticated", False))
-    state = {"authenticated": authenticated, "prefs": services.default_prefs(), "nav": None}
+    state = {"authenticated": authenticated, "prefs": services.default_prefs(), "nav": None, "theme_css": ""}
     if authenticated:
         try:
             nav = services.build_nav(request)
@@ -55,6 +55,10 @@ def shell_state(context):
         except Exception:
             logger.exception("shell: navigation could not be built")
             state["nav"] = None
+        try:
+            state["theme_css"] = services.instance_theme_css()
+        except Exception:
+            logger.exception("shell: instance colors could not be read")
     classes = []
     if state["nav"] is not None:
         classes.append("dd-has-rail")

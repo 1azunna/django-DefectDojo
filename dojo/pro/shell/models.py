@@ -42,3 +42,30 @@ class SidebarPreset(models.Model):
 
     def __str__(self):
         return self.name
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class InstanceTheme(models.Model):
+
+    """
+    The instance-wide colours of the Appearance page (P5 5.6): a singleton (pk=1). With no row, every colour is the
+    preset's. ``colors`` is ``{"shared": {swatch: "#rrggbb"}, "light": {...}, "dark": {...}}``, keyed by
+    ``appearance.SWATCHES``; it is written through ``services.update_instance_theme`` only, and every read passes
+    ``appearance.coerce``. pghistory keeps who changed what for the Audit Log.
+    """
+
+    colors = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Instance Colors")
+        verbose_name_plural = _("Instance Colors")
+
+    def __str__(self):
+        return "Instance Colors"

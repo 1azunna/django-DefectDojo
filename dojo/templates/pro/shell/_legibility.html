@@ -1,0 +1,29 @@
+{% load i18n %}
+<section class="dd-card" aria-labelledby="dd-legibility-title" data-dd-legibility
+         data-label-pass="{% trans 'Passes' %}" data-label-fail="{% trans 'Below the minimum contrast' %}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="dd-legibility-title">{% trans "Legibility" %}</h2>
+        <div class="dd-card__actions">
+            <span class="dd-appearance__help" tabindex="0" role="img"
+                  aria-label="{% trans 'WCAG contrast ratios of the resolved colors: 4.5:1 for text, 3:1 for the primary color against the page.' %}"
+                  data-dd-tip="{% trans 'WCAG contrast ratios of the resolved colors: 4.5:1 for text, 3:1 for the primary color against the page.' %}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></span>
+        </div>
+    </div>
+    <div class="dd-card__body dd-legibility">
+        {% for column in legibility %}
+            <div class="dd-legibility__col">
+                <h3 class="dd-legibility__title">{{ column.title }}</h3>
+                <ul class="dd-legibility__list" data-dd-legibility-mode="{{ column.mode }}">
+                    {% for row in column.rows %}
+                        <li class="dd-legibility__row{% if not row.passes %} is-failing{% endif %}">
+                            <i class="fa-solid {% if row.passes %}fa-circle-check{% else %}fa-triangle-exclamation{% endif %}" role="img"
+                               aria-label="{% if row.passes %}{% trans 'Passes' %}{% else %}{% trans 'Below the minimum contrast' %}{% endif %}"></i>
+                            <span class="dd-legibility__label">{{ row.label }}</span>
+                            <span class="dd-legibility__ratio">{{ row.ratio|floatformat:2 }}:1</span>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        {% endfor %}
+    </div>
+</section>

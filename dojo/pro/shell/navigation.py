@@ -338,8 +338,8 @@ def _settings() -> NavSection:
             NavItem("system.settings", _("System Settings"), "fa-gear", ("system_settings",), visible=_superuser,
                     description=_("Instance-wide defaults for deduplication, SLAs, integrations, and passwords.")),
             NavItem("system.appearance", _("Appearance"), "fa-palette", ("pro_settings_appearance",), tag=TAG_NEW,
-                    keywords=("theme", "dark mode", "light mode"),
-                    description=_("Your theme preference: follow the system, or always light or dark.")),
+                    keywords=("theme", "dark mode", "light mode", "colors", "colours", "legibility"),
+                    description=_("Theme colors for severity, risk, grade, CVSS, and the primary accent.")),
             # Every signed-in user may open their own Access page (P4 4.4)
             NavItem("system.my_access", _("My Access"), "fa-key", ("pro_my_access",),
                     keywords=("my permissions", "effective access"),

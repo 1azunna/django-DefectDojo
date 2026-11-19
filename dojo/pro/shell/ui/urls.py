@@ -5,6 +5,7 @@ from dojo.pro.shell.ui import preset_views, views
 urlpatterns = [
     re_path(r"^settings/all$", views.settings_all, name="pro_settings_all"),
     re_path(r"^settings/appearance$", views.settings_appearance, name="pro_settings_appearance"),
+    re_path(r"^settings/appearance/colors$", views.settings_appearance_colors, name="pro_settings_appearance_colors"),
     re_path(r"^settings/sidebar-preferences$", preset_views.sidebar_presets, name="pro_sidebar_presets"),
     re_path(r"^settings/sidebar-preferences/use$", preset_views.sidebar_preset_use, name="pro_sidebar_preset_use"),
     re_path(r"^settings/sidebar-preferences/(?P<preset_id>\d+)$", preset_views.sidebar_preset,
