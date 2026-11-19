@@ -142,7 +142,7 @@ class AccessParityTest(AccessWorld):
         self.assertEqual(2, len(only_org))
         searched = access.asset_table(self.mixed, self.admin, query="asset c")
         self.assertEqual(["AC Asset C"], [row["name"] for row in searched.rows])
-        self.assertEqual(4, searched.total)
+        self.assertEqual(3, searched.total)  # distinct Assets: A is reached twice but counted once
 
     def test_archived_access_is_shown_and_marked(self):
         Product.objects.filter(pk=self.asset_b.pk).update(archived_at=timezone.now())
@@ -199,21 +199,49 @@ class AccessVisibilityTest(AccessWorld):
         assets, organizations = response.context["assets"], response.context["organizations"]
         self.assertEqual([("AC Asset A", "direct", None, ""), ("AC Asset A", "organization", None, "")],
                          [(row["name"], row["via"], row["via_id"], row["via_name"]) for row in assets.rows])
-        self.assertEqual((2, 2), (assets.total, assets.hidden))
-        self.assertEqual(([], 0, 1), (organizations.rows, organizations.total, organizations.hidden))
+        self.assertEqual((2, 1), (assets.count, assets.total))
+        self.assertEqual(([], 0), (organizations.rows, organizations.total))
         for name in ("AC Asset B", "AC Asset C", "AC Org One", "AC Org Two"):
             self.assertNotContains(response, name)
-        self.assertContains(response, 'data-pro-access-hidden="2"')
+        self.assertContains(response, "Only access within your own reach is shown.")
         self.assertContains(response, "one you cannot see")
-        # A superuser sees every row, Organization names included.
-        full = self.access_page(self.admin, self.mixed).context["assets"]
-        self.assertEqual((4, 0), (full.total, full.hidden))
+        # A superuser sees every row, Organization names included, and no limited-view note.
+        full_response = self.access_page(self.admin, self.mixed)
+        full = full_response.context["assets"]
+        self.assertEqual((4, 3), (full.count, full.total))
         self.assertIn("AC Org One", {row["via_name"] for row in full.rows})
+        self.assertNotContains(full_response, "Only access within your own reach is shown.")
+        self.assertNotContains(self.access_page(self.mixed, self.mixed), "Only access within your own reach is shown.")
         # The audit counts only what the auditor can see.
         self.client.force_login(self.auditor)
         audit = self.client.get(reverse("pro_permission_audit"), {"q": "ac-mixed"})
         row = next(row["user"] for row in audit.context["rows"] if row["user"].pk == self.mixed.pk)
         self.assertEqual((1, 0), (row.audit_assets, row.audit_organizations))
+
+    def test_limited_view_shows_no_count_of_hidden_access(self):
+        # ac-mixed also reaches five Assets outside the auditor's reach: 9 rows, 8 Assets, 7 of them (7 rows) hidden.
+        for index in range(5):
+            hidden = Product.objects.create(name=f"AC Hidden {index}", prod_type=self.pt3, description="h")
+            hidden.authorized_users.add(self.mixed)
+        response = self.access_page(self.auditor, self.mixed)
+        self.assertEqual(200, response.status_code)
+        body = response.content.decode()
+        self.assertNotIn("more you cannot see", body)
+        self.assertNotIn("data-pro-access-hidden", body)
+        for table in ("assets", "organizations"):
+            self.assertFalse(hasattr(response.context[table], "hidden"), table)
+        # Every number on the page's access cards is one the auditor can see: 1 Asset in 2 rows, 0 Organizations.
+        cards = body[body.index("data-pro-access>"):body.index("data-pro-access-groups")]
+        self.assertEqual(set(), set(re.findall(r"\d+", re.sub(r"<[^>]+>", " ", cards))) - {"0", "1", "2"})
+        self.assertContains(response, "data-pro-access-total>1<")
+        self.assertContains(response, "data-pro-access-total>0<")
+        # No Access needs the whole of a user's access, so a limited viewer is never shown it, on either page.
+        self.assertNotIn("no_access", self.access_page(self.auditor, self.outsider).context["summary"].flags)
+        self.assertIn("no_access", self.access_page(self.admin, self.outsider).context["summary"].flags)
+        self.client.force_login(self.auditor)
+        audit = self.client.get(reverse("pro_permission_audit"), {"q": "ac-outsider"})
+        self.assertEqual([("ac-outsider", [])],
+                         [(row["user"].username, [flag["key"] for flag in row["flags"]]) for row in audit.context["rows"]])
 
 
 class AccessSummaryTest(AccessWorld):
@@ -273,7 +301,7 @@ class AccessReadsTest(AccessWorld):
             self.assertEqual([], [q["sql"] for q in queries
                                   if WRITES.search(q["sql"]) and "django_session" not in q["sql"]])
         self.assertEqual(counts["ac-mixed"], counts["ac-many"], counts)
-        self.assertEqual(80, response.context["assets"].total)
+        self.assertEqual((80, 40), (response.context["assets"].count, response.context["assets"].total))
         self.assertEqual(25, len(response.context["assets"].rows))
         page_four = self.access_page(self.admin, many, assets_page=4).context["assets"]
         self.assertEqual((4, 5), (page_four.page, len(page_four.rows)))
@@ -312,6 +340,28 @@ class AccessReadsTest(AccessWorld):
         self.assertEqual(200, response.status_code)
         self.assertEqual([["# The read took too long and was stopped, so the file is incomplete."]],
                          list(csv.reader(io.StringIO(body)))[1:])
+
+    def test_audit_sorts_superusers_and_staff_as_one_group(self):
+        users = access.audit_users(self.admin, status="all")
+        for user in users:
+            self.assertEqual(access.reaches_everything(user), user.audit_everything, user.username)
+        # An explicit grant would otherwise sort the superuser among the one-Asset members.
+        self.asset_d.authorized_users.add(self.admin)
+        descending = [user.username for user in access.audit_order(users.all(), "-assets")]
+        self.assertEqual(["ac-admin", "ac-staff", "ac-mixed", "ac-org-member"], descending[:4])
+        ascending = [user.username for user in access.audit_order(users.all(), "assets")]
+        self.assertEqual(["ac-admin", "ac-staff"], ascending[-2:])
+        self.assertEqual("ac-outsider", ascending[0])
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("pro_permission_audit"), {"o": "-configuration", "status": "all"})
+        self.assertEqual(["ac-admin", "ac-staff"], [row["user"].username for row in page.context["rows"]][:2])
+
+    def test_access_pages_are_never_cached(self):
+        self.client.force_login(self.admin)
+        for url in (reverse("pro_permission_audit"), reverse("pro_permission_audit_export"),
+                    reverse("pro_user_access", args=(self.mixed.pk,)), reverse("pro_my_access")):
+            with self.subTest(url=url):
+                self.assertIn("no-store", self.client.get(url).get("Cache-Control", ""))
 
 
 class PermissionAuditExportTest(AccessWorld):

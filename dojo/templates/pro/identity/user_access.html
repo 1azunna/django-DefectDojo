@@ -27,6 +27,7 @@
         <div class="dd-alert dd-alert--info m-0" data-pro-access-reach="{% if summary.superuser %}superuser{% elif summary.reaches_everything %}staff{% else %}members{% endif %}">
             {% if summary.superuser %}{% trans "A superuser reaches everything." %}
             {% elif summary.reaches_everything %}{% trans "Staff reach every Organization and Asset and may delete; superuser-only actions are refused." %}
+            {% elif limited %}{% trans "Reaches only the Organizations and Assets it is a member of; only those within your own reach are listed below. Membership allows view, edit, add and import on their records; delete needs staff." %}
             {% else %}{% trans "Reaches only the Organizations and Assets listed below. Membership allows view, edit, add and import on their records; delete needs staff." %}{% endif %}
         </div>
         {% if not target.is_active %}<div class="dd-alert dd-alert--warn m-0">{% trans "This account is disabled: it cannot sign in or use API tokens, and holds no configuration permission. The access below is what it would have if enabled." %}</div>{% endif %}
@@ -59,8 +60,8 @@
     </div>
 </section>
 
-{% include "pro/identity/_access_table.html" with table=organizations prefix="organizations" title_id="pro-access-organizations-title" kind="organizations" query=organizations_q pages=organizations_pages vias=None %}
-{% include "pro/identity/_access_table.html" with table=assets prefix="assets" title_id="pro-access-assets-title" kind="assets" query=assets_q pages=assets_pages vias=assets_vias %}
+{% include "pro/identity/_access_table.html" with table=organizations prefix="organizations" title_id="pro-access-organizations-title" kind="organizations" query=organizations_q pages=organizations_pages vias=None limited=limited %}
+{% include "pro/identity/_access_table.html" with table=assets prefix="assets" title_id="pro-access-assets-title" kind="assets" query=assets_q pages=assets_pages vias=assets_vias limited=limited %}
 
 <section class="dd-card" aria-labelledby="pro-access-groups-title" data-pro-access-groups>
     <div class="dd-card__header">

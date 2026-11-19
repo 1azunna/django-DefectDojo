@@ -1,4 +1,4 @@
-{% load i18n %}{# One Access table (Organizations or Assets): search, Via filter, NAME | ROLE | VIA, hidden tally and pager. #}
+{% load i18n %}{# One Access table (Organizations or Assets): search, Via filter, NAME | ROLE | VIA, the limited-view note and pager. Every number is from rows the viewer can see. #}
 <section class="dd-card" aria-labelledby="{{ title_id }}" data-pro-access-table="{{ kind }}">
     <div class="dd-card__header">
         <h2 class="dd-card__title" id="{{ title_id }}">{% if kind == "organizations" %}<i class="fa-solid fa-briefcase text-accent" aria-hidden="true"></i> {% trans "Organizations" %}{% else %}<i class="fa-solid fa-cubes text-accent" aria-hidden="true"></i> {% trans "Assets" %}{% endif %}</h2>
@@ -40,7 +40,7 @@
         <div class="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-text-muted">
             <div>
                 {% if table.count %}{% blocktrans with start=table.start end=table.end n=table.count %}Showing <strong class="text-text">{{ start }}</strong> to <strong class="text-text">{{ end }}</strong> of <strong class="text-text">{{ n }}</strong>{% endblocktrans %}{% endif %}
-                {% if table.hidden %}<span data-pro-access-hidden="{{ table.hidden }}">{% blocktrans count n=table.hidden %}And {{ n }} more you cannot see.{% plural %}And {{ n }} more you cannot see.{% endblocktrans %}</span>{% endif %}
+                {% if limited %}<span data-pro-access-limited>{% trans "Only access within your own reach is shown." %}</span>{% endif %}
             </div>
             {% if pages.previous or pages.next %}
             <nav class="flex items-center gap-1" aria-label="{% trans 'Pagination' %}">

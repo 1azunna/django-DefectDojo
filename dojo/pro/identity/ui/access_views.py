@@ -5,7 +5,6 @@ GET that writes nothing; each read runs under the hierarchy statement timeout. W
 access.can_audit; anyone else gets 404.
 """
 from django.core.paginator import Paginator
-from django.db.models import F
 from django.http import Http404, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
@@ -69,12 +68,13 @@ def _render_access(request, target, *, own):
     asset_via = request.GET.get("assets_via") or ""
     if asset_via not in access.ASSET_VIAS:
         asset_via = ""
+    limited = access.is_limited(request.user, target)
     context = {"target": target, "own": own, "organizations_q": organization_query, "assets_q": asset_query,
-               "assets_via": asset_via, "audit": access.can_audit(request.user)}
+               "assets_via": asset_via, "audit": access.can_audit(request.user), "limited": limited}
     status = 200
     try:
         with statement_timeout():
-            summary = access.summary(target)
+            summary = access.summary(target, limited=limited)
             organizations = access.organization_table(target, request.user, query=organization_query,
                                                       page=request.GET.get("organizations_page"))
             assets = access.asset_table(target, request.user, query=asset_query, via=asset_via,
@@ -145,8 +145,8 @@ def permission_audit(request):
         raise Http404
     status, query = _audit_params(request)
     order = request.GET.get("o") or "username"
-    key = access.AUDIT_ORDERING.get(order.lstrip("-"), "username")
-    column = F(key).desc(nulls_last=True) if order.startswith("-") else F(key).asc(nulls_last=True)
+    if order.lstrip("-") not in access.AUDIT_ORDERING:
+        order = "username"
     page_size = _page_size(request)
     context = {"status": status, "query": query, "order": order, "page_size": page_size, "page_sizes": PAGE_SIZES,
                "statuses": [("active", _("Active Users")), ("disabled", _("Disabled Users")), ("all", _("All Users"))],
@@ -159,7 +159,7 @@ def permission_audit(request):
     response_status = 200
     try:
         with statement_timeout():
-            users = access.audit_users(request.user, status=status, query=query).order_by(column, "username", "id")
+            users = access.audit_order(access.audit_users(request.user, status=status, query=query), order)
             page = Paginator(users, page_size).get_page(request.GET.get("page"))
             now = timezone.now()
             context.update({"page": page, "rows": [_audit_row(user, now) for user in page],
@@ -171,6 +171,7 @@ def permission_audit(request):
     response = render(request, "pro/identity/permission_audit.html", context, status=response_status)
     if response_status == 503:
         response._has_been_logged = True  # an expected, bounded refusal: not a server error to report
+    add_never_cache_headers(response)
     return response
 
 
