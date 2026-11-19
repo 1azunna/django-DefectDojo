@@ -1,0 +1,123 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}matching-configuration{% endblock %}
+{% block pro_icon %}fa-solid fa-sliders{% endblock %}
+{% block pro_title %}{% trans "Matching Configuration" %}{% endblock %}
+{% block pro_subtitle %}{% trans "How each tool's findings are matched for deduplication, per matching kind." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/triage_findings/finding_deduplication/pro__deduplication_tuning/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card mb-4" aria-labelledby="mc-intro-title" data-testid="matching-configuration-help">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="mc-intro-title">{% trans "Matching Configuration" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0">{% trans "How each tool's findings are matched, per matching kind." %} <i class="fa-solid fa-circle-question text-text-muted" aria-hidden="true" title="{% trans 'Same Tool compares findings from one tool within an asset (or a Dedupe Pool); the hash is built from the fields listed for the tool. A finding stores one hash, so reimport matches on the same fields.' %}"></i></p>
+        <div class="flex flex-wrap gap-4 text-sm text-text-muted">
+            <span data-testid="matching-tool-count">{% blocktrans count counter=tool_count with strong=tool_count %}<strong>{{ strong }}</strong> tool configured{% plural %}<strong>{{ strong }}</strong> tools configured{% endblocktrans %}</span>
+            <span data-testid="matching-changed-count">{% blocktrans with strong=changed_count %}<strong>{{ strong }}</strong> changed from the defaults{% endblocktrans %}</span>
+        </div>
+    </div>
+</section>
+
+{% if runs %}
+<section class="dd-card mb-4" aria-labelledby="mc-rehash-title" data-testid="rehash-progress">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="mc-rehash-title">{% trans "Rehash Progress" %} <i class="fa-solid fa-circle-question text-text-muted text-sm" aria-hidden="true" title="{% trans 'Completed runs are listed for an hour, failed runs for seven days.' %}"></i></h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Tool" %}</th>
+                    <th scope="col">{% trans "Kind" %}</th>
+                    <th scope="col">{% trans "Progress" %}</th>
+                    <th scope="col">{% trans "State" %}</th>
+                    {% if can_edit %}<th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>{% endif %}
+                </tr></thead>
+                <tbody>
+                {% for item in runs %}{% with run=item.run %}
+                    <tr data-testid="rehash-run">
+                        <td class="font-medium">{{ run.scan_type }}</td>
+                        <td>{{ run.get_kind_display }}</td>
+                        <td class="min-w-[12rem]">
+                            <div class="h-1.5 rounded-full overflow-hidden" style="background: var(--dd-tint-neutral-bg);" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ item.percent }}" aria-label="{% blocktrans with tool=run.scan_type %}Rehash of {{ tool }}{% endblocktrans %}"><div class="h-full" style="width: {{ item.percent }}%; background: {% if run.status == 'failed' %}var(--dd-danger, #b3261e){% else %}var(--dd-ok){% endif %};"></div></div>
+                            <div class="text-xs text-text-muted mt-1" data-testid="rehash-detail">
+                                {% if run.status == "queued" and not run.batches_done %}{% trans "Waiting for a worker." %}
+                                {% elif not run.batches_total %}{% trans "Nothing to rehash." %}
+                                {% else %}{% blocktrans count counter=run.batches_total with done=run.batches_done total=run.batches_total %}{{ done }} of {{ total }} batch{% plural %}{{ done }} of {{ total }} batches{% endblocktrans %}{% if run.phase == "dedupe" and run.status != "completed" %} · {{ run.get_phase_display }}{% endif %}{% endif %}
+                                {% if run.status == "failed" and run.error %} · {{ run.error }}{% endif %}
+                            </div>
+                        </td>
+                        <td><span class="dd-tag dd-tag--sm {% if run.status == 'completed' %}dd-tag--ok{% elif run.status == 'failed' %}dd-tag--danger{% elif run.status == 'running' %}dd-tag--low{% else %}dd-tag--neutral{% endif %}" data-testid="rehash-state">{{ run.get_status_display }}</span></td>
+                        {% if can_edit %}
+                        <td class="text-right">
+                            {% if item.resumable %}
+                            <form method="post" action="{% url 'pro_matching_rehash_resume' run.id %}" class="m-0">
+                                {% csrf_token %}
+                                <button type="submit" class="dd-btn dd-btn--text dd-btn--sm"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> {% trans "Resume" %}</button>
+                            </form>
+                            {% endif %}
+                        </td>
+                        {% endif %}
+                    </tr>
+                {% endwith %}{% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endif %}
+
+{% if editor %}
+<section class="dd-card mb-4" aria-labelledby="mc-editor-title" data-testid="matching-editor-card">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="mc-editor-title">{% blocktrans with tool=editor.tool %}Matching Configuration: {{ tool }}{% endblocktrans %}</h2></div>
+    <div class="dd-card__body">{% include "pro/workflow/_matching_tool.html" with tool=editor.tool row=editor.row algorithm_label=editor.algorithm_label current_fields=editor.current_fields default_fields=editor.default_fields field_options=editor.field_options chosen=editor.chosen review=editor.review error=editor.error htmx=editor.htmx uid=editor.uid %}</div>
+</section>
+{% endif %}
+
+<section class="dd-card" aria-labelledby="mc-table-title" data-mc-table>
+    <div class="dd-card__header"><h2 class="dd-card__title sr-only" id="mc-table-title">{% trans "Tools" %}</h2>
+        <div class="flex flex-wrap items-center gap-4">
+            <label class="dd-input-icon" style="width: 18rem;"><span class="sr-only">{% trans "Filter by tool" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Filter by tool' %}" data-mc-filter data-testid="matching-filter"></label>
+            <label class="flex items-center gap-2 m-0 text-sm"><input type="checkbox" class="dd-checkbox" data-mc-changed data-testid="matching-changed-only"> {% trans "Changed From Defaults" %}</label>
+        </div>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-table-wrap">
+            <table class="dd-table" data-testid="matching-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Tool" %}</th>
+                    <th scope="col" title="{{ unavailable_reason }}">{% trans "Grouping" %}</th>
+                    <th scope="col">{% trans "Same Tool" %}</th>
+                    <th scope="col" title="{{ cross_tool_reason }}">{% trans "Cross Tool" %}</th>
+                    <th scope="col" title="{{ reimport_reason }}">{% trans "Reimport" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr data-mc-row data-mc-name="{{ row.name|lower }}"{% if row.customized %} data-mc-customized{% endif %} data-testid="matching-row">
+                        <td class="font-medium">{{ row.name }}</td>
+                        <td class="text-text-muted">{% trans "As the Parser Groups Them" %}</td>
+                        <td>
+                            {% if row.configurable %}
+                                <a class="dd-link" href="{% url 'pro_matching_configuration' %}?tool={{ row.name|urlencode }}" data-mc-open="{% url 'pro_matching_tool' %}?tool={{ row.name|urlencode }}" data-mc-title="{% blocktrans with tool=row.name %}Matching Configuration: {{ tool }}{% endblocktrans %}" data-testid="matching-edit">{{ row.algorithm_label }}</a>
+                                {% if row.customized %}<span class="dd-tag dd-tag--sm dd-tag--warn ml-1" data-testid="matching-customized">{% trans "Changed" %}</span>{% endif %}
+                                <span class="block text-xs text-text-muted">{% blocktrans count counter=row.field_count %}{{ counter }} hash field{% plural %}{{ counter }} hash fields{% endblocktrans %}</span>
+                            {% else %}
+                                <span class="block">{{ row.algorithm_label }}</span>
+                                <span class="block text-xs text-text-muted" title="{{ legacy_reason }}">{% trans "Legacy hash" %}</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-text-muted">{% trans "Disabled" %}</td>
+                        <td class="text-text-muted">
+                            <span class="block">{{ row.algorithm_label }}</span>
+                            {% if row.configurable %}<span class="block text-xs">{% blocktrans count counter=row.field_count %}{{ counter }} hash field{% plural %}{{ counter }} hash fields{% endblocktrans %}</span>{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="m-0 text-sm text-text-muted" data-mc-empty hidden>{% trans "No tools match this filter." %}</p>
+        <p class="m-0 text-sm text-text-muted">{% if can_edit %}{% trans "Select a tool's hash fields to change what its hash is built from. A change here alters which findings deduplicate together, so it goes through a review and an acknowledgment rather than saving straight away. The algorithm, grouping, cross-tool and reimport matching follow DefectDojo's settings on this instance." %}{% else %}{% trans "This configuration is read-only." %}{% endif %}</p>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/matching-configuration.js" %}?v={% static_v "dojo/js/pro/matching-configuration.js" %}"></script>
+{% endblock %}

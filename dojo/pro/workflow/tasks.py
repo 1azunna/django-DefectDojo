@@ -15,7 +15,7 @@ from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.read_only import ProTask
-from dojo.pro.workflow import pools, services
+from dojo.pro.workflow import matching, pools, services
 from dojo.pro.workflow.constants import APPLY_CHUNK, APPLY_MAX_CHUNKS
 
 OPERATION = "mitigation_policy.apply_default"
@@ -92,4 +92,16 @@ def reset_external_links(pool_id, kind, product_ids, signature, user_id=None, lo
     record_event(source=Source.SYSTEM, provider=DEDUPE_PROVIDER, operation="dedupe_pool.reset_external_links",
                  status=status, trigger=Trigger.UI, started_at=started, actor=user, summary=summary,
                  detail={"pool_id": pool_id, "kind": kind, "product_ids": list(product_ids), **outcome})
+    return outcome
+
+
+@app.task(base=ProTask)
+def rehash_tool(run_id, generation, **kwargs):
+    """
+    Matching Configuration: recompute one tool's stored hashes, then deduplicate its findings again (bounded; see
+    matching.run_rehash). A run that stops at its bound queues the next one itself; a newer save stops it.
+    """
+    outcome = matching.run_rehash(run_id, generation)
+    if outcome.get("continue"):
+        dojo_dispatch_task(rehash_tool, run_id, generation, force_async=True)
     return outcome

@@ -25,3 +25,12 @@ class WorkflowConfig(AppConfig):
             post_delete.connect(dedupe.publish_on_commit, sender=model,
                                 dispatch_uid=f"pro_dedupe_publish_delete_{model.__name__}")
         post_migrate.connect(dedupe.warm_after_migrate, sender=self, dispatch_uid="pro_dedupe_pools_warm")
+
+        # Matching Configuration: every committed override change republishes the fields the hash hook reads.
+        from dojo.pro.workflow import matching  # noqa: PLC0415
+        from dojo.pro.workflow.models import MatchingOverride  # noqa: PLC0415
+
+        post_save.connect(matching.publish_on_commit, sender=MatchingOverride, dispatch_uid="pro_matching_publish_save")
+        post_delete.connect(matching.publish_on_commit, sender=MatchingOverride,
+                            dispatch_uid="pro_matching_publish_delete")
+        post_migrate.connect(matching.warm_after_migrate, sender=self, dispatch_uid="pro_matching_warm")

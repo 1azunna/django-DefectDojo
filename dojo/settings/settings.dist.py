@@ -1389,6 +1389,9 @@ FINDING_SLA_PERIOD_METHOD = "dojo.pro.prioritization.sla.finding_sla_period"
 FINDING_DEDUPE_BATCH_METHOD = "dojo.pro.workflow.dedupe.dedupe_batch"
 FINDING_DEDUPE_METHOD = "dojo.pro.workflow.dedupe.dedupe_single"
 
+# Pro: Matching Configuration (dojo/pro/workflow/matching.py). A tool without an override hashes exactly as OSS does.
+FINDING_COMPUTE_HASH_METHOD = "dojo.pro.workflow.matching.compute_hash_code"
+
 # Pro: connector egress policy. Private addresses connectors may reach: exact host names or *.suffix wildcards,
 # and CIDRs for locations given as a bare IP. Parsed by dojo/pro/connectors/egress.py; empty refuses them all.
 PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS = env.list("DD_PRO_CONNECTORS_ALLOWED_PRIVATE_HOSTS", default=[])

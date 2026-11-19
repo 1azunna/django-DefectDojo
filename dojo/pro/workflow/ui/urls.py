@@ -1,7 +1,7 @@
 from django.urls import path
 
 from dojo.pro.workflow.api.views import FindingInlineEditView
-from dojo.pro.workflow.ui import dedupe_views, views
+from dojo.pro.workflow.ui import dedupe_views, matching_views, views
 
 urlpatterns = [
     path("mitigation-policy/all", views.policy_list, name="pro_mitigation_policies"),
@@ -30,4 +30,10 @@ urlpatterns = [
     path("settings/dedupe-pools/<int:pool_id>/reset/preview", dedupe_views.reset_preview,
          name="pro_dedupe_pool_reset_preview"),
     path("settings/dedupe-pools/<int:pool_id>/reset", dedupe_views.reset, name="pro_dedupe_pool_reset"),
+    path("settings/matching-configuration", matching_views.configuration, name="pro_matching_configuration"),
+    path("settings/matching-configuration/tool", matching_views.tool_editor, name="pro_matching_tool"),
+    path("settings/matching-configuration/review", matching_views.review, name="pro_matching_review"),
+    path("settings/matching-configuration/save", matching_views.save, name="pro_matching_save"),
+    path("settings/matching-configuration/rehash/<int:run_id>/resume", matching_views.resume,
+         name="pro_matching_rehash_resume"),
 ]

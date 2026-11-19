@@ -14,7 +14,14 @@ A policy is guidance only: nothing here reads or changes a finding's status, SLA
                              per kind. Deleting a pool or an asset deletes its rows. No column on dojo_product.
 
 What a pool changes, and how deduplication reads it, is in ``dojo/pro/workflow/dedupe.py``.
-All four models are tracked by pghistory, so the Audit Log lists every change.
+
+``MatchingOverride``         Matching Configuration: the hash fields a superuser chose for one tool, in place of
+                             DefectDojo's ``HASHCODE_FIELDS_PER_SCANNER`` entry. No row, no change: the tool hashes
+                             exactly as DefectDojo does. Read by ``dojo/pro/workflow/matching.py``.
+``RehashRun``                one background recompute of a tool's stored hashes after its fields changed, with its
+                             progress (``matching.run_rehash``).
+
+Every model except ``RehashRun`` (a progress row) is tracked by pghistory, so the Audit Log lists every change.
 """
 import pghistory
 from django.db import models
@@ -149,3 +156,71 @@ class DedupePoolMembership(models.Model):
 
     def __str__(self):
         return f"{self.pool_id}:{self.kind}:{self.product_id}"
+
+
+class RehashStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")
+    RUNNING = "running", _("Running")
+    COMPLETED = "completed", _("Completed")
+    FAILED = "failed", _("Failed")
+
+
+class RehashPhase(models.TextChoices):
+    HASH = "hash", _("Recomputing hashes")
+    DEDUPE = "dedupe", _("Deduplicating")
+
+
+@_tracked
+class MatchingOverride(models.Model):
+    # The tool, by the name DefectDojo's HASHCODE_FIELDS_PER_SCANNER uses (a test type name or scan type), like Pro's
+    # dedupe_specs.scan_type: the settings are keyed by name and a Test_Type row need not exist for every tool.
+    scan_type = models.CharField(_("Tool"), max_length=200, unique=True)
+    hash_fields = models.JSONField(_("Hash Fields"), default=list)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("scan_type",)
+        verbose_name = _("Matching Override")
+        verbose_name_plural = _("Matching Overrides")
+
+    def __str__(self):
+        return self.scan_type
+
+
+class RehashRun(models.Model):
+    scan_type = models.CharField(_("Tool"), max_length=200)
+    kind = models.CharField(_("Matching Kind"), max_length=16, choices=MatchingKind.choices,
+                            default=MatchingKind.SAME_TOOL)
+    status = models.CharField(_("Status"), max_length=16, choices=RehashStatus.choices, default=RehashStatus.QUEUED)
+    phase = models.CharField(_("Phase"), max_length=16, choices=RehashPhase.choices, default=RehashPhase.HASH)
+    # The hash fields the run recomputes with (None: DefectDojo's own), and the generation a later save bumps so the
+    # tasks of the replaced definition stop.
+    hash_fields = models.JSONField(_("Hash Fields"), null=True, blank=True)
+    generation = models.PositiveIntegerField(default=1)
+    cursor = models.BigIntegerField(default=0)  # the last finding id of the current phase that is done
+    batches_done = models.PositiveIntegerField(default=0)
+    batches_total = models.PositiveIntegerField(default=0)
+    hashed = models.PositiveIntegerField(default=0)
+    changed = models.PositiveIntegerField(default=0)
+    marked = models.PositiveIntegerField(default=0)
+    error = models.CharField(max_length=200, blank=True, default="")
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created", "-id")
+        verbose_name = _("Rehash Run")
+        verbose_name_plural = _("Rehash Runs")
+        constraints = [
+            models.UniqueConstraint(fields=["scan_type", "kind"], condition=models.Q(status__in=["queued", "running"]),
+                                    name="pro_wf_one_active_rehash_per_tool"),
+        ]
+
+    def __str__(self):
+        return f"{self.scan_type}:{self.kind}:{self.status}"

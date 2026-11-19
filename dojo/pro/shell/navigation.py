@@ -359,6 +359,13 @@ def _settings() -> NavSection:
                                 "pro_dedupe_pool_reset_preview"),
                     keywords=("deduplication", "dedupe", "duplicates", "pools"),
                     description=_("Which assets share deduplication scope, and where their originals collect.")),
+            # The page checks the view permission; every change is superuser-only.
+            NavItem("finding_workflow.matching_configuration", _("Matching Configuration"), "fa-sliders",
+                    ("pro_matching_configuration",),
+                    visible=lambda ctx: ctx.config("pro_workflow.view_matchingoverride"),
+                    active_for=("pro_matching_tool", "pro_matching_review", "pro_matching_save"),
+                    keywords=("deduplication", "hash", "hash code", "matching", "algorithm"),
+                    description=_("How each tool's findings are matched for deduplication, per matching kind.")),
             NavItem("finding_workflow.enrichment", _("Finding Enrichment"), "fa-lightbulb", ("pro_finding_enrichment",),
                     visible=_superuser, keywords=("epss", "kev"),
                     description=_("EPSS, KEV, and vulnerability-alias feeds that enrich imported findings.")),

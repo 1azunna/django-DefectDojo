@@ -137,6 +137,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.workflow.tasks.rerun_pool_dedupe": ((1, "same_tool", "signature"), {"user_id": self.admin.id}),
             "dojo.pro.workflow.tasks.reset_external_links": ((1, "same_tool", [self.asset_a.id], "signature"),
                                                              {"user_id": self.admin.id}),
+            "dojo.pro.workflow.tasks.rehash_tool": ((1, 1), {}),
             "dojo.pro.prioritization.tasks.recompute_sla_dates": (([1],), {}),
         }
 

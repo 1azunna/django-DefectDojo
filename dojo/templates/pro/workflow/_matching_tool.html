@@ -1,0 +1,71 @@
+{% load i18n humanize %}{% comment %}Matching Configuration editor of one tool: a fragment for DDPro.drawer (htmx swaps it in place after Review Impact) and, without JavaScript, the editor card on the page.{% endcomment %}
+<div class="flex flex-col gap-4" data-mc-swap data-testid="matching-editor">
+    <p class="m-0 text-sm"><span class="font-semibold">{% trans "Same Tool" %}</span> <span class="text-text-muted">{% trans "(instance default)" %}</span></p>
+    <div class="flex flex-col gap-1 text-sm p-3 rounded-lg" style="background: var(--dd-hover);" data-testid="spec-default">
+        <span class="font-semibold">{% trans "Default Configuration" %}</span>
+        <span data-testid="spec-default-algorithm">{% blocktrans with algorithm=algorithm_label %}Algorithm: {{ algorithm }}{% endblocktrans %}</span>
+        <span class="flex flex-wrap gap-1" data-testid="spec-default-fields">{% for item in default_fields %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{{ item.label }}</span>{% endfor %}</span>
+    </div>
+
+    <div class="flex flex-col gap-1" data-testid="spec-algorithm">
+        <span class="text-sm font-semibold">{% trans "Algorithm" %}</span>
+        <span>{{ algorithm_label }}</span>
+        <small class="text-text-muted">{% trans "The algorithm follows DefectDojo's settings on this instance (DEDUPLICATION_ALGORITHM_PER_PARSER): DefectDojo also reads it where no hook reaches, such as closing old findings and reimport." %}</small>
+    </div>
+
+    {% if can_edit %}
+    <form method="post" action="{% url 'pro_matching_review' %}" class="flex flex-col gap-3 m-0" hx-post="{% url 'pro_matching_review' %}" hx-target="closest [data-mc-swap]" hx-swap="outerHTML" data-mc-form>
+        {% csrf_token %}
+        <input type="hidden" name="tool" value="{{ tool }}">
+        <div class="flex flex-col gap-1">
+            <label class="text-sm font-semibold m-0" for="mc-fields-{{ uid }}">{% trans "Hash Fields" %}</label>
+            <select id="mc-fields-{{ uid }}" name="hash_fields" class="dd-select" multiple data-placeholder="{% trans 'Select Identifying Fields' %}" data-testid="spec-fields-select">
+                {% for option in field_options %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+            </select>
+            <small class="text-text-muted">{% trans "The fields that make up this tool's hash. Changing them recomputes every stored hash for this tool in the background. CWE fields cannot be the only criteria." %}</small>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <button type="submit" class="dd-btn dd-btn--secondary" data-testid="spec-algorithm-review"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Review Impact" %}</button>
+            {% if row.customized %}
+            <button type="submit" name="reset" value="1" class="dd-btn dd-btn--text" data-testid="spec-reset-default"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Reset to Default" %}</button>
+            {% endif %}
+        </div>
+    </form>
+    {% else %}
+    <div class="flex flex-col gap-1" data-testid="spec-fields-readonly">
+        <span class="text-sm font-semibold">{% trans "Hash Fields" %}</span>
+        <span class="flex flex-wrap gap-1">{% for item in current_fields %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{{ item.label }}</span>{% endfor %}</span>
+        <small class="text-text-muted">{% trans "This configuration is read-only." %}</small>
+    </div>
+    {% endif %}
+
+    {% if error %}<div class="dd-alert dd-alert--danger" role="alert" data-testid="spec-algorithm-error"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ error }}</span></div>{% endif %}
+
+    {% if review %}
+        {% if review.unchanged %}
+            <div class="dd-alert dd-alert--info" role="status" data-testid="spec-unchanged"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{{ review.detail }}</span></div>
+        {% elif not review.ok %}
+            <div class="dd-alert dd-alert--danger" role="status"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span>{{ review.detail }}</span></div>
+        {% else %}
+            <div class="dd-alert dd-alert--warn" role="status" data-testid="spec-rehash-warning">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>
+                    <strong class="block" data-testid="spec-would-change">{% if review.counts.would_change is None %}{% blocktrans with value=review.counts.in_scope|intcomma %}Up to {{ value }} visible findings will be re-hashed in the background.{% endblocktrans %}{% else %}{% blocktrans count counter=review.counts.would_change with value=review.counts.would_change|intcomma %}{{ value }} visible finding will be re-hashed in the background.{% plural %}{{ value }} visible findings will be re-hashed in the background.{% endblocktrans %}{% endif %}</strong>
+                    {% blocktrans count counter=review.counts.in_scope with count=review.counts.in_scope|intcomma %}{{ count }} visible finding of this tool is in scope.{% plural %}{{ count }} visible findings of this tool are in scope.{% endblocktrans %}
+                    {{ review.detail }}
+                </span>
+            </div>
+            {% for warning in review.warnings %}
+                <div class="dd-alert dd-alert--warn" role="note" data-testid="spec-warning"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>{{ warning }}</span></div>
+            {% endfor %}
+            <form method="post" action="{% url 'pro_matching_save' %}" class="flex flex-col gap-3 m-0" hx-post="{% url 'pro_matching_save' %}" hx-target="closest [data-mc-swap]" hx-swap="outerHTML" data-mc-save>
+                {% csrf_token %}
+                <input type="hidden" name="tool" value="{{ tool }}">
+                <input type="hidden" name="acknowledgement" value="{{ review.token }}">
+                {% if review.fields is None %}<input type="hidden" name="reset" value="1">{% else %}{% for name in review.fields %}<input type="hidden" name="hash_fields" value="{{ name }}">{% endfor %}{% endif %}
+                <label class="flex items-start gap-2 m-0 text-sm" data-testid="spec-algorithm-ack"><input type="checkbox" class="dd-checkbox mt-0.5" required data-mc-ack> <span>{% blocktrans with scan_type=tool %}This changes how {{ scan_type }} findings are matched from now on.{% endblocktrans %}</span></label>
+                <div><button type="submit" class="dd-btn dd-btn--primary" data-mc-save-button data-testid="spec-algorithm-save"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Save" %}</button></div>
+            </form>
+        {% endif %}
+    {% endif %}
+</div>
