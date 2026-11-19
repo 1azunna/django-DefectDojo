@@ -22,3 +22,8 @@ DEDUPE_APPLY_CHUNK = 1000
 # A preview's acknowledgement is accepted for this long, and only while the pool is as it was.
 DEDUPE_ACK_MAX_AGE = 3600
 DEDUPE_ACK_SALT = "pro.workflow.dedupe_pool"
+# One Apply Now / Reset External Links run per pool at a time: the submit takes the pool, the run gives it back (or it
+# lapses after this long, should the queued run never start). Each acknowledgement is accepted once.
+DEDUPE_RUN_LOCK_SECONDS = 3600
+DEDUPE_RUN_LOCK_KEY = "pro_dedupe_pool_run_{pool}"
+DEDUPE_ACK_USED_KEY = "pro_dedupe_pool_ack_used_{nonce}"

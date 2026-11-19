@@ -7,7 +7,8 @@ counts cover only findings they may view (``get_authorized_findings``, live rows
 
 Membership changes apply to future imports only (``dedupe``). Existing findings change only through two explicit,
 previewed, bounded background runs, each needing the signed acknowledgement of its own preview (stale once the pool's
-membership or placement changes, or after ``DEDUPE_ACK_MAX_AGE``):
+membership or placement changes, or after ``DEDUPE_ACK_MAX_AGE``, and accepted once). One run per pool at a time: a
+second submit while a run is queued or running is refused with ``RunQueuedError``.
 
 * **Apply Now** re-runs deduplication over the live, non-duplicate findings of one pool and kind, matching each only
   against older findings on the pool's other assets (OSS's algorithm, age check and ``set_duplicate``). Refused above
@@ -20,9 +21,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import secrets
 from dataclasses import dataclass, field
 
 from django.core import signing
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Exists, OuterRef, Q
@@ -36,8 +39,11 @@ from dojo.pro.workflow import dedupe
 from dojo.pro.workflow.constants import (
     DEDUPE_ACK_MAX_AGE,
     DEDUPE_ACK_SALT,
+    DEDUPE_ACK_USED_KEY,
     DEDUPE_APPLY_CAP,
     DEDUPE_APPLY_CHUNK,
+    DEDUPE_RUN_LOCK_KEY,
+    DEDUPE_RUN_LOCK_SECONDS,
     POOL_NAME_MAX_LENGTH,
 )
 
@@ -50,7 +56,12 @@ RESET_SOURCE = "pro_dedupe_pool_reset"
 
 class AckError(Exception):
 
-    """The acknowledgement is missing, forged, expired or from before a change to the pool."""
+    """The acknowledgement is missing, forged, expired, already used or from before a change to the pool."""
+
+
+class RunQueuedError(Exception):
+
+    """An Apply Now or Reset External Links run for the pool is already queued or running."""
 
 
 def _models():
@@ -101,20 +112,47 @@ def signature(pool, kind) -> str:
 
 
 def make_ack(pool, kind, **extra) -> str:
-    return signing.dumps({"pool": pool.pk, "kind": kind, "sig": signature(pool, kind), **extra}, salt=DEDUPE_ACK_SALT)
+    return signing.dumps({"pool": pool.pk, "kind": kind, "sig": signature(pool, kind), **extra,
+                          "nonce": secrets.token_urlsafe(16)}, salt=DEDUPE_ACK_SALT)
 
 
-def check_ack(token, pool, kind, **extra) -> str:
-    """The pool signature an acknowledgement was made for, if it is fresh and matches; else AckError."""
+def check_ack(token, pool, kind, **extra) -> tuple[str, str]:
+    """The pool signature and the nonce of an acknowledgement, if it is fresh and matches; else AckError."""
     try:
         payload = signing.loads(token or "", salt=DEDUPE_ACK_SALT, max_age=DEDUPE_ACK_MAX_AGE)
     except signing.BadSignature as error:
         raise AckError from error
+    if not isinstance(payload, dict):
+        raise AckError
+    nonce = payload.pop("nonce", None)
     current = signature(pool, kind)
     expected = {"pool": pool.pk, "kind": kind, "sig": current, **extra}
-    if payload != expected:
+    if not nonce or payload != expected:
         raise AckError
-    return current
+    return current, nonce
+
+
+def run_lock_key(pool_id) -> str:
+    return DEDUPE_RUN_LOCK_KEY.format(pool=pool_id)
+
+
+def take_run(pool, nonce) -> str:
+    """
+    Take the pool for one run and spend the acknowledgement: RunQueuedError while another run holds the pool, AckError for
+    an acknowledgement already used (a replay after its run finished). Returns the lock value the run gives back.
+    """
+    if not cache.add(run_lock_key(pool.pk), value=nonce, timeout=DEDUPE_RUN_LOCK_SECONDS):
+        raise RunQueuedError
+    if not cache.add(DEDUPE_ACK_USED_KEY.format(nonce=nonce), value=True, timeout=DEDUPE_ACK_MAX_AGE):
+        release_run(pool.pk, nonce)
+        raise AckError
+    return nonce
+
+
+def release_run(pool_id, lock) -> None:
+    """Give the pool back, unless the lock lapsed and another run holds it now."""
+    if lock and cache.get(run_lock_key(pool_id)) == lock:
+        cache.delete(run_lock_key(pool_id))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -344,16 +382,17 @@ def apply_now(user, pool, kind, token):
     from dojo.pro.workflow.tasks import rerun_pool_dedupe  # noqa: PLC0415 -- celery app import order
 
     check_kind(kind)
-    sig = check_ack(token, pool, kind, action="apply")
+    sig, nonce = check_ack(token, pool, kind, action="apply")
     if not deduplication_enabled():
         raise ValidationError(_("Deduplication is disabled in System Settings."))
     in_scope = _in_scope(pool, kind).count()
     if in_scope > DEDUPE_APPLY_CAP:
         raise ValidationError(_("%(count)s findings are in scope, more than the %(cap)s Apply Now handles at once.")
                               % {"count": f"{in_scope:,}", "cap": f"{DEDUPE_APPLY_CAP:,}"})
+    lock = take_run(pool, nonce)
     user_id = getattr(user, "pk", None)
     transaction.on_commit(lambda: dojo_dispatch_task(rerun_pool_dedupe, pool.pk, kind, sig, user_id=user_id,
-                                                     force_async=True))
+                                                     lock=lock, force_async=True))
     return in_scope
 
 
@@ -460,14 +499,15 @@ def reset_links(user, pool, product_ids, kind, token):
 
     check_kind(kind)
     product_ids = check_left(pool, product_ids, kind)
-    sig = check_ack(token, pool, kind, action="reset", assets=product_ids)
+    sig, nonce = check_ack(token, pool, kind, action="reset", assets=product_ids)
     total = _left_behind(pool, product_ids, kind).count()
     if total > DEDUPE_APPLY_CAP:
         raise ValidationError(_("%(count)s findings would be reset, more than the %(cap)s handled at once.")
                               % {"count": f"{total:,}", "cap": f"{DEDUPE_APPLY_CAP:,}"})
+    lock = take_run(pool, nonce)
     user_id = getattr(user, "pk", None)
     transaction.on_commit(lambda: dojo_dispatch_task(reset_external_links, pool.pk, kind, product_ids, sig,
-                                                     user_id=user_id, force_async=True))
+                                                     user_id=user_id, lock=lock, force_async=True))
     return total
 
 

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth.models import Permission
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.test import Client, override_settings
@@ -61,6 +62,9 @@ class DedupePoolWorld(ProWorldMixin, DojoTestCase):
         dedupe.store_state(dedupe.EMPTY_STATE)
         self.addCleanup(dedupe.store_state, dedupe.EMPTY_STATE)
         self.addCleanup(dedupe._failures.clear)
+        # A run queued in a test never runs (in-memory broker), so release the pools it would hold.
+        self.addCleanup(lambda: cache.delete_many([pools.run_lock_key(pk) for pk in
+                                                   DedupePool.objects.values_list("pk", flat=True)]))
 
     # ----------------------------------------------------------------------------------------------
     # helpers
@@ -355,6 +359,42 @@ class DedupePoolServicesTest(DedupePoolWorld):
         # The run checks the acknowledgement's pool state again: a change since then makes it a no-op.
         DedupePoolMembership.objects.filter(pool=pool, product=self.asset_c).delete()
         self.assertEqual({"skipped": "stale"}, pools.rerun(pool.id, SAME, sig))
+
+    def test_runs_are_single_flight_and_acks_single_use(self):
+        pool = self.pool(self.asset_a, self.asset_b)
+        self.finding(self.test_a)
+        self.finding(self.test_b)
+        token = pools.preview_apply(self.admin, pool, SAME).token
+        queued = []
+        with patch("dojo.celery_dispatch.dojo_dispatch_task", side_effect=lambda *a, **k: queued.append((a, k))), \
+                self.captureOnCommitCallbacks(execute=True):
+            pools.apply_now(self.admin, pool, SAME, token)
+            # A double click sends the same acknowledgement again while the first run is still queued.
+            with self.assertRaises(pools.RunQueuedError):
+                pools.apply_now(self.admin, pool, SAME, token)
+            # Reset External Links on the same pool waits for that run too.
+            pools.remove_member(pool, self.asset_b.id, SAME)
+            reset_token = pools.make_ack(pool, SAME, action="reset", assets=[self.asset_b.id])
+            with self.assertRaises(pools.RunQueuedError):
+                pools.reset_links(self.admin, pool, [self.asset_b.id], SAME, reset_token)
+            DedupePoolMembership.objects.create(pool=pool, product=self.asset_b, kind=SAME)
+        self.assertEqual(1, len(queued))
+        (task, *args), options = queued[0]
+        with algorithm("hash_code"):
+            task(*args, **{k: v for k, v in options.items() if k != "force_async"})
+        # The run released the pool, but its acknowledgement was used: replaying it within the hour is refused.
+        with patch("dojo.celery_dispatch.dojo_dispatch_task", side_effect=lambda *a, **k: queued.append((a, k))), \
+                self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(pools.AckError):
+                pools.apply_now(self.admin, pool, SAME, token)
+            pools.apply_now(self.admin, pool, SAME, pools.preview_apply(self.admin, pool, SAME).token)
+        self.assertEqual(2, len(queued))
+        # The page says a run is already queued instead of queueing another.
+        page = self.client_for(self.admin).post(reverse("pro_dedupe_pool_apply", args=[pool.id]),
+                                                {"kind": SAME, "acknowledgement": pools.preview_apply(
+                                                    self.admin, pool, SAME).token}, follow=True)
+        self.assertContains(page, "Run Already Queued: a run is already queued for this pool")
+        self.assertEqual(2, len(queued))
 
     def test_apply_cap(self):
         pool = self.pool(self.asset_a, self.asset_b)

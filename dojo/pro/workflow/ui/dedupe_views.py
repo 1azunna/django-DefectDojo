@@ -19,6 +19,8 @@ from dojo.pro.workflow import pools
 from dojo.pro.workflow.models import DedupePool, MatchingKind, OriginalsPolicy
 
 PERM_VIEW = "pro_workflow.view_dedupepool"
+RUN_QUEUED = _("Run Already Queued: a run is already queued for this pool. Nothing else was queued; the result of the "
+               "queued run is recorded in Diagnostics.")
 ASSET_OPTIONS_MAX = 2000
 KIND_HELP = {
     MatchingKind.SAME_TOOL: _("Findings from the same scanner deduplicate across these assets."),
@@ -231,6 +233,8 @@ def apply(request, pool_id):
     pool, kind = _pool(request, pool_id), _kind(request.POST.get("kind"))
     try:
         in_scope = pools.apply_now(request.user, pool, kind, request.POST.get("acknowledgement"))
+    except pools.RunQueuedError:
+        messages.warning(request, RUN_QUEUED)
     except pools.AckError:
         messages.error(request, _("Change Not Applied: this change needs the acknowledgment from its own preview. "
                                   "Preview it again."))
@@ -262,6 +266,9 @@ def reset(request, pool_id):
     left = _ids(request.POST.getlist("product_ids"))
     try:
         total = pools.reset_links(request.user, pool, left, kind, request.POST.get("acknowledgement"))
+    except pools.RunQueuedError:
+        messages.warning(request, RUN_QUEUED)
+        return redirect(_pool_url(pool, kind, left=left))
     except pools.AckError:
         messages.error(request, _("Links Not Reset: this change needs the acknowledgment from its own preview. "
                                   "Preview it again."))

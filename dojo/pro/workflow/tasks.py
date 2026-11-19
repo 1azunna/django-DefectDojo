@@ -55,10 +55,13 @@ def _user(user_id):
 
 
 @app.task(base=ProTask)
-def rerun_pool_dedupe(pool_id, kind, signature, user_id=None, **kwargs):
+def rerun_pool_dedupe(pool_id, kind, signature, user_id=None, lock=None, **kwargs):
     """Apply Now: re-run deduplication over one pool and kind (bounded; see pools.rerun) and record the counts."""
     started = timezone.now()
-    outcome = pools.rerun(pool_id, kind, signature)
+    try:
+        outcome = pools.rerun(pool_id, kind, signature)
+    finally:
+        pools.release_run(pool_id, lock)
     if "skipped" in outcome:
         status, summary = Status.SKIPPED, f"Dedupe pool re-run skipped ({outcome['skipped']})"
     elif outcome.get("failed"):
@@ -74,11 +77,14 @@ def rerun_pool_dedupe(pool_id, kind, signature, user_id=None, **kwargs):
 
 
 @app.task(base=ProTask)
-def reset_external_links(pool_id, kind, product_ids, signature, user_id=None, **kwargs):
+def reset_external_links(pool_id, kind, product_ids, signature, user_id=None, lock=None, **kwargs):
     """Reset External Links: left-behind duplicates become non-duplicates again (bounded; see pools.run_reset)."""
     started = timezone.now()
     user = _user(user_id)
-    outcome = pools.run_reset(pool_id, kind, product_ids, signature, user)
+    try:
+        outcome = pools.run_reset(pool_id, kind, product_ids, signature, user)
+    finally:
+        pools.release_run(pool_id, lock)
     if "skipped" in outcome:
         status, summary = Status.SKIPPED, f"Dedupe pool link reset skipped ({outcome['skipped']})"
     else:
