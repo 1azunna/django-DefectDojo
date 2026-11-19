@@ -185,6 +185,9 @@ MAX_WEBHOOK_FIELDS = 50
 # A receipt the task queue refused is retried every 15 minutes, this many times.
 RECEIPT_RETRY_LIMIT = 16
 RECEIPT_RETRY_MINUTES = 15
+# Receipts deleted per batch when they expire, and batches per prune run.
+RECEIPT_PRUNE_BATCH = 1000
+RECEIPT_PRUNE_PASSES = 50
 DEDUPE_WINDOW_DEFAULT_SECONDS = 86_400
 # django-ratelimit rates, counted before the receiver is looked up (so an unknown receiver costs the same).
 WEBHOOK_RATE_PER_RECEIVER = "120/m"

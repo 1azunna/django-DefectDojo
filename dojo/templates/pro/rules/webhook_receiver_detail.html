@@ -40,7 +40,8 @@
             <dt class="font-semibold">{% trans "Owner" %}</dt><dd class="m-0">{{ receiver.owner.username|default:_("No owner") }}</dd>
         </dl>
         {% if can_change %}
-            <form method="post" action="{% url 'pro_webhook_receiver_rotate' receiver.id %}" class="m-0" data-rules-confirm="{% trans 'Issue a new URL? The current URL stops working at once.' %}">
+            <p class="m-0 text-sm text-text-muted">{% trans "Rotate Token issues a whole new URL (a new receiver id and a new token): give the sender the complete new URL." %}</p>
+            <form method="post" action="{% url 'pro_webhook_receiver_rotate' receiver.id %}" class="m-0" data-rules-confirm="{% trans 'Issue a new URL? The current URL stops working at once, and the sender needs the whole new URL.' %}">
                 {% csrf_token %}
                 <button type="submit" class="dd-btn dd-btn--outlined"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Rotate Token" %}</button>
             </form>

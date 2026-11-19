@@ -639,7 +639,7 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}mcp/?$",  # Pro: MCP endpoint (REST API token or MCP OAuth token only)
     rf"^{URL_PREFIX}(?:login|complete)/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO begin and callback under URL_PREFIX
     rf"^{URL_PREFIX}calendar/feed\.ics$",  # Pro: Calendar Feeds (iCal subscription; its ?token= is the only credential)
-    rf"^{URL_PREFIX}api/webhooks/in/",  # Pro: Triage Engine webhook receivers (the URL token is the credential; off until a superuser turns receivers on)
+    rf"^{URL_PREFIX}api/webhooks/in/[^/]+/[^/]+/?$",  # Pro: Triage Engine webhook receivers (the URL token is the credential; off until a superuser turns receivers on)
 )
 
 # Unsafe requests that still pass while read-only mode is on: sign-in and System Settings,

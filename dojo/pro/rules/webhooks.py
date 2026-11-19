@@ -4,9 +4,11 @@ Webhook receivers: the public inbound URL of the Triage Engine (owner answer Q24
 ``api/webhooks/in/<public_id>/<token>/`` accepts JSON from the internet. The endpoint does no work beyond these
 checks before it answers; the rules run later in Celery (``tasks.run_rules_for_receipt``):
 
-1. Rate limits, counted per receiver id and per client address before anything is looked up.
+1. A rate limit per client address, counted before anything is looked up; a per-receiver limit, counted only for
+   requests that carry the receiver's token.
 2. Receivers must be turned on by a superuser (Triage Engine Settings); off, every URL answers 404.
-3. A body over MAX_WEBHOOK_BODY is refused unread (413).
+3. A body over MAX_WEBHOOK_BODY is refused (413): unread when its Content-Length says so, and after reading at most
+   one byte more otherwise (chunked); a body shorter than its Content-Length is refused, never parsed.
 4. The receiver is looked up by ``public_id`` and the SHA-256 of the token compared in constant time, against a
    dummy digest when there is no such receiver, so an unknown id and a wrong token cost the same.
 5. An unknown receiver, a wrong token, a receiver that is turned off and a failed authentication all get the
@@ -32,6 +34,7 @@ import logging
 import os
 import re
 import secrets
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -80,8 +83,15 @@ HEADER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,99}$")
 FORBIDDEN_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie", "host",
                                "content-length", "content-type", "transfer-encoding", "x-forwarded-for"})
 STORED_HEADERS = ("content-type", "user-agent")
-_REDACT_KEYS = frozenset({"password", "passwd", "secret", "clientsecret", "token", "accesstoken", "refreshtoken",
-                          "idtoken", "apikey", "apitoken", "authorization", "cookie", "privatekey", "sessionid"})
+# A key is redacted when one of its words (split at _, -, ., spaces and camelCase) is one of these, or when it ends in
+# "key" after one of _KEY_QUALIFIERS (secret_key, accessKey, api_key). "author", "key" and "issue_key" are kept: they
+# name people and tickets that rules read.
+_REDACT_WORDS = frozenset({"password", "passwd", "pwd", "secret", "secrets", "token", "tokens", "apikey", "auth",
+                           "authorization", "bearer", "credential", "credentials", "signature", "cookie", "cookies",
+                           "session", "sessionid", "privatekey", "accesskey", "secretkey", "passphrase"})
+_KEY_QUALIFIERS = frozenset({"access", "secret", "api", "private", "signing", "encryption", "client", "master", "ssh",
+                             "session", "auth", "app"})
+_KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 REDACTED = "[REDACTED]"
 _ITEM_PATH = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,19}$")
 FIELD_ROOTS = ("webhook.payload", "webhook.root", "webhook.headers")
@@ -217,11 +227,14 @@ def update_receiver(receiver, data):
 
 
 def rotate_token(receiver):
-    """Issue a new token; the old URL stops working when this commits. Returns the new token."""
+    """
+    Issue a whole new URL: a new public id and a new token. The old URL stops working when this commits, and its
+    public id no longer names the receiver, so a former holder cannot even reach its rate limit. Returns the token.
+    """
     token = secrets.token_urlsafe(TOKEN_BYTES)
     with transaction.atomic():
         WebhookReceiver.objects.select_for_update().filter(id=receiver.id).update(
-            token_digest=token_digest(token), token_rotated_at=timezone.now())
+            public_id=uuid.uuid4(), token_digest=token_digest(token), token_rotated_at=timezone.now())
     receiver.refresh_from_db()
     return token
 
@@ -302,7 +315,10 @@ def parse_body(body: bytes):
 
 
 def _redact_key(key):
-    return re.sub(r"[^a-z]", "", str(key).lower()) in _REDACT_KEYS
+    words = [w.lower() for w in _KEY_WORDS.findall(str(key))]
+    if any(w in _REDACT_WORDS for w in words) or "".join(words) in _REDACT_WORDS:
+        return True
+    return len(words) > 1 and words[-1] == "key" and words[-2] in _KEY_QUALIFIERS
 
 
 def redact(value):
@@ -360,15 +376,52 @@ def _reject(receiver, *, size, digest, reason):
                  provider=receiver.name, detail={"receiver_id": receiver.id, "size": size})
 
 
-def _rate_limited(request, public_id):
-    by_receiver = is_ratelimited(request=request, group="pro_webhook_receiver",
-                                 key=lambda _group, _request: (public_id or "")[:100],
-                                 rate=getattr(settings, "PRO_WEBHOOK_RATE_PER_RECEIVER", WEBHOOK_RATE_PER_RECEIVER),
-                                 method=ALL, increment=True)
-    by_address = is_ratelimited(request=request, group="pro_webhook_address", key="ip",
-                                rate=getattr(settings, "PRO_WEBHOOK_RATE_PER_ADDRESS", WEBHOOK_RATE_PER_ADDRESS),
-                                method=ALL, increment=True)
-    return by_receiver or by_address
+def _address_limited(request):
+    """The per-address limit, counted for every request before anything is looked up."""
+    return is_ratelimited(request=request, group="pro_webhook_address", key="ip",
+                          rate=getattr(settings, "PRO_WEBHOOK_RATE_PER_ADDRESS", WEBHOOK_RATE_PER_ADDRESS),
+                          method=ALL, increment=True)
+
+
+def _receiver_limited(request, receiver):
+    """
+    The per-receiver limit, counted only for requests that passed the token check: someone who knows a receiver's
+    public id but not its token (a former holder after a rotation) cannot use up the real sender's allowance.
+    """
+    return is_ratelimited(request=request, group="pro_webhook_receiver", key=lambda _group, _request: str(receiver.id),
+                          rate=getattr(settings, "PRO_WEBHOOK_RATE_PER_RECEIVER", WEBHOOK_RATE_PER_RECEIVER),
+                          method=ALL, increment=True)
+
+
+class BodyTooLarge(Exception):  # noqa: N818 -- a refusal, raised by _read_body
+    pass
+
+
+def _read_body(request):
+    """
+    The raw body, never more than MAX_WEBHOOK_BODY bytes read and never a truncated one.
+
+    A declared Content-Length over the limit is refused unread; otherwise at most limit + 1 bytes are read, so a body
+    over the limit is refused whatever was declared, and a body shorter than its Content-Length (the sender stopped
+    early) is refused rather than parsed. Without a Content-Length (chunked), the WSGI input is read the same bounded way.
+    """
+    declared = request.META.get("CONTENT_LENGTH")
+    try:
+        length = int(declared) if declared not in {None, ""} else None
+    except ValueError:
+        length = None
+    if length is not None and length > MAX_WEBHOOK_BODY:
+        raise BodyTooLarge(length)
+    try:
+        body = request.read(MAX_WEBHOOK_BODY + 1) if length is not None else \
+            request.META["wsgi.input"].read(MAX_WEBHOOK_BODY + 1)
+    except RawPostDataException:
+        body = request.body
+    if len(body) > MAX_WEBHOOK_BODY:
+        raise BodyTooLarge(len(body))
+    if length is not None and len(body) != length:
+        raise BodyError(_("The body ended before its Content-Length."))
+    return body
 
 
 def _is_json(content_type):
@@ -378,14 +431,10 @@ def _is_json(content_type):
 
 def receive(request, public_id, token):
     """Handle one POST to a receiver URL. Returns (HTTP status, JSON body). Never raises for bad input."""
-    if _rate_limited(request, public_id):
+    if _address_limited(request):
         return 429, {"detail": "Too many requests."}
     if not receivers_enabled():
         return 404, NOT_FOUND_BODY
-    try:
-        length = int(request.META.get("CONTENT_LENGTH") or 0)
-    except ValueError:
-        length = 0
     receiver = None
     if _PUBLIC_ID_RE.match(public_id or ""):
         try:
@@ -396,14 +445,17 @@ def receive(request, public_id, token):
     token_ok = hmac.compare_digest(token_digest(token or ""), expected) and bool(_TOKEN_RE.match(token or ""))
     if receiver is None or not token_ok:
         return 404, NOT_FOUND_BODY
-    if length > MAX_WEBHOOK_BODY:
-        _reject(receiver, size=length, digest="", reason=_("The body is larger than %(n)s bytes.") % {"n": MAX_WEBHOOK_BODY})
-        return 413, {"detail": "The body is too large."}
+    if _receiver_limited(request, receiver):
+        return 429, {"detail": "Too many requests."}
     try:
-        body = request.body
-    except RawPostDataException:
-        body = b""
-    body = body[:MAX_WEBHOOK_BODY]
+        body = _read_body(request)
+    except BodyTooLarge as exc:
+        _reject(receiver, size=int(exc.args[0]), digest="",
+                reason=_("The body is larger than %(n)s bytes.") % {"n": MAX_WEBHOOK_BODY})
+        return 413, {"detail": "The body is too large."}
+    except BodyError as exc:
+        _reject(receiver, size=0, digest="", reason=str(exc))
+        return 400, {"detail": str(exc)}
     digest = hashlib.sha256(body).hexdigest()
     if not receiver.enabled:
         _reject(receiver, size=len(body), digest=digest, reason=_("The receiver is turned off."))

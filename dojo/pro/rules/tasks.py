@@ -34,6 +34,8 @@ from dojo.pro.rules.constants import (
     PENDING_REDISPATCH_MINUTES,
     QUEUE_MAX_WAITS,
     QUEUE_RETRY_SECONDS,
+    RECEIPT_PRUNE_BATCH,
+    RECEIPT_PRUNE_PASSES,
     RECEIPT_RETRY_LIMIT,
     RECEIPT_RETRY_MINUTES,
     RETENTION_DAYS,
@@ -380,10 +382,27 @@ def prune_rule_history(**kwargs):
     cutoff = timezone.now() - timedelta(days=RETENTION_DAYS)
     deliveries, _ = RuleDelivery.objects.filter(created_at__lt=cutoff).delete()
     runs, _ = RuleRun.objects.filter(started__lt=cutoff).delete()
-    receipts, _ = WebhookReceipt.objects.filter(received_at__lt=cutoff).delete()
+    receipts = prune_receipts(cutoff)
     cycles, _ = ImportGroupCycle.objects.exclude(status=CycleStatus.OPEN).filter(closed_at__lt=cutoff).delete()
     return {"runs": runs, "deliveries": deliveries, "receipts": receipts, "cycles": cycles,
             "reports": prune_rule_reports()}
+
+
+def prune_receipts(cutoff):
+    """
+    Delete webhook receipts received before ``cutoff`` in batches of RECEIPT_PRUNE_BATCH ids, at most
+    RECEIPT_PRUNE_PASSES batches per run (the rest go next run). Replays pointing at a batch are unlinked first, so the
+    delete never has to load them for SET_NULL.
+    """
+    deleted = 0
+    for _pass in range(RECEIPT_PRUNE_PASSES):
+        ids = list(WebhookReceipt.objects.filter(received_at__lt=cutoff).order_by("id")
+                   .values_list("id", flat=True)[:RECEIPT_PRUNE_BATCH])
+        if not ids:
+            break
+        WebhookReceipt.objects.filter(replayed_from_id__in=ids).update(replayed_from=None)
+        deleted += WebhookReceipt.objects.filter(id__in=ids).delete()[1].get(WebhookReceipt._meta.label, 0)
+    return deleted
 
 
 def prune_rule_reports(limit=500):

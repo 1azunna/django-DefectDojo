@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import io
 import json
 import re
 import uuid
@@ -10,7 +11,7 @@ from unittest.mock import patch
 from django.contrib.auth.models import Permission
 from django.core.cache import cache
 from django.db import connection
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -29,6 +30,7 @@ from dojo.pro.rules.models import (
     WebhookReceipt,
     WebhookReceiver,
 )
+from dojo.pro.rules.ui import webhook_views
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin
@@ -334,18 +336,85 @@ class ReceiveTest(WebhookWorldMixin, DojoTestCase):
             self.assertEqual(0, tasks.retry_dispatch_failed())
         dispatch.assert_not_called()
 
-    @override_settings(PRO_WEBHOOK_RATE_PER_RECEIVER="2/m")
-    def test_rate_limited_429_before_lookup(self):
+    @override_settings(PRO_WEBHOOK_RATE_PER_ADDRESS="2/m")
+    def test_address_limit_429_before_lookup(self):
         receiver, token = self.receiver()
-        self.assertEqual(202, self.deliver(receiver, token, {"n": 1})[0].status_code)
-        self.assertEqual(202, self.deliver(receiver, token, {"n": 2})[0].status_code)
-        response = self.deliver(receiver, token, {"n": 3})[0]
-        self.assertEqual(429, response.status_code)
-        self.assertEqual("60", response["Retry-After"])
         unknown = str(uuid.uuid4())
-        statuses = [self.deliver(unknown, token)[0].status_code for _ in range(3)]
-        self.assertEqual([404, 404, 429], statuses)
-        self.assertEqual(2, WebhookReceipt.objects.count())
+        statuses = [self.deliver(unknown, token)[0].status_code for _ in range(2)]
+        response = self.deliver(receiver, token, {"n": 1})[0]
+        self.assertEqual(([404, 404], 429, "60"), (statuses, response.status_code, response["Retry-After"]))
+        self.assertFalse(WebhookReceipt.objects.exists())
+        # Another address is not limited.
+        self.assertEqual(202, self.deliver(receiver, token, {"n": 1}, REMOTE_ADDR="198.51.100.7")[0].status_code)
+
+    @override_settings(PRO_WEBHOOK_RATE_PER_RECEIVER="2/m")
+    def test_bad_tokens_never_use_up_the_senders_allowance(self):
+        receiver, token = self.receiver()
+        for _ in range(10):
+            self.assert_not_found(self.deliver(receiver, "A" * 43, REMOTE_ADDR="203.0.113.9")[0])
+        sender = {"REMOTE_ADDR": "198.51.100.7"}
+        self.assertEqual(202, self.deliver(receiver, token, {"n": 1}, **sender)[0].status_code)
+        self.assertEqual(202, self.deliver(receiver, token, {"n": 2}, **sender)[0].status_code)
+        # The receiver's own limit still holds for requests that carry its token.
+        self.assertEqual(429, self.deliver(receiver, token, {"n": 3}, **sender)[0].status_code)
+
+    def chunked(self, receiver, token, data, *, declared=None):
+        """A POST whose body the test controls byte for byte: no Content-Length (chunked) unless ``declared``."""
+        request = RequestFactory().generic(
+            "POST", self.url(receiver, token), CONTENT_TYPE="application/json",
+            CONTENT_LENGTH="" if declared is None else str(declared), **{"wsgi.input": io.BytesIO(data)})
+        with patch(WEBHOOK_DISPATCH), self.captureOnCommitCallbacks(execute=True):
+            return webhook_views.webhook_receive(request, str(receiver.public_id), token)
+
+    def test_chunked_body_over_the_limit_is_refused_unparsed(self):
+        receiver, token = self.receiver()
+        response = self.chunked(receiver, token, b'{"a": "' + b"x" * MAX_WEBHOOK_BODY + b'"}')
+        self.assertEqual(413, response.status_code)
+        receipt = WebhookReceipt.objects.get()
+        self.assertEqual((ReceiptStatus.REJECTED, None, MAX_WEBHOOK_BODY + 1),
+                         (receipt.status, receipt.body, receipt.body_size))
+        self.assertEqual(202, self.chunked(receiver, token, b'{"small": true}').status_code)
+        self.assertEqual({"small": True}, WebhookReceipt.objects.get(status=ReceiptStatus.RECEIVED).body)
+
+    def test_body_shorter_than_its_content_length_is_refused(self):
+        receiver, token = self.receiver()
+        response = self.chunked(receiver, token, b'{"a": 1}', declared=100)
+        self.assertEqual(400, response.status_code)
+        receipt = WebhookReceipt.objects.get()
+        self.assertEqual((ReceiptStatus.REJECTED, None, "The body ended before its Content-Length."),
+                         (receipt.status, receipt.body, receipt.reason))
+
+    def test_credential_like_keys_are_redacted(self):
+        redacted = ("password", "secret_key", "auth_token", "access_key", "webhook_secret", "bearer_token",
+                    "app_secret", "apiKey", "api_key", "Authorization", "clientSecret", "sessionId", "X-Signature",
+                    "privateKey", "credentials", "passwd", "ssh_key", "encryptionKey")
+        kept = ("author", "key", "issue_key", "issueKey", "title", "keywords", "tokenizer_name")
+        body = dict.fromkeys((*redacted, *kept), "v")
+        self.assertEqual({**dict.fromkeys(redacted, webhooks.REDACTED), **dict.fromkeys(kept, "v")}, webhooks.redact(body))
+
+    def test_old_receipts_are_pruned_in_bounded_batches(self):
+        receiver, _token = self.receiver()
+        old = timezone.now() - timezone.timedelta(days=200)
+        first, _second, third = (WebhookReceipt.objects.create(receiver=receiver, received_at=old, body={"n": n})
+                                for n in range(3))
+        replay = WebhookReceipt.objects.create(receiver=receiver, body={"n": 9}, replayed_from=first)
+        with patch("dojo.pro.rules.tasks.RECEIPT_PRUNE_BATCH", 2), patch("dojo.pro.rules.tasks.RECEIPT_PRUNE_PASSES", 1):
+            self.assertEqual(2, tasks.prune_receipts(timezone.now() - timezone.timedelta(days=180)))
+        self.assertEqual({third.id, replay.id}, set(WebhookReceipt.objects.values_list("id", flat=True)))
+        replay.refresh_from_db()
+        self.assertIsNone(replay.replayed_from_id)
+        self.assertEqual(1, tasks.prune_receipts(timezone.now() - timezone.timedelta(days=180)))
+        self.assertEqual([replay.id], list(WebhookReceipt.objects.values_list("id", flat=True)))
+
+    def test_only_the_receiver_route_shape_is_login_exempt(self):
+        self.client.logout()
+        receiver, token = self.receiver()
+        self.assertEqual(405, self.client.get(self.url(receiver, token)).status_code)
+        for path in (self.url(receiver, token) + "extra/", "/api/webhooks/in/", "/api/webhooks/in/only-one/"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(302, response.status_code)
+                self.assertIn("login", response["Location"])
 
     def test_secrets_are_redacted_and_the_url_is_never_logged(self):
         receiver, token = self.receiver(auth_mode="header", secret_header="X-Webhook-Secret", secret=SECRET)  # noqa: S106 -- a header name
@@ -481,13 +550,17 @@ class ReceiverPagesTest(PinnedMfaClockMixin, WebhookWorldMixin, DojoTestCase):
 
     def test_rotate_invalidates_old_url(self):
         receiver, old = self.receiver(owner=self.reader)
+        old_id = str(receiver.public_id)
         self.client.force_login(self.reader)
         response = self.client.post(reverse("pro_webhook_receiver_rotate", args=(receiver.id,)))
-        new = response.context["new_url"].rstrip("/").rsplit("/", 1)[1]
+        new_id, new = response.context["new_url"].rstrip("/").rsplit("/", 2)[1:]
         self.assertNotEqual(old, new)
-        self.assertEqual(404, self.deliver(receiver, old)[0].status_code)
-        self.assertEqual(202, self.deliver(receiver, new)[0].status_code)
         receiver.refresh_from_db()
+        # The whole URL changes: the old receiver id answers 404 even with the new token.
+        self.assertEqual((new_id, True), (str(receiver.public_id), new_id != old_id))
+        self.assertEqual(404, self.deliver(old_id, old)[0].status_code)
+        self.assertEqual(404, self.deliver(old_id, new)[0].status_code)
+        self.assertEqual(202, self.deliver(new_id, new)[0].status_code)
         self.assertIsNotNone(receiver.token_rotated_at)
 
     def test_delete_retires_the_url(self):
