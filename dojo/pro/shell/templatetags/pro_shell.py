@@ -136,3 +136,16 @@ def pro_table_views(context, table, *, small=False):
     if request is None or not getattr(request.user, "is_authenticated", False):
         return {"enabled": False}
     return {"enabled": True, "small": small, **table_views.picker_context(request, table)}
+
+
+@register.inclusion_tag("pro/shell/_page_layout.html", takes_context=True)
+def pro_page_layout(context, page):
+    """
+    The "Page Layout" button, its popover and dialogs (P5 5.5 part 2) for a registered object page; renders nothing
+    without a request user. The page marks each top-level card with ``data-pro-card="<key>"``.
+    """
+    from dojo.pro.shell import page_layouts  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    request = context.get("request")
+    if request is None or not getattr(request.user, "is_authenticated", False) or page_layouts.page_spec(page) is None:
+        return {"enabled": False}
+    return {"enabled": True, **page_layouts.picker_context(request, page)}

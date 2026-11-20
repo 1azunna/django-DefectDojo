@@ -1,5 +1,5 @@
 {% load i18n display_tags %}
-<section class="dd-card my-3" id="pro-mitigation-policy" aria-labelledby="pro-mitigation-policy-title-{{ finding.id }}">
+<section class="dd-card my-3" id="pro-mitigation-policy" aria-labelledby="pro-mitigation-policy-title-{{ finding.id }}" data-pro-card="mitigation_policy">
     <div class="dd-card__header">
         <h2 class="dd-card__title" id="pro-mitigation-policy-title-{{ finding.id }}"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> {% trans "Mitigation Policy" %}</h2>
         {% if policy %}<div class="dd-card__actions"><a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_mitigation_policy' policy.id %}">{% trans "View Policy" %}</a></div>{% endif %}

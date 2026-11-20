@@ -1,0 +1,53 @@
+{% load i18n static display_tags %}{# Default shared layout per object page (P5 5.5 part 2), for the Instance Defaults and a Default Profile. Needs page_layout_rows, page_layouts_later, page_layouts_any_shared. #}
+{% if profile_mode %}
+<div class="dd-pl-defaults flex flex-col gap-2" data-ld-page-layouts data-ld-pl-profile>
+    <div class="flex items-center gap-2">
+        <span class="font-semibold flex-1"><i class="fa-solid fa-table-cells-large text-text-muted" aria-hidden="true"></i> {% trans "Page Layouts" %}</span>
+        <a class="dd-link text-sm" href="?tab=instance">{% trans "Instance Defaults" %}</a>
+    </div>
+    <p class="text-sm text-text-muted m-0">{% trans "The shared layout each object page opens with for this profile's users. Pages without a row use the Instance Defaults." %}</p>
+    {% for row in page_layout_rows %}
+    <div class="dd-pl-defaults__row" data-ld-pl-row="{{ row.key }}"{% if not row.selected %} hidden{% endif %}>
+        <label class="sr-only" for="ld-pl-page-{{ row.key }}">{% trans "Page" %}</label>
+        <select class="dd-select" id="ld-pl-page-{{ row.key }}" aria-label="{% trans 'Page' %}" data-ld-pl-page{% if not row.selected %} disabled{% endif %}>
+            <option value="{{ row.key }}" selected>{{ row.label }}</option>
+            {% for key, label in page_layouts_later %}<option value="{{ key }}" disabled>{% blocktrans %}{{ label }} (coming later){% endblocktrans %}</option>{% endfor %}
+        </select>
+        <label class="sr-only" for="ld-pl-{{ row.key }}">{% blocktrans with page=row.label %}Default layout of the {{ page }} page{% endblocktrans %}</label>
+        <select class="dd-select" id="ld-pl-{{ row.key }}" name="page_layout__{{ row.key }}" data-ld-pl-select{% if not row.selected %} disabled{% endif %}>
+            <option value="">{% trans "Select a Default" %}</option>
+            {% for layout in row.layouts %}<option value="{{ layout.pk }}"{% if layout.pk|stringformat:"s" == row.selected %} selected{% endif %}>{{ layout.name }}</option>{% endfor %}
+        </select>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-ld-pl-remove aria-label="{% blocktrans with page=row.label %}Remove the {{ page }} page{% endblocktrans %}" title="{% trans 'Remove' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    {% endfor %}
+    <div><button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-ld-pl-add><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Page" %}</button></div>
+    <p class="text-sm text-text-muted m-0" data-ld-pl-later>{% trans "Organization, Asset, Engagement, Test and Risk Acceptance pages come later." %}</p>
+    {% if errors.page_layouts %}<small class="dd-field-error">{{ errors.page_layouts }}</small>{% endif %}
+</div>
+<script src="{% static 'dojo/js/pro/page-layout-defaults.js' %}?v={% static_v 'dojo/js/pro/page-layout-defaults.js' %}" defer></script>
+{% else %}
+<div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start" data-ld-page-layouts>
+    <span class="font-semibold">{% trans "Page Layouts" %}</span>
+    <div class="flex flex-col gap-2">
+        <p class="text-sm text-text-muted m-0">{% trans "The shared layout each object page opens with. A layout only arranges the cards a page already shows each person." %}</p>
+        {% if not page_layouts_any_shared %}<p class="text-sm m-0" data-ld-pl-empty>{% trans "No shared page layouts yet. Open a Finding, arrange and share a layout, then choose Set as Instance Default there." %}</p>{% endif %}
+        {% for row in page_layout_rows %}
+        <div class="grid gap-1 sm:grid-cols-[12rem_1fr] sm:items-center">
+            <label class="text-sm" for="ld-pl-{{ row.key }}">{{ row.label }}</label>
+            <select class="dd-select w-full" id="ld-pl-{{ row.key }}" name="page_layout__{{ row.key }}">
+                <option value="">{% trans "Built-in Default" %}</option>
+                {% for layout in row.layouts %}<option value="{{ layout.pk }}"{% if layout.pk|stringformat:"s" == row.selected %} selected{% endif %}>{{ layout.name }}</option>{% endfor %}
+            </select>
+        </div>
+        {% endfor %}
+        {% for key, label in page_layouts_later %}
+        <div class="grid gap-1 sm:grid-cols-[12rem_1fr] sm:items-center" data-ld-pl-later="{{ key }}">
+            <span class="text-sm text-text-muted">{{ label }}</span>
+            <span class="text-sm text-text-muted"><span aria-hidden="true">&mdash;</span> {% trans "Coming later" %}</span>
+        </div>
+        {% endfor %}
+        {% if errors.page_layouts %}<small class="dd-field-error">{{ errors.page_layouts }}</small>{% endif %}
+    </div>
+</div>
+{% endif %}

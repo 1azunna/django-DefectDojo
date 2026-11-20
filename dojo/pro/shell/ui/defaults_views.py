@@ -17,7 +17,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.pro.shell import defaults, services, table_views
+from dojo.pro.shell import defaults, page_layouts, services, table_views
 from dojo.pro.shell.constants import (
     CUSTOMIZATION_ALLOWED,
     CUSTOMIZATION_INHERIT,
@@ -88,8 +88,13 @@ def _my_defaults(user, choices) -> dict:
     for key, spec in table_views.TABLES.items():
         view, source = table_views.resolve_default(user, key)
         views.append({"label": spec["label"], "view": view, "source": _source_label(source, state["profile"])})
+    layouts = []
+    for key, spec in page_layouts.PAGE_LAYOUT_PAGES.items():
+        layout, source = page_layouts.resolve_default(user, key)
+        layouts.append({"label": spec["label"], "layout": layout, "source": _source_label(source, state["profile"])})
     return {
         "table_views": views,
+        "page_layouts": layouts,
         "restricted": state["restricted"],
         "restricted_by": state["restricted_by"],
         "profile": state["profile"],
@@ -129,8 +134,13 @@ def _render(request, tab, *, status=200, errors=None, profile=None, profile_form
         })
     if tab == TAB_INSTANCE:
         context["table_view_rows"] = _table_view_rows(table_views.scope_defaults())
+        context["page_layout_rows"] = _page_layout_rows(page_layouts.scope_defaults())
     if tab == TAB_PROFILES and profile_form is not None:
         context["table_view_rows"] = _table_view_rows(profile_form.get("table_views") or {})
+        context["page_layout_rows"] = _page_layout_rows(profile_form.get("page_layouts") or {})
+    if "page_layout_rows" in context:
+        context["page_layouts_later"] = page_layouts.later_pages()
+        context["page_layouts_any_shared"] = any(row["layouts"] for row in context["page_layout_rows"])
     if tab == TAB_PROFILES:
         context.update({
             "profiles": _profiles(),
@@ -152,6 +162,17 @@ def _table_view_rows(selected) -> list[dict]:
 
 def _posted_table_views(post) -> dict:
     return {key: post.get(f"table_view__{key}", "") for key in table_views.TABLES}
+
+
+def _page_layout_rows(selected) -> list[dict]:
+    """Per registered page: its shared layouts and the one chosen (``selected``: ``{page: id}``)."""
+    return [{**choice, "selected": str(selected.get(choice["key"]) or "")}
+            for choice in page_layouts.default_choices()]
+
+
+def _posted_page_layouts(post) -> dict:
+    """Every registered page, so a page whose row was removed (posts nothing) is cleared."""
+    return {key: post.get(f"page_layout__{key}", "") for key in page_layouts.PAGE_LAYOUT_PAGES}
 
 
 def _customization_labels():
@@ -205,7 +226,8 @@ def layout_defaults(request):
                                      landing_page=request.POST.get("landing_page", ""),
                                      sidebar_preset=request.POST.get("sidebar_preset", ""),
                                      dashboard=request.POST.get("dashboard", ""),
-                                     table_views=_posted_table_views(request.POST))
+                                     table_views=_posted_table_views(request.POST),
+                                     page_layouts=_posted_page_layouts(request.POST))
         except defaults.DefaultsError as e:
             return _render(request, TAB_INSTANCE, status=400, errors=_error(e))
         messages.add_message(request, messages.SUCCESS, _("Instance defaults saved."), extra_tags="alert-success")
@@ -238,6 +260,7 @@ def _profile_data(post) -> dict:
         "dashboard": post.get("dashboard", ""),
         "users": [name for name in _USER_SPLIT.split(post.get("users", "")) if name],
         "table_views": _posted_table_views(post),
+        "page_layouts": _posted_page_layouts(post),
     }
 
 
@@ -248,6 +271,7 @@ def _profile_form(profile) -> dict:
         "sidebar_preset": str(profile.sidebar_preset_id or ""), "dashboard": str(profile.dashboard_id or ""),
         "users": "\n".join(profile.users.order_by("username").values_list("username", flat=True)),
         "table_views": table_views.scope_defaults(profile),
+        "page_layouts": page_layouts.scope_defaults(profile),
     }
 
 
@@ -264,7 +288,7 @@ def default_profile_create(request):
         return refused
     if request.method == "GET":
         empty = {"name": "", "description": "", "layout_customization": "inherit", "landing_page": "",
-                 "sidebar_preset": "", "dashboard": "", "users": "", "table_views": {}}
+                 "sidebar_preset": "", "dashboard": "", "users": "", "table_views": {}, "page_layouts": {}}
         return _render(request, TAB_PROFILES, creating=True, profile_form=empty)
     data = _profile_data(request.POST)
     try:

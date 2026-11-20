@@ -1,6 +1,13 @@
 from django.urls import re_path
 
-from dojo.pro.shell.ui import defaults_views, form_config_views, preset_views, table_view_views, views
+from dojo.pro.shell.ui import (
+    defaults_views,
+    form_config_views,
+    page_layout_views,
+    preset_views,
+    table_view_views,
+    views,
+)
 
 urlpatterns = [
     re_path(r"^settings/all$", views.settings_all, name="pro_settings_all"),
@@ -34,4 +41,13 @@ urlpatterns = [
             name="pro_table_view_default"),
     re_path(r"^shell/table-views/(?P<table>[a-z_]{1,64})/(?P<view_id>\d+)$", table_view_views.table_view_detail,
             name="pro_table_view"),
+    re_path(r"^shell/page-layouts/(?P<page>[a-z_]{1,32})$", page_layout_views.page_layout_list, name="pro_page_layouts"),
+    re_path(r"^shell/page-layouts/(?P<page>[a-z_]{1,32})/default$", page_layout_views.page_layout_default,
+            name="pro_page_layout_default"),
+    re_path(r"^shell/page-layouts/(?P<page>[a-z_]{1,32})/instance-default$",
+            page_layout_views.page_layout_instance_default, name="pro_page_layout_instance_default"),
+    re_path(r"^shell/page-layouts/(?P<page>[a-z_]{1,32})/(?P<layout_id>\d+)$", page_layout_views.page_layout_detail,
+            name="pro_page_layout"),
+    re_path(r"^shell/page-layouts/(?P<page>[a-z_]{1,32})/(?P<layout_id>\d+)/clone$",
+            page_layout_views.page_layout_clone, name="pro_page_layout_clone"),
 ]

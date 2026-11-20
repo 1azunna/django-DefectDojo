@@ -194,3 +194,63 @@ TABLES = {
         "params": _REMEDIATION_PARAMS,
     },
 }
+
+# Customizable page layouts (P5 5.5 part 2). PAGE_LAYOUT_PAGES is the registry of object pages a layout can arrange:
+# per page, its ``cards`` in the page's built-in order, keyed by the ``data-pro-card`` attribute the page's template
+# puts on each top-level card, with the label and icon the editor shows and the height (in grid rows) a card gets
+# when it is added. A layout only reorders, resizes and hides cards the OSS view already rendered and authorized; it
+# stores card keys and positions, never data. PAGE_LAYOUT_PAGES_LATER are the object pages Pro also offers,
+# listed as coming later (not faked).
+PAGE_LAYOUT_COLUMNS = 12
+PAGE_LAYOUT_ROW_PX = 40  # one grid row; a card's height is a minimum, so its content is never cut off
+PAGE_LAYOUT_MAX_ROWS = 24  # tallest card, in rows
+PAGE_LAYOUT_MAX_Y = 1000
+PAGE_LAYOUT_WIDGET_TYPE = "card"
+PAGE_LAYOUT_BUILT_IN = "__shipped__"  # the browser's choice of the built-in layout, as Pro stores it
+MAX_PAGE_LAYOUTS_PER_PAGE = 20  # per owner and page
+MAX_SHARED_PAGE_LAYOUTS_LISTED = 50  # per page, by name
+MAX_PAGE_LAYOUT_NAME_LENGTH = 100
+MAX_PAGE_LAYOUT_TITLE_LENGTH = 100
+MAX_PAGE_LAYOUT_BODY = 32 * 1024
+
+PAGE_LAYOUT_PAGES = {
+    "finding": {
+        "label": "Finding",
+        "grid_class": "view-finding",  # the OSS wrapper class its description panels are styled under
+        "cards": {
+            "overview": {"label": "Finding Overview", "icon": "fa-solid fa-bug", "h": 4},
+            "risk": {"label": "Risk and Priority", "icon": "fa-solid fa-gauge-high", "h": 6},
+            "root_causes": {"label": "Root Causes", "icon": "fa-solid fa-share-nodes", "h": 3},
+            "mitigation_policy": {"label": "Mitigation Policy", "icon": "fa-solid fa-scale-balanced", "h": 2},
+            "custom_fields": {"label": "Custom Fields", "icon": "fa-solid fa-list-check", "h": 3},
+            "vulnerability_ids": {"label": "Additional Vulnerability Ids", "icon": "fa-solid fa-hashtag", "h": 2},
+            "cwes": {"label": "Additional CWEs", "icon": "fa-solid fa-hashtag", "h": 2},
+            "sast_source": {"label": "Source", "icon": "fa-solid fa-code", "h": 2},
+            "sast_sink": {"label": "Sink", "icon": "fa-solid fa-code", "h": 2},
+            "location": {"label": "Location and Tracking", "icon": "fa-solid fa-location-dot", "h": 2},
+            "injected_parameters": {"label": "Injected Parameters", "icon": "fa-solid fa-syringe", "h": 2},
+            "duplicate_cluster": {"label": "Duplicate Cluster", "icon": "fa-solid fa-clone", "h": 2},
+            "similar_findings": {"label": "Similar Findings", "icon": "fa-solid fa-clone", "h": 2},
+            "import_history": {"label": "Import History", "icon": "fa-solid fa-clock-rotate-left", "h": 2},
+            "endpoints": {"label": "Endpoints", "icon": "fa-solid fa-sitemap", "h": 3},
+            "description": {"label": "Description", "icon": "fa-solid fa-align-left", "h": 3},
+            "files": {"label": "Files", "icon": "fa-solid fa-paperclip", "h": 2},
+            "mitigation": {"label": "Mitigation", "icon": "fa-solid fa-shield-halved", "h": 2},
+            "request_response": {"label": "Request / Response Pairs", "icon": "fa-solid fa-right-left", "h": 2},
+            "impact": {"label": "Impact", "icon": "fa-solid fa-burst", "h": 2},
+            "steps_to_reproduce": {"label": "Steps To Reproduce", "icon": "fa-solid fa-list-ol", "h": 2},
+            "severity_justification": {"label": "Severity Justification", "icon": "fa-solid fa-gauge-high", "h": 2},
+            "references": {"label": "References", "icon": "fa-solid fa-link", "h": 2},
+            "sonarqube_history": {"label": "SonarQube Transition History", "icon": "fa-solid fa-clock-rotate-left",
+                                  "h": 2},
+            "notes": {"label": "Notes", "icon": "fa-solid fa-note-sticky", "h": 4},
+        },
+    },
+}
+PAGE_LAYOUT_PAGES_LATER = (
+    ("organization", "Organization"),
+    ("asset", "Asset"),
+    ("engagement", "Engagement"),
+    ("test", "Test"),
+    ("risk_acceptance", "Risk Acceptance"),
+)

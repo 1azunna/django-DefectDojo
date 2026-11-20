@@ -1,0 +1,32 @@
+{% load i18n %}{# One layout row in Manage Layouts (P5 5.5 part 2): its name, tags and row menu. Needs l, page, restricted, is_superuser. #}
+<div class="dd-pl-row" data-pro-pl-row="{{ l.id }}">
+    <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" popovertarget="pro-pl-row-{{ page }}-{{ l.id }}" aria-label="{% blocktrans with name=l.name %}Layout actions: {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+    <span class="dd-pl-row__name" data-pro-pl-row-name>{{ l.name }}</span>
+    <form class="dd-pl-row__rename" data-pro-pl-rename="{{ l.id }}" hidden novalidate>
+        <input class="dd-input dd-input--sm flex-1 min-w-0" name="name" maxlength="100" value="{{ l.name }}" aria-label="{% trans 'Layout Name' %}" required>
+        <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Save" %}</button>
+        <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-pl-rename-cancel>{% trans "Cancel" %}</button>
+    </form>
+    {% if l.shared %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Shared" %}</span>{% endif %}
+    {% if l.is_default %}<span class="dd-tag dd-tag--info dd-tag--sm">{% trans "My Default" %}</span>{% endif %}
+    {% if l.is_instance_default %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Instance Default" %}</span>{% endif %}
+    <div popover id="pro-pl-row-{{ page }}-{{ l.id }}" class="dd-menu fixed m-0" role="menu" data-pro-pl-rowmenu>
+        {% if l.is_default %}
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="clear-default" data-id="{{ l.id }}"{% if restricted %} disabled{% endif %}><i class="fa-regular fa-star" aria-hidden="true"></i> {% trans "Clear My Default" %}</button>
+        {% else %}
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="default" data-id="{{ l.id }}"{% if restricted %} disabled{% endif %}><i class="fa-solid fa-star" aria-hidden="true"></i> {% trans "Set as My Default" %}</button>
+        {% endif %}
+        {% if is_superuser and l.shared %}{% if l.is_instance_default %}
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="clear-instance-default" data-id="{{ l.id }}"><i class="fa-solid fa-building-circle-xmark" aria-hidden="true"></i> {% trans "Clear Instance Default" %}</button>
+        {% else %}
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="instance-default" data-id="{{ l.id }}"><i class="fa-solid fa-building" aria-hidden="true"></i> {% trans "Set as Instance Default" %}</button>
+        {% endif %}{% endif %}
+        <div class="dd-menu__sep"></div>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="rename" data-id="{{ l.id }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Rename" %}</button>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="clone" data-id="{{ l.id }}" data-name="{{ l.name }}"{% if restricted %} disabled{% endif %}><i class="fa-solid fa-copy" aria-hidden="true"></i> {% trans "Clone" %}</button>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="share" data-id="{{ l.id }}" data-shared="{% if l.shared %}true{% else %}false{% endif %}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> {% trans "Share" %}</button>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="transfer" data-id="{{ l.id }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-right-left" aria-hidden="true"></i> {% trans "Transfer" %}</button>
+        <div class="dd-menu__sep"></div>
+        <button type="button" class="dd-menu__item dd-menu__item--danger" role="menuitem" data-pro-pl-act="delete" data-id="{{ l.id }}" data-name="{{ l.name }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</button>
+    </div>
+</div>

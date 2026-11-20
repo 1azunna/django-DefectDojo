@@ -243,3 +243,81 @@ class TableViewDefault(models.Model):
 
     def __str__(self):
         return f"{self.table}: {self.view_id}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class PageLayout(models.Model):
+
+    """
+    A saved page layout (P5 5.5 part 2): how the cards of one object page of ``constants.PAGE_LAYOUT_PAGES`` are
+    arranged, personal to ``owner`` or ``shared`` with everyone.
+
+    ``widgets`` and ``layout`` keep Pro's shape (``[{id, type: "card", config: {card}, title, icon}]`` and
+    ``{id: {x, y, w, h, ...}}`` on a 12-column grid); ``hidden`` lists the cards the layout removed, so a card the
+    page gains later is shown rather than lost. A layout stores card keys and positions only: the page still renders
+    what its OSS view authorized for the viewer, and the layout can only reorder, resize or hide it. Written only
+    through ``page_layouts``.
+    """
+
+    page_key = models.CharField(max_length=32)
+    name = models.CharField(max_length=100)
+    owner = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    shared = models.BooleanField(default=False)
+    widgets = models.JSONField(default=list, blank=True)
+    layout = models.JSONField(default=dict, blank=True)
+    hidden = models.JSONField(default=list, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Page Layout")
+        constraints = [
+            models.UniqueConstraint(fields=("owner", "page_key", "name"), name="pro_shell_page_layout_name_unique"),
+        ]
+        indexes = [models.Index(fields=("page_key", "shared"), name="pro_shell_pl_page_shared")]
+
+    def __str__(self):
+        return self.name
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class PageLayoutDefault(models.Model):
+
+    """
+    The default layout of one page for one scope (P5 5.5 part 2 with 5.1): a user's own choice (``user``), a Default
+    Profile's (``profile``) or the instance's (neither). Resolved like ``TableViewDefault``; profile and instance
+    defaults point at shared layouts only, and each is used only while the viewer may use it.
+    """
+
+    page_key = models.CharField(max_length=32)
+    layout = models.ForeignKey(PageLayout, on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    profile = models.ForeignKey(DefaultProfile, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="page_layout_defaults")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Page Layout Default")
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(user__isnull=False, profile__isnull=False),
+                                   name="pro_shell_pl_default_one_scope"),
+            models.UniqueConstraint(fields=("page_key",), condition=models.Q(user__isnull=True, profile__isnull=True),
+                                    name="pro_shell_pl_default_instance_unique"),
+            models.UniqueConstraint(fields=("page_key", "profile"), condition=models.Q(profile__isnull=False),
+                                    name="pro_shell_pl_default_profile_unique"),
+            models.UniqueConstraint(fields=("page_key", "user"), condition=models.Q(user__isnull=False),
+                                    name="pro_shell_pl_default_user_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.page_key}: {self.layout_id}"

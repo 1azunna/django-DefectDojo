@@ -12,9 +12,9 @@ then the top-ranked Default Profile assigned to them, then the Instance Defaults
   see falls through to the next default, ending at Home (``pro_home``, the site root).
 * A default never reveals what the viewer cannot see: an instance or profile landing page they may not open is
   skipped without naming it, and the dashboards and sidebar presets offered as defaults are shared ones.
-* Saved table views (P5 5.5) resolve in ``table_views.resolve_default``; the instance and each profile pick a
-  shared view per table. Customizable page layouts do not exist yet: ``UNAVAILABLE`` lists them for the page, and
-  a new kind of default adds its resolution here.
+* Saved table views (P5 5.5) resolve in ``table_views.resolve_default`` and customizable page layouts (P5 5.5 part
+  2) in ``page_layouts.resolve_default``; the instance and each profile pick a shared view per table and a shared
+  layout per page. ``UNAVAILABLE`` lists any default whose feature this edition does not have yet.
 """
 from __future__ import annotations
 
@@ -51,9 +51,7 @@ logger = logging.getLogger(__name__)
 RESTRICTED_MESSAGE = gettext_lazy("Layout customization is restricted to administrators.")
 BUILT_IN_LANDING = "pro_home"
 # Defaults whose feature this edition does not have yet: (key, label, reason).
-UNAVAILABLE = (
-    ("page_layouts", gettext_lazy("Page Layouts"), gettext_lazy("This edition has no saved page layouts.")),
-)
+UNAVAILABLE = ()
 GROUPS_UNAVAILABLE = gettext_lazy("Assigning profiles to groups waits for the Roles and Groups programme; "
                                   "profiles are assigned to users for now.")
 
@@ -320,22 +318,28 @@ def shared_preset_choices():
     return list(SidebarPreset.objects.filter(is_shared=True).order_by("name", "pk"))
 
 
-def update_instance(user, *, restrict, landing_page, sidebar_preset, dashboard, table_views=None) -> None:
+def update_instance(user, *, restrict, landing_page, sidebar_preset, dashboard, table_views=None,
+                    page_layouts=None) -> None:
     """
     Save the Instance Defaults. ``dashboard`` sets (or, when empty, clears) the global default layout;
-    ``table_views`` (``{table: view id or ""}``), when given, sets each table's default shared view.
+    ``table_views`` (``{table: view id or ""}``), when given, sets each table's default shared view, and
+    ``page_layouts`` (``{page: layout id or ""}``) each page's default shared layout.
     """
     _check_superuser(user)
     landing = clean_landing_key(user, landing_page)
     preset_id = _shared_preset_id(sidebar_preset)
     layout = _default_layout(dashboard)
     from dojo.pro.dashboards import services as dash_services  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.shell import page_layouts as pl  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell import table_views as tv  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell.models import UiDefaults  # noqa: PLC0415 -- lazy import, avoids circular dependency
     views = tv.clean_scope_defaults(table_views) if table_views is not None else None
+    layouts = pl.clean_scope_defaults(page_layouts) if page_layouts is not None else None
     with transaction.atomic():
         if views is not None:
             tv.save_scope_defaults(user, views)
+        if layouts is not None:
+            pl.save_scope_defaults(user, layouts)
         row = UiDefaults.objects.select_for_update().filter(pk=1).first() or UiDefaults(pk=1)
         values = {"restrict_layout_customization": bool(restrict), "landing_page": landing,
                   "sidebar_preset_id": preset_id}
@@ -388,6 +392,7 @@ def _clean_profile(user, data, *, exclude_pk=None) -> dict:
         raise DefaultsError(_("No active user is named %(names)s.") % {"names": ", ".join(unknown[:10])},
                             field="users")
     layout = _default_layout(data.get("dashboard"))
+    from dojo.pro.shell import page_layouts as pl  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell import table_views as tv  # noqa: PLC0415 -- lazy import, avoids circular dependency
     return {
         "name": name, "description": description, "layout_customization": customization,
@@ -395,13 +400,16 @@ def _clean_profile(user, data, *, exclude_pk=None) -> dict:
         "sidebar_preset_id": _shared_preset_id(data.get("sidebar_preset")),
         "dashboard_id": layout.pk if layout else None, "users": users,
         "table_views": tv.clean_scope_defaults(data.get("table_views") or {}),
+        "page_layouts": pl.clean_scope_defaults(data.get("page_layouts") or {}),
     }
 
 
 def _save_profile(profile, values, user):
+    from dojo.pro.shell import page_layouts as pl  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell import table_views as tv  # noqa: PLC0415 -- lazy import, avoids circular dependency
     users = values.pop("users")
     views = values.pop("table_views")
+    layouts = values.pop("page_layouts")
     for key, value in values.items():
         setattr(profile, key, value)
     profile.updated_by = user
@@ -410,6 +418,7 @@ def _save_profile(profile, values, user):
             profile.save()
             profile.users.set(users)
             tv.save_scope_defaults(user, views, profile=profile)
+            pl.save_scope_defaults(user, layouts, profile=profile)
     except IntegrityError:
         raise DefaultsError(_("Another profile already has this name."), field="name") from None
     forget(user)
