@@ -14,8 +14,8 @@ the host is private, checked when the page is saved and again at every connectio
 address just checked (so a changed DNS answer cannot move it). Only the configured host and port are contacted:
 referrals are never chased (OPT_REFERRALS 0, and referral results are dropped). Connect and operation timeouts apply.
 
-Sign-in (only from a password sign-in view, only while Login Settings' password login is on, and never while the
-request is over the login rate limit): an empty password is refused before anything is sent (a simple bind with an
+Sign-in (only from the login page's form, never Django admin's login, only while Login Settings' password login is on, and never while the
+request is over the login rate limit): an empty or blank password is refused before anything is sent (a simple bind with an
 empty password is an unauthenticated bind). The service account binds, the user is searched with the configured
 filter, the username escaped with ``ldap.filter.escape_filter_chars``, exactly one entry is required, and that entry's
 DN binds with the password given. Every refusal of the credentials (no entry, several entries, wrong password) is
@@ -68,6 +68,7 @@ ID_ATTRIBUTES = (
 BOOLEAN_DEFAULTS = {"start_tls": False, "allow_plain_ldap": False, "always_update_user": True,
                     "create_unknown_user": False}
 UPDATED_FIELDS = ("first_name", "last_name", "email")  # what Always Update User refreshes; never username or flags
+FIELD_LENGTHS = {"first_name": 150, "last_name": 150, "email": 254}  # the columns' max_length
 INVALID_CREDENTIALS = "invalid_credentials"
 _ATTRIBUTE_NAME = re.compile(r"^(?:[A-Za-z][A-Za-z0-9-]{0,63}|\d+(?:\.\d+)+)$")
 
@@ -323,8 +324,8 @@ def authenticate_entry(username, password, *, row=None):
     ``{"dn", "identifier", "fields", "host"}`` of the directory entry the credentials prove; LdapRefused otherwise.
     Contacts the configured server only.
     """
-    if not username or not password:
-        raise LdapRefused(code="empty_credentials", reason="an empty username or password is never sent")
+    if not str(username or "").strip() or not str(password or "").strip():
+        raise LdapRefused(code="empty_credentials", reason="an empty or blank username or password is never sent")
     row = saved_row() if row is None else row
     saved = values(row)
     try:
@@ -443,9 +444,10 @@ def _link(user, entry, key):
 
 def _refresh(user, fields):
     """Always Update User: the mapped names and email, nothing else."""
-    changed = [name for name in UPDATED_FIELDS if name in fields and getattr(user, name) != fields[name][:254]]
+    stored = {name: fields[name][:FIELD_LENGTHS[name]] for name in UPDATED_FIELDS if name in fields}
+    changed = [name for name, value in stored.items() if getattr(user, name) != value]
     for name in changed:
-        setattr(user, name, fields[name][:254 if name == "email" else 150])
+        setattr(user, name, stored[name])
     if changed:
         user.save(update_fields=changed)
 
@@ -520,8 +522,8 @@ class ProLDAPBackend(BaseBackend):
     """
     Signs a user in with their directory username and password, from the login page's form only (Django tries it
     after ModelBackend). It answers None, without contacting the directory, when LDAP is not enabled, when password
-    login is off, for any request that is not a password sign-in view (api-token-auth and HTTP Basic call
-    ``authenticate`` too), and while the request is over the login rate limit. Every attempt it makes is recorded in
+    login is off, for any request other than the login page's form (Django admin's login, api-token-auth and HTTP
+    Basic call ``authenticate`` too), and while the request is over the login rate limit. Every attempt it makes is recorded in
     the ledger with backend ``ldap``. Importing it does not need python-ldap.
     """
 
@@ -531,8 +533,8 @@ class ProLDAPBackend(BaseBackend):
         if request is None or username is None or password is None:
             return None
         state = providers.get_provider(LDAP)
-        if state is None or not state.enabled or sign_ins.password_route(request) is None:
-            return None
+        if state is None or not state.enabled or sign_ins.password_route(request) != "login":
+            return None  # the login page's form only: never Django admin, api-token-auth or HTTP Basic
         if not password_login_on():
             ledger.record_login_attempt(request, LDAP, "failure", error="password_login_off")
             return None

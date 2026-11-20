@@ -18,6 +18,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db.models.signals import post_save
 from django.test import Client, RequestFactory, override_settings
 from django.urls import resolve, reverse
 from django.utils import timezone
@@ -446,6 +447,28 @@ class LdapSignInTest(LdapWorld):
         self.reader.refresh_from_db()
         self.assertEqual("Rhoda", self.reader.first_name)
 
+    def test_long_names_are_not_saved_again_on_every_sign_in(self):
+        self.configure()
+        long_name = "G" * 200
+        self.directory.add(READER_DN, "rita-directory-pw", uid="rita", mail="rita@example.com", givenName=long_name,
+                           sn="Reader", entryUUID=READER_UUID)
+        saves = []
+
+        def count(sender, instance, update_fields=None, **kwargs):
+            if instance.pk == self.reader.pk and set(update_fields or ()) & set(ldap_auth.UPDATED_FIELDS):
+                saves.append(set(update_fields))
+
+        post_save.connect(count, sender=Dojo_User, dispatch_uid="ldap-test-count-saves")
+        self.addCleanup(post_save.disconnect, sender=Dojo_User, dispatch_uid="ldap-test-count-saves")
+        self.login()
+        self.reader.refresh_from_db()
+        self.assertEqual("G" * 150, self.reader.first_name)
+        self.assertEqual([{"first_name", "last_name"}], saves)
+        self.client.logout()
+        self.login()
+        self.assertEqual(str(self.reader.pk), self.signed_in_as())
+        self.assertEqual([{"first_name", "last_name"}], saves)  # unchanged since: no second save
+
     def test_disabled_provider_refused(self):
         self.configure(enabled=False)
         response = self.login()
@@ -491,9 +514,10 @@ class LdapSignInTest(LdapWorld):
         request = RequestFactory().post(reverse("login"), {"username": "rita", "password": ""})
         request.resolver_match = resolve(reverse("login"))
         request.META["REMOTE_ADDR"] = "127.0.0.1"
-        self.assertIsNone(ldap_auth.ProLDAPBackend().authenticate(request, username="rita", password=""))
-        self.assertEqual([], self.directory.connections)
-        self.assertEqual("empty_credentials", self.ldap_attempt().error)
+        for password in ("", "   ", "\t\n"):
+            self.assertIsNone(ldap_auth.ProLDAPBackend().authenticate(request, username="rita", password=password))
+            self.assertEqual([], self.directory.connections)
+            self.assertEqual("empty_credentials", self.ldap_attempt().error)
 
     def test_exactly_one_entry_required(self):
         self.configure(user_search_filter="(mail=%(user)s)")
@@ -577,6 +601,22 @@ class LdapSignInTest(LdapWorld):
         self.assertTrue(response["Location"].startswith(reverse("pro_mfa_challenge")), response["Location"])
         response = self.client.post(reverse("pro_mfa_challenge") + "?next=/product", {"code": totp_code(secret)})
         self.assertEqual("/product", response["Location"])
+
+    @override_settings(ROOT_URLCONF="unittests.pro.admin_login_urls")
+    def test_admin_login_never_contacts_the_directory(self):
+        self.configure()
+        # A staff account already linked to the directory entry: its directory password still never opens Django admin
+        LdapIdentity.objects.create(user=self.staff, identity_key=ldap_auth.identity_key("ldap.example.com", READER_UUID),
+                                    server="ldap.example.com", entry_id=READER_UUID, dn=READER_DN)
+        # LoginRequiredMiddleware redirects an anonymous POST to admin:login, so the reachable case is a signed-in
+        # session posting another account's credentials to switch to it
+        self.client.force_login(self.reader)
+        response = self.client.post(reverse("admin:login"), {"username": "rita", "password": "rita-directory-pw",
+                                                             "next": "/admin/"})
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(str(self.reader.pk), self.signed_in_as())
+        self.assertEqual([], self.directory.connections)
+        self.assertFalse(LoginAttempt.objects.filter(backend="ldap").exists())
 
     def test_api_token_and_basic_auth_never_contact_the_directory(self):
         self.configure()
