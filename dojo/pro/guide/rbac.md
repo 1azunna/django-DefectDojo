@@ -1,0 +1,478 @@
+# RBAC mode (P4 4.2 → 4.3/4.4/4.5): build plan
+
+The build plan for the RBAC programme, written from a read-only exploration of `dev` at 5c5906231 and then
+updated with the owner's answers to its open questions (§6). Inputs: identity.md "RBAC mode with Roles and Groups
+pages", the IMPLEMENTATION_GUIDE "RBAC mode" owner-decision row, the PRO-FEATURE-MAP "Owner answers (2026-11-20)"
+blocks (the RBAC programme and the RBAC switch-over), and AGENTS.md "Fork: Pro feature apps". The Pro demo was not
+queried again: the built-in permission sets and contracts in identity.md are already a capture of the live demo, and
+nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
+changes; find each place by name.
+
+Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
+authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
+`dojo/authorization/`. Roles replace legacy access: each `authorized_users` entry becomes a **Reader** membership on
+switch-over. Non-superuser staff become global **Maintainers**. `authorized_users` is kept in sync one-way from the
+memberships. Stale pre-0268 rows are snapshotted, pruned when `authorized_users` does not back them, and capped at
+Reader. The switch-over runs from the initializer or a management command, never from `ready()`. Custom roles are
+allowed, written by superusers and built-in global Owners.
+
+---
+
+## 0. Findings that shape the design
+
+1. **List scoping already has a plug-in point, so it needs no shadow.** All 30 `get_authorized_*` helpers in the
+   per-module `queries.py` files look up their implementation through `dojo.authorization.query_filters.get_auth_filter(key)`
+   when they are called. `register_auth_filter(key, fn, override=True)` replaces the OSS default whatever the
+   `ready()` order (`query_filters.py:15-21`). RBAC lists go through the registry, not through module patching.
+2. **Object checks have no such point.** `user_has_permission`, `user_has_global_permission`,
+   `user_has_configuration_permission` and `user_is_superuser_or_global_owner` are plain functions bound by name into
+   **76 loaded modules** (runtime scan below). These four are what the shadow must replace.
+3. **The `_or_403` variants, the decorators and the template filters need no patching.** They call the leaf
+   functions through `dojo.authorization.authorization`'s (or `template_filters`') module globals. If we patch the
+   leaf in its source module and sweep every other binding, they follow automatically.
+4. **OSS call sites mostly pass action strings, not permission ids.** In Python code there are 35 `"view"`, 22
+   `"edit"`, 23 `"add"`, 6 `"delete"` and 5 `"import"`. In templates there are 180 `has_object_permission:"edit"`,
+   60 `"delete"`, 54 `"add"`, 14 `"view"`, 14 `"import"` and 12 `"staff_only"`. Only about 35 distinct
+   `Permissions.X` names are still used. To reach role granularity, RBAC has to derive the permission id from **(object
+   type, action)**, and for `"add"` on a parent it has to guess which child is meant (§2.2).
+5. **The membership tables exist in every database.** Upstream migrations 0107+ create them, and 0268 only flips
+   their state to `managed=False` (`0268_release_authorization_to_pro.py:136-147`). No later migration drops them.
+   Confirmed in the dev database: `dojo_role` (seeded 1 API_Importer, 2 Writer, 3 Maintainer, 4 Owner `is_owner`,
+   5 Reader), `dojo_global_role`, `dojo_product_member`, `dojo_product_type_member`, `dojo_product_group`,
+   `dojo_product_type_group`, `dojo_dojo_group`, `dojo_dojo_group_member`, all with their FKs. The member tables have
+   no unique `(object, user)` constraint. Only `global_role.user` and `global_role.group` are UNIQUE.
+6. **There are stale pre-0268 rows.** The dev database has `dojo_product_type_member` (pt1, user1, Owner) and (pt5,
+   user8, Owner). 0268 copied them into `authorized_users`, and since then only `authorized_users` has changed. A
+   member row is therefore not evidence of current access (§3.2).
+7. **Many OSS reads and writes of `authorized_users` bypass `get_authorized_*`.**
+   - Writers: `product/ui/views.py:1699,1721`, `product_type/ui/views.py:203,224`, `user/ui/views.py:536,562,584,602`,
+     the writable M2M on the Product and Product_Type serializers (guarded by `serializer_guards.py`), and Pro
+     `connectors/services.py:619`.
+   - Direct readers: `user/ui/views.py:384-389`, `product/ui/forms.py:105,124`, `product_type/ui/forms.py:46`,
+     `forms.py:213`, `user/queries.py` (the OSS registry impls), and in Pro `identity/access.py`,
+     `identity/service_users.py`, `identity/ui/service_user_views.py:126`.
+
+   None of these can be shadowed by name. Keeping `authorized_users` mirrored from memberships (§3.3) keeps them all
+   correct.
+8. **Pro already reads the group tables.** `pro/remediation/queries.py:66-76` (My Teams scope) reads them, and
+   `pro/identity/sso/pipeline.py:198` `pro_sync_groups` is a no-op waiting for RBAC.
+
+---
+
+## 1. Shadow target inventory
+
+### 1.1 Names to replace (only when `DD_PRO_RBAC_ENABLED`)
+
+| Name | Source | Action | Why |
+|---|---|---|---|
+| `user_has_permission` | `authorization.py:79` | **shadow** | object checks (the main path) |
+| `user_has_global_permission` | `authorization.py:182` | **shadow** | global role checks; `"add"` → `Product_Type_Add` |
+| `user_has_configuration_permission` | `authorization.py:51` | **shadow** | staff semantics change (§2.3); group `auth_group` perms |
+| `user_is_superuser_or_global_owner` | `authorization.py:68` | **shadow** | built-in global Owner = Owner role on `Global_Role` |
+| `get_roles_for_permission`, `role_has_permission`, `role_has_global_permission` | `authorization.py:226-241` | shadow (real impls) | inert stubs; no current callers outside the module, so they are replaced for completeness only |
+| `user_has_permission_or_403`, `user_has_global_permission_or_403`, `user_has_configuration_permission_or_403` | `authorization.py:202-214` | **no patch** | they call the leaf through the `authorization` module globals |
+| `_user_authorized_for`, `authorized_product_id_set`, `authorized_product_type_id_set` | `authorization.py:117`, `query_registrations.py:94,113` | **no patch** | called only from inside the replaced functions or OSS impls; they become dead while RBAC is on |
+| `permission_to_action` | `roles_permissions.py:337` | **no patch** | RBAC wraps it (§2.2) and does not replace it |
+| `Permissions`, `Roles`, `Action` enums | `roles_permissions.py` | **no patch** | ids are reused as-is |
+| decorators `user_is_authorized`, `user_has_global_permission` (decorator), `user_is_configuration_authorized` | `authorization_decorators.py` | **no patch** | they resolve `user_has_*` through `authorization_decorators` globals, which the sweep patches. The decorators were applied at import time, but they call at request time |
+| template filters `has_object_permission`, `has_global_permission`, `has_configuration_permission` | `template_filters.py` → `templatetags/authorization_tags.py:14-16` | **no patch** | registered wrappers; they call `template_filters` globals, which the sweep patches (incl. alias `configuration_permission`) |
+| `AuthorizationMiddleware.process_view` | `middleware.py` | **no patch** | URL_PERMISSIONS checks go through module globals (patched) |
+| DRF classes (`UserHas*Permission`, `IsSuperUserOrGlobalOwner`, `check_*_permission`, `check_auto_create_permission`) | `api_permissions.py`; `api_v2/permissions.py` is `import *` | **no patch** | method bodies use `api_permissions` globals (patched). `IsSuperUser` stays `is_superuser` |
+| `AuthorizedUsersMemberGuardMixin` | `serializer_guards.py:43` | **no patch** | lazy-imports `user_has_permission` at call time, so it gets the patched name. Checks `*_Manage_Members` (1104/1004) |
+| 30 registry keys | `query_registrations.py` | `register_auth_filter(..., override=True)` | lists; see 1.3 |
+| prefetch policies | `api_v2/prefetch/registrations.py` → `authorized_querysets.register` | **no patch** | they call the `get_authorized_*` wrappers, which reach the registry |
+
+### 1.2 Modules binding the leaf names (runtime scan after `import dojo.urls`)
+
+Found with a read-only runtime scan (`manage.py shell`, after `import dojo.urls`) that reports every `sys.modules`
+entry under `dojo*` whose attribute *is* one of the functions defined in the authorization modules. The same scan
+is `dojo.pro.rbac.shadow.oss_bindings()`, which the R1a tests use.
+
+- `user_has_permission` (27): api_v2.permissions, api_v3.import_routes, api_v3.subresources, auditlog.ui.views,
+  authorization.api_permissions, authorization.template_filters, engagement.api_v3.routes, finding.api.serializer,
+  finding.api_v3.routes, pro.connectors.services, pro.connectors.services_downstream, pro.connectors.ui.downstream_views,
+  pro.connectors.ui.views, pro.ingestion.queries, pro.prioritization.api.views, pro.remediation.ui.views,
+  pro.reporting.services, pro.rules.services, pro.sensei.services, pro.sensei.threat_model, pro.sensei.ui.views,
+  pro.workflow.triage, pro.workflow.ui.views, product.api_v3.routes, product_type.api_v3.routes, test.api_v3.routes,
+  dojo.views.
+- `user_has_configuration_permission` (30): api_v2.permissions, api_v2.prefetch.authorized_querysets,
+  authorization.api_permissions, authorization.authorization_decorators, authorization.template_filters (as
+  `configuration_permission`), cicd_infrastructure.api.serializers, home.views, jira.views,
+  pro.connectors.ui.{downstream_views,views}, pro.custom_fields.api.views, pro.identity.access, pro.ingestion.queries,
+  pro.insights.ui.views, pro.prioritization.ui.{sla_views,views}, pro.remediation.ui.views, pro.reporting.ui.views,
+  pro.rules.{recipients,ui.views}, pro.sensei.{advisor,ui.views}, pro.workflow.{api.views,ui.dedupe_views,
+  ui.matching_views,ui.views}, survey.ui.views, tool_config.queries, user.api_v3.routes, user.ui.forms.
+- `user_has_global_permission` (12): api_v2.permissions, auditlog.ui.views, authorization.api_permissions,
+  authorization.template_filters, pro.compliance.queries, pro.hierarchy.plans, pro.identity.access,
+  pro.sensei.{queries,threat_model,ui.views}, product_type.api_v3.routes, search.views.
+- `user_is_superuser_or_global_owner` (5): api_v2.permissions, authorization.api_permissions, user.authentication,
+  user.ui.forms, user.ui.views.
+- `_or_403` bindings (17 + 3 + 7): listed by the scan. **Not patched** (finding 3), but the generic sweep below
+  catches them anyway because it replaces by identity.
+- Lazy (function-body) imports, e.g. `pro/prioritization/templatetags/pro_prioritization.py:244,296` and
+  `serializer_guards.py:50`, resolve at call time and get the patched source attribute.
+
+### 1.3 Mechanism: `dojo/pro/rbac/shadow.py`
+
+```python
+_ORIGINALS: dict[tuple[str, str], object] = {}   # (module, attr) -> original, for uninstall()
+_REGISTRY_PREV: dict[str, object] = {}
+
+def install():          # idempotent; called from PRO_RBAC ready() when the setting is on, and by tests
+    replacements = {orig_fn: rbac_fn, ...}            # the 4 leaves + 3 role helpers
+    # 1. source modules first, so modules imported later (dojo.urls and every view module load lazily on the first
+    #    request) bind the RBAC function
+    # 2. sweep sys.modules: for each module named dojo* / unittests*, for each attr whose value `is` a key, setattr
+    #    and record (module, attr, original)
+    # 3. registry: for each key, save get_auth_filter(key), then register_auth_filter(key, rbac_impl, override=True)
+def uninstall():        # restores both, for tests
+```
+
+- **Placement.** Add a new app `dojo.pro.rbac` (label `pro_rbac`) as the **last** `dojo.pro.*` entry in
+  `INSTALLED_APPS`. Its `ready()` calls `install()` only if `settings.PRO_RBAC_ENABLED` is set
+  (`env.bool("DD_PRO_RBAC_ENABLED", False)`, one `Pro:` block in settings.dist.py). Every `dojo` and `dojo.pro.*`
+  `ready()` has run by then. Later third-party apps do not import authorization.
+- **Matching is by identity (`is`), never by name**, so aliases (`as configuration_permission`) and the star re-export
+  in `api_v2.permissions` are covered, and a same-named unrelated function is never touched.
+- **Celery worker and beat run `ready()` too**, so the setting must be set in every container, not only uwsgi. A
+  mismatch would scope notification recipients (`get_authorized_users_for_product*`) and task-side checks
+  differently. Guard: a Django system check (`pro_rbac.E001`) compares the setting with the persisted `RbacState`
+  (§3.4). Each process logs its mode at start-up.
+
+### 1.4 Request caches
+
+- `cache_for_request_or_task` keys on `fn.__name__` + effective user pk + args (`request_cache/__init__.py:50`). The
+  `queries.py` wrappers cache whatever impl the registry returned for that request, which is correct because the mode
+  is fixed per process.
+- The RBAC resolver uses the same decorator under a **distinct function name** (`rbac_effective_access`), so OSS
+  `authorized_product_id_set` cache entries cannot collide with it.
+- Outside a request or task the decorator does not cache (shell, management commands, most unit tests). Tests that
+  need cache behaviour go through the client.
+- **Process-level role→permission map.** Built-in sets never change, and custom roles change rarely. Load
+  `RolePermission` once per request (1 query, inside the resolver). There is no process cache, so a role edit takes
+  effect on the next request in every worker without a cache-bust protocol.
+
+### 1.5 What cannot be shadowed, and the narrowest fallback
+
+| Site | Problem | Fallback |
+|---|---|---|
+| Direct `.is_staff` gates: `user/ui/views.py:525,551,577,595` (`user_passes_test(lambda u: u.is_staff)` on the OSS add/remove-authorized-user pages), `user/utils.py:133`, `user/api/serializer.py:177`, `user/api_v3/routes.py:124` | not a name | Leave them. Staff keep reaching those pages (owner answer: `is_staff` keeps its configuration bypass). With the one-way sync (§3.3) their writes to `authorized_users` are not a source of access while RBAC is on |
+| ~80 direct `.is_superuser` checks outside `dojo/authorization` | not a name | Superuser semantics do not change, so nothing is needed |
+| Direct `authorized_users` ORM reads listed in finding 7 | bypass the registry | Kept correct by the mirror. Pro readers (`identity/access.py`, service users) are Pro code and branch on `rbac.enabled()` in R1/R3 |
+| Closures or stored references to the leaf functions | would keep the OSS function | None found (`functools.partial` at `authorization_decorators.py:44` is the decorator itself; DRF stores classes). R1 adds a test that rescans `sys.modules` after `install()` and asserts zero remaining bindings to the OSS leaves |
+| OSS `Product_Type` creation does not add the creator anywhere | under RBAC a non-superuser creator with global `1008` would lose sight of the new organization | `post_save` receiver in `pro_rbac` (when enabled, `created`, `crum` user is not a superuser) adds an Owner `Product_Type_Member`. This is upstream's pre-3.x behaviour |
+
+---
+
+## 2. Semantics with RBAC on
+
+### 2.1 Resolution (one resolver for objects and lists)
+
+`dojo/pro/rbac/resolver.py`
+
+- `effective_access(user) -> Access(global_roles: set[int], pt_roles: dict[pt_id, set[role_id]], prod_roles: dict[prod_id, set[role_id]], group_roles: dict[group_id, set[role_id]])`.
+  Request-cached, with a **fixed 4 queries**:
+  1. `Global_Role` for the user ∪ for the user's groups (one `UNION`).
+  2. `Product_Type_Member(user)` ∪ `Product_Type_Group(group in user's groups)`.
+  3. `Product_Member(user)` ∪ `Product_Group(group in user's groups)`.
+  4. `RolePermission` (all rows; small).
+- `role_perms(role_id) -> frozenset[int]` (object scope) and `role_global_perms(role_id)` (scope 2).
+- Object check for a product-scoped object with permission `p`:
+  - `p ∈ ⋃ perms(global_roles)` or
+  - `p ∈ ⋃ perms(prod_roles[pid])` or
+  - `p ∈ ⋃ perms(pt_roles[prod.prod_type_id])`.
+
+  Sources, in order of breadth: global role, product-type member, product-type group, product member, product group.
+  The answer is the union (no deny rules, which matches Pro).
+- **Product_Type object.** Global ∪ PT roles. For `Product_Type_View` only, also true when the user can view **any**
+  product in it. Upstream did this, and breadcrumbs, filters and the organization list need it. The list
+  implementation adds the same clause (`Q(prod_type__product__in=viewable_products)`) so list and object agree.
+- **Dojo_Group object.** Global ∪ `Dojo_Group_Member` role on that group (Group_View 2202 / Edit 2206 / Delete 2207
+  / Manage 2204 / Member_Delete 2203 / Add_Owner 2205).
+- **Membership rows** (`Product_Member`, `Product_Type_Member`, `Product_Group`, `Product_Type_Group`,
+  `Dojo_Group_Member`): checked on the parent object with the matching member permission (1103/1104/1105,
+  1003/1004/1005, 2103-2107, 2003-2007, 2203-2205). Self-removal is allowed, except for the last Owner of the
+  object.
+- Child objects map to their product exactly as `_user_authorized_for` does today: Engagement → product; Test →
+  engagement.product; Finding / Finding_Group → test.engagement.product; Risk_Acceptance → `engagement_set.first()`;
+  Location → any `products` ref; AbstractLocation → location; Endpoint / Languages / App_Analysis /
+  Product_API_Scan_Configuration → product. An unknown class raises `NoAuthorizationImplementedError`, as OSS does,
+  and never falls back to legacy.
+- **Lists** build lazy SQL from the same inputs. `roles_with(p)` is the set of role ids whose permission set contains
+  `p` (in memory).
+  - `Product.objects.filter(Q(id__in=Product_Member/Group where role∈roles_with(p) and user/group match) | Q(prod_type_id__in=PT member/group …))`
+  - or `.all()` if a global role grants `p`.
+
+  Every registry key composes `_filter_by_products(qs, path, p)` on top, as the OSS file does. Object and list
+  derive from the same `roles_with(p)` and the same five sources, which is the agreement guarantee. A test enforces it
+  (§4.3).
+- **Superuser**: everything, as now. **Anonymous**: nothing.
+
+### 2.2 Action → permission id (the noun problem)
+
+`rbac.permissions.resolve(obj_or_model, permission) -> int`:
+
+- A `Permissions` member or its int is used **as-is** (exact).
+- An action string or `Action` is mapped by (object class, action):
+
+| obj \ action | view | edit | delete | add (child create) | import | staff_only |
+|---|---|---|---|---|---|---|
+| Product_Type | 1002 | 1006 | 1007 | 1001 (add product) | 1404* | 1004 |
+| Product | 1102 | 1107 | 1108 | 1203 (add engagement) | 1404 | 1104 |
+| Engagement | 1202 | 1206 | 1207 | 1303 (add test) | 1404 | — |
+| Test | 1302 | 1306 | 1307 | 1403 (add finding) | 1404 | — |
+| Finding | 1402 | 1406 | 1407 | 1803 (add note) | 1404 | — |
+| Finding_Group | 1902 | 1906 | 1907 | 1903 | — | — |
+| Risk_Acceptance | 1202 | 1208→1206† | 1207 | — | — | — |
+| Location / Endpoint / AbstractLocation | 1502 | 1506 | 1507 | 1503 | — | — |
+| Languages | 2302 | 2306 | 2307 | 2303 | — | — |
+| App_Analysis | 2402 | 2406 | 2407 | 2403 | — | — |
+| Product_API_Scan_Configuration | 2502 | 2506 | 2507 | 2503 | — | — |
+| Dojo_Group | 2202 | 2206 | 2207 | — | — | 2204 |
+| membership rows | parent's member perm (§2.1) |
+
+\* import checks on a product type happen only in the auto-create path before a product exists; keep OSS behaviour
+there (the `"add"` check above already gates it).
+† `Permissions.Risk_Acceptance` (1208) is not in any Pro set (Pro has no row for it). Map it to Engagement_Edit
+(1206), which is how OSS reached it: `permission_to_action` sends it to Edit on the engagement.
+
+Global strings: `"add"` → `Product_Type_Add` (1008). `"edit"`/`"view"` → `Product_Edit`/`Product_View`, granted only
+by a global role. Today these are callers asking "can this user act across everything" (`user_has_global_permission(user, Permissions.Product_Edit)` ×8, `pro.identity.access.reaches_everything` with Product_View).
+
+**Known imprecision.** An `"add"` string on a parent has one canonical child. A template `has_object_permission:"add"`
+that guards, say, "Add Tracking File" on a product checks 1203, not 2603. All built-in roles that have 1203 also have
+2603 except API_Importer, which never sees those UI pages. So this is acceptable for R1 and listed as a follow-up: an
+optional `Pro:`-free fix is to pass enums at the ~10 call sites in **Pro** templates, and to leave OSS templates alone.
+
+### 2.3 Staff and superuser
+
+- **Superuser.** Unchanged: full access, the only role that can grant superuser, and implicit global Owner for
+  `user_is_superuser_or_global_owner`.
+- **is_staff once roles replace legacy.** OSS staff today get view, edit, add, import and **delete** on every object,
+  `staff_only` (member management), and all configuration permissions. Options:
+
+| Option | Object access | Config permissions | Consequence |
+|---|---|---|---|
+| **A. Convert (recommended)** | Switch-over gives each non-superuser staff user an explicit `Global_Role` **Maintainer**. After that, `is_staff` grants **no** object access | `is_staff` keeps the OSS configuration bypass (Django admin, user pages, `auth.view_user`) | Access is visible on the Roles page "Users" count and can be revoked. Staff lose Organization/Asset delete (1007/1108 are Owner-only) and Owner-add rights, compared with OSS. No staff user becomes global Owner, so none can edit roles (owner decision 4) |
+| B. Staff = implicit global Owner | resolver treats `is_staff` as global Owner | as OSS | Zero access change, but every staff user can edit custom roles and reach `IsSuperUserOrGlobalOwner` endpoints. That is escalation, and it contradicts "a staff user cannot grant themselves global Owner" (identity.md Done-when) |
+| C. Staff = nothing special | none | Django perms only (`has_perm`) | Pure Pro. Staff lose access on the switch, and admins must assign roles first |
+
+Under A, `user_has_configuration_permission` with RBAC on = superuser, or staff, or `user.has_perm(p)`. Group
+configuration permissions arrive through `Dojo_Group.auth_group` (members are added to that Django group, as upstream
+did), so `has_perm` covers them with no extra code.
+
+### 2.4 OSS `Permissions` ids and the built-in sets
+
+The OSS enum (`roles_permissions.py:69-161`) contains every id that identity.md's built-in sets use: 1001-1008,
+1102-1108, 1202-1208, 1302-1307, 1402-1407, 1502-1507, 1606/1607, 1702, 1802-1807, 1902-1907, 2002-2007, 2102-2107,
+2202-2207, 2302-2307, 2402-2407, 2502-2507, 2602-2607. There are no gaps and no Pro-only ids are needed for
+R1. Pro-only *global feature* rows are omitted (identity.md says so).
+
+Seeds (the `pro_rbac` data migration, onto the **existing** `dojo_role` ids 1-5, matched by name, `get_or_create`
+for fresh databases):
+
+- Reader / API_Importer / Writer / Maintainer / Owner exactly as identity.md :693-700. Maintainer gets **global**
+  1008. Owner = Maintainer + 1005 1007 1105 1108 2005 2105 2205 2207.
+- **API_Importer** = 1002 1102 1202 1203 **1206** 1302 **1306** 1402 1404 1502 1702 1902 2002 2102 2402.
+  1206 is needed because reimport with `close_old_findings` / engagement end-date updates run Engagement_Edit, and
+  1306 because reimport updates the Test (`UserHasReimportPermission` → test, and the `"edit"` paths in the
+  reimporter). A seed test asserts both are present.
+- No extra role is created for the switch-over. The plan's "Legacy Member" custom role (exactly the OSS member
+  rights) was **not** chosen: the owner decided that legacy entries become built-in **Reader** memberships (§3.1).
+
+---
+
+## 3. Switch-over
+
+### 3.1 Which role an `authorized_users` entry becomes
+
+**Decided (owner, 2026-11-20): Reader.** OSS membership = view/add/edit/import on the object and its children, and
+Reader grants view only (plus Note add, 1803). Accepted consequence: existing members lose write access until an
+administrator gives them a higher role. The alternatives the plan weighed:
+
+| Option | Δ vs OSS for that user | Notes |
+|---|---|---|
+| **Reader (decided)** | **loses** add, edit and import | No silent escalation; admins raise roles from the member pages |
+| Legacy Member custom role (the plan's recommendation) | none | Not chosen |
+| Writer | loses Product_Edit 1107, Product_Type_Edit 1006, Add Product 1001, and some Add/Edit ids | Not chosen |
+| Maintainer / Owner | gains deletes and member management | Not chosen (escalation) |
+
+### 3.2 Pre-existing RBAC rows (stale since 0268)
+
+The authoritative current state is `authorized_users` + flags. Switch-over:
+
+1. Snapshot every existing row of the 7 tables into `pro_rbac.LegacyRbacSnapshot` (JSON, one row per table, with a
+   timestamp), so nothing is lost.
+2. Delete `Product_Member` / `Product_Type_Member` rows **not** backed by an `authorized_users` entry. These grant
+   access that OSS revoked after 0268. In the dev database neither stale row is backed: `dojo_product_type_authorized_users`
+   holds only (pt7, user9) and (pt11, user12). So (pt1, admin) is deleted, which is harmless because admin is a
+   superuser. (pt5, user8 `test_scoped`) is also deleted; keeping it would give that user Owner on an organization OSS
+   does not let them see.
+3. A backed row is **capped at Reader** (owner answer): any other prior role is set to Reader, which prevents a
+   pre-0268 Owner silently regaining delete.
+4. `Product_Group` / `Product_Type_Group` / `Global_Role` rows: 0268 already flattened them into `authorized_users`
+   and the user flags, so they are snapshotted and **deleted**. `Dojo_Group` and `Dojo_Group_Member` rows are kept:
+   they grant nothing without the grant tables.
+5. For each `(product, user)` in `dojo_product_authorized_users` and `(pt, user)` in
+   `dojo_product_type_authorized_users`, create a Reader member row unless step 3 kept one. Use
+   `bulk_create` in batches of 1000, like 0268.
+6. Staff conversion per §2.3 option A: `Global_Role(user, Maintainer)` for each `is_staff and not is_superuser`
+   without one.
+7. Write `RbacState(switched_over_at, by, counts)`.
+
+Idempotency: steps 2-6 are set-based (`exists`/anti-join), so a re-run creates nothing new. The step 1 snapshot is
+skipped when `RbacState` already exists. Run the whole thing in one transaction with `select_for_update` on
+`RbacState` so two processes cannot race.
+
+### 3.3 Keeping `authorized_users` in sync (so unsetting is safe)
+
+When the setting is unset, OSS reads `authorized_users` again. If that table is frozen at switch-over, unsetting
+**re-grants revoked access and drops new access**, which is a security bug. **Decided (owner): keep it in sync
+one-way, from the memberships to `authorized_users`, while RBAC is on.**
+
+- membership create/update/delete (direct or group, on product or product type) → recompute the single
+  `(object, user)` pair (or the group's members): `user ∈ obj.authorized_users ⇔ user has any direct or group
+  membership on obj`. This uses `post_save`/`post_delete` on the `pro_rbac` member models, and `Dojo_Group_Member`
+  changes recompute that user's group-derived pairs.
+- One-way: a write to `authorized_users` (the OSS add/remove pages, the API field, Pro connectors) does **not** create
+  or delete a membership. Authorization never *reads* `authorized_users` while on; the next recompute of that pair
+  restores the value the memberships imply. R1b decides whether those OSS writers are refused or simply overwritten
+  while on, and the OSS member pages are replaced by the Pro member tabs in R3.
+- Global roles are **not** mirrored to `is_staff`/`is_superuser` (escalation risk). When unsetting, a global
+  Maintainer user who was not staff loses global reach. Documented. `pro_rbac_switch_back --apply-global-roles`
+  offers the 0268 mapping explicitly.
+- Consequence of unsetting (accepted by the owner): any member becomes a full OSS member, since OSS lets any listed
+  user edit (OSS has no read-only). Switching back logs the count of Reader and API_Importer members.
+
+### 3.4 Running it
+
+- `manage.py pro_rbac_switch_over [--dry-run]`: prints the counts from §3.2 and is idempotent. When the setting is
+  unset it refuses with a message.
+- **Automatic**: one `Pro:` line in `docker/entrypoint-initializer.sh` after `migrate`, running
+  `python manage.py pro_rbac_switch_over --if-enabled`. That is a no-op when unset, and the initializer is already
+  the single migrate-time process. **Not** in `ready()`: DB writes there race between uwsgi workers, Celery and beat,
+  and run on `manage.py check`.
+- **Fail closed**: if the setting is on and `RbacState` is absent, the resolver grants only superusers. A system
+  check `pro_rbac.E002` and a superuser banner say "run pro_rbac_switch_over".
+- `manage.py pro_rbac_switch_back`: re-derives `authorized_users` from memberships (a no-op if the mirror kept up),
+  optionally applies global roles to flags, and clears `RbacState`.
+
+### 3.5 Tables and ownership
+
+- The tables exist in every database (finding 5), so no CREATE is needed today.
+- **Recommended**: `pro_rbac` declares its own **managed** models on the existing tables, through a
+  `SeparateDatabaseAndState` migration with state-only `CreateModel(..., db_table="dojo_product_member")` etc. Fields
+  match the upstream schema exactly: `role`, `product`, `user`, and the nullable `user`/`group`/`role` on
+  `Global_Role`. The `database_operations` part is a `RunPython` that, **only if a table is missing** (defensive
+  against a future upstream squash), calls `schema_editor.create_model` for it. This is migration-time DDL, not
+  runtime. Reverse accessors get `pro_`-prefixed `related_name`s.
+  - This is the "Pro adopts the tables" design that 0268 itself documents (`pro.0052_pro_authorization_takeover`).
+  - The dojo shells stay `managed=False`, so models.E028 does not fire (it ignores unmanaged models).
+    `makemigrations --check` for `dojo` stays clean.
+  - Any future upstream `DeleteModel` on the shells is state-only, because they are unmanaged, so the tables survive
+    an upstream merge.
+- Pro side tables:
+  - `RoleDetail` (OneToOne → `pro_rbac.Role` on `dojo_role`; `description`, `is_system`, `cloned_from`)
+  - `RolePermission(role, permission:int, scope 1|2)` unique `(role, permission, scope)`
+  - `GroupDetail` (email, created_by)
+  - `RbacState`
+  - `LegacyRbacSnapshot`
+  - pghistory event models for Role/RolePermission/members, for Role History and Group History
+- **Uniqueness**: no DDL on the dojo tables. The app enforces `(object, user)` / `(object, group)` uniqueness with
+  `select_for_update` + `get_or_create`. The resolver unions duplicates anyway.
+- `0268._role_tables_kept_by_installed_app()` will see `pro_rbac`'s managed model. That matters only when 0268 runs,
+  which is fresh installs where the role tables are empty, so it has no effect.
+
+---
+
+## 4. Test strategy
+
+### 4.1 Setting unset (the default)
+
+`./run-pro-unittest.sh rbac unittests.authorization unittests.test_permissions_audit unittests.test_rest_framework unittests.test_schema_snapshot`
+must pass **unchanged**.
+
+- `pro_rbac` pages answer 404.
+- API routes are registered only when enabled: `dojo/pro/rbac/api/urls.py::add_urls` returns the router untouched
+  when off, so the schema snapshot does not move.
+- A test asserts that `get_auth_filter(k)` is the OSS function for all 30 keys, and that
+  `dojo.authorization.authorization.user_has_permission.__module__ == "dojo.authorization.authorization"`.
+
+### 4.2 Setting on
+
+- `install()`/`uninstall()` are public and idempotent. They are used by `RbacTestMixin`:
+  `setUpClass: install(); addClassCleanup(uninstall)` + `@override_settings(PRO_RBAC_ENABLED=True)` (views read the
+  setting at request time).
+- `override_settings` alone cannot re-run `ready()`, so the mixin provides the missing half.
+- The whole suite with the env var on (proves the real `ready()` path, including the Celery side):
+  - Add env forwarding to `run-pro-unittest.sh`: `docker compose exec -T -e DD_PRO_RBAC_ENABLED="${DD_PRO_RBAC_ENABLED:-}" uwsgi …`.
+  - Run with a separate db key: `DD_PRO_RBAC_ENABLED=True ./run-pro-unittest.sh rbacon unittests.pro.test_rbac_startup unittests.pro`.
+  - Upstream OSS suites are **not** expected to pass in this pass, because they assert staff bypass and
+    authorized_users semantics. Run them only to triage, never as a gate.
+- Startup test: `test_rbac_startup` (env on) asserts `install()` ran from `ready()`. It rescans `sys.modules` (the
+  §1.2 script as a helper) and asserts **zero** modules still bind an OSS leaf, and that all 30 registry keys are
+  RBAC impls.
+
+### 4.3 List/object agreement (one table-driven test)
+
+`unittests/pro/test_rbac_agreement.py`.
+
+- Fixture:
+  - 2 orgs × 2 assets × (engagement, test, finding, finding group, risk acceptance, location, endpoint, language,
+    app analysis, API scan config, tool settings, preset, meta, jira project/issue, test import, vuln refs)
+  - users: direct product member per built-in role, PT member, product-group member, PT-group member, global
+    Reader/Maintainer/Owner, converted staff, superuser, outsider
+- Table: `KEY → (factory of objects, permission ids to try, how to call the helper)` for **every** registered key
+  (30). A completeness assert compares the table to `_AUTH_FILTER_REGISTRY` so a new upstream key fails the test.
+- Assert: `set(helper(p, user=u)) ∩ objs == {o for o in objs if user_has_permission(u, o, p)}`.
+- Plus each built-in role's set equals identity.md's literal lists (a frozen fixture copied from the demo capture),
+  and API_Importer ⊇ {1206, 1306}.
+
+### 4.4 Behaviour and query counts
+
+- Reader cannot remove members.
+- Staff user cannot assign or edit a global Owner, or edit roles.
+- Built-ins answer 403 to edit/delete.
+- Deleting an in-use role needs `reassign_to`.
+- Names are unique case-insensitively.
+- Last Owner cannot leave.
+- A converted `authorized_users` entry is a Reader membership: with RBAC on it can view the object and its children
+  and cannot add, edit, import or delete.
+- Switch-over: idempotent (run twice; counts zero on the second run), stale rows removed and snapshotted, kept rows
+  capped at Reader, staff → global Maintainer, one-way sync membership → `authorized_users`, switch-back restores
+  identical `authorized_users`.
+- Constant query count (`unittests/pro/query_counts.py`): the product list, the finding list and an API list with 1
+  vs 25 visible products give an equal count. 25 object checks in one request = the resolver's 4 queries + 0.
+
+---
+
+## 5. Phased slices (each mergeable with the setting off; off = byte-identical OSS behaviour)
+
+| Slice | Contents | Gate |
+|---|---|---|
+| **R1 Core** | `dojo/pro/rbac` app (last in INSTALLED_APPS), setting, adopted models + side tables + seed migration (5 built-ins), resolver, `permissions.resolve` table, shadow `install/uninstall`, 30 RBAC registry impls + member/group/global-role keys for later pages, Product_Type creator-Owner receiver, mirror signals, `pro_rbac_switch_over` / `switch_back`, initializer line, system checks E001/E002, `run-pro-unittest.sh` env forwarding, Pro readers of `authorized_users` (`identity/access.py` Role column + Via Group, service users, `remediation` My Teams) branched on `rbac.enabled()` | §4.1 unchanged; §4.2-4.4 green; ruff/check/makemigrations clean |
+| **R2 Roles** | `settings/roles` page (list, permissions modal, New/Edit/Clone/Delete with reassign, Role History), `roles/permissions_catalog`, `/api/v2/roles/` (+clone, history, `?reassign_to`), nav item visible only when enabled; global-tier rule ("highest built-in it fully covers, never Owner") | Pro parity in both themes; role CRUD rules |
+| **R3 Groups & members** | `group/all`, `group/<id>` (members, orgs, assets, config permissions), creator = group Owner, Asset/Org member and group tabs (Pro pages; the OSS member pages keep working through the mirror), user page global role; APIs `dojo_groups`, `dojo_group_members`, `product_members`, `product_groups`, `product_type_members`, `product_type_groups`, `global_roles` with upstream-compatible shapes | Reader can't manage; Add_Owner gates; last-owner rule |
+| **R4 Identity integrations** | `pro_sync_groups` (SSO claim → group, SCIM-created-only rule), default group / role / email pattern (System Settings; values were moved to Pro by 0268, so read wherever they now live), SCIM Groups endpoints, per-group Default Profiles (5.1), "Specific Groups" sharing + Transfer for page layouts and table views (5.5) | each item's own Done-when in its guide |
+| **R5 Ownership & oversight** | 4.3 Unowned Content (transfer ownerless rules/reports/schedules to a group or the instance), 4.4 group parts of Access Administration (Role, Via Group, Global Roles columns, Add To/Remove From), 4.5 View As (read-only, 1 h, audited, superuser-only, every write refused via `dojo/pro/read_only.py`) | 4.5 needs its own security review |
+
+R1 is large. If it needs splitting: **R1a** (models, seeds, resolver, `permissions.resolve`, agreement tests, with the
+shadow callable but never installed from `ready()`), then **R1b** (`ready()` install, switch-over, mirror, initializer,
+checks).
+
+---
+
+## 6. Owner answers (2026-11-20)
+
+The plan's open questions, with the owner's answers (recorded in PRO-FEATURE-MAP.md "Owner answers (2026-11-20)",
+"RBAC switch-over"):
+
+1. **Role for converted `authorized_users` entries: Reader** (not the recommended Legacy Member). Existing members
+   lose write access until an administrator gives them a higher role.
+2. **`is_staff`: option A.** Each non-superuser staff user becomes a global Maintainer at switch-over; afterwards
+   `is_staff` keeps only its configuration bypass.
+3. **`authorized_users` kept in sync one-way** from the memberships while RBAC is on, so unsetting
+   `DD_PRO_RBAC_ENABLED` falls back to matching access under OSS semantics.
+4. **Stale pre-0268 rows:** snapshot all, delete those `authorized_users` does not back, cap any kept row at Reader.
+5. **Switch-over trigger:** the initializer after `migrate`, and by hand through a management command, never in
+   `ready()`. Until it has run, only superusers have object access (fails closed).
