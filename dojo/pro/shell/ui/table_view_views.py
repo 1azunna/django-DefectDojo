@@ -10,7 +10,7 @@ from django.http import Http404, JsonResponse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods, require_POST
 
-from dojo.pro.shell import table_views
+from dojo.pro.shell import group_sharing, table_views
 from dojo.pro.shell.constants import MAX_TABLE_VIEW_BODY
 
 
@@ -62,7 +62,8 @@ def table_view_list(request, table):
         return refused
     try:
         view = table_views.create_view(user, table, name=data.get("name"), shared=data.get("shared", False),
-                                       state=data.get("state"))
+                                       state=data.get("state"), visible=data.get("visible"),
+                                       groups=data.get("groups"))
     except table_views.TableViewError as e:
         return _refused(e)
     return JsonResponse(_item(user, view), status=201)
@@ -78,7 +79,8 @@ def table_view_detail(request, table, view_id):
     views = TableView.objects.filter(table=table, pk=view_id)
     # Someone else's personal view answers like a missing one; superusers may change any view. The caller's own
     # views are found even while restricted, so the refusal says why.
-    view = (views if user.is_superuser else views.filter(Q(shared=True) | Q(owner=user))).first()
+    view = (views if user.is_superuser else views.filter(
+        Q(shared=True) | Q(owner=user) | group_sharing.group_q(TableView, user))).first()
     if view is None:
         raise Http404
     data, refused = _body(request)
@@ -88,11 +90,12 @@ def table_view_detail(request, table, view_id):
         if data.get("op") == "delete":
             table_views.delete_view(user, view)
             return JsonResponse({"deleted": True})
-        unknown = set(data) - {"name", "shared", "state"}
+        unknown = set(data) - {"name", "shared", "state", "visible", "groups", "owner_group"}
         if unknown:
             return JsonResponse({"error": _("Unknown fields.")}, status=400)
         view = table_views.update_view(user, view, name=data.get("name"), shared=data.get("shared"),
-                                       state=data.get("state"))
+                                       state=data.get("state"), visible=data.get("visible"),
+                                       groups=data.get("groups"), owner_group=data.get("owner_group"))
     except table_views.TableViewError as e:
         return _refused(e)
     return JsonResponse(_item(user, view))

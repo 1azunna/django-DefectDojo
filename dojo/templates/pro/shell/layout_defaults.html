@@ -48,7 +48,7 @@
     </form>
 
     {% elif tab == "profiles" %}
-    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "A user with several profiles gets the one ranked highest. A profile's empty values fall through to the Instance Defaults." %} {{ groups_unavailable }}</div></div>
+    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "A user with several profiles gets the one ranked highest. A profile's empty values fall through to the Instance Defaults." %} {% if groups_available %}{% trans "A profile assigned to a user directly comes before any profile of their groups, whatever the ranks." %}{% else %}{{ groups_unavailable }}{% endif %}</div></div>
     <section class="dd-card" aria-labelledby="ld-profiles">
         <div class="dd-card__header">
             <h2 class="dd-card__title" id="ld-profiles">{% trans "Default Profiles" %}</h2>
@@ -71,7 +71,7 @@
                             <form method="post" action="{% url 'pro_default_profile_move' p.pk %}" class="inline">{% csrf_token %}<input type="hidden" name="direction" value="down"><button type="submit" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" aria-label="{% blocktrans with name=p.name %}Rank {{ name }} lower{% endblocktrans %}" title="{% trans 'Rank lower' %}"{% if forloop.last %} disabled{% endif %}><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button></form>
                         </td>
                         <td><a class="dd-link" href="{% url 'pro_default_profile' p.pk %}">{{ p.name }}</a></td>
-                        <td class="text-text-muted" title="{{ groups_unavailable }}">{% trans "Unavailable" %}</td>
+                        {% if groups_available %}<td>{% for g in p.groups.all %}{{ g.name }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-text-muted">&mdash;</span>{% endfor %}</td>{% else %}<td class="text-text-muted" title="{{ groups_unavailable }}">{% trans "Unavailable" %}</td>{% endif %}
                         <td>{% for u in p.users.all|slice:preview_users %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if p.user_count > preview_users %} {% blocktrans count n=p.user_count|add:0 %}({{ n }} user){% plural %}({{ n }} users){% endblocktrans %}{% elif not p.user_count %}<span class="text-text-muted">&mdash;</span>{% endif %}</td>
                         <td>{{ p.get_layout_customization_display }}</td>
                         <td class="text-text-muted">{{ p.description|default:"—" }}</td>
@@ -110,8 +110,17 @@
                         <p class="text-sm text-text-muted m-0" id="ld-users-help">{% trans "Usernames of active users, one per line." %}</p>
                         {% if errors.users %}<small class="dd-field-error">{{ errors.users }}</small>{% endif %}
                     </div>
+                    {% if groups_available %}
+                    <label class="font-semibold" for="ld-groups">{% trans "Groups" %}</label>
+                    <div>
+                        <textarea class="dd-input w-full font-mono" id="ld-groups" name="groups" rows="3" aria-describedby="ld-groups-help">{{ profile_form.groups }}</textarea>
+                        <p class="text-sm text-text-muted m-0" id="ld-groups-help">{% trans "Group names, one per line. Members of these groups get this profile unless a profile is assigned to them directly or a higher-ranked group profile applies." %}</p>
+                        {% if errors.groups %}<small class="dd-field-error">{{ errors.groups }}</small>{% endif %}
+                    </div>
+                    {% else %}
                     <span class="font-semibold">{% trans "Groups" %}</span>
                     <span class="text-text-muted" data-ld-groups-unavailable><span aria-hidden="true">&mdash;</span> {{ groups_unavailable }}</span>
+                    {% endif %}
                 </div>
             </div>
         </section>

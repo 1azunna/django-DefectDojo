@@ -10,10 +10,10 @@ from django.http import Http404, JsonResponse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods, require_POST
 
-from dojo.pro.shell import page_layouts
+from dojo.pro.shell import group_sharing, page_layouts
 from dojo.pro.shell.constants import MAX_PAGE_LAYOUT_BODY
 
-UPDATE_FIELDS = frozenset({"name", "shared", "widgets", "layout", "hidden"})
+UPDATE_FIELDS = frozenset({"name", "shared", "widgets", "layout", "hidden", "visible", "groups", "owner_group"})
 CONTENT_FIELDS = ("widgets", "layout", "hidden")
 
 
@@ -88,7 +88,8 @@ def _layout_or_404(request, page, layout_id, *, manage):
         layout = page_layouts.usable_layout(user, page, layout_id)
     else:
         layouts = PageLayout.objects.filter(page_key=page, pk=layout_id)
-        layout = (layouts if user.is_superuser else layouts.filter(Q(shared=True) | Q(owner=user))).first()
+        layout = (layouts if user.is_superuser else layouts.filter(
+            Q(shared=True) | Q(owner=user) | group_sharing.group_q(PageLayout, user))).first()
     if layout is None:
         raise Http404
     return layout
@@ -116,7 +117,8 @@ def page_layout_detail(request, page, layout_id):
         if any(key in data for key in CONTENT_FIELDS):
             content = {key: data.get(key) for key in CONTENT_FIELDS if key in data}
         layout = page_layouts.update_layout(user, layout, name=data.get("name"), shared=data.get("shared"),
-                                            content=content)
+                                            content=content, visible=data.get("visible"), groups=data.get("groups"),
+                                            owner_group=data.get("owner_group"))
     except page_layouts.PageLayoutError as e:
         return _refused(e)
     return JsonResponse(page_layouts.item(layout, user))

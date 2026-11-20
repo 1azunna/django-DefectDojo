@@ -57,11 +57,13 @@ def _source_label(source, profile=None) -> str:
 
 def _profiles():
     from dojo.models import Dojo_User  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.rbac.models import Dojo_Group  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell.models import DefaultProfile  # noqa: PLC0415 -- lazy import, avoids circular dependency
     return list(
         DefaultProfile.objects.select_related("sidebar_preset", "dashboard")
         .annotate(user_count=Count("users", distinct=True))
-        .prefetch_related(Prefetch("users", queryset=Dojo_User.objects.order_by("username").only("pk", "username")))
+        .prefetch_related(Prefetch("users", queryset=Dojo_User.objects.order_by("username").only("pk", "username")),
+                          Prefetch("groups", queryset=Dojo_Group.objects.order_by("name").only("pk", "name")))
         .order_by("rank", "pk"),
     )
 
@@ -120,6 +122,7 @@ def _render(request, tab, *, status=200, errors=None, profile=None, profile_form
         "restricted_message": defaults.RESTRICTED_MESSAGE,
         "unavailable": defaults.UNAVAILABLE,
         "groups_unavailable": defaults.GROUPS_UNAVAILABLE,
+        "groups_available": defaults.groups_available(),
         "mine": _my_defaults(user, choices) if tab == TAB_MINE else None,
     }
     if tab in ADMIN_TABS:
@@ -258,6 +261,7 @@ def _profile_data(post) -> dict:
         "sidebar_preset": post.get("sidebar_preset", ""),
         "dashboard": post.get("dashboard", ""),
         "users": [name for name in _USER_SPLIT.split(post.get("users", "")) if name],
+        "groups": [name.strip() for name in post.get("groups", "").splitlines() if name.strip()],
         "table_views": _posted_table_views(post),
         "page_layouts": _posted_page_layouts(post),
     }
@@ -269,13 +273,14 @@ def _profile_form(profile) -> dict:
         "layout_customization": profile.layout_customization, "landing_page": profile.landing_page,
         "sidebar_preset": str(profile.sidebar_preset_id or ""), "dashboard": str(profile.dashboard_id or ""),
         "users": "\n".join(profile.users.order_by("username").values_list("username", flat=True)),
+        "groups": "\n".join(profile.groups.order_by("name").values_list("name", flat=True)),
         "table_views": table_views.scope_defaults(profile),
         "page_layouts": page_layouts.scope_defaults(profile),
     }
 
 
 def _form_echo(data) -> dict:
-    return {**data, "users": "\n".join(data["users"])}
+    return {**data, "users": "\n".join(data["users"]), "groups": "\n".join(data["groups"])}
 
 
 @login_required
@@ -287,7 +292,8 @@ def default_profile_create(request):
         return refused
     if request.method == "GET":
         empty = {"name": "", "description": "", "layout_customization": "inherit", "landing_page": "",
-                 "sidebar_preset": "", "dashboard": "", "users": "", "table_views": {}, "page_layouts": {}}
+                 "sidebar_preset": "", "dashboard": "", "users": "", "groups": "", "table_views": {},
+                 "page_layouts": {}}
         return _render(request, TAB_PROFILES, creating=True, profile_form=empty)
     data = _profile_data(request.POST)
     try:

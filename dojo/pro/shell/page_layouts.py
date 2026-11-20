@@ -30,7 +30,7 @@ from django.db.models import Q
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
-from dojo.pro.shell import defaults
+from dojo.pro.shell import defaults, group_sharing
 from dojo.pro.shell.constants import (
     MAX_PAGE_LAYOUT_NAME_LENGTH,
     MAX_PAGE_LAYOUT_TITLE_LENGTH,
@@ -243,6 +243,7 @@ def item(layout_obj, user, default_id=None, instance_default_id=None) -> dict:
     """One layout for the picker and Manage Layouts, sanitised for the page."""
     mine = layout_obj.owner_id == user.pk
     return {"id": layout_obj.pk, "name": layout_obj.name, "shared": layout_obj.shared, "mine": mine,
+            "sharing": group_sharing.describe(layout_obj, user),
             "can_manage": _may_manage(user, layout_obj), "is_default": layout_obj.pk == default_id,
             "is_instance_default": layout_obj.pk == instance_default_id,
             "updated": layout_obj.updated.isoformat() if layout_obj.updated else "",
@@ -257,9 +258,11 @@ def usable_q(user) -> Q:
     """Layouts ``user`` may use: shared ones, and their own unless layout customization is restricted for them."""
     if not defaults._authenticated(user):
         return Q(pk__in=[])
+    from dojo.pro.shell.models import PageLayout  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    groups = group_sharing.group_q(PageLayout, user)
     if defaults.is_restricted(user):
-        return Q(shared=True)
-    return Q(shared=True) | Q(owner=user)
+        return Q(shared=True) | groups
+    return Q(shared=True) | Q(owner=user) | groups
 
 
 def listing(user, page) -> dict:
@@ -268,8 +271,9 @@ def listing(user, page) -> dict:
     if not defaults._authenticated(user):
         return {"mine": [], "shared": []}
     restricted = defaults.is_restricted(user)
-    mine = [] if restricted else list(PageLayout.objects.filter(page_key=page, owner=user).order_by("name", "pk"))
-    shared = PageLayout.objects.filter(page_key=page, shared=True)
+    rows = PageLayout.objects.prefetch_related("shared_groups").select_related("owner_group")
+    mine = [] if restricted else list(rows.filter(page_key=page, owner=user).order_by("name", "pk"))
+    shared = rows.filter(Q(shared=True) | group_sharing.group_q(PageLayout, user), page_key=page)
     if not restricted:
         shared = shared.exclude(owner=user)  # the caller's own shared layouts are listed under "mine"
     return {"mine": mine, "shared": list(shared.order_by("name", "pk")[:MAX_SHARED_PAGE_LAYOUTS_LISTED])}
@@ -305,8 +309,8 @@ def resolve_default(user, page) -> tuple[object | None, str]:
     for source in (defaults.SOURCE_USER, defaults.SOURCE_PROFILE, defaults.SOURCE_INSTANCE):
         layout = by_source.get(source)
         # Instance and profile defaults must be shared layouts; only the user's own choice may be their personal one.
-        own = (source == defaults.SOURCE_USER and layout is not None and layout.owner_id == user.pk
-               and not state["restricted"])
+        own = (source == defaults.SOURCE_USER and layout is not None and not state["restricted"]
+               and (layout.owner_id == user.pk or group_sharing.shared_with_member(layout, user)))
         if layout is not None and layout.page_key == page and (layout.shared or own):
             return layout, source
     return None, defaults.SOURCE_BUILT_IN
@@ -342,6 +346,9 @@ def picker_context(request, page) -> dict:
         "restricted": restricted,
         "restricted_message": defaults.RESTRICTED_MESSAGE,
         "can_share": can_share(user) and not restricted,
+        "groups_available": group_sharing.available(),
+        "share_groups": group_sharing.share_choices(user),
+        "transfer_groups": group_sharing.transfer_choices(user),
         "is_superuser": bool(user.is_superuser),
         "default_id": default_id,
         "default_source": default_source,
@@ -457,28 +464,47 @@ def clone_layout(user, source, *, name):
     return _save_new(user, source.page_key, _clean_name(name), content, shared=False)
 
 
+def _is_manager(user, layout) -> bool:
+    """The owner (or, once transferred, the owning group's Owners and Maintainers) and superusers."""
+    if group_sharing.group_managed(layout):
+        return group_sharing.can_edit_group(user, layout.owner_group_id)
+    return layout.owner_id == user.pk or user.is_superuser
+
+
 def _may_manage(user, layout) -> bool:
     if not defaults._authenticated(user) or defaults.is_restricted(user):
         return False
-    if layout.owner_id != user.pk and not user.is_superuser:
+    if not _is_manager(user, layout):
         return False
     return not layout.shared or can_share(user)
 
 
 def _check_owner(user, layout) -> None:
     _check_writable(user)
-    if layout.owner_id != user.pk and not user.is_superuser:
+    if not _is_manager(user, layout):
+        if group_sharing.group_managed(layout):
+            raise PageLayoutError(_("Only the owning group's Owners and Maintainers can change this layout."),
+                                  status=403)
         raise PageLayoutError(_("Only the owner or a superuser can change this layout."), status=403)
     if layout.shared and not can_share(user):
         raise PageLayoutError(_("Only administrators can change shared layouts."), status=403)
 
 
-def update_layout(user, layout, *, name=None, shared=None, content=None):
-    """Rename, share or unshare, or save the arrangement (``content``: ``{widgets, layout, hidden}``)."""
+def update_layout(user, layout, *, name=None, shared=None, content=None, visible=None, groups=None,
+                  owner_group=None):
+    """
+    Rename, share or unshare, or save the arrangement (``content``: ``{widgets, layout, hidden}``). In RBAC mode,
+    ``visible`` (me, groups or everyone, with ``groups``) sets Visible To and ``owner_group`` transfers it.
+    """
     _check_owner(user, layout)
     if shared is not None:
         _check_share(user, shared)
         layout.shared = shared
+    shared_groups = None
+    if visible is not None:
+        shared_groups = group_sharing.apply_visibility(user, layout, visible, groups, PageLayoutError, _check_share)
+    if owner_group is not None:
+        group_sharing.transfer(user, layout, owner_group, PageLayoutError)
     if name is not None:
         layout.name = _clean_name(name)
     if content is not None:
@@ -489,6 +515,8 @@ def update_layout(user, layout, *, name=None, shared=None, content=None):
     try:
         with transaction.atomic():
             layout.save()
+            if shared_groups is not None:
+                layout.shared_groups.set(shared_groups)
     except IntegrityError:
         raise PageLayoutError(_("You already have a layout with this name.")) from None
     logger.info("Page layout %s (%s, shared=%s) changed by user %s", layout.pk, layout.page_key, layout.shared,

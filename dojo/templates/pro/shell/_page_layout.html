@@ -86,7 +86,14 @@ cards the page already rendered (data-pro-card="<key>"); with the built-in Defau
             <fieldset class="m-0 p-0 border-0 flex flex-col gap-2">
                 <legend class="font-semibold mb-1">{% trans "Visible To" %} <i class="fa-solid fa-circle-question text-text-muted" aria-hidden="true" title="{% trans 'Who can pick this layout. Everyone sees only the cards the page already shows them.' %}"></i></legend>
                 <label class="flex items-center gap-2 m-0 font-normal"><input type="radio" class="dd-radio" name="visible" value="me"> {% trans "Only Me" %}</label>
+                {% if groups_available %}
+                <label class="flex items-start gap-2 m-0 font-normal"><input type="radio" class="dd-radio mt-1" name="visible" value="groups"{% if not share_groups %} disabled{% endif %}> <span>{% trans "Specific Groups" %}<span class="block text-sm text-text-muted">{% if share_groups %}{% trans "Members of the groups ticked below." %}{% else %}{% trans "You can see no groups to share with." %}{% endif %}</span></span></label>
+                <div class="flex flex-col gap-1 pl-6 max-h-48 overflow-y-auto" data-pro-pl-groups>
+                    {% for g in share_groups %}<label class="flex items-center gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox" name="group" value="{{ g.pk }}"> {{ g.name }}</label>{% endfor %}
+                </div>
+                {% else %}
                 <label class="flex items-start gap-2 m-0 font-normal text-text-muted"><input type="radio" class="dd-radio mt-1" name="visible" value="groups" disabled> <span>{% trans "Specific Groups" %}<span class="block text-sm">{% trans "Sharing with groups waits for the Roles and Groups programme." %}</span></span></label>
+                {% endif %}
                 <label class="flex items-start gap-2 m-0 font-normal{% if not can_share %} text-text-muted{% endif %}"><input type="radio" class="dd-radio mt-1" name="visible" value="everyone"{% if not can_share %} disabled{% endif %}> <span>{% trans "Everyone" %}{% if not can_share %}<span class="block text-sm">{% trans "Only administrators can publish shared layouts." %}</span>{% endif %}</span></label>
             </fieldset>
             <p class="dd-alert dd-alert--danger m-0" role="alert" data-pro-pl-error hidden></p>
@@ -97,8 +104,24 @@ cards the page already rendered (data-pro-card="<key>"); with the built-in Defau
 
 <dialog class="dd-dialog dd-pl-dialog" data-pro-pl-transfer-dialog aria-labelledby="pro-pl-transfer-title-{{ page }}">
     <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-pl-transfer-title-{{ page }}">{% trans "Transfer Ownership" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-pl-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+    {% if groups_available %}
+    <form method="dialog" class="m-0" novalidate data-pro-pl-transfer-form>
+        <div class="dd-dialog__body flex flex-col gap-2">
+            <div class="dd-alert dd-alert--info m-0" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "The group's members can pick the layout, and only its Owners and Maintainers can change, share or delete it from then on." %}</div></div>
+            {% if transfer_groups %}
+            <label class="font-semibold" for="pro-pl-transfer-group-{{ page }}">{% trans "Group" %}</label>
+            <select class="dd-select w-full" id="pro-pl-transfer-group-{{ page }}" name="owner_group" required>{% for g in transfer_groups %}<option value="{{ g.pk }}">{{ g.name }}</option>{% endfor %}</select>
+            {% else %}
+            <p class="m-0 text-text-muted">{% trans "You are not an Owner or Maintainer of any group." %}</p>
+            {% endif %}
+            <p class="dd-alert dd-alert--danger m-0" role="alert" data-pro-pl-error hidden></p>
+        </div>
+        <div class="dd-dialog__footer"><button type="submit" class="dd-btn dd-btn--primary w-full justify-center"{% if not transfer_groups %} disabled{% endif %}>{% trans "Transfer" %}</button></div>
+    </form>
+    {% else %}
     <div class="dd-dialog__body"><div class="dd-alert dd-alert--info m-0" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "Moving a layout to a group waits for the Roles and Groups programme. Layouts belong to their creator for now." %}</div></div></div>
     <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-pl-close>{% trans "Close" %}</button></div>
+    {% endif %}
 </dialog>
 
 <dialog class="dd-dialog dd-pl-dialog" data-pro-pl-confirm-dialog aria-labelledby="pro-pl-confirm-title-{{ page }}">

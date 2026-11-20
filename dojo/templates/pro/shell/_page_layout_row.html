@@ -7,7 +7,8 @@
         <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Save" %}</button>
         <button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-pl-rename-cancel>{% trans "Cancel" %}</button>
     </form>
-    {% if l.shared %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Shared" %}</span>{% endif %}
+    {% if l.shared %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Shared" %}</span>{% elif l.sharing.groups %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{% for g in l.sharing.groups %}{{ g.name }}{% if not forloop.last %}, {% endif %}{% endfor %}">{% blocktrans count n=l.sharing.groups|length %}{{ n }} Group{% plural %}{{ n }} Groups{% endblocktrans %}</span>{% endif %}
+    {% if l.sharing.owner_group %}<span class="dd-tag dd-tag--info dd-tag--sm">{% blocktrans with name=l.sharing.owner_group.name %}Owned by {{ name }}{% endblocktrans %}</span>{% endif %}
     {% if l.is_default %}<span class="dd-tag dd-tag--info dd-tag--sm">{% trans "My Default" %}</span>{% endif %}
     {% if l.is_instance_default %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Instance Default" %}</span>{% endif %}
     <div popover id="pro-pl-row-{{ page }}-{{ l.id }}" class="dd-menu fixed m-0" role="menu" data-pro-pl-rowmenu>
@@ -24,8 +25,8 @@
         <div class="dd-menu__sep"></div>
         <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="rename" data-id="{{ l.id }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Rename" %}</button>
         <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="clone" data-id="{{ l.id }}" data-name="{{ l.name }}"{% if restricted %} disabled{% endif %}><i class="fa-solid fa-copy" aria-hidden="true"></i> {% trans "Clone" %}</button>
-        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="share" data-id="{{ l.id }}" data-shared="{% if l.shared %}true{% else %}false{% endif %}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> {% trans "Share" %}</button>
-        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="transfer" data-id="{{ l.id }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-right-left" aria-hidden="true"></i> {% trans "Transfer" %}</button>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="share" data-id="{{ l.id }}" data-shared="{% if l.shared %}true{% else %}false{% endif %}" data-visible="{{ l.sharing.visible }}" data-groups="{% for g in l.sharing.groups %}{{ g.id }}{% if not forloop.last %},{% endif %}{% endfor %}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> {% trans "Share" %}</button>
+        <button type="button" class="dd-menu__item" role="menuitem" data-pro-pl-act="transfer" data-id="{{ l.id }}" data-owner-group="{{ l.sharing.owner_group.id|default:'' }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-right-left" aria-hidden="true"></i> {% trans "Transfer" %}</button>
         <div class="dd-menu__sep"></div>
         <button type="button" class="dd-menu__item dd-menu__item--danger" role="menuitem" data-pro-pl-act="delete" data-id="{{ l.id }}" data-name="{{ l.name }}"{% if not l.can_manage %} disabled{% endif %}><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete" %}</button>
     </div>

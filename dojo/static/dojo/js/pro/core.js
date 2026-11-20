@@ -1338,6 +1338,20 @@
             dialog.querySelector('[data-pro-tv-field="name"]').value = name || '';
             var shared = dialog.querySelector('[data-pro-tv-field="shared"]');
             if (shared) { shared.checked = false; shared.closest('label').hidden = !!viewId; }
+            var visibleBox = dialog.querySelector('[data-pro-tv-visible]');
+            if (visibleBox) {  // RBAC mode: Only Me, Specific Groups or Everyone, and Transfer when editing
+                var sharing = (viewId && cfg.views[String(viewId)] && cfg.views[String(viewId)].sharing) || { visible: 'me', groups: [] };
+                var chosen = (sharing.groups || []).map(function (g) { return String(g.id); });
+                visibleBox.querySelectorAll('input[name="visible"]').forEach(function (r) { r.checked = r.value === sharing.visible; });
+                visibleBox.querySelectorAll('input[name="group"]').forEach(function (c) { c.checked = chosen.indexOf(c.value) !== -1; });
+            }
+            var transfer = dialog.querySelector('[data-pro-tv-transfer]');
+            if (transfer) {
+                transfer.hidden = !viewId;
+                var owner = transfer.querySelector('[data-pro-tv-field="owner_group"]');
+                owner.value = '';
+                if (DDPro.select && DDPro.select.refresh) { DDPro.select.refresh(owner); }
+            }
             var density = dialog.querySelector('[data-pro-tv-field="density"]');
             density.value = currentDensity();
             if (DDPro.select && DDPro.select.refresh) { DDPro.select.refresh(density); }
@@ -1362,6 +1376,15 @@
             var body = { name: dialog.querySelector('[data-pro-tv-field="name"]').value, state: state };
             var shared = dialog.querySelector('[data-pro-tv-field="shared"]');
             if (!editing && shared) { body.shared = shared.checked; }
+            var visibleBox = dialog.querySelector('[data-pro-tv-visible]');
+            if (visibleBox) {
+                body.visible = (visibleBox.querySelector('input[name="visible"]:checked') || { value: 'me' }).value;
+                if (body.visible === 'groups') {
+                    body.groups = Array.prototype.map.call(visibleBox.querySelectorAll('input[name="group"]:checked'), function (c) { return Number(c.value); });
+                }
+            }
+            var ownerGroup = editing && dialog.querySelector('[data-pro-tv-field="owner_group"]');
+            if (ownerGroup && ownerGroup.value) { body.owner_group = Number(ownerGroup.value); }
             var url = editing ? cfg.endpoint + '/' + editing : cfg.endpoint;
             DDPro.fetchJSON(url, { method: 'POST', body: body }).then(function (view) {
                 apply(view.id, view);

@@ -482,10 +482,31 @@
             var d = dialogs.share;
             clearError(d);
             var visible = (d.querySelector('input[name="visible"]:checked') || {}).value;
-            if (!visible || visible === 'groups') { d.close(); return; }
-            DD.fetchJSON(cfg.endpoint + '/' + shareTarget, { method: 'POST', body: { shared: visible === 'everyone' } })
+            var groupBox = d.querySelector('[data-pro-pl-groups]');
+            if (!visible || (visible === 'groups' && !groupBox)) { d.close(); return; }
+            var body = { shared: visible === 'everyone' };
+            if (groupBox) {  // RBAC mode: Only Me, Specific Groups or Everyone
+                body = { visible: visible };
+                if (visible === 'groups') {
+                    body.groups = Array.prototype.map.call(groupBox.querySelectorAll('input[name="group"]:checked'), function (c) { return Number(c.value); });
+                }
+            }
+            DD.fetchJSON(cfg.endpoint + '/' + shareTarget, { method: 'POST', body: body })
                 .then(reload).catch(function (err) { showError(d, err); });
         });
+
+        var transferTarget = null;
+        var transferForm = dialogs.transfer.querySelector('[data-pro-pl-transfer-form]');
+        if (transferForm) {
+            transferForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                clearError(dialogs.transfer);
+                var group = transferForm.querySelector('[name="owner_group"]');
+                if (!group || !group.value) { dialogs.transfer.close(); return; }
+                DD.fetchJSON(cfg.endpoint + '/' + transferTarget, { method: 'POST', body: { owner_group: Number(group.value) } })
+                    .then(reload).catch(function (err) { showError(dialogs.transfer, err); });
+            });
+        }
 
         function rowAction(act, t) {
             var id = t.getAttribute('data-id');
@@ -510,10 +531,14 @@
             } else if (act === 'share') {
                 shareTarget = id;
                 clearError(dialogs.share);
-                var current = t.getAttribute('data-shared') === 'true' ? 'everyone' : 'me';
+                var current = t.getAttribute('data-visible') || (t.getAttribute('data-shared') === 'true' ? 'everyone' : 'me');
                 dialogs.share.querySelectorAll('input[name="visible"]').forEach(function (r) { r.checked = r.value === current; });
+                var chosen = (t.getAttribute('data-groups') || '').split(',');
+                dialogs.share.querySelectorAll('input[name="group"]').forEach(function (c) { c.checked = chosen.indexOf(c.value) !== -1; });
                 dialogs.share.showModal();
             } else if (act === 'transfer') {
+                transferTarget = id;
+                clearError(dialogs.transfer);
                 dialogs.transfer.showModal();
             } else if (act === 'delete') {
                 ask(M.deleteTitle, fmt(M.deleteText, t.getAttribute('data-name')), M['delete'], function () {

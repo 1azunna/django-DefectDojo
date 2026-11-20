@@ -26,7 +26,7 @@ Every view listed is one the viewer may use, already re-checked for them (table_
         <p class="m-0 px-2 py-1 text-sm text-text-muted">{% trans "No shared preferences." %}</p>
     {% endfor %}
     <div class="dd-menu__sep"></div>
-    {% if active and active.mine and not restricted %}{% if not active.shared or can_share %}<button type="button" class="dd-menu__item" data-pro-tv-update="{{ active.id }}" data-pro-tv-name="{{ active.name }}"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> <span class="truncate">{% blocktrans with name=active.name %}Update “{{ name }}”{% endblocktrans %}</span></button>{% endif %}{% endif %}
+    {% if active and active.can_manage %}{% if active.mine or active.sharing.owner_group %}<button type="button" class="dd-menu__item" data-pro-tv-update="{{ active.id }}" data-pro-tv-name="{{ active.name }}"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> <span class="truncate">{% blocktrans with name=active.name %}Update “{{ name }}”{% endblocktrans %}</span></button>{% endif %}{% endif %}
     <button type="button" class="dd-menu__item" data-pro-tv-save{% if restricted %} disabled title="{{ restricted_message }}"{% endif %}><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Save as New Preference" %}</button>
     <button type="button" class="dd-menu__item" data-pro-tv-reset><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Reset All Preferences" %}</button>
     {% if active.partial %}<p class="m-0 px-2 py-1 text-xs text-text-muted" data-pro-tv-partial><i class="fa-solid fa-circle-info" aria-hidden="true"></i> {% trans "Some filters or columns of this view do not apply to you, so they are left out." %}</p>{% endif %}
@@ -39,7 +39,22 @@ Every view listed is one the viewer may use, already re-checked for them (table_
                 <label class="font-semibold" for="pro-tv-name-{{ table }}">{% trans "Name" %}</label>
                 <input class="dd-input w-full" id="pro-tv-name-{{ table }}" name="name" maxlength="100" required data-pro-tv-field="name">
             </div>
-            {% if can_share %}
+            {% if groups_available and not restricted %}
+            <fieldset class="m-0 p-0 border-0 flex flex-col gap-1" data-pro-tv-visible>
+                <legend class="font-semibold mb-1">{% trans "Visible To" %}</legend>
+                <label class="flex items-center gap-2 m-0 font-normal"><input type="radio" class="dd-radio" name="visible" value="me" checked> {% trans "Only Me" %}</label>
+                <label class="flex items-start gap-2 m-0 font-normal"><input type="radio" class="dd-radio mt-1" name="visible" value="groups"{% if not share_groups %} disabled{% endif %}> <span>{% trans "Specific Groups" %}<span class="block text-sm text-text-muted">{% if share_groups %}{% trans "Members of the groups ticked below." %}{% else %}{% trans "You can see no groups to share with." %}{% endif %}</span></span></label>
+                <div class="flex flex-col gap-1 pl-6 max-h-40 overflow-y-auto" data-pro-tv-groups>{% for g in share_groups %}<label class="flex items-center gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox" name="group" value="{{ g.pk }}"> {{ g.name }}</label>{% endfor %}</div>
+                <label class="flex items-start gap-2 m-0 font-normal{% if not can_share %} text-text-muted{% endif %}"><input type="radio" class="dd-radio mt-1" name="visible" value="everyone"{% if not can_share %} disabled{% endif %}> <span>{% trans "Everyone" %}<span class="block text-sm text-text-muted">{% if can_share %}{% trans "Everyone can use a shared view. It only ever shows each person the rows and columns they can already see." %}{% else %}{% trans "Only administrators can publish shared views." %}{% endif %}</span></span></label>
+            </fieldset>
+            {% if transfer_groups %}
+            <div class="flex flex-col gap-1" data-pro-tv-transfer hidden>
+                <label class="font-semibold" for="pro-tv-owner-{{ table }}">{% trans "Transfer Ownership" %}</label>
+                <select class="dd-select w-full" id="pro-tv-owner-{{ table }}" name="owner_group" data-pro-tv-field="owner_group"><option value="">{% trans "Keep the current owner" %}</option>{% for g in transfer_groups %}<option value="{{ g.pk }}">{{ g.name }}</option>{% endfor %}</select>
+                <p class="m-0 text-sm text-text-muted">{% trans "The group's members can use the view, and only its Owners and Maintainers can change, share or delete it from then on." %}</p>
+            </div>
+            {% endif %}
+            {% elif can_share %}
             <label class="flex items-start gap-2 m-0 font-normal"><input type="checkbox" class="dd-checkbox mt-1" name="shared" data-pro-tv-field="shared"> <span>{% trans "Share with everyone" %}<span class="block text-sm text-text-muted">{% trans "Everyone can use a shared view. It only ever shows each person the rows and columns they can already see." %}</span></span></label>
             {% endif %}
             <div class="flex flex-col gap-1">

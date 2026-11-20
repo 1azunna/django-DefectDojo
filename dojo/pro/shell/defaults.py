@@ -2,7 +2,9 @@
 Instance Defaults and Default Profiles (P5 5.1) and the Default Landing Page (P5 5.2).
 
 Every default resolves in one order: the user's own choice (unless layout customization is restricted for them),
-then the top-ranked Default Profile assigned to them, then the Instance Defaults, then the built-in OSS behaviour.
+then the top-ranked Default Profile assigned to them, then (RBAC mode only, R4) the top-ranked Default Profile assigned
+to a group they belong to, then the Instance Defaults, then the built-in OSS behaviour. Exactly one profile applies:
+one assigned to the user directly always wins over a group's, whatever the ranks.
 
 * Restricting layout customization never applies to superusers. For everyone else it refuses changes to pins,
   sidebar presets, dashboards and the personal landing page on the server, and the user sees the defaults instead
@@ -24,7 +26,7 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Max, Q
+from django.db.models import Exists, Max, OuterRef, Q
 from django.urls import Resolver404, resolve, reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
@@ -54,6 +56,14 @@ BUILT_IN_LANDING = "pro_home"
 UNAVAILABLE = ()
 GROUPS_UNAVAILABLE = gettext_lazy("Assigning profiles to groups waits for the Roles and Groups programme; "
                                   "profiles are assigned to users for now.")
+PROFILE_FIELDS = ("pk", "name", "layout_customization", "landing_page", "sidebar_preset_id", "dashboard_id")
+
+
+def groups_available() -> bool:
+    """Profiles may be assigned to groups only in RBAC mode (R4); otherwise groups grant nothing."""
+    from dojo.pro.rbac import mode  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return mode.enabled()
+
 
 SOURCE_USER = "user"
 SOURCE_PROFILE = "profile"
@@ -97,13 +107,19 @@ def _authenticated(user) -> bool:
 
 
 def profile_for(user) -> dict | None:
-    """The top-ranked Default Profile assigned to ``user`` (lowest rank, then oldest), as values. One query."""
+    """
+    The Default Profile that applies to ``user``, as values: the top-ranked one assigned to them (lowest rank, then
+    oldest), else, in RBAC mode, the top-ranked one assigned to a group they are a member of. One query.
+    """
     if not _authenticated(user):
         return None
     from dojo.pro.shell.models import DefaultProfile  # noqa: PLC0415 -- lazy import, avoids circular dependency
-    return (DefaultProfile.objects.filter(users=user).order_by("rank", "pk")
-            .values("pk", "name", "layout_customization", "landing_page", "sidebar_preset_id", "dashboard_id")
-            .first())
+    if not groups_available():
+        return DefaultProfile.objects.filter(users=user).order_by("rank", "pk").values(*PROFILE_FIELDS).first()
+    direct = DefaultProfile.users.through.objects.filter(defaultprofile_id=OuterRef("pk"), dojo_user_id=user.pk)
+    return (DefaultProfile.objects.filter(Q(users=user) | Q(groups__members__user=user))
+            .annotate(direct=Exists(direct)).order_by("-direct", "rank", "pk")
+            .values(*PROFILE_FIELDS, "direct").first())
 
 
 def effective(user) -> dict:
@@ -391,6 +407,7 @@ def _clean_profile(user, data, *, exclude_pk=None) -> dict:
     if unknown:
         raise DefaultsError(_("No active user is named %(names)s.") % {"names": ", ".join(unknown[:10])},
                             field="users")
+    groups = _clean_groups(data.get("groups")) if groups_available() else None
     layout = _default_layout(data.get("dashboard"))
     from dojo.pro.shell import page_layouts as pl  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell import table_views as tv  # noqa: PLC0415 -- lazy import, avoids circular dependency
@@ -398,16 +415,34 @@ def _clean_profile(user, data, *, exclude_pk=None) -> dict:
         "name": name, "description": description, "layout_customization": customization,
         "landing_page": clean_landing_key(user, data.get("landing_page")),
         "sidebar_preset_id": _shared_preset_id(data.get("sidebar_preset")),
-        "dashboard_id": layout.pk if layout else None, "users": users,
+        "dashboard_id": layout.pk if layout else None, "users": users, "groups": groups,
         "table_views": tv.clean_scope_defaults(data.get("table_views") or {}),
         "page_layouts": pl.clean_scope_defaults(data.get("page_layouts") or {}),
     }
+
+
+def _clean_groups(names) -> list:
+    """The groups named (one name per entry, as on the form); every name must be an existing group."""
+    from dojo.pro.rbac.models import Dojo_Group  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    names = names or []
+    if not isinstance(names, list | tuple) or any(not isinstance(n, str) for n in names):
+        raise DefaultsError(_("Groups must be a list of group names."), field="groups")
+    names = list(dict.fromkeys(n.strip() for n in names if n.strip()))
+    if len(names) > MAX_PROFILE_USERS:
+        raise DefaultsError(_("Assign at most %(max)d groups to a profile.") % {"max": MAX_PROFILE_USERS},
+                            field="groups")
+    groups = list(Dojo_Group.objects.filter(name__in=names))
+    unknown = sorted(set(names) - {g.name for g in groups})
+    if unknown:
+        raise DefaultsError(_("No group is named %(names)s.") % {"names": ", ".join(unknown[:10])}, field="groups")
+    return groups
 
 
 def _save_profile(profile, values, user):
     from dojo.pro.shell import page_layouts as pl  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.shell import table_views as tv  # noqa: PLC0415 -- lazy import, avoids circular dependency
     users = values.pop("users")
+    groups = values.pop("groups")
     views = values.pop("table_views")
     layouts = values.pop("page_layouts")
     for key, value in values.items():
@@ -417,6 +452,8 @@ def _save_profile(profile, values, user):
         with transaction.atomic():
             profile.save()
             profile.users.set(users)
+            if groups is not None:  # RBAC mode off: a profile keeps the groups it had
+                profile.groups.set(groups)
             tv.save_scope_defaults(user, views, profile=profile)
             pl.save_scope_defaults(user, layouts, profile=profile)
     except IntegrityError:

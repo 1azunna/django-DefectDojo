@@ -108,9 +108,10 @@ class UiDefaults(models.Model):
 class DefaultProfile(models.Model):
 
     """
-    A ranked Default Profile (P5 5.1) assigned to users: the lowest ``rank`` assigned to a user applies to them,
-    between their own choices and the Instance Defaults. Per-group assignment waits for the RBAC programme (P4 4.2).
-    Every value is optional; an empty one falls through to the Instance Defaults.
+    A ranked Default Profile (P5 5.1) assigned to users and, in RBAC mode, to groups (R4): a user's own choices come
+    first, then the top-ranked profile assigned to them directly, then the top-ranked profile of a group they belong to,
+    then the Instance Defaults (``defaults.profile_for``). Every value is optional; an empty one falls through to the
+    Instance Defaults.
     """
 
     name = models.CharField(max_length=100)
@@ -124,6 +125,7 @@ class DefaultProfile(models.Model):
     dashboard = models.ForeignKey("pro_dashboards.DashboardLayout", null=True, blank=True,
                                   on_delete=models.SET_NULL, related_name="+")
     users = models.ManyToManyField("dojo.Dojo_User", blank=True, related_name="pro_default_profiles")
+    groups = models.ManyToManyField("pro_rbac.Dojo_Group", blank=True, related_name="pro_default_profiles")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
@@ -190,6 +192,12 @@ class TableView(models.Model):
     name = models.CharField(max_length=100)
     owner = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
     shared = models.BooleanField(default=False)
+    shared_groups = models.ManyToManyField("pro_rbac.Dojo_Group", blank=True, related_name="+",
+                                           help_text=_("Specific Groups (RBAC mode): members of these groups may use "
+                                                       "it."))
+    owner_group = models.ForeignKey("pro_rbac.Dojo_Group", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+", help_text=_("Transferred to this group (RBAC mode): its Owners "
+                                                                  "and Maintainers manage it."))
     state = models.JSONField(default=dict, blank=True)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
@@ -267,6 +275,12 @@ class PageLayout(models.Model):
     name = models.CharField(max_length=100)
     owner = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
     shared = models.BooleanField(default=False)
+    shared_groups = models.ManyToManyField("pro_rbac.Dojo_Group", blank=True, related_name="+",
+                                           help_text=_("Specific Groups (RBAC mode): members of these groups may use "
+                                                       "it."))
+    owner_group = models.ForeignKey("pro_rbac.Dojo_Group", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+", help_text=_("Transferred to this group (RBAC mode): its Owners "
+                                                                  "and Maintainers manage it."))
     widgets = models.JSONField(default=list, blank=True)
     layout = models.JSONField(default=dict, blank=True)
     hidden = models.JSONField(default=list, blank=True)

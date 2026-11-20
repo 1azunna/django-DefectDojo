@@ -33,7 +33,7 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
-from dojo.pro.shell import defaults
+from dojo.pro.shell import defaults, group_sharing
 from dojo.pro.shell.constants import (
     MAX_SHARED_TABLE_VIEWS_LISTED,
     MAX_TABLE_VIEW_NAME_LENGTH,
@@ -313,6 +313,7 @@ def state_for(views, user, table) -> list[dict]:
     for view in views:
         state, dropped = _sanitize(spec, view.state, seen)
         result.append({"id": view.pk, "name": view.name, "shared": view.shared, "mine": view.owner_id == user.pk,
+                       "sharing": group_sharing.describe(view, user), "can_manage": _may_manage(user, view),
                        "updated": view.updated.isoformat() if view.updated else "", "partial": dropped, **state})
     return result
 
@@ -325,17 +326,20 @@ def usable_q(user) -> Q:
     """Views ``user`` may use: shared ones, and their own unless layout customization is restricted for them."""
     if not defaults._authenticated(user):
         return Q(pk__in=[])
+    from dojo.pro.shell.models import TableView  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    groups = group_sharing.group_q(TableView, user)
     if defaults.is_restricted(user):
-        return Q(shared=True)
-    return Q(shared=True) | Q(owner=user)
+        return Q(shared=True) | groups
+    return Q(shared=True) | Q(owner=user) | groups
 
 
 def listing(user, table) -> dict:
     """``{mine, shared}`` for the picker: only views ``user`` may use, each sanitised for them."""
     from dojo.pro.shell.models import TableView  # noqa: PLC0415 -- lazy import, avoids circular dependency
     restricted = defaults.is_restricted(user)
-    mine = [] if restricted else list(TableView.objects.filter(table=table, owner=user).order_by("name", "pk"))
-    shared = TableView.objects.filter(table=table, shared=True)
+    rows = TableView.objects.prefetch_related("shared_groups").select_related("owner_group")
+    mine = [] if restricted else list(rows.filter(table=table, owner=user).order_by("name", "pk"))
+    shared = rows.filter(Q(shared=True) | group_sharing.group_q(TableView, user), table=table)
     if not restricted:
         shared = shared.exclude(owner=user)  # the caller's own shared views are listed under "mine"
     shared = list(shared.order_by("name", "pk")[:MAX_SHARED_TABLE_VIEWS_LISTED])
@@ -372,7 +376,8 @@ def resolve_default(user, table) -> tuple[object | None, str]:
     for source in (defaults.SOURCE_USER, defaults.SOURCE_PROFILE, defaults.SOURCE_INSTANCE):
         view = by_source.get(source)
         # Instance and profile defaults must be shared views; only the user's own choice may be their personal view.
-        own = source == defaults.SOURCE_USER and view is not None and view.owner_id == user.pk and not state["restricted"]
+        own = (source == defaults.SOURCE_USER and view is not None and not state["restricted"]
+               and (view.owner_id == user.pk or group_sharing.shared_with_member(view, user)))
         if view is not None and view.table == table and (view.shared or own):
             return view, source
     return None, defaults.SOURCE_BUILT_IN
@@ -450,6 +455,9 @@ def picker_context(request, table) -> dict:
         "restricted": restricted,
         "restricted_message": defaults.RESTRICTED_MESSAGE,
         "can_share": can_share(user) and not restricted,
+        "groups_available": group_sharing.available(),
+        "share_groups": group_sharing.share_choices(user),
+        "transfer_groups": group_sharing.transfer_choices(user),
         "default_id": default_view.pk if default_view is not None else None,
         "default_source": default_source,
         "built_in_href": f"{request.path}?{TABLE_VIEW_PARAM}={TABLE_VIEW_BUILT_IN}",
@@ -462,7 +470,7 @@ def picker_context(request, table) -> dict:
             "active": ({"id": active["id"], "updated": active["updated"], "columns": active["columns"],
                         "density": active["density"]} if active else None),
             "views": {str(item["id"]): {"columns": item["columns"], "density": item["density"],
-                                        "updated": item["updated"]} for item in every},
+                                        "updated": item["updated"], "sharing": item["sharing"]} for item in every},
             "path": request.path,
             "builtIn": raw == TABLE_VIEW_BUILT_IN,
         },
@@ -494,7 +502,8 @@ def _check_share(user, shared) -> None:
         raise TableViewError(_("Only administrators can publish shared views."), status=403)
 
 
-def create_view(user, table, *, name, shared=False, state):
+def create_view(user, table, *, name, shared=False, state, visible=None, groups=None):
+    """A new view; in RBAC mode ``visible`` (me, groups with ``groups``, or everyone) replaces ``shared``."""
     from dojo.pro.shell.models import TableView  # noqa: PLC0415 -- lazy import, avoids circular dependency
     _check_writable(user)
     if table_spec(table) is None:
@@ -502,6 +511,11 @@ def create_view(user, table, *, name, shared=False, state):
     if not isinstance(shared, bool):
         raise TableViewError(_("Shared must be true or false."))
     _check_share(user, shared)
+    shared_groups = []
+    if visible is not None:
+        probe = TableView(shared=shared)
+        shared_groups = group_sharing.apply_visibility(user, probe, visible, groups, TableViewError, _check_share)
+        shared = probe.shared
     name = _clean_name(name)
     state = clean_state(table, state, user)
     if TableView.objects.filter(owner=user, table=table).count() >= MAX_TABLE_VIEWS_PER_TABLE:
@@ -509,27 +523,51 @@ def create_view(user, table, *, name, shared=False, state):
     try:
         with transaction.atomic():
             view = TableView.objects.create(table=table, name=name, owner=user, shared=shared, state=state)
+            if shared_groups:
+                view.shared_groups.set(shared_groups)
     except IntegrityError:
         raise TableViewError(_("You already have a view with this name.")) from None
     logger.info("Table view %s (%s, shared=%s) created by user %s", view.pk, table, shared, user.pk)
     return view
 
 
+def _is_manager(user, view) -> bool:
+    """The owner (or, once transferred, the owning group's Owners and Maintainers) and superusers."""
+    if group_sharing.group_managed(view):
+        return group_sharing.can_edit_group(user, view.owner_group_id)
+    return view.owner_id == user.pk or user.is_superuser
+
+
+def _may_manage(user, view) -> bool:
+    if not defaults._authenticated(user) or defaults.is_restricted(user) or not _is_manager(user, view):
+        return False
+    return not view.shared or can_share(user)
+
+
 def _check_owner(user, view) -> None:
     _check_writable(user)
-    if view.owner_id != user.pk and not user.is_superuser:
+    if not _is_manager(user, view):
+        if group_sharing.group_managed(view):
+            raise TableViewError(_("Only the owning group's Owners and Maintainers can change this view."),
+                                 status=403)
         raise TableViewError(_("Only the owner or a superuser can change this view."), status=403)
     if view.shared and not can_share(user):
         raise TableViewError(_("Only administrators can change shared views."), status=403)
 
 
-def update_view(user, view, *, name=None, shared=None, state=None):
+def update_view(user, view, *, name=None, shared=None, state=None, visible=None, groups=None, owner_group=None):
+    """Rename, share or unshare, or save the state; in RBAC mode also Visible To (``visible``) and Transfer."""
     _check_owner(user, view)
     if shared is not None:
         if not isinstance(shared, bool):
             raise TableViewError(_("Shared must be true or false."))
         _check_share(user, shared)
         view.shared = shared
+    shared_groups = None
+    if visible is not None:
+        shared_groups = group_sharing.apply_visibility(user, view, visible, groups, TableViewError, _check_share)
+    if owner_group is not None:
+        group_sharing.transfer(user, view, owner_group, TableViewError)
     if name is not None:
         view.name = _clean_name(name)
     if state is not None:
@@ -537,6 +575,8 @@ def update_view(user, view, *, name=None, shared=None, state=None):
     try:
         with transaction.atomic():
             view.save()
+            if shared_groups is not None:
+                view.shared_groups.set(shared_groups)
     except IntegrityError:
         raise TableViewError(_("You already have a view with this name.")) from None
     logger.info("Table view %s (%s, shared=%s) changed by user %s", view.pk, view.table, view.shared, user.pk)
