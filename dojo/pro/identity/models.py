@@ -368,3 +368,66 @@ class SamlAssertionUse(models.Model):
 
     def __str__(self):
         return f"SAML assertion {self.assertion_key[:12]}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+    exclude=["token_hash", "last_used_at", "last_used_ip"],
+)
+class ScimToken(models.Model):
+
+    """
+    A SCIM bearer token (P4 4.6, BETA) of one identity provider (``provider``, a registry key such as ``okta``): the
+    users that token creates, reads, updates and deactivates are that provider's only (scim/service.py). The token is
+    ``ddscim_<lookup>_<secret>``: only ``lookup`` and the SHA-256 of the whole token are stored, and the token is shown
+    once. Rotating replaces both; revoking clears them and keeps the row (``revoked_at``) so Last Used stays visible.
+    The audit trail never holds the hash, and Last Used changes write no event.
+    """
+
+    name = models.CharField(_("Token Name"), max_length=100)
+    provider = models.CharField(_("Identity Provider"), max_length=32)
+    lookup = models.CharField(max_length=16, unique=True, null=True, blank=True, editable=False,
+                              help_text=_("The public part of the token; empty once the token is revoked."))
+    token_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    rotated_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    last_used_at = models.DateTimeField(_("Last Used"), null=True, blank=True)
+    last_used_ip = models.GenericIPAddressField(_("Last Used From"), null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("SCIM Token")
+        ordering = ("name", "id")
+
+    def __str__(self):
+        return self.name
+
+
+class ScimIdentity(models.Model):
+
+    """
+    An account provisioned by SCIM (created, or linked by the SSO core's email rule) for one identity provider. Only
+    that provider's tokens see or change it. ``external_id`` is the identity provider's own id for the user (SCIM
+    ``externalId``), unique per provider when set. Never linked to a superuser, staff or service user (scim/service.py).
+    """
+
+    user = models.OneToOneField("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_scim_identity")
+    provider = models.CharField(max_length=32)
+    external_id = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("SCIM Identity")
+        verbose_name_plural = _("SCIM Identities")
+        constraints = [models.UniqueConstraint(fields=["provider", "external_id"], condition=~models.Q(external_id=""),
+                                               name="pro_identity_scim_external_id_unique")]
+
+    def __str__(self):
+        return f"SCIM identity of user {self.user_id}"

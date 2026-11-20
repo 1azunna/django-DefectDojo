@@ -108,7 +108,7 @@ def oauth_settings(request):
 def validate_settings(request, key):
     """Validate Config: checks the posted values without saving them."""
     spec = providers.spec_for(key)
-    if spec is None or not spec.page:
+    if spec is None or not spec.page or spec.kind != "authentication":  # SCIM has no Validate Config
         raise Http404
     if spec.key == providers.SAML:
         from dojo.pro.identity.ui.saml_views import validate_saml  # noqa: PLC0415 -- lazy import, import cycle

@@ -530,3 +530,36 @@ class ServiceUserForm(forms.Form):
         self.fields["expires_in_days"].choices = [*EXPIRY_CHOICES, ("", _("No Expiration"))]
         if editing:
             del self.fields["username"]
+
+
+# ---------------------------------------------------------------------------
+# SCIM provisioning (P4 4.6, BETA)
+# ---------------------------------------------------------------------------
+
+class ScimSettingsForm(forms.Form):
+    enabled = forms.BooleanField(
+        required=False, label=_("Enable SCIM Provisioning"),
+        help_text=_("When off, every SCIM URL answers 404."),
+        widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
+
+
+class ScimTokenForm(forms.Form):
+    name = forms.CharField(
+        label=_("Token Name"), max_length=100,
+        help_text=_("What uses the token, e.g. the identity provider's provisioning app."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off"}))
+    provider = forms.ChoiceField(
+        label=_("Identity Provider"),
+        help_text=_("The token creates and manages only this provider's users: accounts SCIM provisioned for it, or "
+                    "local accounts it links by email."),
+        widget=forms.Select(attrs={"class": "dd-input"}))
+
+    def __init__(self, *args, choices=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["provider"].choices = [("", _("Select a provider")), *choices]
+
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        if not name:
+            raise forms.ValidationError(_("Enter a token name."))
+        return name

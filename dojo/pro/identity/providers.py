@@ -15,8 +15,9 @@ instance's state:
   bound password, search base and filter, and at least one attribute mapping; ``installed`` = python-ldap present;
   ``enabled`` = both and its Enable box ticked. It signs users in through the password form (``password_form``), so
   it has no login button and does not count as a way to sign in without password login.
-- SCIM has no page yet: ``configured`` = its library app is listed in INSTALLED_APPS by local settings; ``enabled``
-  = configured and the library installed.
+- SCIM provisioning (P4 4.6, BETA) has its own page and row (scim/service.py), hand-built (no library):
+  ``configured`` = at least one active SCIM token; ``enabled`` = configured and Enable SCIM Provisioning ticked. It is
+  ``kind`` provisioning: never a login button and never a way to sign in.
 
 Rows are read at most once per request or task (``dojo.caching``; ``signals.py`` drops the cache on save/delete).
 Nothing here reads a row's secret except ``client_secret()``.
@@ -37,6 +38,7 @@ ROWS_CACHE_KEY = "dojo.pro.identity.sso_providers"
 OIDC = "oidc"
 SAML = "saml"
 LDAP = "ldap"
+SCIM = "scim"
 
 # The claims OIDC maps by default, and the DefectDojo fields a claim may feed
 STANDARD_CLAIMS = (("preferred_username", "username"), ("email", "email"), ("given_name", "first_name"),
@@ -188,9 +190,8 @@ SPECS = (
         backend="dojo.pro.identity.sso.ldap_auth.ProLDAPBackend", module="ldap", package="python-ldap",
         enable_label=_("Enable LDAP"), group_label=_("Enable Group Mapping"), password_form=True),
     ProviderSpec(
-        key="scim", name="SCIM Provisioning", protocol="SCIM 2.0", kind="provisioning", beta=True,
-        icon="fa-solid fa-users-gear", docs_slug="scim", settings_route="settings/scim", backend="django_scim",
-        module="django_scim", package="django-scim2", settings_names=("SCIM_SERVICE_PROVIDER",)),
+        key=SCIM, name="SCIM Provisioning", protocol="SCIM 2.0", kind="provisioning", beta=True,
+        icon="fa-solid fa-users-gear", docs_slug="scim", settings_route="settings/scim", page=True),
 )
 SPECS_BY_KEY = {spec.key: spec for spec in SPECS}
 PAGE_SPECS = tuple(spec for spec in SPECS if spec.page)
@@ -250,6 +251,8 @@ class ProviderState:
                 return reverse("pro_sso_saml_settings")
             if self.spec.key == LDAP:
                 return reverse("pro_sso_ldap_settings")
+            if self.spec.key == SCIM:
+                return reverse("pro_sso_scim_settings")
             return f"{reverse('pro_sso_oauth_settings')}?provider={self.spec.query_value}"
         except NoReverseMatch:
             return ""
@@ -315,7 +318,18 @@ def _ldap_state(spec, row, is_installed):
                          has_secret=ldap_auth.has_bind_password(row))
 
 
+def _scim_state(spec, row):
+    from dojo.pro.identity.models import ScimToken  # noqa: PLC0415 -- lazy import, app registry
+
+    configured = ScimToken.objects.filter(lookup__isnull=False).exists()
+    return ProviderState(spec=spec, installed=True, configured=configured,
+                         enabled=configured and bool(row and row["enabled"]))
+
+
 def provider_state(spec, rows=None):
+    if spec.key == SCIM:
+        rows = saved_rows() if rows is None else rows
+        return _scim_state(spec, rows.get(spec.key))
     if spec.key == LDAP:
         from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import, ldap_auth.py imports this module
 
@@ -352,7 +366,8 @@ def get_provider(key):
 def enabled_sso_providers():
     """The SSO providers a user can sign in with right now, in registry order (the login buttons; not LDAP)."""
     rows = saved_rows()
-    return [state for state in (provider_state(spec, rows) for spec in PAGE_SPECS if not spec.password_form)
+    return [state for state in (provider_state(spec, rows) for spec in PAGE_SPECS
+                                if spec.kind == "authentication" and not spec.password_form)
             if state.enabled]
 
 

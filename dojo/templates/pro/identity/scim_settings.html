@@ -1,0 +1,97 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}sso-settings{% endblock %}
+{% block pro_icon %}{{ spec.icon }}{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "Configure SCIM Provisioning to provision users from the directory." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-pro-scim>
+    {% if new_token %}
+        <section class="dd-card" aria-labelledby="pro-scim-new-token-title" data-pro-scim-new-token>
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-scim-new-token-title">{% blocktrans with name=new_token_row.name %}Token "{{ name }}"{% endblocktrans %}</h2></header>
+            <div class="dd-card__body flex flex-col gap-3">
+                <div class="dd-alert dd-alert--warn" role="status">{% trans "Copy this token now: it is shown only once, and DefectDojo keeps only a hash of it. Anyone who has it can create, change and deactivate this identity provider's users." %}</div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all" id="pro-scim-token">{{ new_token }}</code>
+                    <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-su-copy="pro-scim-token" data-copied="{% trans 'Token copied' %}" data-copy-failed="{% trans 'Copy failed: select the token and copy it.' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i> {% trans "Copy Token" %}</button>
+                </div>
+                <p class="text-sm m-0">{% trans "Your identity provider sends it in the Authorization header:" %}</p>
+                <code class="font-mono text-sm px-2 py-1 rounded border border-border break-all">Authorization: Bearer ddscim_&hellip;</code>
+            </div>
+        </section>
+    {% endif %}
+    <form method="post" action="{% url 'pro_sso_scim_settings' %}" novalidate class="flex flex-col gap-4">
+        {% csrf_token %}
+        <section class="dd-card" aria-labelledby="pro-scim-settings-title">
+            <header class="dd-card__header">
+                <h2 class="dd-card__title flex items-center gap-2" id="pro-scim-settings-title">{{ title }}
+                    <span class="dd-tag dd-tag--beta dd-tag--sm">{% trans "Beta" %}</span>
+                    <a class="text-text-muted" href="{% url 'pro_audit_log' %}?model=scimtoken" title="{% trans 'Show the changes in Audit Logs' %}" aria-label="{% trans 'Show the changes in Audit Logs' %}"><i class="fa-regular fa-clock" aria-hidden="true"></i></a>
+                </h2>
+                <div class="dd-card__actions">
+                    {% if state.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% elif state.configured %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Disabled" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not configured" %}</span>{% endif %}
+                </div>
+            </header>
+            <div class="dd-card__body flex flex-col gap-4">
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold" for="pro-scim-tenant-url">{% trans "Tenant URL" %}</label>
+                    <input class="dd-input font-mono" id="pro-scim-tenant-url" type="text" value="{{ tenant_url }}" readonly>
+                    <p class="text-sm text-text-muted m-0">{% trans "The SCIM base URL to enter in your identity provider. Users are provisioned under Users; usernames may contain letters, digits and @ . + - _ only." %}</p>
+                </div>
+                {% with field=settings_form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {% trans "Group Provisioning" %}</div>
+                <p class="m-0 text-sm text-text-muted">{% trans "SCIM never grants superuser or staff, never sets a password (provisioned users sign in with SSO) and never deletes a user: deactivating keeps the account, ends its sessions and revokes its API tokens. Superusers, staff, service users and users linked to another provider are never touched." %}</p>
+            </div>
+        </section>
+        <div class="flex flex-wrap items-center gap-3">
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+        </div>
+    </form>
+
+    <section class="dd-card" aria-labelledby="pro-scim-tokens-title" data-pro-scim-tokens>
+        <header class="dd-card__header"><h2 class="dd-card__title" id="pro-scim-tokens-title">{% trans "SCIM Tokens" %}</h2></header>
+        <div class="dd-card__body flex flex-col gap-4">
+            <form method="post" action="{% url 'pro_sso_scim_token_create' %}" novalidate class="flex flex-wrap items-end gap-3">
+                {% csrf_token %}
+                <div class="min-w-[220px] flex-1">{% with field=token_form.name %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                <div class="min-w-[220px] flex-1">{% with field=token_form.provider %}{% include "pro/connectors/_field.html" %}{% endwith %}</div>
+                <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Generate Token" %}</button>
+            </form>
+            {% if tokens %}
+                <div class="overflow-x-auto">
+                    <table class="dd-table w-full">
+                        <thead><tr><th scope="col">{% trans "Token Name" %}</th><th scope="col">{% trans "Identity Provider" %}</th><th scope="col">{% trans "Created" %}</th><th scope="col">{% trans "Last Used" %}</th><th scope="col">{% trans "Status" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                        <tbody>
+                            {% for token in tokens %}
+                                <tr data-pro-scim-token="{{ token.id }}">
+                                    <td>{{ token.name }}</td>
+                                    <td>{{ token.provider_name }}</td>
+                                    <td>{{ token.created_at|date:"M. d, Y H:i" }}{% if token.created_by %} &middot; {{ token.created_by.username }}{% endif %}</td>
+                                    <td>{% if token.last_used_at %}{{ token.last_used_at|date:"M. d, Y H:i" }}{% else %}<span class="text-text-muted">{% trans "Never" %}</span>{% endif %}</td>
+                                    <td>{% if token.lookup %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" title="{{ token.revoked_at|date:'M. d, Y H:i' }}">{% trans "Revoked" %}</span>{% endif %}</td>
+                                    <td class="text-right whitespace-nowrap">{% if token.lookup %}
+                                        <form method="post" action="{% url 'pro_sso_scim_token_rotate' token.id %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--ghost dd-btn--sm"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Rotate" %}</button></form>
+                                        <form method="post" action="{% url 'pro_sso_scim_token_revoke' token.id %}" class="inline">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--ghost dd-btn--sm" style="color: var(--dd-danger);"><i class="fa-solid fa-ban" aria-hidden="true"></i> {% trans "Revoke" %}</button></form>
+                                    {% endif %}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p class="m-0 text-sm text-text-muted">{% trans "No SCIM tokens yet. Generate one for each identity provider that provisions users." %}</p>
+            {% endif %}
+        </div>
+    </section>
+
+    {% if accounts %}
+        <section class="dd-card" aria-labelledby="pro-scim-accounts-title">
+            <header class="dd-card__header"><h2 class="dd-card__title" id="pro-scim-accounts-title">{% trans "Provisioned Accounts" %}</h2></header>
+            <div class="dd-card__body"><ul class="m-0 p-0 list-none flex flex-col gap-1">{% for name, count in accounts %}<li><strong>{{ name }}</strong>: {{ count }}</li>{% endfor %}</ul></div>
+        </section>
+    {% endif %}
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

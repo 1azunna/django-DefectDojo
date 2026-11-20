@@ -72,3 +72,23 @@ SERVICE_INACTIVE = _("User inactive or deleted.")
 SERVICE_EXPIRED = _("API token has expired.")
 SERVICE_SIGN_IN_REFUSED = _("Service users cannot sign in. They use their API token only.")
 SERVICE_OSS_TOKEN_REFUSED = _("Service users authenticate only with their own token, from the Service Users page.")
+
+# SCIM 2.0 provisioning (P4 4.6, BETA; scim/). Tokens "ddscim_<lookup>_<secret>": only the lookup and the SHA-256 of the
+# whole token are stored. Rates: every request per client address (REMOTE_ADDR) before the token is looked up, and
+# authenticated requests per token; PRO_SCIM_RATE_PER_ADDRESS / PRO_SCIM_RATE_PER_TOKEN override them
+SCIM_TOKEN_PREFIX = "ddscim"  # noqa: S105 -- a token prefix, not a token
+SCIM_LOOKUP_LENGTH = 12
+SCIM_SECRET_BYTES = 32
+SCIM_RATE_PER_ADDRESS = "300/m"
+SCIM_FAILURE_RATE = "30/m"  # refused tokens per client address; PRO_SCIM_FAILURE_RATE overrides it
+SCIM_RATE_PER_TOKEN = "600/m"  # noqa: S105 -- a rate, not a token
+SCIM_RATE_GROUP_ADDRESS = "pro.identity.scim.ip"
+SCIM_RATE_GROUP_TOKEN = "pro.identity.scim.token"  # noqa: S105 -- a rate-limit group, not a token
+SCIM_MAX_BODY = 64 * 1024  # bytes
+SCIM_MAX_DEPTH = 8
+SCIM_MAX_VALUES = 2000
+SCIM_MAX_OPERATIONS = 100  # per PATCH
+SCIM_DEFAULT_COUNT = 100
+SCIM_MAX_COUNT = 200  # hard maximum page size (ServiceProviderConfig filter.maxResults)
+SCIM_LAST_USED_RESOLUTION_SECONDS = 60
+SCIM_RETRY_AFTER_SECONDS = 60

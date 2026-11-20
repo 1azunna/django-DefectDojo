@@ -1,7 +1,15 @@
 from django.urls import include, path
 
 from dojo.pro.identity.sso import saml_views as saml_sign_in
-from dojo.pro.identity.ui import access_views, ldap_views, saml_views, service_user_views, sso_views, views
+from dojo.pro.identity.ui import (
+    access_views,
+    ldap_views,
+    saml_views,
+    scim_views,
+    service_user_views,
+    sso_views,
+    views,
+)
 
 urlpatterns = [
     path("settings/mfa", views.mfa_settings, name="pro_mfa_settings"),
@@ -31,6 +39,12 @@ urlpatterns = [
     path("settings/saml/refresh-metadata", saml_views.saml_refresh_metadata, name="pro_sso_saml_refresh_metadata"),
     path("settings/ldap", ldap_views.ldap_settings, name="pro_sso_ldap_settings"),
     path("settings/ldap/test-connection", ldap_views.ldap_test_connection, name="pro_sso_ldap_test_connection"),
+    path("settings/scim", scim_views.scim_settings, name="pro_sso_scim_settings"),
+    path("settings/scim/tokens", scim_views.scim_token_create, name="pro_sso_scim_token_create"),
+    path("settings/scim/tokens/<int:token_id>/rotate", scim_views.scim_token_rotate, name="pro_sso_scim_token_rotate"),
+    path("settings/scim/tokens/<int:token_id>/revoke", scim_views.scim_token_revoke, name="pro_sso_scim_token_revoke"),
+    # SCIM 2.0 endpoints (P4 4.6, BETA): bearer token only, login-exempt and csrf-exempt (scim/views.py)
+    path("scim/v2/", include("dojo.pro.identity.scim.urls")),
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),

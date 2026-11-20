@@ -642,6 +642,7 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}saml2/metadata/$",  # Pro: SAML SP metadata (public by design, rate-limited)
     rf"^{URL_PREFIX}calendar/feed\.ics$",  # Pro: Calendar Feeds (iCal subscription; its ?token= is the only credential)
     rf"^{URL_PREFIX}api/webhooks/in/[^/]+/[^/]+/?$",  # Pro: Triage Engine webhook receivers (the URL token is the credential; off until a superuser turns receivers on)
+    rf"^{URL_PREFIX}scim/v2/",  # Pro: SCIM 2.0 provisioning (bearer token only; 404 until a superuser enables it)
 )
 
 # Unsafe requests that still pass while read-only mode is on: sign-in and System Settings,
@@ -663,6 +664,7 @@ READ_ONLY_MODE_EXEMPT_URLS = (
     rf"^{URL_PREFIX}login/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO sign-in start
     rf"^{URL_PREFIX}complete/[^/]+/?$",  # Pro: SSO callback under URL_PREFIX
     rf"^{URL_PREFIX}(?:login/saml|saml2/acs)/$",  # Pro: SAML sign-in start and Assertion Consumer Service
+    rf"^{URL_PREFIX}scim/v2/",  # Pro: SCIM 2.0, which refuses writes itself in read-only mode (SCIM 503, reads served)
 )
 
 # Inbound webhooks blocked by read-only mode get a 503 with Retry-After instead of a redirect.
