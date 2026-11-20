@@ -305,14 +305,14 @@ class ViewAsReadOnlyTest(ViewAsMixin, ViewAsWorld):
             ("post", "/api/v2/product_types/", {"name": "r5b new"}, 403),
             ("post", reverse("pro_shell_prefs"), {"theme": "dark"}, 403),
             ("post", "/mcp", {}, 403),
-            ("post", reverse("api_v2_key"), {"id": self.target.pk}, 403),
+            ("post", reverse("api_v2_key"), {"id": self.target.pk}, 302),
             ("post", reverse("change_password"), {"new_password": "x"}, 302),
             ("post", reverse("pro_view_as_start", args=(self.other.pk,)), {}, 302),
         ]
         for method, path, data, status in requests:
             with self.subTest(path=path, method=method), CaptureQueriesContext(connection) as queries:
                 response = getattr(self.client, method)(path, data, content_type="application/json") \
-                    if method in {"patch", "delete"} or path.startswith(("/api/", "/mcp", "/shell/")) \
+                    if method in {"patch", "delete"} or path.startswith(("/api/v", "/mcp", "/shell/")) \
                     else getattr(self.client, method)(path, data)
                 self.assertEqual(status, response.status_code)
                 self.assertEqual([], writes(queries.captured_queries))
@@ -380,7 +380,7 @@ class ViewAsReadOnlyTest(ViewAsMixin, ViewAsWorld):
         self.start()
         for name in ("api_v2_key", "pro_mfa_settings", "pro_mcp_my_clients", "change_password"):
             response = self.client.get(reverse(name))
-            self.assertEqual(403, response.status_code, name)
+            self.assertContains(response, "data-pro-view-as-stop", status_code=403)  # the page, with Stop
             self.assertNotContains(response, self.token.key, status_code=403)
         self.assertEqual([self.token.key], list(Token.objects.filter(user=self.target).values_list("key", flat=True)))
         self.assertEqual(["credentials"] * 4, [e.detail["statement"] for e in events(view_as.OPERATION_REFUSED)])

@@ -31,6 +31,8 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
+from crum import impersonate
+from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import connections, transaction
@@ -308,7 +310,7 @@ def _url_name(request):
 
 
 def _wants_json(request):
-    return ("api/" in request.path_info
+    return (request.path_info.lstrip("/").startswith(f"{settings.URL_PREFIX}api/v")  # as ReadOnlyModeMiddleware
             or request.content_type == "application/json"
             or request.headers.get("HX-Request") == "true"
             or request.headers.get("X-Requested-With") == "XMLHttpRequest"
@@ -388,19 +390,21 @@ class ViewAsMiddleware:
         if request.method not in SAFE_METHODS:
             _audit_refused(request, view_as, "")
             return refusal_response(request)
-        if name in CREDENTIAL_URLS:
-            _audit_refused(request, view_as, "credentials")
-            return refusal_response(request, _("View As does not show or change the user's own credentials."))
         request.pro_view_as = view_as
         request.user = target
         request._cached_user = target
-        with read_only(view_as):
-            # Its own transaction (a savepoint inside one): a refused statement marks it for rollback, and it is
-            # rolled back here, so the refusal page below and the audit after it run on a clean connection
-            with transaction.atomic():
-                response = self.get_response(request)
-            if view_as.refused and (response.status_code >= 500 or response.status_code in {400, 403}):
-                response = refusal_response(request)
+        # impersonate: a page rendered here (a refusal) reads the target through crum too, as the views do
+        with read_only(view_as), impersonate(target):
+            if name in CREDENTIAL_URLS:
+                view_as.refused.append("credentials")
+                response = refusal_response(request, _("View As does not show or change the user's own credentials."))
+            else:
+                # Its own transaction (a savepoint inside one): a refused statement marks it for rollback, and it is
+                # rolled back here, so the refusal page below and the audit after it run on a clean connection
+                with transaction.atomic():
+                    response = self.get_response(request)
+                if view_as.refused and (response.status_code >= 500 or response.status_code in {400, 403}):
+                    response = refusal_response(request)
         if getattr(response, "streaming", False):
             response.streaming_content = _guarded(response.streaming_content, request, view_as)
         if view_as.refused:
