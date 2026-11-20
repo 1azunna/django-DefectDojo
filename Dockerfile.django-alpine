@@ -24,6 +24,9 @@ RUN \
     libffi-dev \
     python3-dev \
     libpq-dev \
+    # Pro: python-ldap (LDAP sign-in, 4.6) builds against the OpenLDAP and Cyrus SASL headers
+    openldap-dev \
+    cyrus-sasl-dev \
     && \
     rm -rf /var/cache/apk/* && \
   true
@@ -54,6 +57,9 @@ RUN \
     openssl \
     # needed for integration-tests
     bash \
+    # Pro: the runtime libraries python-ldap (LDAP sign-in, 4.6) links against
+    libldap \
+    libsasl \
     && \
     rm -rf /var/cache/apk/* && \
   true

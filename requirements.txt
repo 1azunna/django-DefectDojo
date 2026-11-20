@@ -81,4 +81,5 @@ social-auth-app-django==7.2.0  # Pro: SSO core (OIDC / OAuth 2.0 sign-in)
 social-auth-core==6.2.0  # Pro: SSO core
 djangosaml2==1.12.0  # Pro: SAML 2.0 sign-in (4.6); needs the xmlsec1 binary, already in both Django images
 pysaml2==7.5.5  # Pro: SAML 2.0 sign-in (4.6)
+python-ldap==3.4.5  # Pro: LDAP sign-in (4.6, BETA); builds against libldap and libsasl2 (both Django Dockerfiles)
 setuptools==84.0.0
