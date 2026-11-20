@@ -20,7 +20,7 @@
                 <tbody data-pro-login-attempts-rows aria-live="polite"></tbody>
             </table>
         </div>
-        <p class="m-0 text-text-muted" data-pro-login-attempts-empty hidden>{% trans "No SSO login attempts recorded yet." %}</p>
+        <p class="m-0 text-text-muted" data-pro-login-attempts-empty hidden>{% if backend == "saml" %}{% trans "No SAML login attempts recorded yet." %}{% else %}{% trans "No SSO login attempts recorded yet." %}{% endif %}</p>
         <p class="m-0 text-sm" style="color: var(--dd-danger);" role="alert" data-pro-login-attempts-error hidden></p>
         <div class="flex items-center justify-end gap-2 text-sm text-text-muted" data-pro-login-attempts-pager hidden>
             <span data-pro-login-attempts-range></span>

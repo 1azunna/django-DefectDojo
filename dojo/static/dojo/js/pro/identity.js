@@ -88,12 +88,36 @@
     var enabled = form.querySelector("[name=enabled]");
     var saved = !!root.querySelector("[data-secret-state=set]");
     function syncEnable() {
-        if (!enabled) { return; }
+        if (!enabled || !key) { return; }  // SAML's page has no client ID or secret
         var ready = key && key.value.trim() !== "" && (saved || (secret && secret.value.trim() !== ""));
         enabled.disabled = !ready && !enabled.checked;
     }
     [key, secret].forEach(function (input) { if (input) { input.addEventListener("input", syncEnable); } });
     syncEnable();
+
+    // SAML: copy an SP URL, show the metadata source chosen, confirm replacing or removing the key pair
+    root.addEventListener("click", function (event) {
+        var copy = event.target.closest("[data-pro-saml-copy]");
+        if (!copy) { return; }
+        var input = document.getElementById(copy.getAttribute("data-pro-saml-copy"));
+        if (input && navigator.clipboard) { navigator.clipboard.writeText(input.value); }
+    });
+    var useLocal = form.querySelector("[name=use_local_metadata]");
+    var remote = root.querySelector("[data-pro-saml-remote]");
+    var local = root.querySelector("[data-pro-saml-local]");
+    function syncMetadataSource() {
+        if (!useLocal || !remote || !local) { return; }
+        remote.hidden = useLocal.checked;
+        local.hidden = !useLocal.checked;
+    }
+    if (useLocal) { useLocal.addEventListener("change", syncMetadataSource); }
+    syncMetadataSource();
+    root.querySelectorAll("[data-pro-saml-confirm]").forEach(function (confirmForm) {
+        confirmForm.addEventListener("submit", function (event) {
+            var question = confirmForm.getAttribute("data-pro-saml-confirm");
+            if (question && !window.confirm(question)) { event.preventDefault(); }
+        });
+    });
 
     // Claim mapping rows (a Django formset: TOTAL_FORMS counts every row, removed rows are marked DELETE)
     var claims = root.querySelector("[data-pro-sso-claims]");

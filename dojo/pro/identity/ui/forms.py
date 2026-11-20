@@ -197,6 +197,181 @@ ClaimMappingFormSet = forms.formset_factory(ClaimMappingForm, formset=BaseClaimM
 
 
 # ---------------------------------------------------------------------------
+# SAML 2.0 (P4 4.6): Pro's SAML Settings card, in its order
+# ---------------------------------------------------------------------------
+
+def _checkbox(label, help_text):
+    return forms.BooleanField(required=False, label=label, help_text=help_text,
+                              widget=forms.CheckboxInput(attrs={"class": "dd-checkbox"}))
+
+
+class SamlSettingsForm(forms.Form):
+
+    """The SAML page. Metadata entered here is parsed before it is accepted; the remote URL is fetched by Celery."""
+
+    entity_id = forms.CharField(
+        label=_("Entity ID"), max_length=1024,
+        help_text=_("This service provider's entity ID, as registered with the identity provider (usually the SP "
+                    "Metadata URL)."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off"}))
+    button_text = forms.CharField(
+        label=_("Login Button Text"), max_length=100, required=False,
+        help_text=_("The text of the sign-in button on the login page."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off", "placeholder": "Login with SAML"}))
+    name_id_format = forms.ChoiceField(
+        label=_("Name ID Format"), required=False,
+        help_text=_("The NameID format requested from the identity provider. A returning user is found by the "
+                    "NameID, so a transient one is refused at sign-in."),
+        widget=forms.Select(attrs={"class": "dd-select"}))
+    required_attributes = forms.CharField(
+        label=_("Required Attributes"), max_length=1024, required=False,
+        help_text=_("Comma-separated attribute names. A sign-in whose assertion lacks one is refused."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off"}))
+    use_local_metadata = _checkbox(_("Use Local SAML Metadata"),
+                                   _("Paste or upload the identity provider's metadata instead of fetching it."))
+    metadata_url = forms.CharField(
+        label=_("Remote SAML Metadata"), max_length=1024, required=False,
+        help_text=_("The https:// URL of the identity provider's metadata. It is fetched in the background on save "
+                    "and daily, never during a sign-in."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off",
+                                      "placeholder": "https://idp.example.com/metadata.xml"}))
+    metadata_xml = forms.CharField(
+        label=_("Local SAML Metadata"), required=False, strip=True,
+        help_text=_("The identity provider's metadata XML. Leave empty to keep the saved document."),
+        widget=forms.Textarea(attrs={"class": "dd-input font-mono", "rows": 6, "spellcheck": "false"}))
+    metadata_file = forms.FileField(
+        label=_("Upload Metadata File"), required=False,
+        widget=forms.ClearableFileInput(attrs={"class": "dd-input", "accept": ".xml,application/xml,text/xml"}))
+    create_unknown_user = _checkbox(_("Create Unknown User"),
+                                    _("Create an account, with no role or permission, for a user with no matching "
+                                      "account."))
+    use_mapped_username = _checkbox(_("Use Mapped Username"),
+                                    _("Name a created account after the mapped Username attribute instead of the "
+                                      "NameID. A username never links an existing account."))
+    allow_unknown_attributes = _checkbox(_("Allow Unknown Attributes"),
+                                         _("Keep attributes the SAML library does not recognise, so they can be "
+                                           "mapped."))
+    responses_signed = _checkbox(_("Sign Responses"),
+                                 _("Also require the whole Response to be signed. The assertion must be signed "
+                                   "either way."))
+    force_authentication = _checkbox(_("Force Authentication"),
+                                     _("Ask the identity provider to authenticate the user again at every sign-in."))
+    enabled = _checkbox(_("Enable SAML"), _("Show the SAML button on the login page and accept SAML sign-ins."))
+
+    def __init__(self, row, *args, **kwargs):
+        from dojo.pro.identity.sso import saml  # noqa: PLC0415 -- lazy import
+
+        saved = saml.values(row) if row else {}
+        initial = {**saml.BOOLEAN_DEFAULTS, "button_text": saml.DEFAULT_BUTTON_TEXT,
+                   **{name: saved[name] for name in self.base_fields if name in saved},
+                   "enabled": bool(row and row["enabled"])}
+        kwargs.setdefault("initial", initial)
+        super().__init__(*args, **kwargs)
+        self.row = row
+        self.saved = saved
+        self.fields["name_id_format"].choices = [("", _("Select a Format")), *saml.NAME_ID_FORMATS]
+
+    def clean_metadata_url(self):
+        from dojo.pro.identity.sso import saml_metadata  # noqa: PLC0415 -- lazy import
+
+        value = (self.cleaned_data.get("metadata_url") or "").strip()
+        if value:
+            try:
+                saml_metadata.check_url(value)
+            except saml_metadata.FetchError as error:
+                raise forms.ValidationError(str(error)) from error
+        return value
+
+    def clean_required_attributes(self):
+        value = self.cleaned_data.get("required_attributes") or ""
+        return ",".join(item.strip() for item in value.split(",") if item.strip())
+
+    def clean(self):
+        from dojo.pro.identity.sso import saml_metadata  # noqa: PLC0415 -- lazy import
+
+        cleaned = super().clean()
+        cleaned["metadata"] = None
+        upload = cleaned.get("metadata_file")
+        text = cleaned.get("metadata_xml") or ""
+        if upload:
+            if upload.size > saml_metadata.MAX_METADATA_BYTES:
+                self.add_error("metadata_file", _("The file is larger than %(size)s KiB.")
+                               % {"size": saml_metadata.MAX_METADATA_BYTES // 1024})
+                return cleaned
+            try:
+                text = upload.read().decode("utf-8")
+            except UnicodeDecodeError:
+                self.add_error("metadata_file", _("The file is not UTF-8 text."))
+                return cleaned
+        if cleaned.get("use_local_metadata"):
+            if text:
+                try:
+                    cleaned["metadata"] = (text, saml_metadata.parse(text))
+                except saml_metadata.MetadataError as error:
+                    self.add_error("metadata_file" if upload else "metadata_xml", str(error))
+            elif not (self.saved.get("use_local_metadata") and (self.saved.get("idp") or {}).get("entity_id")):
+                self.add_error("metadata_xml", _("Paste or upload the identity provider's metadata."))
+        elif not cleaned.get("metadata_url"):
+            self.add_error("metadata_url", _("Enter the URL of the identity provider's metadata, or use local "
+                                             "metadata."))
+        cleaned["button_text"] = (cleaned.get("button_text") or "").strip() or "Login with SAML"
+        return cleaned
+
+    def values(self):
+        names = ("entity_id", "button_text", "name_id_format", "required_attributes", "use_local_metadata",
+                 "metadata_url", "create_unknown_user", "use_mapped_username", "allow_unknown_attributes",
+                 "responses_signed", "force_authentication")
+        data = {name: self.cleaned_data.get(name) for name in names}
+        data["entity_id"] = (data["entity_id"] or "").strip()
+        if data["use_local_metadata"]:
+            data["metadata_url"] = ""
+        return data
+
+
+class SamlAttributeMappingForm(ClaimMappingForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["claim"].label = _("SAML Attribute")
+
+
+class BaseSamlAttributeMappingFormSet(BaseClaimMappingFormSet):
+    def clean(self):
+        super().clean()
+        if not any(self.errors) and not self.mappings():
+            raise forms.ValidationError(_("At least one mapping is required."))
+
+
+SamlAttributeMappingFormSet = forms.formset_factory(SamlAttributeMappingForm, formset=BaseSamlAttributeMappingFormSet,
+                                                    extra=0, can_delete=True, max_num=20, validate_max=True)
+
+
+class SamlKeyPairForm(forms.Form):
+
+    """Upload an SP key pair (PEM). Write-only: neither field is ever rendered with a value."""
+
+    private_key = forms.CharField(
+        label=_("Private Key (PEM)"), max_length=16384, strip=True,
+        widget=forms.Textarea(attrs={"class": "dd-input font-mono", "rows": 4, "autocomplete": "off",
+                                     "spellcheck": "false"}))
+    certificate = forms.CharField(
+        label=_("Certificate (PEM)"), max_length=16384, strip=True,
+        widget=forms.Textarea(attrs={"class": "dd-input font-mono", "rows": 4, "spellcheck": "false"}))
+
+    def clean(self):
+        from dojo.pro.identity.sso import saml  # noqa: PLC0415 -- lazy import
+
+        cleaned = super().clean()
+        if self.errors:
+            return cleaned
+        try:
+            cleaned["private_key"], cleaned["certificate"] = saml.check_key_pair(cleaned["private_key"],
+                                                                                 cleaned["certificate"])
+        except saml.KeyPairError as error:
+            raise forms.ValidationError(str(error)) from error
+        return cleaned
+
+
+# ---------------------------------------------------------------------------
 # Service users (P4 4.1)
 # ---------------------------------------------------------------------------
 

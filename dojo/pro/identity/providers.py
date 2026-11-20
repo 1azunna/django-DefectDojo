@@ -8,7 +8,10 @@ instance's state:
 - OIDC and the seven OAuth 2.0 providers (``spec.page``) are configured on their Pro settings page, stored in
   ``IdentityProviderConfig``: ``configured`` = a row with every required field and a secret bound to the current
   values; ``enabled`` = configured and its Enable box ticked.
-- SAML, LDAP and SCIM have no page yet: ``configured`` = their library backend is listed in AUTHENTICATION_BACKENDS
+- SAML (P4 4.6) has its own page and the same row (sso/saml.py): ``configured`` = an entity ID, at least one
+  attribute mapping and parsed IdP metadata; ``installed`` = pysaml2, djangosaml2, xmlschema and xmlsec1 present;
+  ``enabled`` = both and its Enable box ticked.
+- LDAP and SCIM have no page yet: ``configured`` = their library backend is listed in AUTHENTICATION_BACKENDS
   (or INSTALLED_APPS for SCIM) by local settings; ``enabled`` = configured and the library installed.
 
 Rows are read at most once per request or task (``dojo.caching``; ``signals.py`` drops the cache on save/delete).
@@ -28,6 +31,7 @@ from dojo.utils import prepare_for_view
 
 ROWS_CACHE_KEY = "dojo.pro.identity.sso_providers"
 OIDC = "oidc"
+SAML = "saml"
 
 # The claims OIDC maps by default, and the DefectDojo fields a claim may feed
 STANDARD_CLAIMS = (("preferred_username", "username"), ("email", "email"), ("given_name", "first_name"),
@@ -111,8 +115,10 @@ def _oauth(key, name, icon, query_value, backend_name, backend_class, key_label,
 SPECS = (
     ProviderSpec(
         key="saml", name="SAML", protocol="SAML 2.0", kind="authentication", beta=False, icon="fa-solid fa-id-card",
-        docs_slug="saml", settings_route="settings/saml", backend="djangosaml2.backends.Saml2Backend",
-        module="djangosaml2", package="djangosaml2", settings_names=("SAML_CONFIG", "SAML_ATTRIBUTE_MAPPING")),
+        docs_slug="saml", settings_route="settings/saml", page=True,
+        backend="dojo.pro.identity.sso.saml.ProSamlBackend", module="djangosaml2", package="djangosaml2",
+        enable_label=_("Enable SAML"), button_text="Login with SAML", button_text_field="button_text",
+        group_label=_("Enable Group Mapping")),
     ProviderSpec(
         key=OIDC, name="OpenID Connect", protocol="OpenID Connect", kind="authentication", beta=False,
         icon="fa-brands fa-openid", docs_slug="oidc", settings_route="settings/oidc", page=True, backend_name="oidc",
@@ -182,7 +188,7 @@ SPECS = (
 )
 SPECS_BY_KEY = {spec.key: spec for spec in SPECS}
 PAGE_SPECS = tuple(spec for spec in SPECS if spec.page)
-SPECS_BY_BACKEND_NAME = {spec.backend_name: spec for spec in PAGE_SPECS}
+SPECS_BY_BACKEND_NAME = {spec.backend_name: spec for spec in PAGE_SPECS if spec.backend_name}
 SPECS_BY_QUERY_VALUE = {spec.query_value: spec for spec in PAGE_SPECS if spec.query_value}
 
 
@@ -234,9 +240,18 @@ class ProviderState:
         try:
             if self.spec.key == OIDC:
                 return reverse("pro_sso_oidc_settings")
+            if self.spec.key == SAML:
+                return reverse("pro_sso_saml_settings")
             return f"{reverse('pro_sso_oauth_settings')}?provider={self.spec.query_value}"
         except NoReverseMatch:
             return ""
+
+    @property
+    def begin_url(self):
+        """Where the login page's button posts: social:begin, or SAML's own begin."""
+        if self.spec.key == SAML:
+            return reverse("pro_saml_begin")
+        return reverse("social:begin", args=[self.spec.backend_name])
 
     @property
     def docs_url(self):
@@ -270,7 +285,23 @@ def _page_state(spec, row, is_installed):
                          has_secret=has_secret)
 
 
+def _saml_state(spec, row, is_installed):
+    from dojo.pro.identity.sso import saml  # noqa: PLC0415 -- lazy import, saml.py imports this module
+
+    if row is None:
+        return ProviderState(spec=spec, installed=is_installed, configured=False, enabled=False)
+    configured = saml.configured(row)
+    return ProviderState(spec=spec, installed=is_installed, configured=configured,
+                         enabled=configured and is_installed and bool(row["enabled"]), values=saml.values(row),
+                         has_secret=saml.has_key_pair(row))
+
+
 def provider_state(spec, rows=None):
+    if spec.key == SAML:
+        from dojo.pro.identity.sso import saml  # noqa: PLC0415 -- lazy import, saml.py imports this module
+
+        rows = saved_rows() if rows is None else rows
+        return _saml_state(spec, rows.get(spec.key), saml.available())
     is_installed = installed(spec.module)
     if spec.page:
         rows = saved_rows() if rows is None else rows

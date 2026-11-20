@@ -269,3 +269,77 @@ class ServiceUser(models.Model):
 
     def __str__(self):
         return self.label
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class SamlIdpMetadata(models.Model):
+
+    """
+    The SAML identity provider's metadata (P4 4.6): one row, written only after it parsed (sso/saml_metadata.py), by
+    the settings page (pasted XML, Use Local SAML Metadata) or by the Celery task that fetches the Remote SAML
+    Metadata URL. Sign-ins read it from here and never fetch it. ``error`` is the last fetch's failure, without the
+    response body.
+    """
+
+    LOCAL = "local"
+    REMOTE = "remote"
+    SOURCES = ((LOCAL, _("Local")), (REMOTE, _("Remote")))
+
+    xml = models.TextField(blank=True, default="")
+    sha256 = models.CharField(max_length=64, blank=True, default="")
+    source = models.CharField(max_length=8, choices=SOURCES, default=LOCAL)
+    url = models.CharField(max_length=1024, blank=True, default="", help_text=_("The URL it was fetched from."))
+    fetched_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=512, blank=True, default="")
+    error_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("SAML Identity Provider Metadata")
+
+    def __str__(self):
+        return "SAML identity provider metadata"
+
+
+class SamlIdentity(models.Model):
+
+    """
+    A SAML identity (the identity provider's entity ID and a persistent NameID) linked to an account: a returning user
+    is found by it only. ``identity_key`` is the SHA-256 of both, which is also the uid of its ``SSOIdentityTombstone``
+    (provider ``saml``) once the link is deleted. Linking one marks the account SSO-linked (signals.py).
+    """
+
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    identity_key = models.CharField(max_length=64, unique=True)
+    issuer = models.CharField(max_length=1024)
+    name_id = models.CharField(max_length=1024)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_login_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("SAML Identity")
+        verbose_name_plural = _("SAML Identities")
+
+    def __str__(self):
+        return f"SAML identity of user {self.user_id}"
+
+
+class SamlAssertionUse(models.Model):
+
+    """
+    An assertion already consumed (the SHA-256 of its issuer and ID), kept until it expires: the replay cache. A second
+    response carrying the same assertion is refused even in a session that holds a matching request.
+    """
+
+    assertion_key = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        verbose_name = _("SAML Assertion Use")
+
+    def __str__(self):
+        return f"SAML assertion {self.assertion_key[:12]}"

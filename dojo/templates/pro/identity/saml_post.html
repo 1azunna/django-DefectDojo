@@ -1,0 +1,12 @@
+{% extends "pro/identity/_login_frame.html" %}
+{% load i18n %}
+{# SAML begin with the IdP's HTTP-POST binding: posts the AuthnRequest to the IdP. identity.js submits it; the button is the no-script path. #}
+{% block mfa_title %}{% trans "Signing you in" %}{% endblock %}
+{% block mfa_card %}
+    <form method="post" action="{{ target }}" data-pro-sso-autosubmit>
+        <input type="hidden" name="SAMLRequest" value="{{ saml_request }}">
+        {% if relay_state %}<input type="hidden" name="RelayState" value="{{ relay_state }}">{% endif %}
+        <p class="login-subtitle">{% trans "Continuing to SAML…" %}</p>
+        <button class="btn btn-primary login-btn" type="submit">{% trans "Continue" %}</button>
+    </form>
+{% endblock %}

@@ -58,6 +58,11 @@ def safe_next(request, target):
     return ""
 
 
+def _name(state):
+    """The provider's social-core backend name, or its registry key for SAML (which has none)."""
+    return state.backend_name or state.key
+
+
 def _enabled_or_404(backend):
     state = providers.enabled_state_for_backend(backend)
     if state is None:
@@ -81,11 +86,11 @@ def _throttled(request, state, *, per_provider=False):
     limited = is_ratelimited(request=request, group=SSO_RATE_GROUP_IP, key="ip", rate=SSO_RATE_PER_IP, method=ALL,
                              increment=True)
     if per_provider:
-        limited = is_ratelimited(request=request, group=f"{SSO_RATE_GROUP_PROVIDER}.{state.backend_name}", key="ip",
+        limited = is_ratelimited(request=request, group=f"{SSO_RATE_GROUP_PROVIDER}.{_name(state)}", key="ip",
                                  rate=SSO_RATE_PER_PROVIDER, method=ALL, increment=True) or limited
     if not limited:
         return None
-    logger.warning("SSO sign-in with %s rate-limited from %s", state.backend_name, request.META.get("REMOTE_ADDR"))
+    logger.warning("SSO sign-in with %s rate-limited from %s", _name(state), request.META.get("REMOTE_ADDR"))
     request.session[SESSION_SSO_FAILED] = True
     messages.add_message(request, messages.ERROR, SSO_TOO_MANY, extra_tags="alert-danger")
     return render(request, "dojo/login.html", {"form": AuthenticationForm(request)}, status=429)
@@ -95,14 +100,14 @@ def _failed(request, state, error, signed_in_before):
     code = getattr(error, "code", "") or type(error).__name__
     stage = getattr(error, "stage", "") or ""
     # Never the exception text: it can carry the provider's own error description
-    logger.warning("SSO sign-in with %s failed: %s (code=%s, stage=%s)", state.backend_name, type(error).__name__,
+    logger.warning("SSO sign-in with %s failed: %s (code=%s, stage=%s)", _name(state), type(error).__name__,
                    code, stage)
     facts = {"code": code, "stage": stage, "error": type(error).__name__}
     # The ledger row and the Diagnostics event. The callback's parameters are details: kept only during a capture,
     # without the authorization code, state and other credentials (ledger.clean_details)
     ledger.record_login_attempt(request, state.key, "failure", error=code,
                                 details={**facts, "callback": {**request.GET.dict(), **request.POST.dict()}},
-                                diagnostic={"backend_name": state.backend_name, **facts})
+                                diagnostic={"backend_name": _name(state), **facts})
     if request.user.is_authenticated and request.user.pk != signed_in_before:
         logout(request)  # the account changes were rolled back: never keep a session for them
     request.session[SESSION_SSO_FAILED] = True
@@ -114,7 +119,7 @@ def _failed(request, state, error, signed_in_before):
 
 def _unexpected(state, error):
     """Log an error that is not social-auth's own: its type and stack frames, never its text or local values."""
-    logger.error("Unexpected %s during SSO sign-in with %s:\n%s", type(error).__name__, state.backend_name,
+    logger.error("Unexpected %s during SSO sign-in with %s:\n%s", type(error).__name__, _name(state),
                  "".join(traceback.format_tb(error.__traceback__)))
 
 

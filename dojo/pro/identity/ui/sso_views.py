@@ -110,6 +110,10 @@ def validate_settings(request, key):
     spec = providers.spec_for(key)
     if spec is None or not spec.page:
         raise Http404
+    if spec.key == providers.SAML:
+        from dojo.pro.identity.ui.saml_views import validate_saml  # noqa: PLC0415 -- lazy import, import cycle
+
+        return validate_saml(request)
     row = _row(spec)
     form = ProviderSettingsForm(spec, row, request.POST)
     form.is_valid()

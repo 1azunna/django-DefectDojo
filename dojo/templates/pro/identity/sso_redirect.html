@@ -3,7 +3,7 @@
 {# Auto-Redirect (Login Settings): posts to the single enabled provider's begin URL. identity.js submits it; the button is the no-script path. #}
 {% block mfa_title %}{% trans "Signing you in" %}{% endblock %}
 {% block mfa_card %}
-    <form method="post" action="{% url 'social:begin' provider.backend_name %}" data-pro-sso-autosubmit>
+    <form method="post" action="{{ provider.begin_url }}" data-pro-sso-autosubmit>
         {% csrf_token %}
         {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
         <p class="login-subtitle">{% blocktrans with name=provider.name %}Continuing to {{ name }}…{% endblocktrans %}</p>

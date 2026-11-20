@@ -1,6 +1,7 @@
 from django.urls import include, path
 
-from dojo.pro.identity.ui import access_views, service_user_views, sso_views, views
+from dojo.pro.identity.sso import saml_views as saml_sign_in
+from dojo.pro.identity.ui import access_views, saml_views, service_user_views, sso_views, views
 
 urlpatterns = [
     path("settings/mfa", views.mfa_settings, name="pro_mfa_settings"),
@@ -15,11 +16,19 @@ urlpatterns = [
     path("user/<int:uid>/reset-mfa", views.mfa_reset, name="pro_mfa_reset"),
     # Token or session authenticated, served under api/v2/ like McpEndpoint (dojo/pro/connectors/ui/urls.py)
     path("api/v2/users/<int:pk>/reset_mfa/", views.MFAResetAPIView.as_view(), name="pro_mfa_reset_api"),
+    # SAML sign-in (P4 4.6), before social:begin so login/saml/ is SAML's own begin
+    path("login/saml/", saml_sign_in.begin, name="pro_saml_begin"),
+    path("saml2/acs/", saml_sign_in.acs, name="pro_saml_acs"),
+    path("saml2/metadata/", saml_sign_in.metadata, name="pro_saml_metadata"),
     # SSO: social:begin (login/<backend>/) and social:complete (complete/<backend>/), then the settings pages
     path("", include("dojo.pro.identity.sso.urls")),
     path("settings/oidc", sso_views.oidc_settings, name="pro_sso_oidc_settings"),
     path("settings/oidc/initial", sso_views.oidc_settings_data, name="pro_sso_oidc_settings_data"),
     path("settings/oauth", sso_views.oauth_settings, name="pro_sso_oauth_settings"),
+    path("settings/saml", saml_views.saml_settings, name="pro_sso_saml_settings"),
+    path("settings/saml/initial", saml_views.saml_settings_data, name="pro_sso_saml_settings_data"),
+    path("settings/saml/key-pair", saml_views.saml_key_pair, name="pro_sso_saml_key_pair"),
+    path("settings/saml/refresh-metadata", saml_views.saml_refresh_metadata, name="pro_sso_saml_refresh_metadata"),
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),

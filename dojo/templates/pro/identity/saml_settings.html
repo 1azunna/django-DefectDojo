@@ -1,0 +1,150 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}sso-settings{% endblock %}
+{% block pro_icon %}{{ spec.icon }}{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "Let users sign in with a SAML 2.0 identity provider. One configuration per instance." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-pro-sso data-validate-url="{% url 'pro_sso_validate' 'saml' %}">
+    {% if missing %}
+        <div class="dd-alert dd-alert--warning" role="status" data-pro-saml-missing><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div><p class="m-0">{% blocktrans with names=missing|join:", " %}SAML sign-in is unavailable: not installed in this image: {{ names }}. Settings can be saved; nobody can sign in with SAML until the image is rebuilt with the pinned requirements.{% endblocktrans %}</p></div>
+        </div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data" novalidate autocomplete="off" class="flex flex-col gap-4" data-pro-sso-form>
+        {% csrf_token %}
+        <section class="dd-card" aria-labelledby="pro-saml-settings-title">
+            <header class="dd-card__header">
+                <h2 class="dd-card__title flex items-center gap-2" id="pro-saml-settings-title">{{ title }}
+                    <a class="text-text-muted" href="{% url 'pro_audit_log' %}?model=identityproviderconfig" title="{% trans 'Show the changes in Audit Logs' %}" aria-label="{% trans 'Show the changes in Audit Logs' %}"><i class="fa-regular fa-clock" aria-hidden="true"></i></a>
+                </h2>
+                <div class="dd-card__actions">
+                    {% if state.enabled %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Enabled" %}</span>{% elif state.configured %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Disabled" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not configured" %}</span>{% endif %}
+                </div>
+            </header>
+            <div class="dd-card__body flex flex-col gap-4">
+                <div class="flex flex-col gap-1">
+                    <span class="font-semibold">{% trans "Assertion Consumer Service (ACS) URL" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Register this URL with the identity provider. It accepts POST only.' %}" aria-hidden="true"></i></span>
+                    <div class="flex items-center gap-2"><input type="text" class="dd-input font-mono" readonly value="{{ sp_urls.acs_url }}" id="pro-saml-acs" aria-label="{% trans 'Assertion Consumer Service (ACS) URL' %}"><button type="button" class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" data-pro-saml-copy="pro-saml-acs" title="{% trans 'Copy' %}" aria-label="{% trans 'Copy' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button></div>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <span class="font-semibold">{% trans "SP Metadata URL" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Give this URL to the identity provider. It is served once an Entity ID is saved.' %}" aria-hidden="true"></i></span>
+                    <div class="flex items-center gap-2"><input type="text" class="dd-input font-mono" readonly value="{{ sp_urls.metadata_url }}" id="pro-saml-metadata" aria-label="{% trans 'SP Metadata URL' %}"><button type="button" class="dd-btn dd-btn--outlined dd-btn--sm dd-btn--icon" data-pro-saml-copy="pro-saml-metadata" title="{% trans 'Copy' %}" aria-label="{% trans 'Copy' %}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button></div>
+                </div>
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ slo_unavailable }}">&mdash;</span> {% trans "Single Logout URL (Redirect)" %}</div>
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ slo_unavailable }}">&mdash;</span> {% trans "Single Logout URL (POST)" %}</div>
+
+                {% if form.non_field_errors %}
+                    <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+                {% endif %}
+                {% with field=form.entity_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.button_text %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ slo_unavailable }}">&mdash;</span> {% trans "Logout URL" %}</div>
+                {% with field=form.name_id_format %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.required_attributes %}{% include "pro/connectors/_field.html" %}{% endwith %}
+
+                <fieldset class="flex flex-col gap-2" data-pro-sso-claims>
+                    <legend class="font-semibold">{% trans "Attribute Mapping" %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span> <i class="fa-regular fa-circle-question text-text-muted" title="{% trans 'Which assertion attribute feeds each DefectDojo field. Email links an existing local account on its first sign-in; a username never does.' %}" aria-hidden="true"></i></legend>
+                    {{ claims.management_form }}
+                    {% for error in claims.non_form_errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                    <ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-claim-rows>
+                        {% for row in claims %}
+                            <li class="flex flex-wrap items-center gap-2" data-pro-sso-claim-row>
+                                <label class="sr-only" for="{{ row.claim.id_for_label }}">{{ row.claim.label }}</label>{{ row.claim }}
+                                <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+                                <label class="sr-only" for="{{ row.field.id_for_label }}">{{ row.field.label }}</label>{{ row.field }}
+                                <span hidden>{{ row.DELETE }}</span>
+                                <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-sso-claim-remove title="{% trans 'Remove' %}" aria-label="{% trans 'Remove this mapping' %}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                                {% for error in row.claim.errors %}<p class="text-sm m-0 w-full" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                    <p class="text-sm text-text-muted m-0" data-pro-sso-claim-empty{% if claims.initial_form_count %} hidden{% endif %}>{% trans "No attributes are mapped yet. At least one mapping is required." %}</p>
+                    <template data-pro-sso-claim-template>
+                        <li class="flex flex-wrap items-center gap-2" data-pro-sso-claim-row>
+                            <label class="sr-only" for="id_claims-__prefix__-claim">{{ claims.empty_form.claim.label }}</label>{{ claims.empty_form.claim }}
+                            <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+                            <label class="sr-only" for="id_claims-__prefix__-field">{{ claims.empty_form.field.label }}</label>{{ claims.empty_form.field }}
+                            <span hidden>{{ claims.empty_form.DELETE }}</span>
+                            <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-sso-claim-remove title="{% trans 'Remove' %}" aria-label="{% trans 'Remove this mapping' %}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+                        </li>
+                    </template>
+                    <button type="button" class="dd-btn dd-btn--outlined w-full" style="border-style: dashed;" data-pro-sso-claim-add><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Attribute Mapping" %}</button>
+                </fieldset>
+
+                {% with field=form.use_local_metadata %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex flex-col gap-4" data-pro-saml-remote>
+                    {% with field=form.metadata_url %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                </div>
+                <div class="flex flex-col gap-4" data-pro-saml-local>
+                    {% with field=form.metadata_xml %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=form.metadata_file %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                </div>
+                <div class="flex flex-col gap-1 text-sm" data-pro-saml-metadata-state>
+                    {% if idp.entity_id %}
+                        <p class="m-0"><span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Metadata stored" %}</span> {% blocktrans with entity=idp.entity_id certificates=idp.certificates|length %}Identity provider {{ entity }}, signing certificates: {{ certificates }}.{% endblocktrans %}{% if metadata.fetched_at %} <span class="text-text-muted">{% trans "Stored" %} {{ metadata.fetched_at|date:"DATETIME_FORMAT" }} ({{ metadata.get_source_display }})</span>{% endif %}</p>
+                    {% else %}
+                        <p class="m-0"><span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "No metadata" %}</span> {% trans "Sign-in stays unavailable until the identity provider's metadata is stored." %}</p>
+                    {% endif %}
+                    {% if metadata.error %}<p class="m-0" style="color: var(--dd-danger);" role="alert">{% trans "Last fetch failed:" %} {{ metadata.error }}{% if metadata.error_at %} ({{ metadata.error_at|date:"DATETIME_FORMAT" }}){% endif %}</p>{% endif %}
+                </div>
+
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>
+                {% with field=form.create_unknown_user %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.use_mapped_username %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.allow_unknown_attributes %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <label class="inline-flex items-center gap-2 font-semibold"><input type="checkbox" class="dd-checkbox" checked disabled> {% trans "Sign Assertions" %} <span class="dd-unavailable" title="{{ assertions_always }}"></span></label>
+                {% with field=form.responses_signed %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ slo_unavailable }}">&mdash;</span> {% trans "Sign Logout Requests" %}</div>
+                {% with field=form.force_authentication %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ debug_unavailable }}">&mdash;</span> {% trans "Enable SAML Debugging" %}</div>
+                {% with field=form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+        </section>
+        <div class="flex flex-wrap items-center gap-3">
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+            <button type="button" class="dd-btn dd-btn--outlined" data-pro-sso-validate><i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> {% trans "Validate Config" %}</button>
+            {% if idp.entity_id or form.metadata_url.value %}{% if not form.use_local_metadata.value %}<button type="submit" form="pro-saml-refresh" class="dd-btn dd-btn--ghost"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Fetch Metadata Now" %}</button>{% endif %}{% endif %}
+        </div>
+    </form>
+    <form method="post" action="{% url 'pro_sso_saml_refresh_metadata' %}" id="pro-saml-refresh" hidden>{% csrf_token %}</form>
+    <section class="dd-card" aria-labelledby="pro-sso-validate-title" data-pro-sso-results hidden>
+        <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sso-validate-title">{% trans "Validation Results" %}</h2></header>
+        <div class="dd-card__body"><ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-result-list aria-live="polite"></ul></div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="pro-saml-key-title" data-pro-saml-key>
+        <header class="dd-card__header">
+            <h2 class="dd-card__title" id="pro-saml-key-title">{% trans "Service Provider Key Pair" %}</h2>
+            <div class="dd-card__actions">{% if key_pair %}<span class="dd-tag dd-tag--ok dd-tag--sm" data-key-state="set">{% if key_source == "uploaded" %}{% trans "Uploaded" %}{% else %}{% trans "Generated" %}{% endif %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm" data-key-state="not-set">{% trans "Not set" %}</span>{% endif %}</div>
+        </header>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% trans "Published in the SP metadata and used to decrypt encrypted assertions. The private key is stored encrypted and is never shown again." %}</p>
+            {% if key_pair %}
+                <dl class="grid gap-1 m-0 text-sm" style="grid-template-columns: max-content 1fr;">
+                    <dt class="font-semibold">{% trans "Subject" %}</dt><dd class="m-0 break-all">{{ key_pair.subject }}</dd>
+                    <dt class="font-semibold">{% trans "SHA-256 fingerprint" %}</dt><dd class="m-0 font-mono break-all">{{ key_pair.sha256 }}</dd>
+                    <dt class="font-semibold">{% trans "Expires" %}</dt><dd class="m-0">{{ key_pair.not_after }}</dd>
+                </dl>
+            {% endif %}
+            <div class="flex flex-wrap items-center gap-3">
+                <form method="post" action="{% url 'pro_sso_saml_key_pair' %}" class="m-0" data-pro-saml-confirm="{% if key_pair %}{% trans 'Replace the SP key pair? The identity provider needs the new SP metadata.' %}{% endif %}">{% csrf_token %}<input type="hidden" name="action" value="generate"><button type="submit" class="dd-btn dd-btn--outlined"><i class="fa-solid fa-key" aria-hidden="true"></i> {% trans "Generate Key Pair" %}</button></form>
+                {% if key_pair %}<form method="post" action="{% url 'pro_sso_saml_key_pair' %}" class="m-0" data-pro-saml-confirm="{% trans 'Remove the SP key pair? Encrypted assertions can no longer be read.' %}">{% csrf_token %}<input type="hidden" name="action" value="remove"><button type="submit" class="dd-btn dd-btn--ghost"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> {% trans "Remove Key Pair" %}</button></form>{% endif %}
+            </div>
+            <details>
+                <summary class="cursor-pointer font-semibold">{% trans "Upload a key pair" %}</summary>
+                <form method="post" action="{% url 'pro_sso_saml_key_pair' %}" class="flex flex-col gap-3 mt-3" autocomplete="off">
+                    {% csrf_token %}<input type="hidden" name="action" value="upload">
+                    {% with field=key_form.private_key %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    {% with field=key_form.certificate %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                    <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-upload" aria-hidden="true"></i> {% trans "Save Key Pair" %}</button></div>
+                </form>
+            </details>
+        </div>
+    </section>
+    {% include "pro/identity/_login_attempts.html" with backend="saml" name="SAML" %}
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+{% endblock %}

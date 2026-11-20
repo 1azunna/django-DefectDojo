@@ -638,6 +638,8 @@ LOGIN_EXEMPT_URLS = (
     rf"^{URL_PREFIX}oauth/register/?$",  # Pro: MCP OAuth Dynamic Client Registration (rate-limited)
     rf"^{URL_PREFIX}mcp/?$",  # Pro: MCP endpoint (REST API token or MCP OAuth token only)
     rf"^{URL_PREFIX}(?:login|complete)/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO begin and callback under URL_PREFIX
+    rf"^{URL_PREFIX}saml2/acs/$",  # Pro: SAML Assertion Consumer Service (POST only; the signed assertion is the credential)
+    rf"^{URL_PREFIX}saml2/metadata/$",  # Pro: SAML SP metadata (public by design, rate-limited)
     rf"^{URL_PREFIX}calendar/feed\.ics$",  # Pro: Calendar Feeds (iCal subscription; its ?token= is the only credential)
     rf"^{URL_PREFIX}api/webhooks/in/[^/]+/[^/]+/?$",  # Pro: Triage Engine webhook receivers (the URL token is the credential; off until a superuser turns receivers on)
 )
@@ -660,6 +662,7 @@ READ_ONLY_MODE_EXEMPT_URLS = (
     rf"^{URL_PREFIX}oauth/(?:token|revoke|register)/?$",  # Pro: MCP OAuth token, revocation and client registration
     rf"^{URL_PREFIX}login/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO sign-in start
     rf"^{URL_PREFIX}complete/[^/]+/?$",  # Pro: SSO callback under URL_PREFIX
+    rf"^{URL_PREFIX}(?:login/saml|saml2/acs)/$",  # Pro: SAML sign-in start and Assertion Consumer Service
 )
 
 # Inbound webhooks blocked by read-only mode get a 503 with Retry-After instead of a redirect.
@@ -905,6 +908,7 @@ AUTHENTICATION_BACKENDS = (
     "dojo.pro.identity.sso.backends.ProAuth0OAuth2",
     "dojo.pro.identity.sso.backends.ProGitLabOAuth2",
     "dojo.pro.identity.sso.backends.ProGithubEnterpriseOAuth2",
+    "dojo.pro.identity.sso.saml.ProSamlBackend",  # Pro: SAML 2.0 (4.6), session-only; imports without pysaml2
 )
 SOCIAL_AUTH_URL_NAMESPACE = "social"
 SOCIAL_AUTH_SANITIZE_REDIRECTS = True
@@ -1359,6 +1363,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-identity-purge-login-attempts": {
         "task": "dojo.pro.identity.tasks.purge_login_attempts",
         "schedule": crontab(hour=5, minute=15),
+    },
+    "pro-identity-refresh-saml-metadata": {  # Pro: SAML 2.0 (4.6), Remote SAML Metadata, fetched only here
+        "task": "dojo.pro.identity.tasks.refresh_saml_metadata",
+        "schedule": crontab(hour=4, minute=45),
     },
     "pro-scan-cadence-evaluate-hourly": {
         "task": "dojo.pro.compliance.tasks.evaluate_scan_cadence",
