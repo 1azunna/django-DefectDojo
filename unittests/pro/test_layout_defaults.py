@@ -115,7 +115,9 @@ class LayoutDefaultsTests(DojoTestCase):
         response = self._client(self.admin).get(reverse("pro_layout_defaults"))
         self.assertContains(response, 'data-ld-unavailable="page_layouts"')
         self.assertContains(response, "This edition has no saved page layouts.")
-        self.assertContains(response, 'data-ld-unavailable="table_views"')
+        # Saved table views exist since P5 5.5: the instance picks a default shared view per table instead.
+        self.assertNotContains(response, 'data-ld-unavailable="table_views"')
+        self.assertContains(response, "data-ld-table-views")
         response = self._client(self.admin).get(reverse("pro_default_profile_create"))
         self.assertContains(response, "data-ld-groups-unavailable")
         self.assertNotContains(response, 'name="groups"')

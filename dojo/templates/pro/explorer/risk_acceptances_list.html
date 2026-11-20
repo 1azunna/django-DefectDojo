@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize display_tags %}
+{% load i18n static humanize display_tags pro_shell %}
 {% block pro_page_key %}risk-acceptances{% endblock %}
 {% block pro_icon %}fa-solid fa-circle-check{% endblock %}
 {% block pro_title %}{% trans "All Risk Acceptances" %}{% endblock %}
@@ -19,6 +19,7 @@
                     <input id="pro-ra-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
                 </span>
             </form>
+            {% pro_table_views "explorer_risk_acceptances" %}
             {% include "pro/explorer/_table_tools.html" with table="risk-acceptances" %}
             <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
         </div>

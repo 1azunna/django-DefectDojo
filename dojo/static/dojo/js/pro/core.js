@@ -54,6 +54,17 @@
  *     Opt out: data-dd-native on a select or an ancestor, <html data-dd-native-selects>, or
  *     DDPro.select.auto = false before DOMContentLoaded (the shims then call the real plugins).
  *
+ * DDPro.tableViews(rootEl, config)
+ *     config (table_views.picker_context): { key, columns, storage, endpoint, defaultEndpoint, active, views, path }.
+ *     The saved-view "Default" picker (P5 5.5) rendered by pro/shell/_table_views.html; started automatically for
+ *     every [data-pro-table-views] on the page, before the page's own table script runs. rootEl's json_script
+ *     config carries the endpoints, the table's registered columns and the active view. Applying a view writes its
+ *     columns and density where the page's script keeps them in this browser (explorer.js or remediation.js) and
+ *     navigates to the view's URL (?<its query>&tv=<id>), where the server re-runs the page's authorized query and
+ *     redirects nothing it may not show; the active view's column order is applied on load. Save as New / Update
+ *     post the current columns, density and query string; Reset All Preferences clears this browser's layout and
+ *     the caller's own default for the table. DOM text is set with textContent.
+ *
  * Events: document dispatches CustomEvent 'dd:themechange' with detail { theme, pref }.
  */
 (function () {
@@ -1150,6 +1161,271 @@
     };
     // Installed now, before the pages' jQuery ready handlers call .chosen() / .select2().
     installShims();
+
+    /* ---------------- saved table views (P5 5.5) ---------------- */
+
+    function tvStore(kind, table) {
+        // Mirrors where explorer.js and remediation.js keep a table's columns and density.
+        if (kind === 'remediation') {
+            return {
+                tableEl: function () { return document.querySelector('[data-rem-table-key="' + table + '"]'); },
+                densityEl: function () { return document.querySelector('[data-rem-density]'); },
+                write: function (all, visible, density) {
+                    try {
+                        window.localStorage.setItem('dd.rem.columns.' + table, visible.join(','));
+                        window.localStorage.setItem('dd.rem.density', density === 'compact' ? 'compact' : 'comfortable');
+                    } catch (e) { /* optional */ }
+                },
+                clear: function () {
+                    try { window.localStorage.removeItem('dd.rem.columns.' + table); window.localStorage.removeItem('dd.rem.density'); } catch (e) { /* optional */ }
+                }
+            };
+        }
+        return {
+            tableEl: function () { return document.querySelector('[data-pro-table="' + table + '"]'); },
+            densityEl: function () { return document.querySelector('[data-pro-density="' + table + '"]'); },
+            write: function (all, visible, density) {
+                var hidden = all.filter(function (k) { return visible.indexOf(k) === -1; });
+                try {
+                    window.localStorage.setItem('dd.pro.explorer.cols.' + table, JSON.stringify(hidden));
+                    window.localStorage.setItem('dd.pro.explorer.density.' + table, JSON.stringify(density === 'compact'));
+                } catch (e) { /* optional */ }
+            },
+            clear: function () {
+                try {
+                    window.localStorage.removeItem('dd.pro.explorer.cols.' + table);
+                    window.localStorage.removeItem('dd.pro.explorer.density.' + table);
+                } catch (e) { /* optional */ }
+            }
+        };
+    }
+
+    function tvReorder(tableEl, order) {
+        // Permute each row's [data-col] cells among the slots they already occupy, so other cells stay put.
+        if (!tableEl || !order || !order.length) { return; }
+        var rank = function (key) { var i = order.indexOf(key); return i === -1 ? order.length : i; };
+        tableEl.querySelectorAll('tr').forEach(function (tr) {
+            var cells = Array.prototype.filter.call(tr.children, function (c) { return c.hasAttribute('data-col'); });
+            if (cells.length < 2) { return; }
+            var slots = cells.map(function (c) { return Array.prototype.indexOf.call(tr.children, c); });
+            var sorted = cells.map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) {
+                return (rank(a.c.getAttribute('data-col')) - rank(b.c.getAttribute('data-col'))) || (a.i - b.i);
+            }).map(function (x) { return x.c; });
+            cells.forEach(function (c) { tr.removeChild(c); });
+            sorted.forEach(function (c, i) { tr.insertBefore(c, tr.children[slots[i]] || null); });
+        });
+    }
+
+    function tvQuery() {
+        var params = new URLSearchParams(window.location.search);
+        params.delete('page');
+        params.delete('tv');
+        return params.toString();
+    }
+
+    DDPro.tableViews = function (rootEl, opts) {
+        if (!rootEl || rootEl.__ddTableViews) { return; }
+        rootEl.__ddTableViews = true;
+        var cfg = opts || {};
+        var key = cfg.key;
+        var all = cfg.columns || [];
+        var store = tvStore(cfg.storage && cfg.storage.kind, cfg.storage && cfg.storage.table);
+        var marker = 'dd.pro.tv.applied.' + key;
+        var menu = rootEl.querySelector('[data-pro-tv-menu]');
+        var dialog = rootEl.querySelector('[data-pro-tv-dialog]');
+        var editing = null; // view id being updated, or null for a new view
+
+        function readMarker() { try { return window.localStorage.getItem(marker); } catch (e) { return null; } }
+        function writeMarker(v) { try { if (v === null) { window.localStorage.removeItem(marker); } else { window.localStorage.setItem(marker, v); } } catch (e) { /* optional */ } }
+        function apply(id, view) {
+            store.write(all, view.columns, view.density);
+            writeMarker(id + ':' + view.updated);
+        }
+
+        // On load: a view applied by URL writes its layout once (later Columns/density tweaks then stick), and its
+        // column order is applied every time.
+        if (cfg.active) {
+            if (readMarker() !== cfg.active.id + ':' + cfg.active.updated) { apply(cfg.active.id, cfg.active); }
+            var reorder = function () { tvReorder(store.tableEl(), cfg.active.columns); };
+            if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', reorder); } else { reorder(); }
+        } else if (cfg.builtIn && readMarker() !== null) {
+            store.clear();
+            writeMarker(null);
+        }
+
+        if (menu) {
+            menu.addEventListener('toggle', function (e) {
+                if (e.newState !== 'open') { return; }
+                var invoker = rootEl.querySelector('[popovertarget="' + menu.id + '"]');
+                if (!invoker) { return; }
+                var r = invoker.getBoundingClientRect();
+                menu.style.position = 'fixed';
+                menu.style.inset = 'auto';
+                menu.style.margin = '0';
+                menu.style.top = Math.round(r.bottom + 6) + 'px';
+                var width = menu.offsetWidth || 320;
+                menu.style.left = Math.round(Math.min(Math.max(8, r.left), window.innerWidth - width - 8)) + 'px';
+                menu.style.maxHeight = Math.max(160, window.innerHeight - r.bottom - 16) + 'px';
+                menu.style.overflowY = 'auto';
+            });
+        }
+
+        function fail(err) { DDPro.toast((err && err.message) || 'Request failed', 'error'); }
+        function go(href) { window.location.assign(href); }
+        function viewHref(id, query) { return cfg.path + '?' + (query ? query + '&' : '') + 'tv=' + id; }
+
+        function currentColumns() {
+            var tableEl = store.tableEl();
+            var order = [];
+            if (tableEl) {
+                tableEl.querySelectorAll('thead th[data-col]').forEach(function (th) {
+                    var k = th.getAttribute('data-col');
+                    if (all.indexOf(k) !== -1) { order.push({ key: k, label: th.textContent.trim() || k, on: !th.hidden }); }
+                });
+            }
+            all.forEach(function (k) {
+                if (!order.some(function (o) { return o.key === k; })) { order.push({ key: k, label: k, on: false }); }
+            });
+            return order;
+        }
+        function currentDensity() {
+            var d = store.densityEl();
+            return d && d.getAttribute('aria-pressed') === 'true' ? 'compact' : 'comfortable';
+        }
+
+        function columnRow(list, col) {
+            var li = document.createElement('li');
+            li.className = 'flex items-center gap-2';
+            li.setAttribute('data-key', col.key);
+            var label = document.createElement('label');
+            label.className = 'flex flex-1 items-center gap-2 m-0 font-normal text-sm';
+            var cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.className = 'dd-checkbox';
+            cb.checked = col.on;
+            var text = document.createElement('span');
+            text.textContent = col.label;
+            label.appendChild(cb);
+            label.appendChild(text);
+            li.appendChild(label);
+            [['up', 'fa-arrow-up'], ['down', 'fa-arrow-down']].forEach(function (pair) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'dd-btn dd-btn--text dd-btn--icon dd-btn--sm';
+                var name = list.getAttribute('data-' + pair[0]) + ': ' + col.label;
+                b.setAttribute('aria-label', name);
+                b.title = name;
+                var i = document.createElement('i');
+                i.className = 'fa-solid ' + pair[1];
+                i.setAttribute('aria-hidden', 'true');
+                b.appendChild(i);
+                b.addEventListener('click', function () {
+                    var sibling = pair[0] === 'up' ? li.previousElementSibling : li.nextElementSibling;
+                    if (!sibling) { return; }
+                    if (pair[0] === 'up') { list.insertBefore(li, sibling); } else { list.insertBefore(sibling, li); }
+                    b.focus();
+                });
+                li.appendChild(b);
+            });
+            list.appendChild(li);
+        }
+
+        function openDialog(viewId, name) {
+            if (!dialog) { return; }
+            editing = viewId;
+            var title = dialog.querySelector('[data-pro-tv-title]');
+            title.textContent = title.getAttribute(viewId ? 'data-update' : 'data-new');
+            dialog.querySelector('[data-pro-tv-field="name"]').value = name || '';
+            var shared = dialog.querySelector('[data-pro-tv-field="shared"]');
+            if (shared) { shared.checked = false; shared.closest('label').hidden = !!viewId; }
+            var density = dialog.querySelector('[data-pro-tv-field="density"]');
+            density.value = currentDensity();
+            if (DDPro.select && DDPro.select.refresh) { DDPro.select.refresh(density); }
+            var list = dialog.querySelector('[data-pro-tv-columns]');
+            list.replaceChildren();
+            currentColumns().forEach(function (col) { columnRow(list, col); });
+            var error = dialog.querySelector('[data-pro-tv-error]');
+            error.hidden = true;
+            error.textContent = '';
+            if (menu && menu.hidePopover) { try { menu.hidePopover(); } catch (e) { /* closed */ } }
+            dialog.showModal();
+            dialog.querySelector('[data-pro-tv-field="name"]').focus();
+        }
+
+        function submitDialog() {
+            var error = dialog.querySelector('[data-pro-tv-error]');
+            var columns = [];
+            dialog.querySelectorAll('[data-pro-tv-columns] li').forEach(function (li) {
+                if (li.querySelector('input[type=checkbox]').checked) { columns.push(li.getAttribute('data-key')); }
+            });
+            var state = { columns: columns, density: dialog.querySelector('[data-pro-tv-field="density"]').value, query: tvQuery() };
+            var body = { name: dialog.querySelector('[data-pro-tv-field="name"]').value, state: state };
+            var shared = dialog.querySelector('[data-pro-tv-field="shared"]');
+            if (!editing && shared) { body.shared = shared.checked; }
+            var url = editing ? cfg.endpoint + '/' + editing : cfg.endpoint;
+            DDPro.fetchJSON(url, { method: 'POST', body: body }).then(function (view) {
+                apply(view.id, view);
+                dialog.close();
+                go(viewHref(view.id, view.query));
+            }).catch(function (err) {
+                error.textContent = (err && err.message) || 'Request failed';
+                error.hidden = false;
+            });
+        }
+
+        if (dialog) {
+            dialog.querySelector('form').addEventListener('submit', function (e) { e.preventDefault(); submitDialog(); });
+            dialog.querySelectorAll('[data-pro-tv-close]').forEach(function (b) { b.addEventListener('click', function () { dialog.close(); }); });
+        }
+
+        rootEl.addEventListener('click', function (e) {
+            var t = e.target.closest('[data-pro-tv-apply], [data-pro-tv-builtin], [data-pro-tv-default], [data-pro-tv-delete], [data-pro-tv-save], [data-pro-tv-update], [data-pro-tv-reset]');
+            if (!t || !rootEl.contains(t)) { return; }
+            if (t.hasAttribute('data-pro-tv-apply')) {
+                var id = t.getAttribute('data-pro-tv-apply');
+                var view = cfg.views && cfg.views[id];
+                if (view) { apply(id, view); }
+                return; // the link navigates
+            }
+            if (t.hasAttribute('data-pro-tv-builtin')) {
+                store.clear();
+                writeMarker(null);
+                return;
+            }
+            e.preventDefault();
+            if (t.hasAttribute('data-pro-tv-default')) {
+                var on = t.getAttribute('aria-pressed') !== 'true';
+                DDPro.fetchJSON(cfg.defaultEndpoint, { method: 'POST', body: { view: on ? Number(t.getAttribute('data-pro-tv-default')) : null } })
+                    .then(function () { window.location.reload(); }).catch(fail);
+            } else if (t.hasAttribute('data-pro-tv-delete')) {
+                if (!window.confirm(t.getAttribute('aria-label') + '?')) { return; }
+                DDPro.fetchJSON(cfg.endpoint + '/' + t.getAttribute('data-pro-tv-delete'), { method: 'POST', body: { op: 'delete' } })
+                    .then(function () { go(cfg.path + '?tv=default'); }).catch(fail);
+            } else if (t.hasAttribute('data-pro-tv-save')) {
+                openDialog(null, '');
+            } else if (t.hasAttribute('data-pro-tv-update')) {
+                openDialog(t.getAttribute('data-pro-tv-update'), t.getAttribute('data-pro-tv-name'));
+            } else if (t.hasAttribute('data-pro-tv-reset')) {
+                store.clear();
+                writeMarker(null);
+                DDPro.fetchJSON(cfg.defaultEndpoint, { method: 'POST', body: { view: null } })
+                    .catch(function () { /* restricted users have no own default to clear */ })
+                    .then(function () { go(cfg.path + '?tv=default'); });
+            }
+        });
+    };
+
+    function startTableViews() {
+        document.querySelectorAll('[data-pro-table-views]').forEach(function (rootEl) {
+            var data = document.getElementById('pro-tv-config-' + rootEl.getAttribute('data-pro-table-views'));
+            if (!data) { return; }
+            try { DDPro.tableViews(rootEl, JSON.parse(data.textContent)); } catch (e) { /* malformed config: picker stays inert */ }
+        });
+    }
+    // core.js runs at the end of <body>, before the pages' table scripts: start now so an applied view's layout is in
+    // place when they read it, and again on DOMContentLoaded for anything rendered later.
+    startTableViews();
+    document.addEventListener('DOMContentLoaded', startTableViews);
 
     /* ---------------- treemap layout (squarified) ---------------- */
 

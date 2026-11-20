@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize pro_explorer display_tags %}
+{% load i18n static humanize pro_explorer display_tags pro_shell %}
 {% block pro_page_key %}root-causes{% endblock %}
 {% block pro_icon %}fa-solid fa-share-nodes{% endblock %}
 {% block pro_title %}{% trans "Root Causes" %}{% endblock %}
@@ -16,6 +16,7 @@
                     <input id="pro-rc-search" type="search" name="search" value="{{ search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
                 </span>
             </form>
+            {% pro_table_views "root_causes" %}
             {% include "pro/explorer/_table_tools.html" with table="root-causes" %}
             <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if include_subsumed %}?include_subsumed=true{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
             <a class="inline-flex items-center gap-2 text-sm no-underline" style="color: var(--dd-text);" role="switch" aria-checked="{% if include_subsumed %}true{% else %}false{% endif %}"

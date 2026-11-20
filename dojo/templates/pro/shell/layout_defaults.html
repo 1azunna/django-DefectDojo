@@ -34,6 +34,7 @@
             <div class="dd-card__header"><h2 class="dd-card__title" id="ld-defaults">{% trans "Defaults" %}</h2></div>
             <div class="dd-card__body flex flex-col gap-4">
                 {% include "pro/shell/_defaults_fields.html" with values_landing=instance.landing_page values_preset=instance.sidebar_preset|default_if_none:"" values_dashboard=global_default_id|default_if_none:"" %}
+                {% include "pro/shell/_table_view_defaults.html" %}
                 {% for key, label, reason in unavailable %}
                 <div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-center" data-ld-unavailable="{{ key }}">
                     <span class="font-semibold">{{ label }}</span>
@@ -99,6 +100,7 @@
                     <div><select class="dd-select w-full" id="ld-customization-select" name="layout_customization">{% for key, label in customization_choices %}<option value="{{ key }}"{% if key == profile_form.layout_customization %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>{% if errors.layout_customization %}<small class="dd-field-error">{{ errors.layout_customization }}</small>{% endif %}</div>
                 </div>
                 {% include "pro/shell/_defaults_fields.html" with values_landing=profile_form.landing_page values_preset=profile_form.sidebar_preset values_dashboard=profile_form.dashboard profile_mode=True %}
+                {% include "pro/shell/_table_view_defaults.html" with profile_mode=True %}
                 <div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start">
                     <label class="font-semibold" for="ld-users">{% trans "Users" %}</label>
                     <div>
@@ -155,6 +157,8 @@
                 <dd class="m-0">{% if mine.preset %}{{ mine.preset.name }}{% else %}{% trans "Full Sidebar" %}{% endif %} <span class="text-text-muted">&middot; {{ mine.preset_source }}</span></dd>
                 <dt class="font-semibold">{% trans "Dashboard" %}</dt>
                 <dd class="m-0">{% if mine.dashboard %}<a class="dd-link" href="{% url 'pro_dashboards' %}">{{ mine.dashboard.name }}</a>{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</dd>
+                <dt class="font-semibold">{% trans "Table Views" %}</dt>
+                <dd class="m-0 flex flex-col gap-0.5" data-ld-my-table-views>{% for row in mine.table_views %}<span>{{ row.label }}: {% if row.view %}{{ row.view.name }}{% else %}{% trans "Default" %}{% endif %} <span class="text-text-muted">&middot; {{ row.source }}</span></span>{% endfor %}</dd>
                 <dt class="font-semibold">{% trans "Layout Customization" %}</dt>
                 <dd class="m-0">{% if mine.restricted %}{% trans "Restricted to administrators" %}{% else %}{% trans "Allowed" %}{% endif %}</dd>
                 {% if mine.profile %}<dt class="font-semibold">{% trans "Default Profile" %}</dt><dd class="m-0">{{ mine.profile.name }}</dd>{% endif %}

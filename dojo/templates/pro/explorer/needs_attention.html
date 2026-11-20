@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n static humanize display_tags %}
+{% load i18n static humanize display_tags pro_shell %}
 {% block pro_page_key %}assets-needs-attention{% endblock %}
 {% block pro_icon %}fa-solid fa-clipboard-check{% endblock %}
 {% block pro_title %}{% trans "Needs Attention" %}{% endblock %}
@@ -57,6 +57,7 @@
                     <input id="pro-na-search" type="search" name="search" value="{{ filters.search }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
                 </span>
             </form>
+            {% pro_table_views "assets_needing_attention" %}
             {% include "pro/explorer/_table_tools.html" with table="needs-attention" %}
             <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
         </div>

@@ -54,6 +54,7 @@ from dojo.pro.remediation.ui.forms import (
     SuppressForm,
     TicketForm,
 )
+from dojo.pro.shell.table_views import with_table_views
 from dojo.product.queries import get_authorized_products
 from dojo.user.queries import get_authorized_users
 from dojo.utils import add_breadcrumb
@@ -314,6 +315,7 @@ def regroup_now(request):
 # --------------------------------------------------------------------------------------------------
 
 @require_GET
+@with_table_views("remediation_actions")
 def action_queue(request):
     context = _queue_context(request)
     config, day = context["config"], queries.today()
@@ -748,6 +750,7 @@ def campaign_list(request):
 
 
 @require_GET
+@with_table_views("remediation_campaign_actions")
 def campaign_detail(request, campaign_id):
     day = queries.today()
     qs, _include_all = queries.campaigns(request.user, {"include_all": "true"}, day=day)

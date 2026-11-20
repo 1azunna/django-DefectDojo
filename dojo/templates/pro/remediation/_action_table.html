@@ -1,4 +1,4 @@
-{% load i18n humanize pro_remediation %}
+{% load i18n humanize pro_remediation pro_shell %}
 {# The Action Queue toolbar + table, shared by the queue and the campaign detail. Context from views._queue_context. #}
 <section class="dd-card" aria-label="{% trans 'Remediation actions' %}">
     <div class="dd-card__body">
@@ -31,6 +31,7 @@
                     <input id="rem-search" type="search" name="search" value="{{ applied.search|default:'' }}" class="dd-input dd-input--sm" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}">
                 </span>
             </form>
+            {% if campaign %}{% pro_table_views "remediation_campaign_actions" small=True %}{% else %}{% pro_table_views "remediation_actions" small=True %}{% endif %}
             <details class="relative" data-pro-menu data-keep-open>
                 <summary class="dd-btn dd-btn--secondary dd-btn--sm list-none cursor-pointer"><i class="fa-solid fa-table-columns" aria-hidden="true"></i> {% trans "Columns" %}</summary>
                 <div class="dd-menu dd-menu--scroll absolute right-0 mt-1 w-60 p-2">

@@ -126,3 +126,13 @@ def shell_toasts(context):
         severity = toast_severity(message)
         toasts.append({"severity": severity, "alert_class": toast_alert_class(severity), "message": message})
     return toasts
+
+
+@register.inclusion_tag("pro/shell/_table_views.html", takes_context=True)
+def pro_table_views(context, table, *, small=False):
+    """The saved-view "Default" picker (P5 5.5) for a registered table; renders nothing without a request user."""
+    from dojo.pro.shell import table_views  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    request = context.get("request")
+    if request is None or not getattr(request.user, "is_authenticated", False):
+        return {"enabled": False}
+    return {"enabled": True, "small": small, **table_views.picker_context(request, table)}

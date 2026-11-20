@@ -37,6 +37,7 @@ from dojo.pro.explorer.ui.filters import (
     vulnerability_columns,
 )
 from dojo.pro.explorer.ui.forms import PriorityDataForm
+from dojo.pro.shell.table_views import with_table_views
 from dojo.utils import add_breadcrumb
 
 PANELS = ("assets", "parsers", "dependencies", "findings")
@@ -92,6 +93,7 @@ def _sort_links(columns, order, default):
 # --------------------------------------------------------------------------------------------------
 
 @require_GET
+@with_table_views("vulnerability_explorer")
 def vulnerability_explorer(request):
     columns = vulnerability_columns(queries.id_type_options(request.user))
     conditions = parse_columns(columns, request.GET)
@@ -204,6 +206,7 @@ def _needs_attention_filters(request, summary):
 
 
 @require_GET
+@with_table_views("assets_needing_attention")
 def assets_needs_attention(request):
     summary = queries.needs_attention_summary(request.user)
     filters = _needs_attention_filters(request, summary)
@@ -283,6 +286,7 @@ FINDINGS_PAGE_SIZES = (10, 20, 50)
 
 
 @require_GET
+@with_table_views("root_causes")
 def root_causes_list(request):
     assets, organizations = queries.asset_and_organization_options(request.user)
     columns = root_cause_columns(assets, organizations)
@@ -424,6 +428,7 @@ def root_cause_feedback(request):
 
 @login_required
 @require_GET
+@with_table_views("explorer_tests")
 def tests_list(request):
     columns = test_columns(queries.all_test_filter_options(request.user))
     conditions = parse_columns(columns, request.GET)
@@ -472,6 +477,7 @@ def tests_engagement_options(request):
 
 @login_required
 @require_GET
+@with_table_views("explorer_risk_acceptances")
 def risk_acceptances_list(request):
     columns = risk_acceptance_columns(queries.risk_acceptance_owner_options(request.user))
     drills = risk_acceptance_drill_filters()

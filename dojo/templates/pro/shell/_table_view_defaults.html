@@ -1,0 +1,17 @@
+{% load i18n %}{# Default shared view per registered table (P5 5.5), for the Instance Defaults and a Default Profile. Needs table_view_rows. #}
+<div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start" data-ld-table-views>
+    <span class="font-semibold">{% trans "Table Views" %}</span>
+    <div class="flex flex-col gap-2">
+        <p class="text-sm text-text-muted m-0">{% trans "The shared view each table opens with. Anyone may use a shared view; it only ever shows each person the rows and columns they can already see." %}</p>
+        {% for row in table_view_rows %}
+        <div class="grid gap-1 sm:grid-cols-[12rem_1fr] sm:items-center">
+            <label class="text-sm" for="ld-tv-{{ row.key }}">{{ row.label }}</label>
+            <select class="dd-select w-full" id="ld-tv-{{ row.key }}" name="table_view__{{ row.key }}">
+                <option value="">{% if profile_mode %}{% trans "Instance Default" %}{% else %}{% trans "Built-in Default" %}{% endif %}</option>
+                {% for view in row.views %}<option value="{{ view.pk }}"{% if view.pk|stringformat:"s" == row.selected %} selected{% endif %}>{{ view.name }}</option>{% endfor %}
+            </select>
+        </div>
+        {% endfor %}
+        {% if errors.table_views %}<small class="dd-field-error">{{ errors.table_views }}</small>{% endif %}
+    </div>
+</div>

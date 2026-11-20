@@ -67,3 +67,130 @@ MAX_FORM_CONFIG_BODY = 32 * 1024
 MAX_FORM_LABEL_LENGTH = 100
 MAX_FORM_HELP_LENGTH = 300
 MAX_FORM_DEFAULT_LENGTH = 1000
+
+# Saved table views (P5 5.5). TABLES is the registry of tables that offer saved views: what a view of each may
+# store. ``columns`` are the table's column keys (``data-col``) in their built-in order; ``sorts`` the values
+# ``o=`` takes (each also with a leading "-"); ``params`` every other query parameter the page reads, with the
+# kind of value it takes. A kind is a tuple of allowed values or one of: "text" (at most
+# MAX_TABLE_VIEW_VALUE_LENGTH characters), "int", "number", "date", "bool", "op" (a number or date match mode),
+# "mode" (include / exclude), or an object kind that names something the viewer may not be allowed to see:
+# "product", "product_type", "user", "test_type", "environment", "connector" (ids), and the text filters that
+# match object names: "engagement_name", "test_tag", "ra_host", "ra_accepted_by". Object kinds are re-checked
+# against each viewer (table_views.py). ``storage`` says where the page's own script keeps columns and density in
+# the browser: ("explorer", <data-pro-table>) or ("remediation", <data-rem-table-key>).
+TABLE_VIEW_DENSITIES = ("comfortable", "compact")
+MAX_TABLE_VIEWS_PER_TABLE = 20  # per owner and table
+MAX_SHARED_TABLE_VIEWS_LISTED = 50  # per table, by name
+MAX_TABLE_VIEW_NAME_LENGTH = 100
+MAX_TABLE_VIEW_QUERY_LENGTH = 2000
+MAX_TABLE_VIEW_QUERY_PAIRS = 60
+MAX_TABLE_VIEW_VALUE_LENGTH = 200
+MAX_TABLE_VIEW_BODY = 8 * 1024
+TABLE_VIEW_PARAM = "tv"  # ?tv=<id> applies a saved view; ?tv=default shows the built-in layout
+TABLE_VIEW_BUILT_IN = "default"
+TABLE_VIEW_SHARE_PERMISSION = "pro_shell.change_tableview"
+
+_PAGE_SIZE = ("10", "25", "50", "100")
+_NUMBER_FILTER = ("number", "op")
+_DATE_FILTER = ("date", "op")
+
+
+def _filters(**kinds):
+    """Expand ``name=("number", "op")`` into ``{name: "number", name_op: "op"}`` and multi filters into ``_mode``."""
+    params = {}
+    for name, kind in kinds.items():
+        if isinstance(kind, list):  # a multi filter: [value kind]
+            params[name], params[f"{name}_mode"] = kind[0], "mode"
+        elif kind in {_NUMBER_FILTER, _DATE_FILTER}:
+            params[name], params[f"{name}_op"] = kind
+        else:
+            params[name] = kind
+    return params
+
+
+_REMEDIATION_PARAMS = {
+    "search": "text", "view": ("open", "complete", "suppressed", "all"),
+    "scope": ("all", "my_teams", "assigned_to_me"), "assigned_to_me": "bool", "my_teams": "bool",
+    "source_category": "text", "action_type": "text", "status": "text", "scope_type": "text",
+    "max_severity": ("Critical", "High", "Medium", "Low", "Info"), "max_risk": "text", "sla_state": "text",
+    "product": "product", "assignee": "user", "unassigned": "bool", "known_exploited": "bool",
+    "due_date_after": "date", "page_size": _PAGE_SIZE,
+}
+_REMEDIATION_COLUMNS = ("due", "sla", "risk", "source", "action", "location", "asset", "findings", "campaign",
+                        "assignee", "status", "team", "severity", "risk_score", "priority", "type", "ticket")
+_REMEDIATION_SORTS = ("due", "risk", "source", "title", "asset", "findings", "severity", "status", "type")
+
+TABLES = {
+    "vulnerability_explorer": {
+        "label": "Vulnerability Explorer",
+        "storage": ("explorer", "vulnerabilities"),
+        "columns": ("vulnerability_id", "type", "severity", "epss_score", "epss_percentile", "known_exploited",
+                    "ransomware_used", "kev_date", "findings_total", "include_inactive", "products_impacted",
+                    "engagements_impacted", "first_seen", "last_seen"),
+        "sorts": ("vulnerability_id", "type", "severity", "epss_score", "epss_percentile", "known_exploited",
+                  "kev_date", "findings_total", "findings_active", "products_impacted", "engagements_impacted",
+                  "first_seen", "last_seen"),
+        "params": {"search": "text", "page_size": _PAGE_SIZE, **_filters(
+            type="text", severity=["text"], epss_score=_NUMBER_FILTER, epss_percentile=_NUMBER_FILTER,
+            known_exploited="bool", ransomware_used="bool", kev_date=_DATE_FILTER, findings_total=_NUMBER_FILTER,
+            include_inactive="bool", products_impacted=_NUMBER_FILTER, engagements_impacted=_NUMBER_FILTER,
+            first_seen=_DATE_FILTER, last_seen=_DATE_FILTER)},
+    },
+    "root_causes": {
+        "label": "Root Causes",
+        "storage": ("explorer", "root-causes"),
+        "columns": ("name", "cause_type", "fixed_version", "cves", "active_member_count", "product", "prod_type",
+                    "max_priority", "risk", "muted"),
+        "sorts": ("display_name", "cause_type", "fixed_version", "cve_count", "active_member_count", "product_count",
+                  "organization_count", "max_priority", "risk_rank"),
+        "params": {"search": "text", "include_subsumed": "bool", "page_size": _PAGE_SIZE, **_filters(
+            name="text", cause_type=["text"], active_member_count=_NUMBER_FILTER, product=["product"],
+            prod_type=["product_type"], max_priority=_NUMBER_FILTER, risk=["text"])},
+    },
+    "assets_needing_attention": {
+        "label": "Needs Attention",
+        "storage": ("explorer", "needs-attention"),
+        "columns": ("asset", "organization", "reason", "missing", "connector"),
+        "sorts": ("name", "organization"),
+        "params": {"search": "text", "missing_field": "text", "organization": "product_type",
+                   "connector": "connector", "reason": "text", "page_size": _PAGE_SIZE},
+    },
+    "explorer_tests": {
+        "label": "All Tests",
+        "storage": ("explorer", "tests"),
+        "columns": ("id", "title", "test_type", "engagement", "asset", "environment", "lead", "target_start",
+                    "target_end", "active_findings", "tags", "created", "updated"),
+        "sorts": ("id", "title", "test_type", "engagement", "asset", "environment", "lead", "target_start",
+                  "target_end", "active_findings", "created", "updated"),
+        "params": {"search": "text", "page_size": _PAGE_SIZE, **_filters(
+            test_type=["test_type"], engagement="engagement_name", asset=["product"], environment=["environment"],
+            lead=["user"], target_start=_DATE_FILTER, target_end=_DATE_FILTER, active_findings=_NUMBER_FILTER,
+            tags="test_tag")},
+    },
+    "explorer_risk_acceptances": {
+        "label": "All Risk Acceptances",
+        "storage": ("explorer", "risk-acceptances"),
+        "columns": ("id", "name", "recommendation", "decision", "host", "owner", "accepted_by", "expiration",
+                    "accepted_findings", "notes"),
+        "sorts": ("id", "name", "recommendation", "decision", "owner", "accepted_by", "expiration",
+                  "accepted_findings", "notes"),
+        "params": {"search": "text", "page_size": _PAGE_SIZE, "expired": "bool", "expiration_handled": "bool",
+                   **_filters(recommendation=["text"], decision=["text"], host="ra_host", owner=["user"],
+                              accepted_by="ra_accepted_by", expiration=_DATE_FILTER,
+                              accepted_findings=_NUMBER_FILTER, notes=_NUMBER_FILTER)},
+    },
+    "remediation_actions": {
+        "label": "Action Queue",
+        "storage": ("remediation", "queue"),
+        "columns": _REMEDIATION_COLUMNS,
+        "sorts": _REMEDIATION_SORTS,
+        "params": _REMEDIATION_PARAMS,
+    },
+    "remediation_campaign_actions": {
+        "label": "Campaign Actions",
+        "storage": ("remediation", "campaign"),
+        "columns": _REMEDIATION_COLUMNS,
+        "sorts": _REMEDIATION_SORTS,
+        "params": _REMEDIATION_PARAMS,
+    },
+}

@@ -1,6 +1,6 @@
 from django.urls import re_path
 
-from dojo.pro.shell.ui import defaults_views, form_config_views, preset_views, views
+from dojo.pro.shell.ui import defaults_views, form_config_views, preset_views, table_view_views, views
 
 urlpatterns = [
     re_path(r"^settings/all$", views.settings_all, name="pro_settings_all"),
@@ -29,4 +29,9 @@ urlpatterns = [
     re_path(r"^shell/search$", views.shell_search, name="pro_shell_search"),
     re_path(r"^shell/language$", views.shell_language, name="pro_shell_language"),
     re_path(r"^shell/whats-new$", views.whats_new_panel, name="pro_shell_whats_new"),
+    re_path(r"^shell/table-views/(?P<table>[a-z_]{1,64})$", table_view_views.table_view_list, name="pro_table_views"),
+    re_path(r"^shell/table-views/(?P<table>[a-z_]{1,64})/default$", table_view_views.table_view_default,
+            name="pro_table_view_default"),
+    re_path(r"^shell/table-views/(?P<table>[a-z_]{1,64})/(?P<view_id>\d+)$", table_view_views.table_view_detail,
+            name="pro_table_view"),
 ]

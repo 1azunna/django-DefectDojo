@@ -168,3 +168,78 @@ class FormConfiguration(models.Model):
 
     def __str__(self):
         return self.form_key
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class TableView(models.Model):
+
+    """
+    A saved table view (P5 5.5): the columns (visible, in order), row density and query (sort and filters) of one
+    table of ``constants.TABLES``, personal to ``owner`` or ``shared`` with everyone.
+
+    A view stores layout and filter values only. Applying it re-runs the page's own authorized query for the
+    viewer, and ``table_views.state_for`` drops the columns, filters and object references that viewer may not use,
+    so a shared view never shows what its viewer could not see without it. Written only through ``table_views``.
+    """
+
+    table = models.CharField(max_length=64)
+    name = models.CharField(max_length=100)
+    owner = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    shared = models.BooleanField(default=False)
+    state = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Table View")
+        constraints = [
+            models.UniqueConstraint(fields=("owner", "table", "name"), name="pro_shell_table_view_name_unique"),
+        ]
+        indexes = [models.Index(fields=("table", "shared"), name="pro_shell_tv_table_shared")]
+
+    def __str__(self):
+        return self.name
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class TableViewDefault(models.Model):
+
+    """
+    The default view of one table for one scope (P5 5.5 with 5.1): a user's own choice (``user``), a Default
+    Profile's (``profile``) or the instance's (neither). Resolution follows ``defaults``: the user's choice unless
+    layout customization is restricted for them, then their profile's, then the instance's, then the built-in
+    layout. Profile and instance defaults point at shared views only; each is used only while the viewer may use it.
+    """
+
+    table = models.CharField(max_length=64)
+    view = models.ForeignKey(TableView, on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    profile = models.ForeignKey(DefaultProfile, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="table_view_defaults")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Table View Default")
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(user__isnull=False, profile__isnull=False),
+                                   name="pro_shell_tv_default_one_scope"),
+            models.UniqueConstraint(fields=("table",), condition=models.Q(user__isnull=True, profile__isnull=True),
+                                    name="pro_shell_tv_default_instance_unique"),
+            models.UniqueConstraint(fields=("table", "profile"), condition=models.Q(profile__isnull=False),
+                                    name="pro_shell_tv_default_profile_unique"),
+            models.UniqueConstraint(fields=("table", "user"), condition=models.Q(user__isnull=False),
+                                    name="pro_shell_tv_default_user_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.table}: {self.view_id}"
