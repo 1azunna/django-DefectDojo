@@ -9,6 +9,12 @@ constraint; the resolver unions duplicate rows, and writers (R3) enforce uniquen
 
 Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, and
 LegacyRbacSnapshot, which the switch-over (R1b) fills before it prunes stale rows.
+
+Deletion: every foreign key from an adopted model to a model outside this app (Dojo_User, Product, Product_Type,
+auth.Group) is DO_NOTHING, because the dojo shell's foreign key on the same column is CASCADE and already collects
+and deletes those rows. A second CASCADE would make Django collect each row twice, which changes OSS behaviour (the
+user delete preview lists every membership twice). Foreign keys among the adopted models stay CASCADE. If upstream
+ever drops the shells, these must become CASCADE (unittests.pro.test_rbac_tables fails until they do).
 """
 import pghistory
 from django.db import models
@@ -56,7 +62,7 @@ class Dojo_Group(models.Model):
     )
     name = models.CharField(max_length=255, unique=True)
     description = models.CharField(max_length=4000, null=True, blank=True)
-    auth_group = models.ForeignKey("auth.Group", null=True, blank=True, on_delete=models.CASCADE,
+    auth_group = models.ForeignKey("auth.Group", null=True, blank=True, on_delete=models.DO_NOTHING,
                                    related_name="pro_rbac_dojo_groups")
     social_provider = models.CharField(max_length=10, choices=SOCIAL_CHOICES, blank=True, null=True,
                                        help_text=_("Group imported from a social provider."),
@@ -71,7 +77,7 @@ class Dojo_Group(models.Model):
 
 class Dojo_Group_Member(models.Model):
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="members")
-    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_rbac_group_memberships")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING, related_name="pro_rbac_group_memberships")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="group_members",
                              help_text=_("This role determines the permissions of the user to manage the group."),
                              verbose_name=_("Group role"))
@@ -81,7 +87,7 @@ class Dojo_Group_Member(models.Model):
 
 
 class Global_Role(models.Model):
-    user = models.OneToOneField("dojo.Dojo_User", null=True, blank=True, on_delete=models.CASCADE,
+    user = models.OneToOneField("dojo.Dojo_User", null=True, blank=True, on_delete=models.DO_NOTHING,
                                 related_name="pro_rbac_global_role")
     group = models.OneToOneField(Dojo_Group, null=True, blank=True, on_delete=models.CASCADE,
                                  related_name="global_role")
@@ -94,8 +100,8 @@ class Global_Role(models.Model):
 
 
 class Product_Member(models.Model):
-    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_rbac_members")
-    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_rbac_product_memberships")
+    product = models.ForeignKey("dojo.Product", on_delete=models.DO_NOTHING, related_name="pro_rbac_members")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING, related_name="pro_rbac_product_memberships")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_members")
 
     class Meta:
@@ -103,7 +109,7 @@ class Product_Member(models.Model):
 
 
 class Product_Group(models.Model):
-    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_rbac_groups")
+    product = models.ForeignKey("dojo.Product", on_delete=models.DO_NOTHING, related_name="pro_rbac_groups")
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_groups")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_groups")
 
@@ -112,8 +118,8 @@ class Product_Group(models.Model):
 
 
 class Product_Type_Member(models.Model):
-    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="pro_rbac_members")
-    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE,
+    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.DO_NOTHING, related_name="pro_rbac_members")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING,
                              related_name="pro_rbac_product_type_memberships")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_type_members")
 
@@ -122,7 +128,7 @@ class Product_Type_Member(models.Model):
 
 
 class Product_Type_Group(models.Model):
-    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="pro_rbac_groups")
+    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.DO_NOTHING, related_name="pro_rbac_groups")
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_type_groups")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_type_groups")
 
