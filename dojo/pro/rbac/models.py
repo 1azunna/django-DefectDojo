@@ -1,0 +1,187 @@
+"""
+RBAC tables.
+
+Adopted tables: the role, group and membership tables upstream created (migrations 0076-0111) and released to Pro in
+0268 (``dojo/authorization/models.py`` keeps them as ``managed=False`` shells). They exist in every database, so
+migration 0001 adopts them state-only: no DDL ever runs on a ``dojo_*`` table, and the dojo shells keep working for
+OSS code that imports them. The fields match the upstream columns exactly. The tables have no unique (object, user)
+constraint; the resolver unions duplicate rows, and writers (R3) enforce uniqueness in the application.
+
+Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, and
+LegacyRbacSnapshot, which the switch-over (R1b) fills before it prunes stale rows.
+"""
+import pghistory
+from django.db import models
+from django.utils.translation import gettext_lazy as _
+
+_AUDIT_META = {
+    "indexes": [
+        models.Index(fields=["pgh_created_at"]),
+        models.Index(fields=["pgh_label"]),
+        models.Index(fields=["pgh_context_id"]),
+    ],
+}
+
+
+def _tracked(model):
+    return pghistory.track(
+        pghistory.InsertEvent(),
+        pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+        pghistory.DeleteEvent(),
+        meta=_AUDIT_META,
+    )(model)
+
+
+# --- Adopted tables (state only; see migration 0001) ---
+
+
+class Role(models.Model):
+    name = models.CharField(max_length=255, unique=True)
+    is_owner = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "dojo_role"
+        ordering = ("name",)
+
+    def __str__(self):
+        return self.name
+
+
+class Dojo_Group(models.Model):
+    AZURE = "AzureAD"
+    REMOTE = "Remote"
+    SOCIAL_CHOICES = (
+        (AZURE, _("AzureAD")),
+        (REMOTE, _("Remote")),
+    )
+    name = models.CharField(max_length=255, unique=True)
+    description = models.CharField(max_length=4000, null=True, blank=True)
+    auth_group = models.ForeignKey("auth.Group", null=True, blank=True, on_delete=models.CASCADE,
+                                   related_name="pro_rbac_dojo_groups")
+    social_provider = models.CharField(max_length=10, choices=SOCIAL_CHOICES, blank=True, null=True,
+                                       help_text=_("Group imported from a social provider."),
+                                       verbose_name=_("Social Authentication Provider"))
+
+    class Meta:
+        db_table = "dojo_dojo_group"
+
+    def __str__(self):
+        return self.name
+
+
+class Dojo_Group_Member(models.Model):
+    group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="members")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_rbac_group_memberships")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="group_members",
+                             help_text=_("This role determines the permissions of the user to manage the group."),
+                             verbose_name=_("Group role"))
+
+    class Meta:
+        db_table = "dojo_dojo_group_member"
+
+
+class Global_Role(models.Model):
+    user = models.OneToOneField("dojo.Dojo_User", null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="pro_rbac_global_role")
+    group = models.OneToOneField(Dojo_Group, null=True, blank=True, on_delete=models.CASCADE,
+                                 related_name="global_role")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, null=True, blank=True, related_name="global_roles",
+                             help_text=_("The global role will be applied to all product types and products."),
+                             verbose_name=_("Global role"))
+
+    class Meta:
+        db_table = "dojo_global_role"
+
+
+class Product_Member(models.Model):
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_rbac_members")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="pro_rbac_product_memberships")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_members")
+
+    class Meta:
+        db_table = "dojo_product_member"
+
+
+class Product_Group(models.Model):
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_rbac_groups")
+    group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_groups")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_groups")
+
+    class Meta:
+        db_table = "dojo_product_group"
+
+
+class Product_Type_Member(models.Model):
+    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="pro_rbac_members")
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE,
+                             related_name="pro_rbac_product_type_memberships")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_type_members")
+
+    class Meta:
+        db_table = "dojo_product_type_member"
+
+
+class Product_Type_Group(models.Model):
+    product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="pro_rbac_groups")
+    group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_type_groups")
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="product_type_groups")
+
+    class Meta:
+        db_table = "dojo_product_type_group"
+
+
+# --- Side tables ---
+
+
+class PermissionScope(models.IntegerChoices):
+    OBJECT = 1, _("Object")
+    GLOBAL = 2, _("Global")
+
+
+@_tracked
+class RoleDetail(models.Model):
+
+    """What Pro adds to a role: description, built-in flag and clone origin. Built-ins are read-only (clone only)."""
+
+    role = models.OneToOneField(Role, on_delete=models.CASCADE, related_name="detail")
+    description = models.TextField(blank=True, default="")
+    is_system = models.BooleanField(default=False, help_text=_("Built-in role: read-only, may only be cloned"))
+    cloned_from = models.ForeignKey(Role, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.role_id}"
+
+
+@_tracked
+class RolePermission(models.Model):
+
+    """
+    One permission a role grants. ``permission`` is an OSS ``Permissions`` id. Object scope applies wherever the role
+    is held (organization, asset or global); global scope applies only when the role is held as a global role.
+    """
+
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="role_permissions")
+    permission = models.PositiveIntegerField()
+    scope = models.PositiveSmallIntegerField(choices=PermissionScope.choices, default=PermissionScope.OBJECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["role", "permission", "scope"], name="pro_rbac_role_permission_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.role_id}:{self.permission}:{self.scope}"
+
+
+class LegacyRbacSnapshot(models.Model):
+
+    """The rows of one adopted table as they were before the switch-over (R1b) changed them, one row per table."""
+
+    table = models.CharField(max_length=64)
+    rows = models.JSONField(default=list)
+    created = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.table} @ {self.created}"

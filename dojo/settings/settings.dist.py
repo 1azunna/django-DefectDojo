@@ -935,6 +935,7 @@ SOCIAL_AUTH_PIPELINE = (
 # Pro: identity providers on private networks the SSO backends may reach: exact host names or *.suffix wildcards (the
 # connector egress rules, dojo/pro/connectors/egress.py). Empty: public identity providers only.
 PRO_SSO_ALLOWED_HOSTS = env.list("DD_PRO_SSO_ALLOWED_HOSTS", default=[])
+PRO_RBAC_ENABLED = env.bool("DD_PRO_RBAC_ENABLED", default=False)  # Pro: RBAC mode (dojo/pro/rbac), read once at start-up; unset = OSS authorization
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "DefectDojo API v2",
@@ -1056,6 +1057,7 @@ INSTALLED_APPS = (
     "dojo.pro.ingestion",  # Pro: Ingestion Health (pro_ingestion side tables)
     "dojo.pro.workflow",  # Pro: Mitigation Policies (pro_workflow side tables)
     "dojo.pro.custom_fields",  # Pro: Custom Fields (pro_custom_fields side tables)
+    "dojo.pro.rbac",  # Pro: RBAC mode (adopted role tables, resolver, shadow); keep last of the dojo.pro apps
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
     "imagekit",
