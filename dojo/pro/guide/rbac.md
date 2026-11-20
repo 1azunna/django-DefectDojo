@@ -8,6 +8,8 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
+Build status: R1a (§5) is built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a"); R1b is next.
+
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
 `dojo/authorization/`. Roles replace legacy access: each `authorized_users` entry becomes a **Reader** membership on
