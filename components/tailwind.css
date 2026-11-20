@@ -2387,7 +2387,10 @@ input[type="radio"] {
   @media (min-width: 1960px) { .dd-main--shell > .dd-main__content { width: 100%; max-width: 1840px; margin-inline: auto; } }
   .dd-main--shell .announcement-banner { border-radius: .75rem; margin-bottom: 1rem; }
   /* View As banner (dojo/pro/rbac/view_as.py): the Stop button shell.js adds */
-  .announcement-banner[data-source="pro_rbac_view_as"] { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+  .announcement-banner[data-source="pro_rbac_view_as"] {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+    background: var(--dojo-callout-warning-bg); border: 1px solid var(--dojo-callout-warning-border); color: var(--dd-text);
+  }
   .dd-view-as-stop { margin: 0 0 0 auto; }
 
   /* Breadcrumb card bar */
