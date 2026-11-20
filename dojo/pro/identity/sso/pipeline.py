@@ -10,7 +10,8 @@ Linking rule (owner's decision: "Only link the account by email if it was existi
   ``SSOLinkedAccount``, which outlives a deleted association, and no ``SSOIdentityTombstone`` recording it).
   Any other match (unverified, more than one account, or an account that fails one of those) is refused.
 - With no account matching the email, one is created only when Login Settings' Create User on Successful Login is
-  on. It gets no global role, no group and no permission, and its username (the provider's username claim) may not
+  on. It gets no global role and no permission (only the default group of new users and its group mapping, both
+  RBAC mode only), and its username (the provider's username claim) may not
   collide with an existing one under ``normalize_username`` (NFKC and casefold).
 - A session that is already signed in never links an identity to its account here.
 - An identity whose association was deleted, on its own or with its account (an ``SSOIdentityTombstone``, recorded by
@@ -195,9 +196,21 @@ def pro_create_user(strategy, details, backend, *args, user=None, **kwargs):
     return {"user": new_user, "is_new": True}
 
 
-def pro_sync_groups(backend, *args, user=None, **kwargs):
-    """Group mapping grants nothing while this instance runs legacy authorization (no RBAC mode): a no-op."""
-    return
+def pro_sync_groups(backend, *args, user=None, response=None, **kwargs):
+    """
+    The provider's group mapping (``dojo.pro.rbac.identity_sync``): only with RBAC mode on and Enable Group Mapping
+    ticked; the user's groups come from the claim named Group Claim Name (ID token over userinfo). A no-op otherwise.
+    """
+    from dojo.pro.rbac import identity_sync, mode  # noqa: PLC0415 -- lazy import, app registry
+
+    key = _key(backend)
+    if not mode.enabled() or user is None or not key:
+        return
+    row = providers.saved_rows().get(key) or {}
+    if not row.get("group_mapping_enabled"):
+        return
+    claims = claims_of(backend, response)
+    identity_sync.sync_groups(key, user, identity_sync.reported_groups(claims.get(row.get("group_claim") or "")))
 
 
 def pro_record_success(backend, *args, user=None, response=None, uid=None, is_new=False, **kwargs):

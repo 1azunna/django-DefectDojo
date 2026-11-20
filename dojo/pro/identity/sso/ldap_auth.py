@@ -319,6 +319,45 @@ def mapped_fields(attributes, mapping):
     return fields
 
 
+# Group Type: how a group entry names its members (RFC 4519 groupOfNames/groupOfUniqueNames: the user's DN; RFC 2307
+# posixGroup: the username). The values are escaped (RFC 4515) before they are put in.
+GROUP_FILTERS = {"groupOfNames": "(&(objectClass=groupOfNames)(member={dn}))",
+                 "groupOfUniqueNames": "(&(objectClass=groupOfUniqueNames)(uniqueMember={dn}))",
+                 "posixGroup": "(&(objectClass=posixGroup)(memberUid={user}))"}
+GROUP_SEARCH_LIMIT = 500
+
+
+def group_mapping_on(row):
+    """Group mapping applies only with RBAC mode on, Enable Group Mapping ticked and a Group Search Base set."""
+    from dojo.pro.rbac import mode  # noqa: PLC0415 -- lazy import, app registry
+
+    return mode.enabled() and bool(row and row.get("group_mapping_enabled") and row.get("group_claim"))
+
+
+def user_groups(connection, lib, row, dn, username):
+    """
+    The DNs and cn values of the groups under the Group Search Base that list the user (bound as the service
+    account); None when the search fails, so a sync leaves every membership as it is.
+    """
+    template = GROUP_FILTERS.get(row.get("group_type") or "groupOfNames", GROUP_FILTERS["groupOfNames"])
+    escape = lib.filter.escape_filter_chars
+    try:
+        connection.simple_bind_s(values(row)["bind_dn"], bind_password(row))
+        results = connection.search_ext_s(row["group_claim"], lib.SCOPE_SUBTREE,
+                                          template.format(dn=escape(dn), user=escape(username)), attrlist=["cn"],
+                                          timeout=OPERATION_TIMEOUT, sizelimit=GROUP_SEARCH_LIMIT)
+    except lib.LDAPError as error:
+        logger.warning("LDAP group search failed (%s): memberships left as they are", type(error).__name__)
+        return None
+    names = set()
+    for group_dn, attributes in results or []:
+        if not group_dn:
+            continue  # a referral
+        names.add(group_dn.strip())
+        names.update(_text(cn) for cn in (attributes or {}).get("cn") or [] if _text(cn))
+    return names
+
+
 def authenticate_entry(username, password, *, row=None):
     """
     ``{"dn", "identifier", "fields", "host"}`` of the directory entry the credentials prove; LdapRefused otherwise.
@@ -359,6 +398,7 @@ def authenticate_entry(username, password, *, row=None):
             connection.simple_bind_s(dn, password)
         except lib.INVALID_CREDENTIALS as error:
             raise LdapRefused(code=INVALID_CREDENTIALS, reason="the user's password was refused") from error
+        groups = user_groups(connection, lib, row, dn, str(username)) if group_mapping_on(row) else None
     except lib.LDAPError as error:
         raise LdapRefused(code="server_unavailable", reason=type(error).__name__) from error
     finally:
@@ -367,7 +407,8 @@ def authenticate_entry(username, password, *, row=None):
     identifier = entry_identifier(dn, attributes, id_attribute)
     if not identifier:
         raise LdapRefused(code="no_identifier", reason="the entry has no identifier attribute")
-    return {"dn": dn, "identifier": identifier, "fields": mapped_fields(attributes, mapping), "host": plan["host"]}
+    return {"dn": dn, "identifier": identifier, "fields": mapped_fields(attributes, mapping), "host": plan["host"],
+            "groups": groups}
 
 
 def check_connection(row=None):
@@ -549,6 +590,10 @@ class ProLDAPBackend(BaseBackend):
                 user, is_new = resolve_user(entry, username=str(username),
                                             create_unknown_user=bool(saved.get("create_unknown_user")),
                                             always_update_user=bool(saved.get("always_update_user")))
+                if group_mapping_on(saved_row()):
+                    from dojo.pro.rbac import identity_sync  # noqa: PLC0415 -- lazy import, app registry
+
+                    identity_sync.sync_groups(LDAP, user, entry.get("groups"))
         except LdapRefused as error:
             logger.info("LDAP sign-in refused (%s)", error.code)
             ledger.record_login_attempt(request, LDAP, "failure", error=error.code,

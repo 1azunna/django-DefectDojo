@@ -509,6 +509,27 @@ def create_group(actor, *, name, description="", email="", global_role=None, con
     return group
 
 
+def create_provisioned_group(actor, *, name, description=""):
+    """
+    A group an identity provider provisions (SCIM, R4): as ``create_group``, but nobody becomes its Owner, so only
+    superusers and holders of a global Group_Edit manage it in DefectDojo. ``actor`` is the provider's actor of record.
+    """
+    _require_user(actor)
+    if not can_create_groups(actor):
+        msg = "You are not permitted to create groups."
+        raise MembershipForbiddenError(msg)
+    with transaction.atomic():
+        _lock("group_names")
+        name = _clean_group_name(name)
+        with _context(actor, "create_provisioned_group"):
+            auth_group = Group.objects.create(name=_auth_group_name(name))
+            group = Dojo_Group.objects.create(name=name, description=(description or "").strip() or None,
+                                              auth_group=auth_group)
+            GroupDetail.objects.create(group=group, created_by=actor)
+    _done()
+    return group
+
+
 def _group_or_404(actor, group):
     if not actor.is_superuser and not visible_groups(actor).filter(pk=group.pk).exists():
         raise _group_not_found()

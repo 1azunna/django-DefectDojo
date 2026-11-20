@@ -20,12 +20,22 @@ from rest_framework.authtoken.models import Token
 from social_django.models import UserSocialAuth
 
 from dojo.caching import reset_l1_cache
-from dojo.models import Dojo_User, System_Settings, UserContactInfo
+from dojo.models import Dojo_User, Product, Product_Type, System_Settings, UserContactInfo
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.identity import providers, service_users
-from dojo.pro.identity.models import IdentityProviderConfig, LdapIdentity, ScimIdentity, ScimToken, SSOLinkedAccount
+from dojo.pro.identity.models import (
+    IdentityProviderConfig,
+    LdapIdentity,
+    ScimGroup,
+    ScimIdentity,
+    ScimToken,
+    SSOLinkedAccount,
+)
 from dojo.pro.identity.scim import service
+from dojo.pro.rbac import member_services
+from dojo.pro.rbac.models import Dojo_Group, Dojo_Group_Member, Product_Group, Role
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.rbac_world import RbacShadowMixin, mark_switched_over
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_read_only_mcp import set_read_only_mode
 
@@ -565,3 +575,142 @@ class ScimProtocolTest(ScimWorld):
 
         invalidate_dojo_settings_cache(providers.ROWS_CACHE_KEY)
         self.assert_scim_error(self.scim("GET", "pro_scim_users"), 404)
+
+
+GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
+
+
+def group_body(name, *member_ids, external_id=None):
+    body = {"schemas": [GROUP_SCHEMA], "displayName": name, "members": [{"value": str(pk)} for pk in member_ids]}
+    if external_id is not None:
+        body["externalId"] = external_id
+    return body
+
+
+@override_settings(PRO_RBAC_ENABLED=True)
+class ScimGroupsTest(RbacShadowMixin, ScimWorld):
+
+    """
+    SCIM Groups in RBAC mode (R4): a token's provider manages only the groups it created, lists only its own users as
+    members, gives new members the Reader role, keeps roles changed in DefectDojo, removes members added by hand when
+    it sets the member list, never removes a last Owner and never deletes a user. Membership changes go through
+    member_services with the token's creator as the actor of record.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        mark_switched_over()
+
+    def setUp(self):
+        super().setUp()
+        self.alice = self.create("alice", email="alice@example.com")
+        self.bob = self.create("bob", email="bob@example.com")
+        self.hand_group = member_services.create_group(self.admin, name="Hand made")
+
+    def create_group(self, name, *members, token=None, **kwargs):
+        response = self.scim("POST", "pro_scim_groups", body=group_body(name, *[m.pk for m in members], **kwargs),
+                             token=token)
+        self.assertEqual(201, response.status_code, response.content)
+        return Dojo_Group.objects.get(pk=int(response.json()["id"])), response.json()
+
+    def roles_of(self, group):
+        return {row.user.username: row.role.name for row in Dojo_Group_Member.objects.filter(group=group)
+                .select_related("user", "role")}
+
+    def test_groups_endpoint_manages_only_scim_groups(self):
+        group, body = self.create_group("Engineering", self.alice, external_id="okta-eng")
+        self.assertEqual(("Engineering", "okta-eng", [str(self.alice.pk)]),
+                         (body["displayName"], body["externalId"], [m["value"] for m in body["members"]]))
+        self.assertTrue(ScimGroup.objects.filter(group=group, provider="okta").exists())
+        listed = self.scim("GET", "pro_scim_groups").json()
+        self.assertEqual([str(group.pk)], [r["id"] for r in listed["Resources"]])
+        hand = str(self.hand_group.pk)
+        for method, body in (("GET", None), ("PUT", group_body("Renamed")), ("DELETE", None),
+                             ("PATCH", patch_body({"op": "add", "path": "members", "value": [{"value": "1"}]}))):
+            with self.subTest(method):
+                self.assert_scim_error(self.scim(method, "pro_scim_group", hand, body=body), 404)
+        self.hand_group.refresh_from_db()
+        self.assertEqual("Hand made", self.hand_group.name)
+        # Another provider's token sees nothing of okta's groups
+        self.assertEqual([], self.scim("GET", "pro_scim_groups", token=self.entra).json()["Resources"])
+        self.assert_scim_error(self.scim("GET", "pro_scim_group", str(group.pk), token=self.entra), 404)
+        self.assert_scim_error(self.scim("DELETE", "pro_scim_group", str(group.pk), token=self.entra), 404)
+        self.assertTrue(Dojo_Group.objects.filter(pk=group.pk).exists())
+        # Filters
+        found = self.scim("GET", "pro_scim_groups", query=urlencode({"filter": 'displayName eq "Engineering"'}))
+        self.assertEqual([str(group.pk)], [r["id"] for r in found.json()["Resources"]])
+        self.assert_scim_error(self.scim("GET", "pro_scim_groups", query=urlencode(
+            {"filter": 'displayName co "Eng"'})), 400, "invalidFilter")
+
+    def test_members_get_reader_roles_kept_and_hand_added_removed(self):
+        group, _body = self.create_group("Engineering", self.alice)
+        self.assertEqual({"alice": "Reader"}, self.roles_of(group))
+        # In DefectDojo: Alice becomes a Maintainer, and a local user is added by hand
+        member_services.change_membership_role(self.admin, Dojo_Group_Member.objects.get(group=group,
+                                                                                          user=self.alice),
+                                               Role.objects.get(name="Maintainer"))
+        member_services.add_membership(self.admin, Dojo_Group_Member, group, self.reader,
+                                       Role.objects.get(name="Reader"))
+        # The hand-added local user is not this provider's: never listed
+        members = self.scim("GET", "pro_scim_group", str(group.pk)).json()["members"]
+        self.assertEqual([str(self.alice.pk)], [m["value"] for m in members])
+        # PATCH add keeps everyone; PUT sets the list: the hand-added member goes, Alice keeps her role
+        self.scim("PATCH", "pro_scim_group", str(group.pk), body=patch_body(
+            {"op": "add", "path": "members", "value": [{"value": str(self.bob.pk)}]}))
+        self.assertEqual({"alice": "Maintainer", "bob": "Reader", "scim-reader": "Reader"}, self.roles_of(group))
+        response = self.scim("PUT", "pro_scim_group", str(group.pk),
+                             body=group_body("Engineering", self.alice.pk, self.bob.pk))
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual({"alice": "Maintainer", "bob": "Reader"}, self.roles_of(group))
+        # PATCH remove by filter, and rename
+        self.scim("PATCH", "pro_scim_group", str(group.pk), body=patch_body(
+            {"op": "remove", "path": f'members[value eq "{self.bob.pk}"]'},
+            {"op": "replace", "path": "displayName", "value": "Platform"}))
+        group.refresh_from_db()
+        self.assertEqual(("Platform", {"alice": "Maintainer"}), (group.name, self.roles_of(group)))
+
+    def test_never_owner_and_last_owner_kept(self):
+        group, _body = self.create_group("Engineering", self.alice, self.bob)
+        self.assertNotIn("Owner", self.roles_of(group).values())
+        # An administrator makes Alice the group's only Owner; SCIM empties the group
+        Dojo_Group_Member.objects.filter(group=group, user=self.alice).update(role=Role.objects.get(name="Owner"))
+        response = self.scim("PUT", "pro_scim_group", str(group.pk), body=group_body("Engineering"))
+        self.assertEqual(200, response.status_code, response.content)
+        self.assertEqual({"alice": "Owner"}, self.roles_of(group))
+
+    def test_members_must_be_this_providers_users(self):
+        entra_user = self.create("eve", token=self.entra, email="eve@example.com")
+        for member in (self.reader, entra_user, self.admin):
+            with self.subTest(member.username):
+                self.assert_scim_error(self.scim("POST", "pro_scim_groups", body=group_body("X", member.pk)), 400,
+                                       "invalidValue")
+        self.assertFalse(ScimGroup.objects.exists())
+        self.assert_scim_error(self.scim("POST", "pro_scim_groups", body=group_body("Hand made")), 409, "uniqueness")
+
+    def test_delete_keeps_users_and_the_last_owner_grant(self):
+        group, _body = self.create_group("Engineering", self.alice)
+        self.assertEqual(204, self.scim("DELETE", "pro_scim_group", str(group.pk)).status_code)
+        self.assertFalse(Dojo_Group.objects.filter(pk=group.pk).exists())
+        self.assertTrue(Dojo_User.objects.filter(pk=self.alice.pk, is_active=True).exists())
+        # A group holding an asset's only Owner grant is not deleted
+        group, _body = self.create_group("Owners", self.alice)
+        product_type = Product_Type.objects.create(name="r4 scim org")
+        product = Product.objects.create(name="r4 scim asset", prod_type=product_type, description="x")
+        Product_Group.objects.create(product=product, group=group, role=Role.objects.get(name="Owner"))
+        self.assert_scim_error(self.scim("DELETE", "pro_scim_group", str(group.pk)), 400)
+        self.assertTrue(Dojo_Group.objects.filter(pk=group.pk).exists())
+
+    def test_token_creator_must_still_be_a_superuser(self):
+        Dojo_User.objects.filter(pk=self.admin.pk).update(is_superuser=False)
+        self.assert_scim_error(self.scim("POST", "pro_scim_groups", body=group_body("X", self.alice.pk)), 403)
+        self.assertFalse(ScimGroup.objects.exists())
+
+    def test_discovery_advertises_groups(self):
+        types = self.scim("GET", "pro_scim_resource_types").json()
+        self.assertEqual(["User", "Group"], [r["name"] for r in types["Resources"]])
+        self.assertEqual(GROUP_SCHEMA, self.scim("GET", "pro_scim_resource_type", "Group").json()["schema"])
+        schemas = self.scim("GET", "pro_scim_schemas").json()
+        self.assertEqual([USER_SCHEMA, GROUP_SCHEMA], [r["id"] for r in schemas["Resources"]])
+        self.assertEqual(200, self.scim("GET", "pro_scim_schema", GROUP_SCHEMA).status_code)
+        self.assertEqual(405, self.scim("POST", "pro_scim_group", "1", body={}).status_code)

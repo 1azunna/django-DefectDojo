@@ -425,3 +425,235 @@ def end_sessions(user_pk: str) -> int:
     for key in keys:
         store(session_key=key).delete()
     return len(keys)
+
+
+# ---------- groups (R4, RBAC mode only) ----------
+#
+# A token's provider manages the groups it created (``ScimGroup``) and nothing else: every other group answers exactly
+# as a missing id does. Its members are listed only when they are users this provider owns (``owned_users``), so a
+# token learns nothing about anyone else. Membership changes go through ``dojo.pro.rbac.member_services`` with the
+# token's creator, who must still be an active superuser, as the actor of record (403 otherwise): new members get the
+# built-in Reader role, a role changed in DefectDojo is kept, members added by hand are removed when SCIM sets the
+# member list, and a group's last Owner is never removed (logged and skipped). Deleting a group never deletes a user,
+# and is refused while the group holds the only Owner grant of an asset or organization (``member_services``).
+
+GROUP_NAME_MAX = 255
+
+
+def groups_enabled():
+    from dojo.pro.rbac import mode  # noqa: PLC0415 -- lazy import, app registry
+
+    return mode.enabled()
+
+
+@dataclass(frozen=True)
+class GroupValues:
+
+    """What SCIM may set on a group. ``members`` None: leave them as they are (a PATCH without a members operation)."""
+
+    display_name: str
+    external_id: str = ""
+    members: tuple | None = None
+
+
+def _actor(token: ScimToken):
+    actor = token.created_by
+    if actor is None or not actor.is_active or not actor.is_superuser:
+        raise ScimError(403, "The token's creator is no longer an active superuser: issue a new token to manage "
+                             "groups.")
+    return actor
+
+
+def owned_groups(provider):
+    from dojo.pro.rbac.models import Dojo_Group  # noqa: PLC0415 -- lazy import, app registry
+
+    return Dojo_Group.objects.filter(pro_scim_group__provider=provider).select_related("pro_scim_group")
+
+
+def get_owned_group(provider, group_id):
+    if not isinstance(group_id, str) or not group_id.isascii() or not group_id.isdigit() or len(group_id) > 18:
+        raise ScimError(404, NOT_FOUND)
+    group = owned_groups(provider).filter(pk=int(group_id)).first()
+    if group is None:
+        raise ScimError(404, NOT_FOUND)
+    return group
+
+
+def group_members(provider, group):
+    """The members of ``group`` this provider may see (its own users)."""
+    return owned_users(provider).filter(pro_rbac_group_memberships__group=group).distinct().order_by("pk")
+
+
+def _member_users(provider, ids):
+    """The owned users the member ids name; one that is not this provider's user is refused like a missing one."""
+    users = []
+    for raw in ids:
+        user = owned_users(provider).filter(pk=int(raw)).first() if str(raw).isascii() and str(raw).isdigit() \
+            and len(str(raw)) <= 18 else None
+        if user is None:
+            raise ScimError(400, "members: each value must be the id of a user this identity provider provisioned.",
+                            "invalidValue")
+        users.append(user)
+    return list({user.pk: user for user in users}.values())
+
+
+def validate_group(values: GroupValues) -> GroupValues:
+    if not isinstance(values.display_name, str) or not values.display_name.strip():
+        raise ScimError(400, "displayName is required.", "invalidValue")
+    if len(values.display_name.strip()) > GROUP_NAME_MAX:
+        raise ScimError(400, f"displayName is longer than {GROUP_NAME_MAX} characters.", "invalidValue")
+    if not isinstance(values.external_id, str) or len(values.external_id) > 255:
+        raise ScimError(400, "externalId must be a string of at most 255 characters.", "invalidValue")
+    return replace(values, display_name=values.display_name.strip())
+
+
+def _check_group_external_id(provider, external_id, group_id=None):
+    from dojo.pro.identity.models import ScimGroup  # noqa: PLC0415 -- lazy import, app registry
+
+    if external_id and ScimGroup.objects.filter(provider=provider, external_id=external_id) \
+            .exclude(group_id=group_id).exists():
+        raise ScimError(409, "externalId is already in use.", "uniqueness")
+
+
+def _reader():
+    from dojo.pro.rbac.models import Role  # noqa: PLC0415 -- lazy import, app registry
+
+    return Role.objects.filter(name="Reader", detail__is_system=True).first()
+
+
+def _membership_error(error):
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    if isinstance(error, member_services.MembershipNotFoundError):
+        return ScimError(404, NOT_FOUND)
+    if isinstance(error, member_services.MembershipForbiddenError):
+        return ScimError(403, str(error))
+    if "already exists" in str(error):
+        return ScimError(409, str(error), "uniqueness")
+    return ScimError(400, str(error), "invalidValue")
+
+
+def _add_members(actor, group, users):
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.models import Dojo_Group_Member  # noqa: PLC0415 -- lazy import, app registry
+
+    present = set(Dojo_Group_Member.objects.filter(group=group).values_list("user_id", flat=True))
+    reader = _reader()
+    for user in users:
+        if user.pk not in present:
+            member_services.add_membership(actor, Dojo_Group_Member, group, user, reader)
+
+
+def _remove_members(actor, group, user_ids):
+    """Remove these members; a removal the last-Owner guard refuses is logged and skipped."""
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.models import Dojo_Group_Member  # noqa: PLC0415 -- lazy import, app registry
+
+    for row in Dojo_Group_Member.objects.filter(group=group, user_id__in=list(user_ids)).select_related("role"):
+        try:
+            with transaction.atomic():
+                member_services.remove_membership(actor, row)
+        except member_services.MembershipError as error:
+            logger.warning("SCIM: user %s kept in group %s: %s", row.user_id, group.pk, error)
+
+
+def _set_members(actor, group, users):
+    """Make ``users`` exactly the group's members (added by hand ones go; the last Owner stays)."""
+    from dojo.pro.rbac.models import Dojo_Group_Member  # noqa: PLC0415 -- lazy import, app registry
+
+    wanted = {user.pk for user in users}
+    _remove_members(actor, group, set(Dojo_Group_Member.objects.filter(group=group).values_list("user_id", flat=True))
+                    - wanted)
+    _add_members(actor, group, users)
+
+
+def _group_write(token, operation, func):
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    try:
+        with transaction.atomic(), pghistory.context(scim_action=operation, scim_token=token.pk):
+            return func()
+    except member_services.MembershipError as error:
+        raise _membership_error(error) from None
+    except IntegrityError:
+        raise ScimError(409, "displayName or externalId is already in use.", "uniqueness") from None
+
+
+def create_group(token: ScimToken, values: GroupValues):
+    """POST /Groups: a new group owned by this provider, with its members. Returns the group."""
+    from dojo.pro.identity.models import ScimGroup  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    actor = _actor(token)
+    values = validate_group(values)
+    users = _member_users(token.provider, values.members or ())
+
+    def run():
+        _check_group_external_id(token.provider, values.external_id)
+        group = member_services.create_provisioned_group(actor, name=values.display_name)
+        ScimGroup.objects.create(group=group, provider=token.provider, external_id=values.external_id)
+        _add_members(actor, group, users)
+        return group
+
+    group = _group_write(token, "create_group", run)
+    _audit_group(token, "create_group", group.pk)
+    return owned_groups(token.provider).get(pk=group.pk)
+
+
+def update_group(token: ScimToken, group, values: GroupValues, operation="replace_group"):
+    """PUT or PATCH: the group's new name, externalId and (when given) exact member list. Returns the group."""
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    actor = _actor(token)
+    values = validate_group(values)
+    users = _member_users(token.provider, values.members) if values.members is not None else None
+
+    def run():
+        _check_group_external_id(token.provider, values.external_id, group.pk)
+        if values.display_name != group.name:
+            member_services.update_group(actor, group, name=values.display_name)
+        identity = group.pro_scim_group
+        identity.external_id = values.external_id
+        identity.save(update_fields=["external_id", "updated_at"])
+        if users is not None:
+            _set_members(actor, group, users)
+
+    _group_write(token, operation, run)
+    _audit_group(token, operation, group.pk)
+    return owned_groups(token.provider).get(pk=group.pk)
+
+
+def change_members(token: ScimToken, group, *, add=(), remove=()):
+    """PATCH add / remove of members by id (ids that are not this provider's users are refused)."""
+    actor = _actor(token)
+    adding = _member_users(token.provider, add)
+    removing = {user.pk for user in _member_users(token.provider, remove)}
+
+    def run():
+        _remove_members(actor, group, removing)
+        _add_members(actor, group, adding)
+
+    _group_write(token, "patch_group", run)
+
+
+def delete_group(token: ScimToken, group):
+    """DELETE /Groups/<id>: the group goes, its users stay; refused while it holds an asset's only Owner grant."""
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    actor = _actor(token)
+    _group_write(token, "delete_group", lambda: member_services.delete_group(actor, group))
+    _audit_group(token, "delete_group", group.pk)
+
+
+def _audit_group(token, operation, group_id):
+    record_event(source=Source.SCIM, operation=operation, status=Status.SUCCESS, provider=provider_name(token.provider),
+                 summary=f"SCIM {operation.replace('_', ' ')}: group {group_id}", trigger=Trigger.API,
+                 config_label=token.name, config_id=token.pk, detail={"group_id": group_id, "provider": token.provider})
+
+
+def audit_group_refusal(token, operation, error: ScimError, group_id=None):
+    record_event(source=Source.SCIM, operation=operation, status=Status.FAILED, provider=provider_name(token.provider),
+                 summary=f"SCIM {operation.replace('_', ' ')} refused ({error.status}): {error.detail}",
+                 trigger=Trigger.API, config_label=token.name, config_id=token.pk,
+                 detail={"group_id": group_id, "provider": token.provider, "status": error.status,
+                         "scim_type": error.scim_type})

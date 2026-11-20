@@ -73,6 +73,7 @@ def _settings_page(request, spec):
         "secret_saved": state.has_secret,
         "group_fields": [f for f in spec.fields if f.group],
         "groups_unavailable": GROUPS_UNAVAILABLE,
+        "group_mapping": group_mapping_context(spec),
         "redirect_uri": _redirect_uri(request, spec),
         "validate_url": reverse("pro_sso_validate", args=[spec.key]),
     })
@@ -204,3 +205,68 @@ def login_attempts_capture(request):
     if backend is None or enabled not in {"true", "false"}:
         return JsonResponse({"error": _("Unknown sign-in provider, or enabled is not true or false.")}, status=400)
     return JsonResponse({"debug_capture": ledger.set_capture(backend, enabled == "true", request.user)})
+
+
+# --- Group mapping (R4, RBAC mode only): one card on the OIDC, OAuth, SAML and LDAP pages ---
+
+GROUP_SOURCE_LABELS = {"saml": _("Group Attribute Name"), "ldap": _("Group Search Base")}
+GROUP_SOURCE_HELP = {
+    "saml": _("The assertion attribute that lists the user's groups."),
+    "ldap": _("Groups under this base that list the user as a member are the user's groups (their DN and cn)."),
+}
+
+
+def group_mapping_context(spec):
+    """The Group Mapping card's context; ``{"on": False}`` while RBAC mode is off (the page shows it unavailable)."""
+    from dojo.pro.rbac import identity_sync, mode  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.models import Dojo_Group, Role  # noqa: PLC0415 -- lazy import, app registry
+
+    if not mode.enabled() or spec.key not in identity_sync.MAPPING_PROVIDERS:
+        return {"on": False}
+    row = providers.saved_rows().get(spec.key) or {}
+    return {
+        "on": True,
+        "key": spec.key,
+        "label": spec.group_label or _("Enable Group Mapping"),
+        "enabled": bool(row.get("group_mapping_enabled")),
+        "claim": row.get("group_claim") or "",
+        "claim_label": GROUP_SOURCE_LABELS.get(spec.key, _("Group Claim Name")),
+        "claim_help": GROUP_SOURCE_HELP.get(spec.key, _("The ID token or userinfo claim that lists the user's "
+                                                        "groups.")),
+        "filter_regex": row.get("group_filter_regex") or "",
+        "remove_stale": bool(row.get("remove_stale_groups")),
+        "group_type": row.get("group_type") or "",
+        "group_types": [value for value in identity_sync.LDAP_GROUP_TYPES if value] if spec.key == providers.LDAP
+        else [],
+        "rows": identity_sync.mappings(spec.key),
+        "groups": list(Dojo_Group.objects.order_by("name")),
+        "roles": list(Role.objects.filter(is_owner=False).order_by("name")),
+        "action": reverse("pro_sso_group_mapping", args=[spec.key]),
+    }
+
+
+@require_POST
+def group_mapping(request, key):
+    """Save a provider's group mapping (``identity_sync.save_group_mapping``). 404 while RBAC mode is off."""
+    from dojo.pro.rbac import identity_sync, mode  # noqa: PLC0415 -- lazy import, app registry
+
+    spec = providers.spec_for(key)
+    if not mode.enabled() or spec is None or key not in identity_sync.MAPPING_PROVIDERS:
+        raise Http404
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    rows = list(zip(request.POST.getlist("idp_group"), request.POST.getlist("group"), request.POST.getlist("role"),
+                    strict=False))
+    try:
+        identity_sync.save_group_mapping(
+            request.user, key, enabled=request.POST.get("group_mapping_enabled") == "on",
+            claim=request.POST.get("group_claim", ""), filter_regex=request.POST.get("group_filter_regex", ""),
+            remove_stale=request.POST.get("remove_stale_groups") == "on", rows=rows,
+            group_type=request.POST.get("group_type", ""))
+    except identity_sync.IdentitySyncError as error:
+        messages.add_message(request, messages.ERROR, _("The group mapping was not saved: %(error)s") % {
+            "error": error}, extra_tags="alert-danger")
+    else:
+        messages.add_message(request, messages.SUCCESS, _("%(provider)s group mapping saved.") % {
+            "provider": spec.name}, extra_tags="alert-success")
+    return redirect(f"{providers.get_provider(key).settings_url}#pro-group-mapping")

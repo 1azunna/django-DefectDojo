@@ -1,0 +1,8 @@
+{% load i18n %}
+<li class="flex flex-wrap items-center gap-2" data-pro-gm-row>
+    <input type="text" class="dd-input" name="idp_group" value="{{ idp_group }}" maxlength="512" required placeholder="{% trans 'Identity provider group' %}" aria-label="{% trans 'Identity provider group' %}">
+    <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
+    <select class="dd-select" name="group" required aria-label="{% trans 'DefectDojo group' %}"><option value="">{% trans "Select a group" %}</option>{% for g in group_mapping.groups %}<option value="{{ g.pk }}"{% if g.pk == group_id %} selected{% endif %}>{{ g.name }}</option>{% endfor %}</select>
+    <select class="dd-select" name="role" required aria-label="{% trans 'Role' %}"><option value="">{% trans "Select a role" %}</option>{% for r in group_mapping.roles %}<option value="{{ r.pk }}"{% if r.pk == role_id or not role_id and r.name == "Reader" %} selected{% endif %}>{{ r.name }}</option>{% endfor %}</select>
+    <button type="button" class="dd-btn dd-btn--ghost dd-btn--sm dd-btn--icon" data-pro-gm-remove title="{% trans 'Remove' %}" aria-label="{% trans 'Remove this mapping' %}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+</li>

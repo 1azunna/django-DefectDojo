@@ -74,7 +74,7 @@
                     <button type="button" class="dd-btn dd-btn--outlined w-full" style="border-style: dashed;" data-pro-sso-claim-add><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Attribute Mapping" %}</button>
                 </fieldset>
 
-                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>
+                {% if group_mapping.on %}<div class="flex items-center gap-2 text-sm text-text-muted" data-pro-group-mapping-note><i class="fa-solid fa-users" aria-hidden="true"></i> <a class="dd-link" href="#pro-group-mapping">{% trans "Group mapping is set in the Group Mapping card below." %}</a></div>{% else %}<div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>{% endif %}
                 {% with field=form.start_tls %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.allow_plain_ldap %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.always_update_user %}{% include "pro/connectors/_field.html" %}{% endwith %}
@@ -106,6 +106,7 @@
             </div>
         </section>
     {% endif %}
+    {% if group_mapping.on %}{% include "pro/identity/_group_mapping.html" %}{% endif %}
     {% include "pro/identity/_login_attempts.html" with backend="ldap" name="LDAP" %}
 </div>
 {% endblock %}

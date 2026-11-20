@@ -9,6 +9,7 @@ urlpatterns = [
     path("settings/roles/<int:rid>/users", group_views.role_users, name="pro_role_users"),
     path("group/all", group_views.groups, name="pro_groups"),
     path("group/new", group_views.group_create, name="pro_group_create"),
+    path("group/default", group_views.default_group, name="pro_group_default"),
     path("group/<int:gid>", group_views.group, name="pro_group"),
     path("group/<int:gid>/edit", group_views.group_edit, name="pro_group_edit"),
     path("group/<int:gid>/delete", group_views.group_delete, name="pro_group_delete"),

@@ -8,6 +8,7 @@ Every write is a POST that calls ``member_services`` (which holds every rule: Ad
 ``pages``, which applies the hidden-data rule. Everything is a 404 while RBAC mode is off.
 """
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import Http404, HttpResponseRedirect
@@ -20,8 +21,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Dojo_User
-from dojo.pro.rbac import member_services, pages, queries
-from dojo.pro.rbac.models import Global_Role, Role
+from dojo.pro.rbac import identity_sync, member_services, pages, queries
+from dojo.pro.rbac.models import Dojo_Group, Global_Role, Role
 from dojo.pro.rbac.ui.views import PAGE_SIZES, _page_size, _rbac_on
 from dojo.utils import add_breadcrumb
 
@@ -92,7 +93,35 @@ def groups(request):
         "query": query,
         "can_create": can_create,
         "global_role_choices": member_services.grantable_global_roles(request.user) if can_create else [],
+        "default_group": _default_group_context() if request.user.is_superuser else None,
     })
+
+
+def _default_group_context():
+    row = identity_sync.default_group_settings()
+    return {
+        "row": row,
+        "groups": list(Dojo_Group.objects.order_by("name")),
+        "roles": list(Role.objects.filter(is_owner=False).order_by("name")),
+    }
+
+
+@require_POST
+@_rbac_on
+def default_group(request):
+    """Superusers: the default group of new users (``identity_sync.save_default_group``)."""
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    try:
+        identity_sync.save_default_group(request.user, group_id=request.POST.get("group", ""),
+                                         role_id=request.POST.get("role", ""),
+                                         email_pattern=request.POST.get("email_pattern", ""))
+    except identity_sync.IdentitySyncError as error:
+        messages.error(request, _("The default group was not saved: %(error)s") % {"error": error},
+                       extra_tags="alert-danger")
+    else:
+        messages.success(request, _("Default group of new users saved."), extra_tags="alert-success")
+    return HttpResponseRedirect(f"{reverse('pro_groups')}#pro-default-group")
 
 
 @require_POST

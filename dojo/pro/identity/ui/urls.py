@@ -46,6 +46,7 @@ urlpatterns = [
     # SCIM 2.0 endpoints (P4 4.6, BETA): bearer token only, login-exempt and csrf-exempt (scim/views.py)
     path("scim/v2/", include("dojo.pro.identity.scim.urls")),
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
+    path("settings/sso/<slug:key>/group-mapping", sso_views.group_mapping, name="pro_sso_group_mapping"),
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),
     path("settings/login/login-attempts/all", sso_views.all_login_attempts, name="pro_login_attempts_all"),

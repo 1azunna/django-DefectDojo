@@ -407,3 +407,27 @@
     next.addEventListener("click", function () { offset += pageSize; load(); });
     load();
 }());
+
+// Group Mapping card (R4): add and remove mapping rows; the server validates and saves the whole list
+(function () {
+    var card = document.querySelector("[data-pro-group-mapping]");
+    if (!card) { return; }
+    var list = card.querySelector("[data-pro-gm-list]");
+    var empty = card.querySelector("[data-pro-gm-empty]");
+    var template = card.querySelector("[data-pro-gm-template]");
+    function syncEmpty() { if (empty) { empty.hidden = list.children.length > 0; } }
+    card.addEventListener("click", function (event) {
+        if (event.target.closest("[data-pro-gm-add]")) {
+            list.appendChild(template.content.cloneNode(true));
+            syncEmpty();
+            var input = list.lastElementChild && list.lastElementChild.querySelector("input");
+            if (input) { input.focus(); }
+            return;
+        }
+        var remove = event.target.closest("[data-pro-gm-remove]");
+        if (remove) {
+            remove.closest("[data-pro-gm-row]").remove();
+            syncEmpty();
+        }
+    });
+}());

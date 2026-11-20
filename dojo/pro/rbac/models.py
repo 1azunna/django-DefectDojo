@@ -262,3 +262,87 @@ class RbacState(models.Model):
 
     def __str__(self):
         return f"switched over @ {self.switched_over_at}"
+
+
+# --- Identity integrations (R4) ---
+
+
+@_tracked
+class GroupMapping(models.Model):
+
+    """
+    One row of a sign-in provider's group mapping (R4): users the provider reports in ``idp_group`` (an OIDC or OAuth
+    claim value, a SAML attribute value, an LDAP group's DN or cn) are made members of ``group`` with ``role`` on
+    sign-in (``identity_sync``). Only groups listed here are ever touched by a sync, and never with the Owner role.
+
+    ``configured_by`` is the superuser who saved the row, the actor of record of every membership the sync writes;
+    ``approved_grants`` is what ``group`` held then (``identity_sync.group_grants``). A sync adds no one while the
+    actor is no longer an active superuser, or while the group holds a grant that was not approved.
+    """
+
+    provider = models.CharField(max_length=32)
+    idp_group = models.CharField(max_length=512)
+    group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    approved_grants = models.JSONField(default=dict, blank=True)
+    configured_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    configured_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["provider", "idp_group", "group"], name="pro_rbac_group_mapping_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.provider}: {self.idp_group} -> {self.group_id}"
+
+
+class SyncedMembership(models.Model):
+
+    """
+    A group membership a sign-in provider's sync created (R4): the origin record that lets a later sync remove it
+    again. A membership without one (added by hand, or before the mapping existed) is never removed by a sync.
+    """
+
+    provider = models.CharField(max_length=32)
+    group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["provider", "group", "user"], name="pro_rbac_synced_membership_unique"),
+        ]
+
+    def __str__(self):
+        return f"{self.provider}: {self.user_id} in {self.group_id}"
+
+
+@_tracked
+class DefaultGroupSettings(models.Model):
+
+    """
+    The default group of new users (R4; upstream's ``System_Settings.default_group``, ``default_group_role`` and
+    ``default_group_email_pattern``, whose columns 0268 dropped): a singleton, pk 1. A user created while RBAC mode
+    is on (local, SSO first sign-in, SCIM) joins ``group`` with ``role`` when ``email_pattern`` is empty or fully
+    matches their email. Never the Owner role. ``configured_by`` and ``approved_grants`` work as on GroupMapping.
+    """
+
+    SINGLETON_ID = 1
+
+    group = models.ForeignKey(Dojo_Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                              db_constraint=False, help_text=_("New users will be assigned to this group."))
+    role = models.ForeignKey(Role, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                             db_constraint=False,
+                             help_text=_("New users will be assigned to their default group with this role."))
+    email_pattern = models.CharField(max_length=200, blank=True, default="",
+                                     help_text=_("New users will only be assigned to the default group when their "
+                                                 "email address matches this regex pattern. Optional."))
+    approved_grants = models.JSONField(default=dict, blank=True)
+    configured_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return "Default group settings"

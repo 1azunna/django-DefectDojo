@@ -16,6 +16,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.identity import providers, tasks
 from dojo.pro.identity.sso import ldap_auth, services, validate
+from dojo.pro.identity.ui import sso_views
 from dojo.pro.identity.ui.forms import LdapAttributeMappingFormSet, LdapSettingsForm
 from dojo.utils import add_breadcrumb
 
@@ -60,6 +61,7 @@ def ldap_settings(request):
         "missing": ldap_auth.missing_requirements(), "secret_saved": ldap_auth.has_bind_password(row),
         "connection_test": ldap_auth.values(row).get("connection_test") or {},
         "groups_unavailable": GROUPS_UNAVAILABLE,
+        "group_mapping": sso_views.group_mapping_context(state.spec),
     })
 
 

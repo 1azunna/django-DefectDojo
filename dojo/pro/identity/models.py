@@ -108,6 +108,8 @@ class IdentityProviderConfig(models.Model):
     group_claim = models.CharField(max_length=255, blank=True, default="")
     group_filter_regex = models.CharField(max_length=1024, blank=True, default="")
     remove_stale_groups = models.BooleanField(default=False)
+    group_type = models.CharField(max_length=32, blank=True, default="",
+                                  help_text=_("LDAP only: how a group entry lists its members."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -431,3 +433,27 @@ class ScimIdentity(models.Model):
 
     def __str__(self):
         return f"SCIM identity of user {self.user_id}"
+
+
+class ScimGroup(models.Model):
+
+    """
+    A group created through SCIM (R4, RBAC mode only) for one identity provider: only that provider's tokens see or
+    change it, and SCIM never touches a group without one (scim/service.py). ``external_id`` is the identity provider's
+    own id for the group (SCIM ``externalId``), unique per provider when set.
+    """
+
+    group = models.OneToOneField("pro_rbac.Dojo_Group", on_delete=models.CASCADE, related_name="pro_scim_group",
+                                 db_constraint=False)
+    provider = models.CharField(max_length=32)
+    external_id = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("SCIM Group")
+        constraints = [models.UniqueConstraint(fields=["provider", "external_id"], condition=~models.Q(external_id=""),
+                                               name="pro_identity_scim_group_external_id_unique")]
+
+    def __str__(self):
+        return f"SCIM group {self.group_id}"

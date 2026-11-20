@@ -16,6 +16,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.identity import providers, tasks
 from dojo.pro.identity.sso import saml, saml_metadata, services, validate
+from dojo.pro.identity.ui import sso_views
 from dojo.pro.identity.ui.forms import SamlAttributeMappingFormSet, SamlKeyPairForm, SamlSettingsForm
 from dojo.utils import add_breadcrumb
 
@@ -72,7 +73,8 @@ def saml_settings(request):
         "idp": saved.get("idp") or {}, "metadata": _metadata_record(),
         "key_pair": saml.certificate_facts(saved.get("sp_certificate", "")) if saml.has_key_pair(row) else {},
         "key_source": saved.get("sp_key_source", ""), "key_form": SamlKeyPairForm(),
-        "groups_unavailable": GROUPS_UNAVAILABLE, "slo_unavailable": SLO_UNAVAILABLE,
+        "groups_unavailable": GROUPS_UNAVAILABLE,
+        "group_mapping": sso_views.group_mapping_context(state.spec), "slo_unavailable": SLO_UNAVAILABLE,
         "debug_unavailable": DEBUG_UNAVAILABLE, "assertions_always": ASSERTIONS_ALWAYS,
     })
 

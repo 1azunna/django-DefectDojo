@@ -543,6 +543,19 @@ def resolve_user(*, issuer, name_id, fields, create_unknown_user, use_mapped_use
     return user, True
 
 
+def sync_groups(user, attributes):
+    """The group mapping (RBAC mode only): the user's groups are the values of the attribute named on the page."""
+    from dojo.pro.rbac import identity_sync, mode  # noqa: PLC0415 -- lazy import, app registry
+
+    if not mode.enabled():
+        return
+    row = saved_row() or {}
+    if not row.get("group_mapping_enabled"):
+        return
+    identity_sync.sync_groups(SAML, user, identity_sync.reported_groups(
+        (attributes or {}).get(row.get("group_claim") or "")))
+
+
 # ---------------------------------------------------------------------------
 # The authentication backend (listed in AUTHENTICATION_BACKENDS by the Pro: SSO block)
 # ---------------------------------------------------------------------------

@@ -71,7 +71,7 @@
                     </fieldset>
                 {% endif %}
 
-                {% if spec.group_label %}
+                {% if spec.group_label %}{% if group_mapping.on %}<div class="flex items-center gap-2 text-sm text-text-muted" data-pro-group-mapping-note><i class="fa-solid fa-users" aria-hidden="true"></i> <a class="dd-link" href="#pro-group-mapping">{% trans "Group mapping is set in the Group Mapping card below." %}</a></div>{% else %}
                     <div class="flex flex-col gap-2" data-pro-sso-groups>
                         <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>
                         {% if spec.key == "oidc" %}
@@ -84,7 +84,7 @@
                         {% endfor %}
                         <p class="text-sm text-text-muted m-0">{{ groups_unavailable }}</p>
                     </div>
-                {% endif %}
+                {% endif %}{% endif %}
 
                 {% with field=form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
             </div>
@@ -98,6 +98,7 @@
         <header class="dd-card__header"><h2 class="dd-card__title" id="pro-sso-validate-title">{% trans "Validation Results" %}</h2></header>
         <div class="dd-card__body"><ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-sso-result-list aria-live="polite"></ul></div>
     </section>
+    {% if group_mapping.on %}{% include "pro/identity/_group_mapping.html" %}{% endif %}
     {% if spec.key == "oidc" %}{% include "pro/identity/_login_attempts.html" with backend=spec.key name="OIDC" %}{% else %}{% include "pro/identity/_login_attempts.html" with backend=spec.key name=spec.name %}{% endif %}
 </div>
 {% endblock %}

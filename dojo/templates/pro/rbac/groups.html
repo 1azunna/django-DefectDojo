@@ -78,6 +78,33 @@
         {% include "pro/prioritization/_pager.html" with pager_id="groups-bottom" %}
     </div>
 </section>
+{% if default_group %}
+<section class="dd-card" id="pro-default-group" aria-labelledby="pro-default-group-title" data-pro-default-group>
+    <header class="dd-card__header"><h2 class="dd-card__title" id="pro-default-group-title"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> {% trans "Default Group for New Users" %}</h2></header>
+    <form method="post" action="{% url 'pro_group_default' %}" class="dd-card__body flex flex-col gap-4 m-0">{% csrf_token %}
+        <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "Every new user, created here, through the API, at a first SSO, SAML or LDAP sign-in or by SCIM, joins this group with this role. Never the Owner role. You approve what the group grants today: while it holds more than that, new users are not added." %}</div></div>
+        <div class="grid gap-4 md:grid-cols-3">
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="pro-dg-group">{% trans "Default Group" %}</label>
+                <select class="dd-select" id="pro-dg-group" name="group"><option value="">{% trans "None" %}</option>{% for g in default_group.groups %}<option value="{{ g.pk }}"{% if default_group.row.group_id == g.pk %} selected{% endif %}>{{ g.name }}</option>{% endfor %}</select>
+                <p class="text-sm text-text-muted m-0">{% trans "New users will be assigned to this group." %}</p>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="pro-dg-role">{% trans "Default Group Role" %}</label>
+                <select class="dd-select" id="pro-dg-role" name="role"><option value="">{% trans "None" %}</option>{% for r in default_group.roles %}<option value="{{ r.pk }}"{% if default_group.row.role_id == r.pk %} selected{% endif %}>{{ r.name }}</option>{% endfor %}</select>
+                <p class="text-sm text-text-muted m-0">{% trans "New users will be assigned to their default group with this role." %}</p>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="pro-dg-pattern">{% trans "Default Group Email Pattern" %}</label>
+                <input type="text" class="dd-input" id="pro-dg-pattern" name="email_pattern" maxlength="200" value="{{ default_group.row.email_pattern|default:'' }}" placeholder="^.*@example\.com$">
+                <p class="text-sm text-text-muted m-0">{% trans "New users will only be assigned to the default group when their email address matches this regex pattern. Optional." %}</p>
+            </div>
+        </div>
+        {% if default_group.row.configured_by %}<p class="text-sm text-text-muted m-0">{% blocktrans with name=default_group.row.configured_by.username when=default_group.row.updated_at|date:"DATETIME_FORMAT" %}Approved by {{ name }} on {{ when }}.{% endblocktrans %}</p>{% endif %}
+        <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save Default Group" %}</button></div>
+    </form>
+</section>
+{% endif %}
 
 {% if can_create %}
 <dialog class="dd-dialog m-auto w-[min(36rem,calc(100vw-2rem))]" id="pro-group-new" aria-labelledby="pro-group-new-title" data-pro-rbac-dialog>

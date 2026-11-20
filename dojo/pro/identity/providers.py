@@ -216,7 +216,7 @@ def saved_rows():
 
     return {row["key"]: row for row in IdentityProviderConfig.objects.values(
         "id", "key", "enabled", "settings", "secret", "secret_binding", "claim_mapping", "group_mapping_enabled",
-        "group_claim", "group_filter_regex", "remove_stale_groups", "updated_at", "updated_by__username")}
+        "group_claim", "group_filter_regex", "remove_stale_groups", "group_type", "updated_at", "updated_by__username")}
 
 
 @dataclass(frozen=True)

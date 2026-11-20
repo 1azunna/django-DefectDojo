@@ -12,6 +12,8 @@ urlpatterns = [
     re_path(r"^Schemas/(?P<urn>[^/]{1,200})/?$", views.schemas, name="pro_scim_schema"),
     re_path(r"^Users/?$", views.users, name="pro_scim_users"),
     re_path(r"^Users/(?P<user_id>[^/]{1,100})/?$", views.user_detail, name="pro_scim_user"),
-    re_path(r"^Groups(?:/(?P<rest>.*))?$", views.groups, name="pro_scim_groups"),
+    re_path(r"^Groups/?$", views.groups, name="pro_scim_groups"),
+    re_path(r"^Groups/(?P<group_id>[^/]{1,100})/?$", views.group_detail, name="pro_scim_group"),
+    re_path(r"^Groups/(?P<rest>.*)$", views.groups),
     re_path(r"^(?P<rest>.+)$", views.not_found),
 ]

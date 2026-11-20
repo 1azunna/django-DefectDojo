@@ -47,6 +47,7 @@ def _page(request, *, settings_form=None, token_form=None, new_token=None, new_t
         "tokens": tokens, "accounts": [(names.get(key, key), count) for key, count in sorted(accounts.items())],
         "tenant_url": request.build_absolute_uri(reverse("pro_scim_root")),
         "new_token": new_token, "new_token_row": new_token_row, "groups_unavailable": GROUPS_UNAVAILABLE,
+        "groups_on": service.groups_enabled(),
     }, status=status)
 
 

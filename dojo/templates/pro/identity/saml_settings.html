@@ -89,7 +89,7 @@
                     {% if metadata.error %}<p class="m-0" style="color: var(--dd-danger);" role="alert">{% trans "Last fetch failed:" %} {{ metadata.error }}{% if metadata.error_at %} ({{ metadata.error_at|date:"DATETIME_FORMAT" }}){% endif %}</p>{% endif %}
                 </div>
 
-                <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>
+                {% if group_mapping.on %}<div class="flex items-center gap-2 text-sm text-text-muted" data-pro-group-mapping-note><i class="fa-solid fa-users" aria-hidden="true"></i> <a class="dd-link" href="#pro-group-mapping">{% trans "Group mapping is set in the Group Mapping card below." %}</a></div>{% else %}<div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {{ spec.group_label }}</div>{% endif %}
                 {% with field=form.create_unknown_user %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.use_mapped_username %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.allow_unknown_attributes %}{% include "pro/connectors/_field.html" %}{% endwith %}
@@ -142,6 +142,7 @@
             </details>
         </div>
     </section>
+    {% if group_mapping.on %}{% include "pro/identity/_group_mapping.html" %}{% endif %}
     {% include "pro/identity/_login_attempts.html" with backend="saml" name="SAML" %}
 </div>
 {% endblock %}

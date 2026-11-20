@@ -1,6 +1,7 @@
 """
-SCIM 2.0 endpoints under ``scim/v2/`` (RFC 7643/7644; P4 4.6, BETA): ServiceProviderConfig, ResourceTypes, Schemas and
-Users. Groups need RBAC mode, which is locked: they are advertised as unsupported and ``/Groups`` answers 501.
+SCIM 2.0 endpoints under ``scim/v2/`` (RFC 7643/7644; P4 4.6, BETA): ServiceProviderConfig, ResourceTypes, Schemas,
+Users and, in RBAC mode only (R4), Groups. While RBAC mode is off, Groups are not advertised and ``/Groups`` answers
+501, as before.
 
 Every request goes through ``scim_view``, in this order, and nothing else authenticates it:
 
@@ -49,11 +50,12 @@ from dojo.pro.identity.constants import (
     SCIM_RETRY_AFTER_SECONDS,
 )
 from dojo.pro.identity.scim import service
-from dojo.pro.identity.scim.service import NOT_FOUND, ScimError, UserValues
+from dojo.pro.identity.scim.service import NOT_FOUND, GroupValues, ScimError, UserValues
 from dojo.pro.read_only import read_only_mode_on
 
 CONTENT_TYPE = "application/scim+json"
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 LIST_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
 PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
@@ -64,6 +66,8 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 GROUPS_UNSUPPORTED = "Groups are not supported: group provisioning waits for RBAC mode."
 FILTER_RE = re.compile(r'^\s*([A-Za-z][A-Za-z0-9._:-]*)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*$', re.IGNORECASE)
 FILTER_ATTRIBUTES = {"username": "userName", "externalid": "externalId", "id": "id"}
+GROUP_FILTER_ATTRIBUTES = {"displayname": "displayName", "externalid": "externalId", "id": "id"}
+MEMBER_FILTER_RE = re.compile(r'^members\[\s*value\s+eq\s+"([^"\\]{1,18})"\s*\]$', re.IGNORECASE)
 EMAIL_PATH_RE = re.compile(r"^emails(?:\[[^\]]{0,200}\])?(?:\.value)?$", re.IGNORECASE)
 
 
@@ -415,13 +419,26 @@ def _user_resource_type(request):
             "meta": {"resourceType": "ResourceType", "location": f"{_base_url(request)}ResourceTypes/User"}}
 
 
+def _group_resource_type(request):
+    return {"schemas": [RESOURCE_TYPE_SCHEMA], "id": "Group", "name": "Group", "endpoint": "/Groups",
+            "description": "Group", "schema": GROUP_SCHEMA,
+            "meta": {"resourceType": "ResourceType", "location": f"{_base_url(request)}ResourceTypes/Group"}}
+
+
+def _list(resources):
+    return _response({"schemas": [LIST_SCHEMA], "totalResults": len(resources), "startIndex": 1,
+                      "itemsPerPage": len(resources), "Resources": resources})
+
+
 @scim_view("GET")
 def resource_types(request, token, name=None):
+    groups_on = service.groups_enabled()
     if name is None:
-        return _response({"schemas": [LIST_SCHEMA], "totalResults": 1, "startIndex": 1, "itemsPerPage": 1,
-                          "Resources": [_user_resource_type(request)]})
+        return _list([_user_resource_type(request), *([_group_resource_type(request)] if groups_on else [])])
     if name == "Group":
-        raise ScimError(404, GROUPS_UNSUPPORTED)
+        if not groups_on:
+            raise ScimError(404, GROUPS_UNSUPPORTED)
+        return _response(_group_resource_type(request))
     if name != "User":
         raise ScimError(404, NOT_FOUND)
     return _response(_user_resource_type(request))
@@ -458,11 +475,27 @@ def _user_schema(request):
     }
 
 
+def _group_schema(request):
+    return {
+        "schemas": [SCHEMA_SCHEMA], "id": GROUP_SCHEMA, "name": "Group", "description": "Group",
+        "attributes": [
+            _attribute("displayName", "The group's name; unique.", required=True, uniqueness="server"),
+            _attribute("members", "Users this identity provider provisioned; new members get the Reader role.",
+                       kind="complex", multi=True, sub=[
+                           _attribute("value", "The user's id.", mutability="immutable"),
+                           _attribute("display", "The user's userName.", mutability="readOnly")]),
+        ],
+        "meta": {"resourceType": "Schema", "location": f"{_base_url(request)}Schemas/{GROUP_SCHEMA}"},
+    }
+
+
 @scim_view("GET")
 def schemas(request, token, urn=None):
+    groups_on = service.groups_enabled()
     if urn is None:
-        return _response({"schemas": [LIST_SCHEMA], "totalResults": 1, "startIndex": 1, "itemsPerPage": 1,
-                          "Resources": [_user_schema(request)]})
+        return _list([_user_schema(request), *([_group_schema(request)] if groups_on else [])])
+    if urn == GROUP_SCHEMA and groups_on:
+        return _response(_group_schema(request))
     if urn != USER_SCHEMA:
         raise ScimError(404, NOT_FOUND)
     return _response(_user_schema(request))
@@ -524,9 +557,200 @@ def _no_content():
     return response
 
 
+# ---------- groups (RBAC mode only) ----------
+
+def _group_location(request, group):
+    return request.build_absolute_uri(reverse("pro_scim_group", args=[str(group.pk)]))
+
+
+def group_resource(request, token, group, *, members=True):
+    identity = group.pro_scim_group
+    resource = {
+        "schemas": [GROUP_SCHEMA], "id": str(group.pk), "displayName": group.name,
+        "meta": {"resourceType": "Group", "created": identity.created_at.isoformat(),
+                 "lastModified": identity.updated_at.isoformat(), "location": _group_location(request, group)},
+    }
+    if members:
+        resource["members"] = [{"value": str(user.pk), "display": user.username, "$ref": _location(request, user)}
+                               for user in service.group_members(token.provider, group)]
+    if identity.external_id:
+        resource["externalId"] = identity.external_id
+    return resource
+
+
+def _wants_members(request):
+    excluded = {name.strip().lower() for name in request.GET.get("excludedAttributes", "").split(",")}
+    return "members" not in excluded
+
+
+def _filtered_groups(queryset, expression):
+    match = FILTER_RE.match(expression or "") if len(expression or "") <= 512 else None
+    attribute = GROUP_FILTER_ATTRIBUTES.get(match[1].lower().removeprefix(GROUP_SCHEMA.lower() + ":")) if match \
+        else None
+    if attribute is None:
+        raise ScimError(400, 'Only one filter of the form displayName, externalId or id eq "value" is supported.',
+                        "invalidFilter")
+    try:
+        value = json.loads(f'"{match[2]}"')
+    except ValueError:
+        raise ScimError(400, "The filter value is not a valid string.", "invalidFilter") from None
+    if attribute == "displayName":
+        return queryset.filter(name=value)
+    if attribute == "externalId":
+        return queryset.filter(pro_scim_group__external_id=value) if value else queryset.none()
+    return queryset.filter(pk=int(value)) if value.isascii() and value.isdigit() and len(value) <= 18 else \
+        queryset.none()
+
+
+def _member_ids(value, attribute="members"):
+    """The ``value`` of each member object of a SCIM ``members`` list."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ScimError(400, f"{attribute} must be a list of objects.", "invalidValue")
+    ids = []
+    for item in value:
+        member = _lower_keys(item).get("value")
+        if not isinstance(member, str | int) or isinstance(member, bool):
+            raise ScimError(400, f"{attribute}: each member needs a value.", "invalidValue")
+        ids.append(str(member))
+    return ids
+
+
+def group_values_from_resource(data) -> GroupValues:
+    """A Group resource (POST, PUT): displayName, externalId and members."""
+    schemas = data.get("schemas")
+    if schemas is not None and (not isinstance(schemas, list) or GROUP_SCHEMA not in schemas):
+        raise ScimError(400, f"schemas must include {GROUP_SCHEMA}.", "invalidValue")
+    return GroupValues(display_name=data.get("displayName"), external_id=_string(data.get("externalId"), "externalId"),
+                       members=tuple(_member_ids(data.get("members"))))
+
+
+def apply_group_patch(group, data):
+    """``(GroupValues with members None or an exact list, ids to add, ids to remove)`` of a PatchOp request."""
+    schemas = data.get("schemas")
+    if not isinstance(schemas, list) or PATCH_SCHEMA not in schemas:
+        raise ScimError(400, f"schemas must include {PATCH_SCHEMA}.", "invalidSyntax")
+    operations = data.get("Operations")
+    if not isinstance(operations, list) or not operations:
+        raise ScimError(400, "Operations must be a non-empty list.", "invalidSyntax")
+    if len(operations) > SCIM_MAX_OPERATIONS:
+        raise ScimError(400, f"At most {SCIM_MAX_OPERATIONS} operations per request.", "tooMany")
+    state = {"display_name": group.name, "external_id": group.pro_scim_group.external_id, "members": None}
+    add, remove = [], []
+
+    def members_op(op, value):
+        ids = _member_ids(value)
+        if op == "replace":
+            state["members"] = ids
+            add.clear()
+            remove.clear()
+        elif state["members"] is not None:
+            state["members"] = ([*state["members"], *ids] if op == "add"
+                                else [i for i in state["members"] if i not in set(ids)])
+        else:
+            (add if op == "add" else remove).extend(ids)
+
+    for operation in operations:
+        if not isinstance(operation, dict):
+            raise ScimError(400, "Each operation must be an object.", "invalidSyntax")
+        op = str(operation.get("op", "")).lower()
+        if op not in {"add", "replace", "remove"}:
+            raise ScimError(400, "op must be add, replace or remove.", "invalidSyntax")
+        path, value = operation.get("path"), operation.get("value")
+        if path is not None and not isinstance(path, str):
+            raise ScimError(400, "path must be a string.", "invalidPath")
+        key = (path or "").strip()
+        filtered = MEMBER_FILTER_RE.match(key)
+        if filtered and op == "remove":
+            members_op("remove", [{"value": filtered[1]}])
+        elif key.lower() == "members":
+            if op == "remove" and value is None:
+                members_op("replace", [])
+            else:
+                members_op(op, value)
+        elif key.lower() == "displayname":
+            if op == "remove":
+                raise ScimError(400, "displayName cannot be removed.", "mutability")
+            state["display_name"] = value
+        elif key.lower() == "externalid":
+            state["external_id"] = "" if op == "remove" else _string(value, "externalId")
+        elif not key and op != "remove" and isinstance(value, dict):
+            for name, item in value.items():
+                lowered = str(name).lower()
+                if lowered == "displayname":
+                    state["display_name"] = item
+                elif lowered == "externalid":
+                    state["external_id"] = _string(item, "externalId")
+                elif lowered == "members":
+                    members_op(op, item)
+        elif not key:
+            raise ScimError(400, "Without a path, value must be an object.", "invalidValue")
+        else:
+            raise ScimError(400, f"{key} cannot be changed.", "invalidPath")
+    members = tuple(state["members"]) if state["members"] is not None else None
+    return GroupValues(display_name=state["display_name"], external_id=state["external_id"], members=members), \
+        add, remove
+
+
+def _groups_on():
+    if not service.groups_enabled():
+        raise ScimError(501, GROUPS_UNSUPPORTED)
+
+
 @scim_view("GET", "POST", "PUT", "PATCH", "DELETE")
 def groups(request, token, rest=""):
-    raise ScimError(501, GROUPS_UNSUPPORTED)
+    _groups_on()
+    if rest.strip("/"):
+        raise ScimError(404, NOT_FOUND)
+    if request.method == "POST":
+        try:
+            values = group_values_from_resource(read_json(request))
+            group = service.create_group(token, values)
+        except ScimError as error:
+            service.audit_group_refusal(token, "create_group", error)
+            raise
+        return _response(group_resource(request, token, group), 201, {"Location": _group_location(request, group)})
+    if request.method != "GET":
+        raise ScimError(405, f"{request.method} is not supported here.")
+    queryset = service.owned_groups(token.provider)
+    if "filter" in request.GET:
+        queryset = _filtered_groups(queryset, request.GET["filter"])
+    start = max(1, _integer(request, "startIndex", 1))
+    count = min(max(0, _integer(request, "count", SCIM_DEFAULT_COUNT)), SCIM_MAX_COUNT)
+    total = queryset.count()
+    page = list(queryset.order_by("pk")[start - 1:start - 1 + count]) if count else []
+    members = _wants_members(request)
+    return _response({"schemas": [LIST_SCHEMA], "totalResults": total, "startIndex": start,
+                      "itemsPerPage": len(page),
+                      "Resources": [group_resource(request, token, group, members=members) for group in page]})
+
+
+@scim_view("GET", "POST", "PUT", "PATCH", "DELETE")
+def group_detail(request, token, group_id):
+    _groups_on()  # while RBAC mode is off, every method answers 501, as before R4
+    if request.method == "POST":
+        raise ScimError(405, "POST is not supported here.")
+    group = service.get_owned_group(token.provider, group_id)
+    if request.method == "GET":
+        return _response(group_resource(request, token, group, members=_wants_members(request)))
+    operation = {"DELETE": "delete_group", "PUT": "replace_group", "PATCH": "patch_group"}[request.method]
+    try:
+        if request.method == "DELETE":
+            service.delete_group(token, group)
+            return _no_content()
+        data = read_json(request)
+        if request.method == "PUT":
+            group = service.update_group(token, group, group_values_from_resource(data))
+        else:
+            values, add, remove = apply_group_patch(group, data)
+            group = service.update_group(token, group, values, "patch_group")
+            if add or remove:
+                service.change_members(token, group, add=add, remove=remove)
+    except ScimError as error:
+        service.audit_group_refusal(token, operation, error, group.pk)
+        raise
+    return _response(group_resource(request, token, service.get_owned_group(token.provider, str(group.pk))))
 
 
 @scim_view("GET", "POST", "PUT", "PATCH", "DELETE")

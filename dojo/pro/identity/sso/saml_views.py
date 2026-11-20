@@ -130,6 +130,7 @@ def _sign_in(request, facts):
     user, is_new = saml.resolve_user(issuer=facts["issuer"], name_id=facts["name_id"], fields=fields,
                                      create_unknown_user=bool(saved.get("create_unknown_user")),
                                      use_mapped_username=bool(saved.get("use_mapped_username")))
+    saml.sync_groups(user, facts["attributes"])
     login(request, user, backend=saml.BACKEND_PATH)
     ledger.record_login_attempt(request, saml.SAML, "success", user=user, details={
         "issuer": facts["issuer"], "name_id": facts["name_id"], "name_id_format": facts["name_id_format"],

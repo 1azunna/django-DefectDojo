@@ -39,7 +39,14 @@
                     <p class="text-sm text-text-muted m-0">{% trans "The SCIM base URL to enter in your identity provider. Users are provisioned under Users; usernames may contain letters, digits and @ . + - _ only." %}</p>
                 </div>
                 {% with field=settings_form.enabled %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% if groups_on %}
+                    <div class="flex flex-col gap-1" data-pro-scim-groups>
+                        <div class="inline-flex items-center gap-2 font-semibold"><i class="fa-solid fa-users" aria-hidden="true"></i> {% trans "Group Provisioning" %} <span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Available" %}</span></div>
+                        <p class="m-0 text-sm text-text-muted">{% trans "Groups are provisioned under Groups. SCIM manages only the groups it created: new members get the Reader role, roles changed here are kept, members added here by hand are removed at the next member update, a group's last Owner is never removed, and deleting a group never deletes its users. A token manages groups only while the superuser who created it is still an active superuser." %}</p>
+                    </div>
+                {% else %}
                 <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ groups_unavailable }}">&mdash;</span> {% trans "Group Provisioning" %}</div>
+                {% endif %}
                 <p class="m-0 text-sm text-text-muted">{% trans "SCIM never grants superuser or staff, never sets a password (provisioned users sign in with SSO) and never deletes a user: deactivating keeps the account, ends its sessions and revokes its API tokens. Superusers, staff, service users and users linked to another provider are never touched." %}</p>
             </div>
         </section>

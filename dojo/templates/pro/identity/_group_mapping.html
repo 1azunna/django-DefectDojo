@@ -1,0 +1,37 @@
+{% load i18n %}
+{# The Group Mapping card of a provider page (R4, RBAC mode only): saved by pro_sso_group_mapping (identity_sync) #}
+<section class="dd-card" id="pro-group-mapping" aria-labelledby="pro-group-mapping-title" data-pro-group-mapping>
+    <header class="dd-card__header"><h2 class="dd-card__title" id="pro-group-mapping-title"><i class="fa-solid fa-users" aria-hidden="true"></i> {% trans "Group Mapping" %}</h2></header>
+    <form method="post" action="{{ group_mapping.action }}" class="dd-card__body flex flex-col gap-4 m-0">{% csrf_token %}
+        <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "On every sign-in, users join the mapped groups the identity provider reports them in, with the role chosen here. Only groups listed below are ever changed, never with the Owner role. You approve what each group grants today: while a group holds more than that, the sync adds nobody to it." %}</div></div>
+        <label class="inline-flex items-center gap-2 font-semibold" for="pro-gm-enabled"><input type="checkbox" class="dd-checkbox" id="pro-gm-enabled" name="group_mapping_enabled"{% if group_mapping.enabled %} checked{% endif %}> {{ group_mapping.label }}</label>
+        <div class="flex flex-col gap-1">
+            <label class="font-semibold" for="pro-gm-claim">{{ group_mapping.claim_label }} <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ group_mapping.claim_help }}" aria-hidden="true"></i></label>
+            <input type="text" class="dd-input" id="pro-gm-claim" name="group_claim" value="{{ group_mapping.claim }}" maxlength="255" aria-describedby="pro-gm-claim-help">
+            <p class="text-sm text-text-muted m-0" id="pro-gm-claim-help">{{ group_mapping.claim_help }}</p>
+        </div>
+        {% if group_mapping.group_types %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="pro-gm-type">{% trans "Group Type" %}</label>
+                <select class="dd-select" id="pro-gm-type" name="group_type">{% for value in group_mapping.group_types %}<option value="{{ value }}"{% if value == group_mapping.group_type or not group_mapping.group_type and forloop.first %} selected{% endif %}>{{ value }}</option>{% endfor %}</select>
+            </div>
+        {% endif %}
+        <div class="flex flex-col gap-1">
+            <label class="font-semibold" for="pro-gm-regex">{% trans "Group Limiter Regex Expression" %} <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{% trans 'Only reported groups this regular expression matches are mapped; empty matches all.' %}" aria-hidden="true"></i></label>
+            <input type="text" class="dd-input" id="pro-gm-regex" name="group_filter_regex" value="{{ group_mapping.filter_regex }}" maxlength="1024">
+        </div>
+        <label class="inline-flex items-center gap-2 font-semibold" for="pro-gm-stale"><input type="checkbox" class="dd-checkbox" id="pro-gm-stale" name="remove_stale_groups"{% if group_mapping.remove_stale %} checked{% endif %}> {% trans "Remove Stale Group Memberships" %} <i class="fa-regular fa-circle-question text-text-muted" title="{% trans "Remove a membership this mapping created when the provider stops reporting the group. Memberships added by hand are never removed, and neither is a group's last Owner." %}" aria-hidden="true"></i></label>
+        <fieldset class="flex flex-col gap-2 m-0 p-0 border-0">
+            <legend class="font-semibold mb-1">{% trans "Mapped Groups" %}</legend>
+            <ul class="flex flex-col gap-2 m-0 p-0 list-none" data-pro-gm-list>
+                {% for row in group_mapping.rows %}
+                    {% include "pro/identity/_group_mapping_row.html" with idp_group=row.idp_group group_id=row.group_id role_id=row.role_id %}
+                {% endfor %}
+            </ul>
+            <p class="text-sm text-text-muted m-0" data-pro-gm-empty{% if group_mapping.rows %} hidden{% endif %}>{% trans "No groups are mapped yet." %}</p>
+            <template data-pro-gm-template>{% include "pro/identity/_group_mapping_row.html" with idp_group="" group_id=None role_id=None %}</template>
+            <button type="button" class="dd-btn dd-btn--outlined w-full" style="border-style: dashed;" data-pro-gm-add{% if not group_mapping.groups %} disabled title="{% trans 'Create a group first.' %}"{% endif %}><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Group Mapping" %}</button>
+        </fieldset>
+        <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save Group Mapping" %}</button></div>
+    </form>
+</section>

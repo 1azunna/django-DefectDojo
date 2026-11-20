@@ -25,6 +25,8 @@ While RBAC is on, ``authorized_users`` follows the memberships one way (build pl
 - **Creator becomes Owner (R3).** A ``Product_Type`` created by a signed-in user who is not a superuser gives that user
   an Owner ``Product_Type_Member``, as upstream did before 0268; otherwise a creator who holds only the global
   Organization Add permission could not see the organization they created.
+- **Default group (R4).** A user created by any path joins the default group of new users, when one is set
+  (``identity_sync.apply_default_group``).
 
 ``connect()``/``disconnect()`` are called by ``shadow.install()``/``uninstall()``, so nothing is connected while RBAC
 is off. Writes through the dojo shell models (``dojo.authorization.models``) are not watched: no OSS code writes
@@ -35,12 +37,13 @@ from contextvars import ContextVar
 
 import pghistory
 from crum import get_current_user
+from django.contrib.auth.models import User
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete, pre_save
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
-from dojo.models import Product, Product_Type
+from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.rbac import owner_guard
 from dojo.pro.rbac.models import (
     DELETE,
@@ -287,6 +290,17 @@ def _creator_becomes_owner(sender, instance, *, created=False, raw=False, **kwar
         Product_Type_Member.objects.create(product_type=instance, user_id=user.pk, role=owner)
 
 
+# --- Default group of new users (R4) ---
+
+
+def _default_group_for_new_user(sender, instance, *, created=False, raw=False, **kwargs):
+    if not created or raw:
+        return
+    from dojo.pro.rbac import identity_sync  # noqa: PLC0415 -- lazy import, identity_sync imports member_services
+
+    identity_sync.apply_default_group(instance)
+
+
 # --- Wiring ---
 
 ROLE_MODELS = (Role, RoleDetail, RolePermission)
@@ -306,6 +320,7 @@ def _receivers():
     yield post_save, _record_save, RECORDED_MODELS
     yield post_delete, _record_delete, RECORDED_MODELS
     yield post_save, _creator_becomes_owner, (Product_Type,)
+    yield post_save, _default_group_for_new_user, (User, Dojo_User)
     yield pre_delete, owner_guard.refuse_last_owner, owner_guard.guarded_models()
 
 
