@@ -8,7 +8,9 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
-Build status: R1a (§5) is built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a"); R1b is next.
+Build status: R1a and R1b (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a" and "RBAC start-up,
+switch-over and mirror, R1b"); R2 is next. Where R1b settled a question this plan left open, or deviates from it, the
+section says so under "R1b:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -326,6 +328,13 @@ Idempotency: steps 2-6 are set-based (`exists`/anti-join), so a re-run creates n
 skipped when `RbacState` already exists. Run the whole thing in one transaction with `select_for_update` on
 `RbacState` so two processes cannot race.
 
+R1b: a run after the switch-over (`RbacState` present) changes nothing at all, rather than re-running steps 2-6: on
+a live RBAC instance step 3 would demote roles raised since, step 4 would delete group and global grants made since,
+and step 6 would make every newly created staff user a global Maintainer on each initializer start. The transaction
+inserts `RbacState` id 1 first (or locks it with `select_for_update`); a concurrent run waits on that row and then
+finds the switch-over done. Duplicate backed rows for one pair are reduced to the oldest in step 2. `--dry-run`
+computes the same counts and writes nothing.
+
 ### 3.3 Keeping `authorized_users` in sync (so unsetting is safe)
 
 When the setting is unset, OSS reads `authorized_users` again. If that table is frozen at switch-over, unsetting
@@ -340,6 +349,14 @@ one-way, from the memberships to `authorized_users`, while RBAC is on.**
   or delete a membership. Authorization never *reads* `authorized_users` while on; the next recompute of that pair
   restores the value the memberships imply. R1b decides whether those OSS writers are refused or simply overwritten
   while on, and the OSS member pages are replaced by the Pro member tabs in R3.
+- R1b: **refused.** An `m2m_changed` pre_add/pre_remove/pre_clear guard on both through tables raises
+  `AuthorizedUsersManagedByRbacError` before a row changes; the mirror passes it with a context flag. The web pages
+  (asset and organization authorized-user add/remove, the user page's authorize/revoke) answer a message and a
+  redirect back (`dojo.pro.rbac.middleware`, one `Pro:` line in `MIDDLEWARE`). The API refuses at validation, a 400 on
+  `authorized_users` before any field is saved (the shadow swaps `AuthorizedUsersMemberGuardMixin`'s check while
+  installed); echoing the unchanged list passes. Pro connectors skip the member-email sync and count
+  `members_skipped`. **Interim gap until R3:** with RBAC on, only the switch-over and the mirror change access; there
+  is no page that creates a membership yet.
 - Global roles are **not** mirrored to `is_staff`/`is_superuser` (escalation risk). When unsetting, a global
   Maintainer user who was not staff loses global reach. Documented. `pro_rbac_switch_back --apply-global-roles`
   offers the 0268 mapping explicitly.
@@ -356,6 +373,13 @@ one-way, from the memberships to `authorized_users`, while RBAC is on.**
   and run on `manage.py check`.
 - **Fail closed**: if the setting is on and `RbacState` is absent, the resolver grants only superusers. A system
   check `pro_rbac.E002` and a superuser banner say "run pro_rbac_switch_over".
+- R1b: the fail-closed condition is part of the role map query (an `EXISTS` on `RbacState`), so it costs no query.
+  `pro_rbac.E002` is a **deployment** check (`manage.py check --deploy`): as an ordinary Error it would stop
+  `complete_initialization` (which runs the system checks before it migrates, so the switch-over line after it would
+  never run) and the uwsgi and Celery entrypoints (`manage.py check` before start), contradicting "only superusers
+  until it has run". The banner goes through a new shell banner registry (`dojo/pro/shell/banners.py`, one `Pro:` loop
+  in base.html). Not built: E001 (setting vs `RbacState` mismatch between containers); each process logs its mode at
+  start-up instead.
 - `manage.py pro_rbac_switch_back`: re-derives `authorized_users` from memberships (a no-op if the mirror kept up),
   optionally applies global roles to flags, and clears `RbacState`.
 
@@ -408,6 +432,10 @@ must pass **unchanged**.
 - `override_settings` alone cannot re-run `ready()`, so the mixin provides the missing half.
 - The whole suite with the env var on (proves the real `ready()` path, including the Celery side):
   - Add env forwarding to `run-pro-unittest.sh`: `docker compose exec -T -e DD_PRO_RBAC_ENABLED="${DD_PRO_RBAC_ENABLED:-}" uwsgi …`.
+  - R1b: built, plus `--testrunner dojo.pro.rbac.testing.SwitchedOverTestRunner` when the variable is set. Upstream
+    `TestCase` classes (outside `unittests.pro`) are switched over after their class set-up (fixtures and
+    `setUpTestData` written with the guard open), inside the class transaction, as the initializer would on an
+    upgraded instance; without that every non-superuser test would only show the fail-closed state.
   - Run with a separate db key: `DD_PRO_RBAC_ENABLED=True ./run-pro-unittest.sh rbacon unittests.pro.test_rbac_startup unittests.pro`.
   - Upstream OSS suites are **not** expected to pass in this pass, because they assert staff bypass and
     authorized_users semantics. Run them only to triage, never as a gate.
@@ -461,6 +489,11 @@ must pass **unchanged**.
 R1 is large. If it needs splitting: **R1a** (models, seeds, resolver, `permissions.resolve`, agreement tests, with the
 shadow callable but never installed from `ready()`), then **R1b** (`ready()` install, switch-over, mirror, initializer,
 checks).
+
+Both are built. R1 items R1b did not build, carried to the slice that needs them: the Product_Type creator-Owner
+receiver (§1.5; R3, with the member pages), the Pro readers of `authorized_users` branched on `rbac.enabled()`
+(`identity/access.py`, service users, `remediation` My Teams; R3/R5), system check E001, and pghistory on the adopted
+membership tables.
 
 ---
 
