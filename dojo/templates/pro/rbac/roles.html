@@ -1,0 +1,128 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}roles{% endblock %}
+{% block pro_icon %}fa-solid fa-user-tag{% endblock %}
+{% block pro_title %}{% trans "Roles" %}{% endblock %}
+{% block pro_subtitle %}{% trans "The built-in and custom roles, and the permissions each one grants." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-roles-title" data-pro-roles>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-roles-title">{% trans "Roles" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            {% if can_manage %}<button type="button" class="dd-btn dd-btn--primary" data-pro-role-new><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Role" %}</button>{% endif %}
+            <form method="get" class="min-w-[220px] flex-1" role="search">
+                <input type="hidden" name="page_size" value="{{ page_size }}">
+                <label class="sr-only" for="pro-roles-q">{% trans "Keyword Search" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-roles-q" type="search" name="q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Keyword Search' %}" maxlength="200">
+                </span>
+            </form>
+            {% include "pro/explorer/_table_tools.html" with table="roles" %}
+            <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not query %} opacity-60{% endif %}" href="{% url 'pro_roles' %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="roles-top" %}
+        <div class="dd-table-wrap" data-pro-table="roles">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th>
+                        <th scope="col" data-col="id" class="num">{% trans "ID" %}</th>
+                        <th scope="col" data-col="name">{% trans "Name" %}</th>
+                        <th scope="col" data-col="description">{% trans "Description" %}</th>
+                        <th scope="col" data-col="permissions">{% trans "Permissions" %}</th>
+                        <th scope="col" data-col="users">{% trans "Users" %}</th>
+                        <th scope="col" data-col="type">{% trans "Type" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for role in rows %}
+                        <tr data-role-id="{{ role.id }}">
+                            <td class="w-8">
+                                {% if can_manage or not role.is_system %}
+                                <details class="relative" data-pro-menu>
+                                    <summary class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon list-none cursor-pointer" aria-label="{% blocktrans with name=role.name %}Actions for {{ name }}{% endblocktrans %}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></summary>
+                                    <div class="dd-menu absolute left-0 mt-1 w-max">
+                                        {% if can_manage and not role.is_system %}<button type="button" class="dd-menu__item" data-pro-role-edit="{{ role.id }}"><i class="fa-solid fa-pen fa-fw" aria-hidden="true"></i> {% trans "Edit Role" %}</button>{% endif %}
+                                        {% if can_manage %}<button type="button" class="dd-menu__item" data-pro-role-clone="{{ role.id }}"><i class="fa-solid fa-clone fa-fw" aria-hidden="true"></i> {% trans "Clone Role" %}</button>{% endif %}
+                                        {% if can_manage and not role.is_system %}<button type="button" class="dd-menu__item dd-menu__item--danger" data-pro-role-delete="{{ role.id }}"><i class="fa-solid fa-trash fa-fw" aria-hidden="true"></i> {% trans "Delete Role" %}</button>{% endif %}
+                                        {% if not role.is_system %}<button type="button" class="dd-menu__item" data-pro-role-history="{{ role.id }}"><i class="fa-solid fa-clock-rotate-left fa-fw" aria-hidden="true"></i> {% trans "Role History" %}</button>{% endif %}
+                                    </div>
+                                </details>
+                                {% endif %}
+                            </td>
+                            <td data-col="id" class="num tabular-nums">{{ role.id }}</td>
+                            <td data-col="name">{{ role.name }}</td>
+                            <td data-col="description" class="max-w-[320px] truncate" title="{{ role.description|default:'' }}">{{ role.description|default:"" }}</td>
+                            <td data-col="permissions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-role-permissions="{{ role.id }}">{% blocktrans count counter=role.permissions|length %}{{ counter }} Permission{% plural %}{{ counter }} Permissions{% endblocktrans %}</button></td>
+                            <td data-col="users" class="tabular-nums" title="{% trans 'Users holding this role as a global role, directly or through a group' %}">{{ role.global_user_count }}</td>
+                            <td data-col="type">{% if role.is_system %}<span class="dd-tag dd-tag--info">{% trans "Built-in" %}</span>{% else %}<span class="dd-tag dd-tag--ok">{% trans "Custom" %}</span>{% endif %}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="7">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-user-tag dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% if query %}{% trans "No roles match this search." %}{% else %}{% trans "No roles found." %}{% endif %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/prioritization/_pager.html" with pager_id="roles-bottom" %}
+    </div>
+</section>
+
+<dialog class="dd-dialog m-auto w-[min(60rem,calc(100vw-2rem))]" id="pro-role-permissions" aria-labelledby="pro-role-permissions-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-role-permissions-title"></h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body flex flex-col gap-4" data-pro-role-grid-host></div>
+</dialog>
+
+{% if can_manage %}
+<dialog class="dd-dialog m-auto w-[min(60rem,calc(100vw-2rem))]" id="pro-role-editor" aria-labelledby="pro-role-editor-title">
+    <form class="m-0" data-pro-role-form novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-role-editor-title"></h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Name" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <input type="text" name="name" class="dd-input" maxlength="255" required>
+            </label>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Description" %}</span>
+                <textarea name="description" class="dd-input w-full" rows="2"></textarea>
+            </label>
+            <h3 class="m-0 text-base font-semibold">{% trans "Permissions" %}</h3>
+            <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{% trans "Grant only what this role needs. In each row the leftmost permission (View or Manage) is required before the rest can be enabled. See the permissions documentation for what each permission grants." %}</span></div>
+            <div class="flex flex-col gap-4" data-pro-role-grid-host></div>
+            <div class="dd-alert dd-alert--danger" role="alert" data-pro-role-error hidden><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span></span></div>
+        </div>
+        <div class="dd-dialog__footer"><button type="submit" class="dd-btn dd-btn--primary w-full">{% trans "Save Role" %}</button></div>
+    </form>
+</dialog>
+
+<dialog class="dd-dialog m-auto w-[min(32rem,calc(100vw-2rem))]" id="pro-role-delete" aria-labelledby="pro-role-delete-title">
+    <form class="m-0" data-pro-role-delete-form novalidate>
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-role-delete-title">{% trans "Delete Role" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0" data-pro-role-delete-text></p>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Reassign anyone holding this role to" %}</span>
+                <select name="reassign_to" class="dd-select"><option value="">{% trans "No reassignment (the role is not in use)" %}</option></select>
+                <span class="text-sm text-text-muted">{% trans "Required when the role is held as a global role, on an organization or asset, or by a group member." %}</span>
+            </label>
+            <div class="dd-alert dd-alert--danger" role="alert" data-pro-role-error hidden><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span></span></div>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Role" %}</button></div>
+    </form>
+</dialog>
+{% endif %}
+
+<dialog class="dd-dialog m-auto w-[min(48rem,calc(100vw-2rem))]" id="pro-role-history" aria-labelledby="pro-role-history-title">
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-role-history-title"></h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body" data-pro-role-history-body></div>
+</dialog>
+{{ roles_config|json_script:"pro-roles-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+    <script src="{% static 'dojo/js/pro/roles.js' %}?v={% static_v 'dojo/js/pro/roles.js' %}"></script>
+{% endblock %}

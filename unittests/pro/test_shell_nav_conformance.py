@@ -11,9 +11,12 @@ from dojo.models import BannerConf, Dojo_User, Product, Product_Type, System_Set
 from dojo.pro.shell import services
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
 
-# Items deliberately hidden from a user who could open the page, as {"<item key>": "<reason>"}. Every entry needs a
-# reason. None today: every hidden item is denied by its view.
-HIDDEN_BY_DESIGN: dict[str, str] = {}
+# Items deliberately hidden from a user, as {"<item key>": "<reason>"}: a page the user could open, or one a start-up
+# setting turns off while its URL still reverses. Every entry needs a reason.
+HIDDEN_BY_DESIGN: dict[str, str] = {
+    "users_permissions.roles": "RBAC mode only: hidden, and a 404 for everyone, while DD_PRO_RBAC_ENABLED is unset "
+                               "(unittests.pro.test_rbac_roles.RolesOffTest)",
+}
 
 # Every System_Settings field a _setting(...) predicate in dojo/pro/shell/navigation.py reads.
 FEATURE_FLAGS = ("enable_calendar", "enable_questionnaires", "enable_finding_sla", "enable_jira", "enable_github",

@@ -4,7 +4,8 @@ One resolver for object checks and lists (build plan §2.1).
 ``effective_access(user)`` reads everything a user's access depends on in a fixed two queries, cached for the request
 or Celery task (``cache_for_request_or_task``, under names distinct from the OSS id-set caches):
 
-1. the role permission map (``RolePermission`` joined to the role's ``is_owner``), shared by every user;
+1. the role permission map (``RolePermission`` joined to the role's ``is_owner`` and built-in flag), shared by every
+   user;
 2. one UNION ALL over the five grant sources plus group management roles: the user's global role and their groups'
    global roles, product-type memberships (direct and through groups), product memberships (direct and through
    groups, with the product's organization), and ``Dojo_Group_Member`` roles.
@@ -20,6 +21,9 @@ only superusers have object access. The condition is part of the role map query,
 
 ``invalidate_effective_access`` drops the cached access (and the cached ``get_authorized_*`` querysets, which embed
 the id sets) from the current request or task, so a check made after a membership change in the same request sees it.
+``invalidate_role_map`` also drops the role map, after a role or its permissions change. Both caches live only for one
+request or one Celery task (``dojo.request_cache``); nothing caches them longer, so another worker's next request reads
+the change from the database.
 """
 import re
 from dataclasses import dataclass, field
@@ -63,11 +67,13 @@ def rbac_role_map():
     object_perms, global_perms, owners = {}, {}, set()
     # Empty until the switch-over has run: RBAC then grants nothing beyond the superuser bypass.
     switched_over = Exists(RbacState.objects.all())
-    for role_id, permission, scope, is_owner in RolePermission.objects.filter(switched_over).values_list(
-            "role_id", "permission", "scope", "role__is_owner"):
+    for role_id, permission, scope, is_owner, is_system in RolePermission.objects.filter(switched_over).values_list(
+            "role_id", "permission", "scope", "role__is_owner", "role__detail__is_system"):
         target = global_perms if scope == GLOBAL else object_perms
         target.setdefault(role_id, set()).add(permission)
-        if is_owner:
+        # The global tier rule: only the built-in Owner ranks as Owner. A custom role never does, whatever it covers
+        # and whatever its is_owner column says (tiers.py).
+        if is_owner and is_system:
             owners.add(role_id)
     return RoleMap(
         object_perms={r: frozenset(p) for r, p in object_perms.items()},
@@ -185,6 +191,7 @@ def rbac_effective_access(user_pk):
 # The lists: every get_authorized_* wrapper, and api_v3's organization id set built from one.
 _CACHED_LISTS_PREFIXES = ("('get_authorized_", "('_authorized_organization_ids'")
 _ACCESS_PREFIX = "('rbac_effective_access', "
+_ROLE_MAP_PREFIX = "('rbac_role_map', "
 
 
 def invalidate_effective_access(user_pk=None):
@@ -200,6 +207,16 @@ def invalidate_effective_access(user_pk=None):
             if key.startswith(_CACHED_LISTS_PREFIXES) or (
                     key.startswith(_ACCESS_PREFIX) and (own_entry is None or own_entry.match(key))):
                 delattr(cache, key)
+
+
+def invalidate_role_map():
+    """Drop the cached role map from the current request and task cache, and with it everyone's cached access."""
+    for cache in (get_request_cache(), get_task_cache()):
+        if cache is None:
+            continue
+        for key in [k for k in vars(cache) if isinstance(k, str) and k.startswith(_ROLE_MAP_PREFIX)]:
+            delattr(cache, key)
+    invalidate_effective_access()
 
 
 def is_unrestricted_user(user):

@@ -30,7 +30,7 @@ from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from dojo.models import Dojo_User, Product, Product_Type
-from dojo.pro.rbac import mirror
+from dojo.pro.rbac import mirror, tiers
 from dojo.pro.rbac.models import (
     Dojo_Group,
     Dojo_Group_Member,
@@ -171,8 +171,9 @@ def _run(*, dry_run):
 
 # --- Switch back ---
 
-# Upstream 0268's mapping of global roles onto the user flags (only ever raises a flag).
-_STAFF_ROLES = ("Writer", "Maintainer", "API_Importer")
+# Upstream 0268's mapping of global roles onto the user flags (only ever raises a flag), by global tier
+# (tiers.py): Owner tier (the built-in Owner only) -> superuser; Maintainer, Writer and API_Importer tier -> staff. A
+# custom role ranks as the highest built-in it fully covers, never Owner.
 
 
 def _wanted_pairs(member_model, field, group_model):
@@ -221,8 +222,8 @@ def switch_back(*, apply_global_roles=False):
                 member_model.objects.filter(role__name__in=("Reader", "API_Importer")).count()
                 + group_model.objects.filter(role__name__in=("Reader", "API_Importer")).count())
         if apply_global_roles:
-            owners = _global_role_holders(Q(role__is_owner=True))
-            staff = _global_role_holders(Q(role__name__in=_STAFF_ROLES)) - owners
+            owners = _global_role_holders(Q(role_id__in=tiers.roles_in_tiers({tiers.OWNER})))
+            staff = _global_role_holders(Q(role_id__in=tiers.roles_in_tiers(tiers.STAFF_TIERS))) - owners
             counts["users_made_superuser"] = Dojo_User.objects.filter(id__in=owners, is_superuser=False).update(
                 is_superuser=True)
             counts["users_made_staff"] = Dojo_User.objects.filter(id__in=staff, is_staff=False).update(is_staff=True)

@@ -100,6 +100,12 @@ def _locations(ctx: NavContext) -> bool:
     return locations_enabled()
 
 
+def _rbac_mode(ctx: NavContext) -> bool:
+    # The Roles views' own check: they 404 while RBAC mode is off.
+    from dojo.pro.rbac import mode  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return mode.enabled()
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -384,6 +390,10 @@ def _settings() -> NavSection:
                                 "pro_service_user_regenerate"),
                     keywords=("api token", "service account", "automation", "ci/cd", "pipeline", "bot"),
                     description=_("API-only users for pipelines and scanners, each with one token shown once.")),
+            # RBAC mode only (R2): the page is a 404 while DD_PRO_RBAC_ENABLED is unset. Anyone signed in may read it.
+            NavItem("users_permissions.roles", _("Roles"), "fa-user-tag", ("pro_roles",), visible=_rbac_mode,
+                    keywords=("rbac", "permissions", "custom roles", "owner", "maintainer", "writer", "reader"),
+                    description=_("The built-in and custom roles, and the permissions each one grants.")),
         )),
         NavItem("finding_workflow", _("Finding Workflow"), "fa-diagram-project", children=(
             # The page checks the view permission (Pro's Dedupe Pool View); every change is superuser-only.

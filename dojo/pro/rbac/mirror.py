@@ -15,7 +15,8 @@ While RBAC is on, ``authorized_users`` follows the memberships one way (build pl
   and a redirect (``dojo.pro.rbac.middleware``). Until the member pages arrive (R3), only the switch-over and this
   mirror change access while RBAC is on.
 - **Cache eviction.** The same saves and deletes, and ``Global_Role`` ones, drop the cached access of the current
-  request or task (``resolver.invalidate_effective_access``).
+  request or task (``resolver.invalidate_effective_access``). Saves and deletes of a ``Role``, its ``RoleDetail`` or a
+  ``RolePermission`` drop the cached role map too (``resolver.invalidate_role_map``).
 
 ``connect()``/``disconnect()`` are called by ``shadow.install()``/``uninstall()``, so nothing is connected while RBAC
 is off. Writes through the dojo shell models (``dojo.authorization.models``) are not watched: no OSS code writes
@@ -37,8 +38,11 @@ from dojo.pro.rbac.models import (
     Product_Member,
     Product_Type_Group,
     Product_Type_Member,
+    Role,
+    RoleDetail,
+    RolePermission,
 )
-from dojo.pro.rbac.resolver import invalidate_effective_access
+from dojo.pro.rbac.resolver import invalidate_effective_access, invalidate_role_map
 
 MANAGED_BY_RBAC_MESSAGE = _(
     "Authorized users are managed by roles while RBAC mode is on: this list follows the asset's and organization's "
@@ -227,7 +231,13 @@ def _evict_on_delete(sender, instance, **kwargs):
     invalidate_effective_access(getattr(instance, "user_id", None))
 
 
+def _evict_role_map(sender, instance, **kwargs):
+    invalidate_role_map()
+
+
 # --- Wiring ---
+
+ROLE_MODELS = (Role, RoleDetail, RolePermission)
 
 
 def _receivers():
@@ -239,6 +249,8 @@ def _receivers():
                                                  Product_Type.authorized_users.through)
     yield post_save, _evict_on_save, (*MIRRORED_MODELS, Global_Role)
     yield post_delete, _evict_on_delete, (*MIRRORED_MODELS, Global_Role)
+    yield post_save, _evict_role_map, ROLE_MODELS
+    yield post_delete, _evict_role_map, ROLE_MODELS
 
 
 _UID_PREFIX = "pro_rbac:"

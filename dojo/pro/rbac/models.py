@@ -147,9 +147,18 @@ class PermissionScope(models.IntegerChoices):
 @_tracked
 class RoleDetail(models.Model):
 
-    """What Pro adds to a role: description, built-in flag and clone origin. Built-ins are read-only (clone only)."""
+    """
+    What Pro adds to a role: description, built-in flag and clone origin. Built-ins are read-only (clone only).
+    ``name`` copies ``dojo_role.name`` on every write through ``services``, so Role History (pghistory on this table)
+    records renames without a trigger on the dojo table; blank on rows no service has written yet. ``revision`` goes up
+    by one on every such write, so each write has an event here and Role History orders writes exactly (events in one
+    transaction share their timestamp).
+    """
 
     role = models.OneToOneField(Role, on_delete=models.CASCADE, related_name="detail")
+    name = models.CharField(max_length=255, blank=True, default="",
+                            help_text=_("The role's name as of the last change, for Role History"))
+    revision = models.PositiveIntegerField(default=0, help_text=_("Writes through the Roles page or API so far"))
     description = models.TextField(blank=True, default="")
     is_system = models.BooleanField(default=False, help_text=_("Built-in role: read-only, may only be cloned"))
     cloned_from = models.ForeignKey(Role, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
