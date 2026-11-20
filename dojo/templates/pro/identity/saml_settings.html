@@ -93,7 +93,7 @@
                 {% with field=form.create_unknown_user %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.use_mapped_username %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 {% with field=form.allow_unknown_attributes %}{% include "pro/connectors/_field.html" %}{% endwith %}
-                <label class="inline-flex items-center gap-2 font-semibold"><input type="checkbox" class="dd-checkbox" checked disabled> {% trans "Sign Assertions" %} <span class="dd-unavailable" title="{{ assertions_always }}"></span></label>
+                <div class="inline-flex items-center gap-2 font-semibold" data-field="assertions_signed"><i class="fa-solid fa-square-check" style="color: var(--dd-primary, currentColor);" aria-hidden="true"></i> {% trans "Sign Assertions" %} <span class="dd-tag dd-tag--ok dd-tag--sm" title="{{ assertions_always }}">{% trans "Always required" %}</span></div>
                 {% with field=form.responses_signed %}{% include "pro/connectors/_field.html" %}{% endwith %}
                 <div class="flex items-center gap-2 font-semibold text-text-muted"><span class="dd-unavailable" title="{{ slo_unavailable }}">&mdash;</span> {% trans "Sign Logout Requests" %}</div>
                 {% with field=form.force_authentication %}{% include "pro/connectors/_field.html" %}{% endwith %}
