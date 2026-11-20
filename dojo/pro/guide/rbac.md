@@ -8,9 +8,10 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
-Build status: R1a, R1b and R2 (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC start-up,
-switch-over and mirror, R1b" and "RBAC Roles page and Roles API, R2"); R3 is next. Where R1b or R2 settled a question
-this plan left open, or deviates from it, the section says so under "R1b:" or "R2:".
+Build status: R1a, R1b, R2 and R3a (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC start-up,
+switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2" and "RBAC membership and group services and APIs,
+R3a"); R3b (the pages) is next. Where R1b, R2 or R3a settled a question this plan left open, or deviates from it, the
+section says so under "R1b:", "R2:" or "R3a:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -378,8 +379,10 @@ one-way, from the memberships to `authorized_users`, while RBAC is on.**
   `complete_initialization` (which runs the system checks before it migrates, so the switch-over line after it would
   never run) and the uwsgi and Celery entrypoints (`manage.py check` before start), contradicting "only superusers
   until it has run". The banner goes through a new shell banner registry (`dojo/pro/shell/banners.py`, one `Pro:` loop
-  in base.html). Not built: E001 (setting vs `RbacState` mismatch between containers); each process logs its mode at
-  start-up instead.
+  in base.html). R3a: E001 is built as an ordinary Error: the setting is unset in this process while `RbacState` exists (the
+  database was switched over). It stops `manage.py check`, so the initializer and the uwsgi and Celery entrypoints of
+  a container missing the setting refuse to start; `pro_rbac_switch_over` and `pro_rbac_switch_back` skip system
+  checks, so `switch_back` (which deletes `RbacState`) clears it. The opposite mismatch stays E002 (deploy).
 - `manage.py pro_rbac_switch_back`: re-derives `authorized_users` from memberships (a no-op if the mirror kept up),
   optionally applies global roles to flags, and clears `RbacState`.
 
@@ -404,6 +407,12 @@ one-way, from the memberships to `authorized_users`, while RBAC is on.**
   - `RbacState`
   - `LegacyRbacSnapshot`
   - pghistory event models for Role/RolePermission/members, for Role History and Group History
+  - R3a: `GroupDetail` (email, created_by) is built and tracked by pghistory triggers (it is Pro's table). The adopted
+    membership, group and global-role tables get pghistory event models with **manual events only**
+    (`pghistory.ManualEvent`, written by RBAC receivers on every model save and delete, under the pghistory context
+    of the actor and action): a trigger is DDL on a `dojo_*` table, which this app never runs. Gap: writes that skip
+    model signals (queryset `update`, `bulk_create`, raw SQL, the dojo shells) are not recorded unless their writer
+    records them; `services.delete_role`'s reassign does, the switch-over's `bulk_create` does not.
 - **Uniqueness**: no DDL on the dojo tables. The app enforces `(object, user)` / `(object, group)` uniqueness with
   `select_for_update` + `get_or_create`. The resolver unions duplicates anyway.
 - `0268._role_tables_kept_by_installed_app()` will see `pro_rbac`'s managed model. That matters only when 0268 runs,
@@ -525,6 +534,13 @@ and the guards behind the permission check are not reached; a fixture written fo
 | unittests.test_permissions_audit.TestRiskAcceptanceRemoveFindingGuard.test_owner_can_remove_finding_via_edit_url | 400 | 302 | a | Denied: its only grant is a `Product_Member` row created in `setUpTestData`; `LegacyAuthMirrorMixin` backs it with `authorized_users` only in `setUp`, after the runner's switch-over, so the switch-over prunes it as unbacked (§3.2 step 2) and the user has no access. (the UI's 400 is OSS's 403 page: `custom_unauthorized_view` renders 403.html with status 400) |
 | unittests.test_rest_framework.UsersTest.test_delete_preview | 8 objects | 12 objects | a | The fixture's 4 membership rows for admin (2 product, 1 product type, 1 global role) are not backed by `authorized_users`, so the switch-over prunes them (§3.2 steps 2 and 4); the preview lists 4 fewer objects. |
 
+R3a: the same setting-on run on the R3a branch (`DD_PRO_RBAC_ENABLED=True ./run-pro-unittest.sh r31on
+unittests.pro.test_rbac_startup unittests.authorization unittests.test_permissions_audit unittests.test_rest_framework`)
+gives Ran 1049, failures=59, errors=7, skipped=395, and the 66 failing tests are exactly the 66 above: no new
+difference (the creator-Owner receiver changes none of them). The guards these fixtures cannot reach under RBAC are
+exercised by the RBAC-native replay, `unittests.pro.test_rbac_permissions_audit` (§5 R3a). The unset run is unchanged
+(Ran 1043, OK, skipped=395).
+
 ### 4.3 List/object agreement (one table-driven test)
 
 `unittests/pro/test_rbac_agreement.py`.
@@ -588,7 +604,47 @@ R2: built as the table says, plus decisions the plan left open.
 - **Caches**: role and role-permission writes drop the request/task role map and cached access
   (`resolver.invalidate_role_map`); nothing caches them longer than one request or task.
 
-Both R1 parts are built. R1 items R1b did not build, carried to the slice that needs them: the Product_Type creator-Owner
+R3 is split: **R3a** (services, APIs, the carried R1 items; built) and **R3b** (the pages: `group/all`,
+`group/<id>`, the Asset and Organization member and group tabs, the user page's global role).
+
+R3a: built as follows.
+- **Services** (`member_services.py`; the Roles services stay in `services.py`). Each membership kind checks its OSS
+  ids on the parent: Product_Member 1104 add/edit, 1103 delete, 1105 Add_Owner; Product_Type_Member 1004/1003/1005;
+  Product_Group 2103 add, 2106 edit, 2107 delete, 2105 Add_Owner; Product_Type_Group 2003/2006/2007/2005;
+  Dojo_Group_Member 2204 add/edit, 2203 delete, 2205 Add_Owner. A parent the actor cannot view is a 404. The last
+  Owner row of an asset or organization (direct or group) or of a group cannot be removed or demoted by anyone
+  (`authorization.is_last_owner`, also used for self-removal, which now counts group Owner rows too); a member may
+  leave otherwise. Escalation: a non-superuser gives only a role whose object permissions they hold on that object
+  (`may_grant_on`); adding a member to a group needs the right to give each of the group's grants (its global role,
+  asset and organization grants, and its Django configuration permissions), because a member of a group that manages
+  it already holds them, the case this closes is a global-role manager. Global roles: superusers and built-in global
+  Owners, with R2's `may_grant`. Groups: create needs `auth.add_group` (superuser and staff hold it), the creator
+  becomes the group Owner and gets a Django `auth_group` (upstream's carrier of configuration permissions, which only
+  an actor holding each changed permission may change); edit 2206, delete 2207 (the `auth_group` is deleted with it).
+  Writes take an advisory lock on the parent (no unique constraint on a dojo table), run under a pghistory context,
+  pass through the mirror and evict the request's cached access.
+- **Creator becomes Owner**: a `post_save` receiver on `Product_Type` (connected only with RBAC on) gives a signed-in
+  non-superuser creator an Owner `Product_Type_Member` (§1.5).
+- **APIs**: `dojo_groups`, `dojo_group_members`, `global_roles`, `product_members`, `product_groups`,
+  `product_type_members`, `product_type_groups`, with upstream's routes, basenames, filters and shapes (from
+  `dojo/api_v2` before 0268); the group shape adds Pro's `email`; `social_provider` is read-only (SSO sets it, R4).
+  Member routes have no PATCH (as upstream) and a PUT changes only the role; moving a row is delete and add. Lists show
+  rows on objects the caller may view; groups are those the caller belongs to or may view (`auth.view_group` or a
+  global Group_View); global roles are all for superusers and global Owners and otherwise one's own and one's groups'.
+  A parent, group or user out of sight is rejected exactly like an id that does not exist. Like `roles`, the routes are
+  registered always and answer 404 while RBAC is off (this plan's §4.1 "registered only when enabled" was not followed
+  in R2 either; the schema snapshot is a database snapshot, unaffected).
+- **Carried items**: `identity/access.py` (tables, audit counts, the "All" ordering) and the service user page and
+  delete rules read memberships with RBAC on; the remediation My Teams scope already read the group tables and needed
+  no change (tested); E001 built; history as §3.5.
+- **RBAC-native permission audit** (`unittests.pro.test_rbac_permissions_audit`): every upstream audit class replayed
+  on a switched-over instance with its memberships rebuilt through the services (Owner -> Maintainer). Every
+  cross-product, cross-engagement, IDOR and BFLA case is denied by its guard and every allowed case passes. Two
+  findings: Pro's built-in Writer has no Product_Tracking_Files_Add (2603), so under RBAC a Writer cannot upload files
+  (Maintainer can); and a Reader sees a finding without its accepted risks.
+
+R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of
+the Access page, which stay R5): the Product_Type creator-Owner
 receiver (§1.5; R3, with the member pages), the Pro readers of `authorized_users` branched on `rbac.enabled()`
 (`identity/access.py`, service users, `remediation` My Teams; R3/R5), system check E001, and pghistory on the adopted
 membership tables.
