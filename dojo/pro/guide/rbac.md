@@ -8,9 +8,9 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
-Build status: R1a and R1b (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a" and "RBAC start-up,
-switch-over and mirror, R1b"); R2 is next. Where R1b settled a question this plan left open, or deviates from it, the
-section says so under "R1b:".
+Build status: R1a, R1b and R2 (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC start-up,
+switch-over and mirror, R1b" and "RBAC Roles page and Roles API, R2"); R3 is next. Where R1b or R2 settled a question
+this plan left open, or deviates from it, the section says so under "R1b:" or "R2:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -572,7 +572,23 @@ R1 is large. If it needs splitting: **R1a** (models, seeds, resolver, `permissio
 shadow callable but never installed from `ready()`), then **R1b** (`ready()` install, switch-over, mirror, initializer,
 checks).
 
-Both are built. R1 items R1b did not build, carried to the slice that needs them: the Product_Type creator-Owner
+R2: built as the table says, plus decisions the plan left open.
+- **Catalog** (`catalog.py`): OSS `Permissions` ids only, in Pro's shape; each row's gate is its View action, or Manage
+  on the member rows; Organization Add (1008) is global-scope and ungated, as in Pro. Omitted: the Risk Acceptance row,
+  every Global Feature, Group Content and Configuration row, and the Pro-only Additional Permissions (Pro-only ids that
+  no check in this fork reads; the list is in `catalog.py` and PROGRESS.md).
+- **Global tier** (`tiers.py`): highest built-in fully covered, never Owner for a custom role. The role map counts a
+  role as Owner only when it is `is_owner` and built-in; `switch_back --apply-global-roles` maps by tier; configuration
+  permissions stay independent of the tier (§2.3 A).
+- **Escalation**: a non-superuser grants in a role only ids they hold globally; a reassign target must be one the actor
+  may grant (all its ids held globally, and global Owner for an Owner-tier role). Writes are for superusers and
+  built-in global Owners only, so staff and global Maintainers cannot create or edit roles, including one they hold.
+- **History**: `RoleDetail` gains `name` (copy of `dojo_role.name`) and `revision`, both tracked, so renames and the
+  order of writes are recorded without a trigger on `dojo_role` (migration 0006).
+- **Caches**: role and role-permission writes drop the request/task role map and cached access
+  (`resolver.invalidate_role_map`); nothing caches them longer than one request or task.
+
+Both R1 parts are built. R1 items R1b did not build, carried to the slice that needs them: the Product_Type creator-Owner
 receiver (§1.5; R3, with the member pages), the Pro readers of `authorized_users` branched on `rbac.enabled()`
 (`identity/access.py`, service users, `remediation` My Teams; R3/R5), system check E001, and pghistory on the adopted
 membership tables.
