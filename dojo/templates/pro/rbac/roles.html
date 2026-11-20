@@ -56,9 +56,9 @@
                             <td data-col="id" class="num tabular-nums">{{ role.id }}</td>
                             <td data-col="name">{{ role.name }}</td>
                             <td data-col="description" class="max-w-[320px] truncate" title="{{ role.description|default:'' }}">{{ role.description|default:"" }}</td>
-                            <td data-col="permissions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" data-pro-role-permissions="{{ role.id }}">{% blocktrans count counter=role.permissions|length %}{{ counter }} Permission{% plural %}{{ counter }} Permissions{% endblocktrans %}</button></td>
+                            <td data-col="permissions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-link);" data-pro-role-permissions="{{ role.id }}">{% blocktrans count counter=role.permissions|length %}{{ counter }} Permission{% plural %}{{ counter }} Permissions{% endblocktrans %}</button></td>
                             <td data-col="users" class="tabular-nums" title="{% trans 'Users holding this role as a global role, directly or through a group' %}">{{ role.global_user_count }}</td>
-                            <td data-col="type">{% if role.is_system %}<span class="dd-tag dd-tag--info">{% trans "Built-in" %}</span>{% else %}<span class="dd-tag dd-tag--ok">{% trans "Custom" %}</span>{% endif %}</td>
+                            <td data-col="type">{% if role.is_system %}<span class="dd-tag dd-tag--blue">{% trans "Built-in" %}</span>{% else %}<span class="dd-tag dd-tag--ok">{% trans "Custom" %}</span>{% endif %}</td>
                         </tr>
                     {% empty %}
                         <tr><td colspan="7">
@@ -111,7 +111,7 @@
             </label>
             <div class="dd-alert dd-alert--danger" role="alert" data-pro-role-error hidden><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><span></span></div>
         </div>
-        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Role" %}</button></div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--danger">{% trans "Delete Role" %}</button></div>
     </form>
 </dialog>
 {% endif %}

@@ -43,6 +43,11 @@ from dojo.pro.rbac.resolver import effective_access, invalidate_role_map
 NAME_MAX_LENGTH = 255
 # Rows that reference a role; deleting a role cascades to them, so a role in use is only deleted after a reassign.
 ROLE_HOLDERS = (Global_Role, Product_Member, Product_Group, Product_Type_Member, Product_Type_Group, Dojo_Group_Member)
+HOLDER_LABELS = {
+    "Global_Role": "global role", "Product_Member": "asset membership", "Product_Group": "asset group grant",
+    "Product_Type_Member": "organization membership", "Product_Type_Group": "organization group grant",
+    "Dojo_Group_Member": "group member",
+}
 
 
 class RoleError(Exception):
@@ -257,8 +262,8 @@ def delete_role(actor, role, *, reassign_to=None):
         role = Role.objects.select_for_update().get(pk=role.pk)
         in_use = usage(role)
         if in_use and target is None:
-            msg = (f'The role "{role.name}" is in use ({", ".join(f"{n} {k}" for k, n in sorted(in_use.items()))}). '
-                   "Choose a role to reassign them to.")
+            held = ", ".join(f"{n} {HOLDER_LABELS[k]}{'' if n == 1 else 's'}" for k, n in sorted(in_use.items()))
+            msg = f'The role "{role.name}" is in use ({held}). Choose a role to reassign them to.'
             raise RoleInUseError(msg)
         moved = {}
         with _context(actor, "delete", role):

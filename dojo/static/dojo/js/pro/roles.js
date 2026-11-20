@@ -137,7 +137,7 @@
             var tr = el("tr");
             var gate = gateOf(row);
             if (editable && gate !== null) { tr.setAttribute("data-pro-gate", String(gate)); }
-            tr.appendChild(el("th", "font-semibold", row.label || row.group)).setAttribute("scope", "row");
+            tr.appendChild(el("td", "font-semibold", row.label || row.group));
             columns.forEach(function (c) { tr.appendChild(cell(row, c[0], granted, editable)); });
             tbody.appendChild(tr);
         });
@@ -329,21 +329,32 @@
             thead.appendChild(head);
             table.appendChild(thead);
             var tbody = el("tbody");
+            // Name and description show where they changed (oldest first), so each row reads as one change.
+            var before = { name: null, description: null };
+            entries.slice().reverse().forEach(function (entry) {
+                entry.nameChanged = entry.name !== null && entry.name !== before.name;
+                entry.descriptionChanged = entry.name !== null && (entry.description || "") !== (before.description || "");
+                if (entry.name !== null) { before = { name: entry.name, description: entry.description }; }
+            });
             entries.forEach(function (entry) {
                 var tr = el("tr");
                 tr.appendChild(el("td", "whitespace-nowrap", new Date(entry.at).toLocaleString()));
                 tr.appendChild(el("td", "", entry.user ? entry.user.username : "—"));
                 tr.appendChild(el("td", "", entry.action.charAt(0).toUpperCase() + entry.action.slice(1)));
-                var changes = el("td", "flex flex-col gap-1");
-                if (entry.name !== null) { changes.appendChild(el("span", "", "Name: " + entry.name)); }
-                if (entry.description) { changes.appendChild(el("span", "", "Description: " + entry.description)); }
+                var cellEl = el("td", "align-top");
+                cellEl.style.height = "auto";
+                var changes = el("div", "flex flex-col gap-1 py-1");
+                if (entry.nameChanged) { changes.appendChild(el("span", "", "Name: " + entry.name)); }
+                if (entry.descriptionChanged) { changes.appendChild(el("span", "", "Description: " + (entry.description || "(none)"))); }
                 if (entry.added.length) {
                     changes.appendChild(el("span", "", "Added: " + entry.added.map(function (p) { return names[p.permission] || String(p.permission); }).join(", ")));
                 }
                 if (entry.removed.length) {
                     changes.appendChild(el("span", "", "Removed: " + entry.removed.map(function (p) { return names[p.permission] || String(p.permission); }).join(", ")));
                 }
-                tr.appendChild(changes);
+                if (!changes.childNodes.length) { changes.appendChild(el("span", "text-text-muted", "No change recorded")); }
+                cellEl.appendChild(changes);
+                tr.appendChild(cellEl);
                 tbody.appendChild(tr);
             });
             table.appendChild(tbody);
