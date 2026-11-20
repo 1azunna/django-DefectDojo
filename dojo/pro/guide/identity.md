@@ -756,6 +756,13 @@ old findings need them).
 permanent; (2) runtime shadow or a marked call in `dojo/authorization/`; (3) how legacy `authorized_users` and
 `is_staff` combine with roles (recommended: union with roles, staff keep today's rights).
 
+**Built so far (RBAC mode only).** R1-R4 per `rbac.md` §5. R5a: Unowned Content (Settings › Users & Permissions ›
+Unowned Content, superusers; transfer ownerless rules, report templates, blocks, themes, schedules and webhook
+receivers to a group or the instance; `dojo/pro/rbac/ownership.py`) and the group parts of Access Administration (Role
+column, Via Group, Global Roles, Groups table, the audit's Global Roles and Groups columns and CSV, Add To / Remove From
+on the Permission Audit). Deviations and what is not covered: `rbac.md` §5 "R5a: built as follows". View As (4.5) is
+R5b.
+
 ## LDAP provider (BETA)
 
 **Pro reference.** `/ui/settings/ldap`, card **LDAP Settings**: **Server URI** (e.g. `ldaps://ldap.example.com:636`;

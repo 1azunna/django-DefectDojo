@@ -10,9 +10,10 @@ changes; find each place by name.
 
 Build status: R1a, R1b, R2, R3a, R3b and R4 (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC
 start-up, switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2", "RBAC membership and group services and
-APIs, R3a", "RBAC Groups pages and member cards, R3b" and "RBAC identity integrations, R4"); R5 (ownership and
-oversight) is next. Where R1b, R2, R3a, R3b or R4 settled a question this plan left open, or deviates from it, the
-section says so under "R1b:", "R2:", "R3a:", "R3b:" or "R4:".
+APIs, R3a", "RBAC Groups pages and member cards, R3b" and "RBAC identity integrations, R4"), and so is R5a, the
+ownership and Access Administration half of R5 (PROGRESS "RBAC Unowned Content and Access Administration group parts,
+R5a"); R5b (View As) is next. Where R1b, R2, R3a, R3b or R4 settled a question this plan left open, or deviates from it, the
+section says so under "R1b:", "R2:", "R3a:", "R3b:", "R4:" or "R5a:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -720,10 +721,69 @@ fields stay unavailable on the provider, Defaults and layout pages, the new rout
   the item, its members use it. A viewer never sees groups they cannot see, or items shared with groups they are not in.
 - Upstream suites: unset run unchanged; setting-on run compared with the R1b triage (PROGRESS R4 row and the R4 report).
 
+R5 is split: **R5a** (4.3 Unowned Content and the group parts of 4.4 Access Administration; built) and **R5b** (4.5 View
+As, which needs its own security review; not started).
+
+R5a: built as follows. Everything is inert while RBAC mode is off: the Unowned Content page says it is unavailable and
+lists nothing, stored ownership is ignored (every kind keeps its own owner rule), and Access Administration computes
+from OSS authorization exactly as before (same tables, same CSV columns).
+- **Unowned Content** (`ownership.py`, `ui/ownership_views.py`, page `settings/unowned-content` `pro_unowned_content`,
+  POST `settings/unowned-content/transfer`; nav Users & Permissions › Unowned Content for superusers). Kinds, the Pro
+  owner fields this fork has that decide who content acts as or who manages it: Rules (`Rule.owner`, runs as), Report
+  Templates, Report Blocks, Report Themes (`created_by`), Report Schedules (`ReportSchedule.created_by`, runs as and
+  manages) and Webhook Receivers (`WebhookReceiver.owner`). Unowned: no ownership row and the owner deleted (the
+  field is null) or disabled, or a row whose group was deleted. Not listed, with the reason in `ownership.py`:
+  dashboards, page layouts and table views (deleted with their owner, CASCADE; layouts and views already move to a
+  group with R4's Transfer), sidebar presets (cosmetic; a personal one whose owner is gone is used by nobody), and the
+  `created_by` of connectors, policies, plans, threat models and other records (who made them; for a connector the
+  fallback actor of scheduled operations), which is not ownership.
+- **Ownership** is a side table, `ContentOwner(kind, object_id, owner_type group|instance, group, transferred_by,
+  transferred_at)` (migration 0009, pghistory-tracked: who transferred what, when), so no Pro app's table changes.
+  Transfer (superusers only, the page's Transfer dialog, up to 500 at once; anything no longer unowned is skipped and
+  counted): to a group, after which only superusers and the group's Owners and Maintainers (Group_Edit) manage the
+  item on top of its kind's own permission (rules: `check_control_permission` and `save_rule`; templates, blocks,
+  themes: edit and delete; schedules and receivers: `visible_schedules` / `visible_receivers`, which now show group
+  content to those managers and no longer to its former owner); or to the instance, after which the kind's own
+  permission decides, schedules and receivers being superusers'. A rule, schedule or receiver is turned off by a
+  transfer. Group content whose group is deleted is turned off (a `pre_delete` receiver on `Dojo_Group`, connected
+  with the mirror) and is listed again with the reason "Owning group deleted"; until transferred again only superusers
+  manage it.
+- **Deviation from Pro**: no group automation identity (`svc-group-<name>`). A transferred rule or schedule runs as
+  a user: saving it makes the saver the user it runs as (as saving a rule always has; `schedules.runs_as`), so until
+  a manager saves it, it stays off. Report schedules are their own kind (Pro keeps them with their template). No Owned
+  Content tab on the group page, and no Owned By picker at creation.
+- **Access Administration, group parts** (`identity/access.py`, `identity/ui/access_views.py`): with RBAC on, every
+  Organization and Asset row carries its Role; each group grant is its own row with Via "Group: <name>"; an Asset
+  reached through its Organization names the group when that Organization grant is a group's; the Organizations table
+  gets the All / Direct / Group filter; the Access Summary lists Global Roles (own and each group's) and Elevated also
+  counts an Owner global role or any global role held through a group (Pro's rule); a Groups table lists the user's
+  groups with their group role. The Permission Audit fills its Global Roles and Groups columns, and its CSV adds
+  `global_roles` and `groups` (RBAC mode only). Each read is a fixed number of queries (the audit's "All" now reads
+  the row's `audit_everything` subquery in RBAC mode instead of the resolver per row; tested before and after adding
+  users with roles).
+- **Hidden data**: rows and counts stay limited to Organizations and Assets the viewer can view; a group the viewer
+  cannot see (`member_services.visible_groups`) is never named anywhere (Via reads "one you cannot see", the Groups
+  table and the audit's Groups column leave it out, a group's global role shows without its name). Global role names
+  are shown to whoever may open the page, as they are the user's access (wider than R3b's `visible_global_roles`,
+  which hides another user's global role from a non-manager).
+- **Add To / Remove From** (`pro_permission_audit_bulk`, POST; auditors; `member_services.bulk_add` / `bulk_remove`):
+  select users on the Permission Audit, then Add to Group / Organization / Asset (targets and a role) or Remove from
+  them. Targets offered and accepted are those the actor may view (`parent_queryset`); each user and target pair is
+  its own `add_membership` / `remove_membership` with every rule (Add_Owner, escalation, last Owner, the group-grants
+  check); every refusal is named in a message ("user, target: reason"), e.g. "Not a member." Deviation: the dialog
+  closes and the refusals show as messages (Pro keeps the window open listing them); on the Permission Audit page,
+  not as a mode of the OSS Users list.
+- **R4 review item**: `identity_sync.apply_default_group` returns early when the user is already in the default group
+  (no second service call and no "already exists" warning).
+- **R3a review item (Django admin)**: deleting the last Owner from Django admin already ended in the RBAC middleware's
+  message and redirect (`middleware.RbacManagedAccessMiddleware` handles `LastOwnerError` in any view); now tested
+  (`AdminLastOwnerTest`, through a test URLconf that mounts admin, which is off unless `DD_DJANGO_ADMIN_ENABLED`).
+
 R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of
 the Access page, which stay R5): the Product_Type creator-Owner
 receiver (§1.5; R3, with the member pages), the Pro readers of `authorized_users` branched on `rbac.enabled()`
-(`identity/access.py`, service users, `remediation` My Teams; R3/R5), system check E001, and pghistory on the adopted
+(`identity/access.py`, service users, `remediation` My Teams; R3/R5; R5a built the Access page's Role column and
+Via Group), system check E001, and pghistory on the adopted
 membership tables.
 
 ---
