@@ -684,3 +684,16 @@ Default Profiles):
   Instance default chosen on the Defaults page and, for superusers, from a shared layout's menu. Widgets with no
   fork feature (AI Verdict, Source Ratings, Security Controls, reachability provenance and call path, runs_in) are
   out of scope.
+
+RBAC programme (4.2, then 4.3, 4.5 and the group parts of 4.4, 4.6, 5.1 and 5.5), answers to identity.md
+"Owner decision":
+
+- **Switch:** start-up setting `DD_PRO_RBAC_ENABLED`, read once at start-up. Unset means OSS authorization exactly.
+  It is a deployment setting, not a feature flag (Q18 stands).
+- **Wire-in:** runtime shadow at the end of `ready()`, replacing the authorization names in every loaded `dojo.*`
+  module that bound them, only when enabled. No `Pro:` lines in `dojo/authorization/`.
+- **Coexistence:** roles replace legacy. On switch-over each `authorized_users` entry becomes an explicit membership,
+  after which roles are the only source of object access.
+- **Custom roles:** allowed without a flag; created and edited by superusers and built-in global Owners. Built-in
+  roles are read-only (clone only).
+- **Order:** the RBAC programme first, then every remaining item in the plan.
