@@ -8,10 +8,11 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
-Build status: R1a, R1b, R2 and R3a (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC start-up,
-switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2" and "RBAC membership and group services and APIs,
-R3a"); R3b (the pages) is next. Where R1b, R2 or R3a settled a question this plan left open, or deviates from it, the
-section says so under "R1b:", "R2:" or "R3a:".
+Build status: R1a, R1b, R2, R3a and R3b (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC
+start-up, switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2", "RBAC membership and group services and
+APIs, R3a" and "RBAC Groups pages and member cards, R3b"); R4 (identity integrations) is next. Where R1b, R2, R3a or R3b
+settled a question this plan left open, or deviates from it, the section says so under "R1b:", "R2:", "R3a:" or
+"R3b:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -652,6 +653,42 @@ R3a: built as follows.
   cross-product, cross-engagement, IDOR and BFLA case is denied by its guard and every allowed case passes. Two
   findings: Pro's built-in Writer has no Product_Tracking_Files_Add (2603), so under RBAC a Writer cannot upload files
   (Maintainer can); and a Reader sees a finding without its accepted risks.
+
+R3b: built as follows.
+- **Pages** (`ui/group_views.py`, reads in `pages.py`, templates `pro/rbac/`): `group/all` (`pro_groups`: Pro's columns
+  ID, Group, Description, Email Address, Global Role, Permissions, Members Count, Organizations Count, Assets Count;
+  keyword search, pager, Columns; New Group with Name, Description, Email Address and, for global-role managers, Global
+  Role; row menu Edit Group, Permissions, Group History, Delete Group), `group/<id>` (`pro_group`, tabs Overview with
+  the details and the Configuration Permissions grid, Members, Access with the group's organizations and assets as
+  in the demo's Access tab; the demo's Default Profile and Owned Content tabs belong to R4/R5), `group/<id>/history`,
+  and `settings/roles/<id>/users` (the Roles page's Users link). Every write is a POST (CSRF) to a small route that
+  calls `member_services` and answers with a message and a redirect (a refusal is a message, never a 500; something
+  out of sight is a 404): `group/new`, `group/<id>/{edit,delete,permissions,global-role}`,
+  `rbac/<kind>/add`, `rbac/<kind>/<id>/{role,remove}` (kinds `product_member`, `product_group`,
+  `product_type_member`, `product_type_group`, `group_member`) and `rbac/user/<id>/global-role`. A GET writes nothing
+  (405 on the write routes). Everything is a 404 while RBAC is off.
+- **Asset, organization and user pages**: no OSS template line. Upstream left `{% block authorized_users_panel %}`,
+  `{% block rbac_members_panel %}` and `{% block rbac_groups_panel %}` in `view_product_details.html` and
+  `view_product_type.html`, and `{% block user_product_types_panel %}` in `view_user.html`. `overlay.py` puts
+  `rbac/overlay_templates/` first on the filesystem loader's path from `shadow.install()` (so only with RBAC on, and in
+  tests through the shadow mixin); each overlay template has the OSS name and extends it (Django's recursive template
+  loading), replacing the Authorized Users card with the Members and Groups cards, and adding a Global Role card on the
+  user page. Each overridden block falls back to `{{ block.super }}` while `mode.enabled()` is false, so even with the
+  overlay on the path the OSS pages render byte for byte (tested).
+- **Rules**: none of their own. Role pickers list `member_services.grantable_roles` (the `_check_role` rule: Owner only
+  with the kind's Add_Owner, and only roles the actor holds on that object), read once per page through
+  `role_catalogue()`; global-role pickers `grantable_global_roles` (R2's `may_grant`, managers only) plus the current
+  role. The configuration grid enables only permissions the actor holds and only with Group_Edit; a submit keeps every
+  cell the actor could not change. Group delete blockers name an asset or organization only when the actor can view it
+  (`group_delete_blockers(group, viewer)`, also used by the API now).
+- **Hidden data**: rows and counts come from `visible_memberships` / `visible_groups` / `visible_global_roles` and the
+  `get_authorized_*` queries, so the All Groups counts count only grants on objects the viewer can view, a group grant
+  on an asset or organization card shows only when the viewer can see the group, Group History leaves out events on
+  objects the viewer cannot view, and the Add Member pickers offer only users `get_authorized_users` returns (so an
+  asset Owner who is not staff can add only users already sharing an object with them; staff and superusers see
+  everyone).
+- **Query counts**: constant per page whatever the number of rows (tested for All Groups, the three group tabs and the
+  asset page).
 
 R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of
 the Access page, which stay R5): the Product_Type creator-Owner
