@@ -295,7 +295,7 @@ class SSORegistryTest(PinnedMfaClockMixin, SSOWorld):
         page = self.client.get(reverse("pro_authorization_providers")).content.decode()
         self.assertIn(f'href="{reverse("pro_sso_oidc_settings")}"', page)
         self.assertIn(f'href="{reverse("pro_sso_oauth_settings")}?provider=azure_ad"', page)
-        self.assertIn(reverse("pro_authorization_provider", args=["scim"]), page)  # no page yet: the drawer
+        self.assertIn(f'href="{reverse("pro_sso_scim_settings")}"', page)  # SCIM has its page (P4 4.6 part 3)
         self.assertNotIn(SECRET, page)
 
     def test_backends_import_cleanly_and_stay_inert_without_configuration(self):

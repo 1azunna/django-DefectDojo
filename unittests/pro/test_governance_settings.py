@@ -173,18 +173,16 @@ class SettingsViewTest(PinnedMfaClockMixin, DojoTestCase):
                 assert_denied(self, self.client.get(reverse(name, args=args)))
 
     def test_configured_provider_drawer_shows_presence_not_secrets(self):
-        # The drawer is kept for the provider configured by local settings (SCIM); Google, SAML and LDAP have a page
+        # Every provider has a settings page (SCIM since P4 4.6 part 3): the tiles link those pages, and the drawer,
+        # still served by URL, never shows a secret either
         self.client.force_login(self.admin, backend=MODEL_BACKEND)
-        with override_settings(SCIM_SERVICE_PROVIDER={"NAME": "very-secret-value", "SERVICE": "client-id-123"}):
-            page = self.client.get(reverse("pro_authorization_providers")).content.decode()
-            drawer = self.client.get(reverse("pro_authorization_provider", args=["scim"])).content.decode()
-        self.assertIn(reverse("pro_authorization_provider", args=["scim"]), page)
-        for body in (page, drawer):
-            self.assertNotIn("very-secret-value", body)
-            self.assertNotIn("client-id-123", body)
-        self.assertIn("SCIM_SERVICE_PROVIDER", drawer)
+        page = self.client.get(reverse("pro_authorization_providers")).content.decode()
+        self.assertIn(f'href="{reverse("pro_sso_scim_settings")}"', page)
+        self.assertNotIn(reverse("pro_authorization_provider", args=["scim"]), page)
         configure_google(secret="very-secret-value")  # noqa: S106
         page = self.client.get(reverse("pro_authorization_providers")).content.decode()
+        drawer = self.client.get(reverse("pro_authorization_provider", args=["google"])).content.decode()
+        for body in (page, drawer):
+            self.assertNotIn("very-secret-value", body)
         self.assertIn("Manage Configuration", page)
         self.assertIn(f'href="{reverse("pro_sso_oauth_settings")}?provider=google"', page)
-        self.assertNotIn("very-secret-value", page)
