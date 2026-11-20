@@ -1099,6 +1099,7 @@ DJANGO_MIDDLEWARE_CLASSES = [
     "dojo.pro.identity.middleware.MFAMiddleware",  # Pro: MFA (#32), must stay before LoginRequiredMiddleware
     "dojo.middleware.LoginRequiredMiddleware",
     "dojo.pro.governance.middleware.LoginSettingsMiddleware",  # Pro: editable Login Settings (#33)
+    "dojo.pro.rbac.view_as.ViewAsMiddleware",  # Pro: View As (4.5), sees the real user before it, the target after it
     "dojo.middleware.ReadOnlyModeMiddleware",
     "dojo.middleware.AdditionalHeaderMiddleware",
     "crum.CurrentRequestUserMiddleware",

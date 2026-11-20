@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.rbac.ui import group_views, ownership_views, views
+from dojo.pro.rbac.ui import group_views, ownership_views, view_as_views, views
 
 urlpatterns = [
     path("settings/roles", views.roles, name="pro_roles"),
@@ -20,6 +20,8 @@ urlpatterns = [
     path("group/<int:gid>/global-role", group_views.group_global_role, name="pro_group_global_role"),
     path("group/<int:gid>/history", group_views.group_history, name="pro_group_history"),
     path("rbac/user/<int:uid>/global-role", group_views.user_global_role, name="pro_user_global_role"),
+    path("rbac/view-as/stop", view_as_views.view_as_stop, name="pro_view_as_stop"),
+    path("rbac/view-as/<int:uid>", view_as_views.view_as_start, name="pro_view_as_start"),
     path("rbac/<slug:kind>/add", group_views.membership_add, name="pro_membership_add"),
     path("rbac/<slug:kind>/<int:rid>/role", group_views.membership_role, name="pro_membership_role"),
     path("rbac/<slug:kind>/<int:rid>/remove", group_views.membership_remove, name="pro_membership_remove"),

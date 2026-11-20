@@ -2386,6 +2386,9 @@ input[type="radio"] {
   .dd-main--shell .container-fluid { padding-inline: 0; }
   @media (min-width: 1960px) { .dd-main--shell > .dd-main__content { width: 100%; max-width: 1840px; margin-inline: auto; } }
   .dd-main--shell .announcement-banner { border-radius: .75rem; margin-bottom: 1rem; }
+  /* View As banner (dojo/pro/rbac/view_as.py): the Stop button shell.js adds */
+  .announcement-banner[data-source="pro_rbac_view_as"] { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+  .dd-view-as-stop { margin: 0 0 0 auto; }
 
   /* Breadcrumb card bar */
   .dd-breadcrumbs-wrap { margin-bottom: 1rem; }

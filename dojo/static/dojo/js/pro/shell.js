@@ -649,4 +649,31 @@
         stack();
         initial.querySelectorAll('.dd-toast').forEach(function (t) { arm(t); });
     }
+
+    /* ---------------- View As: Stop on the banner (dojo/pro/rbac/view_as.py) ---------------- */
+
+    var viewAs = config.viewAs;
+    var viewAsBanner = viewAs && document.querySelector('[data-source="pro_rbac_view_as"]');
+    if (viewAsBanner && !viewAsBanner.querySelector('[data-pro-view-as-stop]')) {
+        var stopForm = document.createElement('form');
+        stopForm.method = 'post';
+        stopForm.action = viewAs.stopUrl;
+        stopForm.className = 'dd-view-as-stop';
+        var csrf = document.createElement('input');
+        csrf.type = 'hidden';
+        csrf.name = 'csrfmiddlewaretoken';
+        csrf.value = window.DDPro && window.DDPro.csrfToken ? window.DDPro.csrfToken() : '';
+        var stopButton = document.createElement('button');
+        stopButton.type = 'submit';
+        stopButton.className = 'dd-btn dd-btn--secondary dd-btn--sm';
+        stopButton.setAttribute('data-pro-view-as-stop', '');
+        var stopIcon = document.createElement('i');
+        stopIcon.className = 'fa-solid fa-user-secret';
+        stopIcon.setAttribute('aria-hidden', 'true');
+        stopButton.appendChild(stopIcon);
+        stopButton.appendChild(document.createTextNode(' ' + viewAs.label));
+        stopForm.appendChild(csrf);
+        stopForm.appendChild(stopButton);
+        viewAsBanner.appendChild(stopForm);
+    }
 })();

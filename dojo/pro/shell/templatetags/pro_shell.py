@@ -14,6 +14,7 @@ from django.contrib.messages import constants as message_constants
 from django.urls import reverse
 from django.utils.translation import gettext
 
+from dojo.pro.rbac import view_as
 from dojo.pro.shell import banners, services, whats_new
 from dojo.pro.shell.constants import THEME_DARK
 from dojo.pro.shell.queries import search_types
@@ -55,6 +56,9 @@ def shell_state(context):
                     "pinsLocked": nav["pins_locked"],
                 },
             })
+            view_as_config = view_as.client_config(request)
+            if view_as_config is not None:
+                state["client"]["viewAs"] = view_as_config
             bundle = whats_new.current()
             if bundle is not None:
                 state["client"]["whatsNew"] = {

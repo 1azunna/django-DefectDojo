@@ -24,9 +24,10 @@ class RbacConfig(AppConfig):
 
     @staticmethod
     def enable():
-        from dojo.pro.rbac import checks, shadow  # noqa: PLC0415 -- lazy import, app registry
+        from dojo.pro.rbac import checks, shadow, view_as  # noqa: PLC0415 -- lazy import, app registry
         from dojo.pro.shell import banners  # noqa: PLC0415 -- lazy import, app registry
 
         shadow.install()
         banners.register(checks.banner)
+        view_as.install()
         logger.info("pro_rbac: RBAC mode is on (DD_PRO_RBAC_ENABLED)")

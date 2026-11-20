@@ -1,0 +1,21 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}view-as-refused{% endblock %}
+{% block pro_icon %}fa-solid fa-user-secret{% endblock %}
+{% block pro_title %}{% trans "View As" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-view-as-refused-title" data-pro-view-as-refused>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-view-as-refused-title"><i class="fa-solid fa-user-secret text-accent" aria-hidden="true"></i> {% trans "Not available while viewing as another user" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-alert dd-alert--warn m-0" role="alert">{{ message }}</div>
+        {% if request.pro_view_as %}
+        <form method="post" action="{% url 'pro_view_as_stop' %}" class="m-0">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--primary" data-pro-view-as-stop><i class="fa-solid fa-user-secret" aria-hidden="true"></i> {% trans "Stop View As" %}</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

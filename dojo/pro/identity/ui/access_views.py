@@ -24,7 +24,7 @@ from dojo.models import Dojo_User
 from dojo.pro.hierarchy.plans import stream_csv
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
 from dojo.pro.identity import access
-from dojo.pro.rbac import member_services
+from dojo.pro.rbac import member_services, view_as
 from dojo.pro.rbac import mode as rbac_mode
 from dojo.pro.rbac.models import Role
 from dojo.utils import add_breadcrumb
@@ -90,7 +90,7 @@ def _render_access(request, target, *, own):
     rbac = rbac_mode.enabled()
     context = {"target": target, "own": own, "organizations_q": organization_query, "assets_q": asset_query,
                "assets_via": asset_via, "groups_q": group_query, "audit": access.can_audit(request.user),
-               "limited": limited, "rbac": rbac}
+               "limited": limited, "rbac": rbac, "view_as": not own and view_as.can_start(request, target)}
     status = 200
     try:
         with statement_timeout():
