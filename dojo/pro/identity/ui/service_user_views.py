@@ -123,9 +123,10 @@ def service_user_view(request, service_user_id):
         "service_user": service_user, "status": _status(service_user),
         "prefix": service_users.token_prefix(service_user),
         # The viewer is a superuser: every Organization and Asset is theirs to see
-        "organizations": Product_Type.objects.filter(authorized_users=user).order_by("name").only("id", "name"),
-        "assets": Product.objects.filter(authorized_users=user).select_related("prod_type").order_by("name")
-        .only("id", "name", "prod_type__name"),
+        "organizations": Product_Type.objects.filter(service_users.member_of(Product_Type, user)).order_by("name")
+        .only("id", "name"),
+        "assets": Product.objects.filter(service_users.member_of(Product, user)).select_related("prod_type")
+        .order_by("name").only("id", "name", "prod_type__name"),
     })
 
 

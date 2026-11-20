@@ -28,6 +28,7 @@ from django.db.models import Q
 from dojo.models import Dojo_User
 from dojo.pro.rbac import catalog, tiers
 from dojo.pro.rbac.models import (
+    UPDATE,
     Dojo_Group_Member,
     Global_Role,
     Product_Group,
@@ -269,8 +270,13 @@ def delete_role(actor, role, *, reassign_to=None):
         with _context(actor, "delete", role):
             if target is not None:
                 for model in ROLE_HOLDERS:
-                    # The (object, user) pairs do not change, so authorized_users needs no recompute.
-                    moved[model.__name__] = model.objects.filter(role=role).update(role=target)
+                    # The (object, user) pairs do not change, so authorized_users needs no recompute. A queryset
+                    # update sends no signal, so each moved row's history event is recorded here.
+                    rows = list(model.objects.filter(role=role))
+                    moved[model.__name__] = model.objects.filter(pk__in=[r.pk for r in rows]).update(role=target)
+                    for row in rows:
+                        row.role = target
+                        pghistory.create_event(row, label=UPDATE)
             role.delete()
     _done()
     return {name: count for name, count in moved.items() if count}

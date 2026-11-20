@@ -20,8 +20,9 @@ from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld, mark_switched_over
 
 # The RBAC receivers when installed: 5 mirrored models x 4 signals, the guard on 2 through tables, access eviction on
-# 6 models x 2 signals, and role-map eviction on 3 role models x 2 signals (R2).
-ALL_RECEIVERS = 5 * 4 + 2 + 6 * 2 + 3 * 2
+# 6 models x 2 signals, role-map eviction on 3 role models x 2 signals (R2), history on 7 adopted models x 2 signals
+# and the organization creator's Owner membership (R3).
+ALL_RECEIVERS = 5 * 4 + 2 + 6 * 2 + 3 * 2 + 7 * 2 + 1
 
 
 class ReadyTest(DojoTestCase):

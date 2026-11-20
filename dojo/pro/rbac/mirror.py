@@ -18,6 +18,12 @@ While RBAC is on, ``authorized_users`` follows the memberships one way (build pl
   request or task (``resolver.invalidate_effective_access``). Saves and deletes of a ``Role``, its ``RoleDetail`` or a
   ``RolePermission`` drop the cached role map too (``resolver.invalidate_role_map``).
 
+- **History (R3).** Every save and delete of an adopted membership, group or global-role row records a manual
+  pghistory event (``models._recorded``; no trigger on the ``dojo_*`` tables), under the current pghistory context.
+- **Creator becomes Owner (R3).** A ``Product_Type`` created by a signed-in user who is not a superuser gives that user
+  an Owner ``Product_Type_Member``, as upstream did before 0268; otherwise a creator who holds only the global
+  Organization Add permission could not see the organization they created.
+
 ``connect()``/``disconnect()`` are called by ``shadow.install()``/``uninstall()``, so nothing is connected while RBAC
 is off. Writes through the dojo shell models (``dojo.authorization.models``) are not watched: no OSS code writes
 memberships since 0268, and Pro code uses this app's models.
@@ -25,6 +31,8 @@ memberships since 0268, and Pro code uses this app's models.
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+import pghistory
+from crum import get_current_user
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete, pre_save
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
@@ -32,6 +40,10 @@ from rest_framework.exceptions import PermissionDenied
 
 from dojo.models import Product, Product_Type
 from dojo.pro.rbac.models import (
+    DELETE,
+    INSERT,
+    UPDATE,
+    Dojo_Group,
     Dojo_Group_Member,
     Global_Role,
     Product_Group,
@@ -235,6 +247,39 @@ def _evict_role_map(sender, instance, **kwargs):
     invalidate_role_map()
 
 
+# --- History (R3) ---
+
+RECORDED_MODELS = (Product_Member, Product_Type_Member, Product_Group, Product_Type_Group, Dojo_Group_Member,
+                   Dojo_Group, Global_Role)
+
+
+def _record_save(sender, instance, *, created=False, raw=False, **kwargs):
+    if raw:
+        return
+    pghistory.create_event(instance, label=INSERT if created else UPDATE)
+
+
+def _record_delete(sender, instance, **kwargs):
+    # post_delete runs before Django clears the instance's primary key, so the event keeps the row's id.
+    pghistory.create_event(instance, label=DELETE)
+
+
+# --- Creator becomes Owner (R3) ---
+
+
+def _creator_becomes_owner(sender, instance, *, created=False, raw=False, **kwargs):
+    if not created or raw:
+        return
+    user = get_current_user()
+    if user is None or getattr(user, "is_anonymous", True) or user.is_superuser:
+        return
+    owner = Role.objects.filter(is_owner=True, detail__is_system=True).first()
+    if owner is None:
+        return
+    with pghistory.context(rbac_action="creator_owner"):
+        Product_Type_Member.objects.create(product_type=instance, user_id=user.pk, role=owner)
+
+
 # --- Wiring ---
 
 ROLE_MODELS = (Role, RoleDetail, RolePermission)
@@ -251,6 +296,9 @@ def _receivers():
     yield post_delete, _evict_on_delete, (*MIRRORED_MODELS, Global_Role)
     yield post_save, _evict_role_map, ROLE_MODELS
     yield post_delete, _evict_role_map, ROLE_MODELS
+    yield post_save, _record_save, RECORDED_MODELS
+    yield post_delete, _record_delete, RECORDED_MODELS
+    yield post_save, _creator_becomes_owner, (Product_Type,)
 
 
 _UID_PREFIX = "pro_rbac:"

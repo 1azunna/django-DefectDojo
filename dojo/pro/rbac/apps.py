@@ -12,7 +12,7 @@ class RbacConfig(AppConfig):
     verbose_name = "Pro: RBAC"
 
     def ready(self):
-        from dojo.pro.rbac import checks  # noqa: F401, PLC0415 -- registers pro_rbac.E002
+        from dojo.pro.rbac import checks  # noqa: F401, PLC0415 -- registers pro_rbac.E001 and E002
 
         # Read once, at start-up (owner decision): unset installs nothing, so authorization is OSS exactly. This app is
         # the last of the dojo.pro apps, so every other ready() has bound the OSS functions by now. Never any database

@@ -7,8 +7,15 @@ migration 0001 adopts them state-only: no DDL ever runs on a ``dojo_*`` table, a
 OSS code that imports them. The fields match the upstream columns exactly. The tables have no unique (object, user)
 constraint; the resolver unions duplicate rows, and writers (R3) enforce uniqueness in the application.
 
-Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, LegacyRbacSnapshot,
-which the switch-over fills before it prunes stale rows, and RbacState, which records that it ran.
+Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, GroupDetail (a group's
+email and creator, R3), LegacyRbacSnapshot, which the switch-over fills before it prunes stale rows, and RbacState,
+which records that it ran.
+
+History of the adopted tables (R3): pghistory event models with manual events only (``_recorded``), written by the
+RBAC receivers (``mirror``) on every save and delete through these models. No trigger is installed: a trigger is DDL
+on a ``dojo_*`` table, which this app never runs. Writes that bypass model signals (``QuerySet.update``,
+``bulk_create``, raw SQL, and writes through the dojo shells) are not recorded unless the writer records them itself,
+as ``services.delete_role`` does for the rows it reassigns.
 
 Deletion: every foreign key from an adopted model to a model outside this app (Dojo_User, Product, Product_Type,
 auth.Group) is DO_NOTHING, because the dojo shell's foreign key on the same column is CASCADE and already collects
@@ -38,6 +45,20 @@ def _tracked(model):
     )(model)
 
 
+# Labels of the manual events recorded for the adopted tables.
+INSERT, UPDATE, DELETE = "insert", "update", "delete"
+
+
+def _recorded(model):
+    """Event model for an adopted table, filled by ``pghistory.create_event`` (no trigger on the dojo table)."""
+    return pghistory.track(
+        pghistory.ManualEvent(INSERT),
+        pghistory.ManualEvent(UPDATE),
+        pghistory.ManualEvent(DELETE),
+        meta=_AUDIT_META,
+    )(model)
+
+
 # --- Adopted tables (state only; see migration 0001) ---
 
 
@@ -53,6 +74,7 @@ class Role(models.Model):
         return self.name
 
 
+@_recorded
 class Dojo_Group(models.Model):
     AZURE = "AzureAD"
     REMOTE = "Remote"
@@ -75,6 +97,7 @@ class Dojo_Group(models.Model):
         return self.name
 
 
+@_recorded
 class Dojo_Group_Member(models.Model):
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="members")
     user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING, related_name="pro_rbac_group_memberships")
@@ -86,6 +109,7 @@ class Dojo_Group_Member(models.Model):
         db_table = "dojo_dojo_group_member"
 
 
+@_recorded
 class Global_Role(models.Model):
     user = models.OneToOneField("dojo.Dojo_User", null=True, blank=True, on_delete=models.DO_NOTHING,
                                 related_name="pro_rbac_global_role")
@@ -99,6 +123,7 @@ class Global_Role(models.Model):
         db_table = "dojo_global_role"
 
 
+@_recorded
 class Product_Member(models.Model):
     product = models.ForeignKey("dojo.Product", on_delete=models.DO_NOTHING, related_name="pro_rbac_members")
     user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING, related_name="pro_rbac_product_memberships")
@@ -108,6 +133,7 @@ class Product_Member(models.Model):
         db_table = "dojo_product_member"
 
 
+@_recorded
 class Product_Group(models.Model):
     product = models.ForeignKey("dojo.Product", on_delete=models.DO_NOTHING, related_name="pro_rbac_groups")
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_groups")
@@ -117,6 +143,7 @@ class Product_Group(models.Model):
         db_table = "dojo_product_group"
 
 
+@_recorded
 class Product_Type_Member(models.Model):
     product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.DO_NOTHING, related_name="pro_rbac_members")
     user = models.ForeignKey("dojo.Dojo_User", on_delete=models.DO_NOTHING,
@@ -127,6 +154,7 @@ class Product_Type_Member(models.Model):
         db_table = "dojo_product_type_member"
 
 
+@_recorded
 class Product_Type_Group(models.Model):
     product_type = models.ForeignKey("dojo.Product_Type", on_delete=models.DO_NOTHING, related_name="pro_rbac_groups")
     group = models.ForeignKey(Dojo_Group, on_delete=models.CASCADE, related_name="product_type_groups")
@@ -188,6 +216,23 @@ class RolePermission(models.Model):
 
     def __str__(self):
         return f"{self.role_id}:{self.permission}:{self.scope}"
+
+
+@_tracked
+class GroupDetail(models.Model):
+
+    """What Pro adds to a group (R3): the email address for the weekly digest and who created it."""
+
+    group = models.OneToOneField(Dojo_Group, on_delete=models.CASCADE, related_name="detail")
+    email = models.EmailField(max_length=254, blank=True, default="",
+                              help_text=_("Address that receives the group's weekly digest"))
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.group_id}"
 
 
 class LegacyRbacSnapshot(models.Model):

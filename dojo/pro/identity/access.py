@@ -26,6 +26,13 @@ viewer can reach: an Organization or Asset outside the viewer's own access is ne
 them as "And N more you cannot see"; the fork shows no count, only a note that the view is limited), and the No
 Access flag, which only the user's whole access could decide, is not shown to such a viewer.
 
+RBAC mode (``DD_PRO_RBAC_ENABLED``, dojo/pro/rbac): roles replace ``authorized_users`` as the source of access, so the
+membership tables are read instead (``_reached``): an Organization or Asset is reached Directly through a direct or a
+group membership on it, and through its Organization by one on the Organization; ``authorized_users`` is only a mirror
+there. ``reaches_everything`` already follows the RBAC global roles (the shadow replaces the OSS function), staff no
+longer reach everything (they hold a global role instead), and the audit's "All" ordering follows the same rule. The
+Role column, Via Group and Global Roles wait for RBAC slice R5.
+
 Archived Organizations and Assets are shown, marked Archived: OSS authorization still grants access to them (its
 lists show them), so hiding them would under-report what a user can reach. This departs from the Pro-page Archive
 rule (dojo/pro/archived.py) on purpose.
@@ -58,6 +65,7 @@ from dojo.authorization.query_filters import get_auth_filter
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.archived import live_q
+from dojo.pro.rbac import mode as rbac_mode
 from dojo.product.queries import get_authorized_products
 
 VIA_DIRECT = "direct"
@@ -116,6 +124,25 @@ def _ids(queryset):
     return queryset.order_by().values("id")
 
 
+def _reached(member, prefix=""):
+    """
+    A Q on Organizations or Assets (``prefix`` "prod_type__" for an Asset's Organization) that ``member`` is a member
+    of: ``authorized_users`` under OSS authorization; a direct or group membership in RBAC mode. ``member`` may be an
+    ``OuterRef``. A row joins once per matching membership, so callers count distinct ids or filter by ``id__in``.
+    """
+    if not rbac_mode.enabled():
+        return Q(**{f"{prefix}authorized_users": member})
+    return (Q(**{f"{prefix}pro_rbac_members__user": member})
+            | Q(**{f"{prefix}pro_rbac_groups__group__members__user": member}))
+
+
+def _member_of(model, member, prefix=""):
+    """``_reached`` as a filter with no duplicate rows (``member`` must not be an ``OuterRef``)."""
+    if not rbac_mode.enabled():
+        return Q(**{f"{prefix}authorized_users": member})
+    return Q(id__in=model.objects.filter(_reached(member, prefix)).values("id"))
+
+
 _ARCHIVED_PRODUCT = ExpressionWrapper(~live_q(Product), output_field=BooleanField())
 _ARCHIVED_ORGANIZATION = ExpressionWrapper(~live_q(Product_Type), output_field=BooleanField())
 
@@ -123,12 +150,12 @@ _ARCHIVED_ORGANIZATION = ExpressionWrapper(~live_q(Product_Type), output_field=B
 def _asset_branches(target):
     """The target's Assets as OSS authorizes them, one queryset per way they are reached."""
     base = authorized_products(target).order_by()
-    return {VIA_DIRECT: base.filter(authorized_users=target),
-            VIA_ORGANIZATION: base.filter(prod_type__authorized_users=target)}
+    return {VIA_DIRECT: base.filter(_member_of(Product, target)),
+            VIA_ORGANIZATION: base.filter(_member_of(Product, target, "prod_type__"))}
 
 
 def _organizations(target):
-    return authorized_organizations(target).order_by().filter(authorized_users=target)
+    return authorized_organizations(target).order_by().filter(_member_of(Product_Type, target))
 
 
 @dataclass
@@ -203,7 +230,7 @@ def asset_table(target, viewer, *, query="", via="", page=1):
         parts.append(visible.annotate(archived=_ARCHIVED_PRODUCT)
                      .values("id", "name", "via", "via_id", "via_name", "archived"))
     total = authorized_products(target).order_by().filter(
-        Q(authorized_users=target) | Q(prod_type__authorized_users=target), id__in=visible_ids,
+        _reached(target) | _reached(target, "prod_type__"), id__in=visible_ids,
     ).aggregate(n=Count("id", distinct=True))["n"]
     if not parts:
         return Table(rows=[], count=0, total=total, vias=vias)
@@ -312,21 +339,37 @@ def audit_users(viewer, *, status="active", query=""):
     visible_products = _ids(authorized_products(viewer))
     visible_organizations = _ids(authorized_organizations(viewer))
     member = OuterRef("pk")
-    reached = Q(authorized_users=member) | Q(prod_type__authorized_users=member)
+    reached = _reached(member) | _reached(member, "prod_type__")
     users = users.annotate(
-        audit_organizations=_count(Product_Type.objects.filter(authorized_users=member,
-                                                               id__in=visible_organizations)),
+        audit_organizations=_count(Product_Type.objects.filter(_reached(member), id__in=visible_organizations)),
         audit_assets=_count(Product.objects.filter(reached, id__in=visible_products)),
         audit_configuration=_count(Permission.objects.filter(Q(user=member) | Q(group__user=member))),
         audit_service_user=Exists(ServiceUser.objects.filter(user=member)),
-        audit_everything=ExpressionWrapper(Q(is_superuser=True) | Q(is_staff=True), output_field=BooleanField()),
+        audit_everything=ExpressionWrapper(_everything_q(), output_field=BooleanField()),
     )
     if reaches_everything(viewer):
         users = users.annotate(
-            audit_organization_member=Exists(Product_Type.objects.filter(authorized_users=member)),
-            audit_asset_member=Exists(Product.objects.filter(authorized_users=member)),
+            audit_organization_member=Exists(Product_Type.objects.filter(_reached(member))),
+            audit_asset_member=Exists(Product.objects.filter(_reached(member))),
         )
     return users
+
+
+def _everything_q():
+    """
+    Users ``reaches_everything`` is true for, as a Q on users: superusers and staff under OSS authorization; in RBAC
+    mode superusers and holders (directly or through a group) of a global role granting Asset view.
+    """
+    if not rbac_mode.enabled():
+        return Q(is_superuser=True) | Q(is_staff=True)
+    from dojo.pro.rbac.models import Dojo_Group_Member, Global_Role  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.resolver import rbac_role_map  # noqa: PLC0415 -- lazy import, app registry
+
+    roles = rbac_role_map().roles_with(Permissions.Product_View, as_global=True)
+    groups = Global_Role.objects.filter(group__isnull=False, role__in=roles).values("group_id")
+    return (Q(is_superuser=True)
+            | Q(id__in=Global_Role.objects.filter(user__isnull=False, role__in=roles).values("user_id"))
+            | Q(id__in=Dojo_Group_Member.objects.filter(group_id__in=groups).values("user_id")))
 
 
 # Columns showing "All" for superusers and staff: those rows sort as one group, by username

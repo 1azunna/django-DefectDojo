@@ -1,4 +1,13 @@
 """
+``pro_rbac.E001``: ``DD_PRO_RBAC_ENABLED`` is unset in this process but the database has been switched over (an
+``RbacState`` row). The setting must match in every container (build plan §1.3): a uwsgi, Celery worker or beat process
+running OSS authorization against a switched-over database would scope lists, notification recipients and task-side
+checks by ``authorized_users`` and ``is_staff`` while the others use roles, and would let the OSS pages write
+``authorized_users`` behind the mirror. It is an ordinary Error, so ``manage.py check`` (the initializer and the
+uwsgi and Celery entrypoints) stops such a process before it serves anything. Clear it by setting the variable in that
+container, or, to leave RBAC mode on purpose, by running ``pro_rbac_switch_back`` (which deletes ``RbacState``; it and
+``pro_rbac_switch_over`` skip the system checks). The opposite mismatch, the setting on and no switch-over, is E002.
+
 ``pro_rbac.E002``: RBAC is on and the switch-over has not run, so only superusers have object access.
 
 It is a deployment check (``manage.py check --deploy``). As an ordinary check it would stop the initializer, which runs
@@ -11,6 +20,8 @@ from django.db import DatabaseError
 
 from dojo.pro.rbac import mode
 
+SET_EVERYWHERE = ("Set DD_PRO_RBAC_ENABLED=True in every container (uwsgi, celeryworker, celerybeat, initializer), "
+                  "or run `python manage.py pro_rbac_switch_back` to leave RBAC mode.")
 RUN_SWITCH_OVER = "Run `python manage.py pro_rbac_switch_over` (the initializer runs it after migrate)."
 
 
@@ -29,6 +40,27 @@ def pending_switch_over():
     except DatabaseError:
         # pro_rbac's tables are not migrated yet: nothing to report until migrate has run.
         return False
+
+
+def switched_over_while_off():
+    """True when RBAC is off in this process and the database has been switched over; False before migrate."""
+    if mode.enabled():
+        return False
+    try:
+        return switched_over()
+    except DatabaseError:
+        return False
+
+
+@checks.register()
+def check_setting_matches_state(app_configs=None, **kwargs):
+    if not switched_over_while_off():
+        return []
+    return [checks.Error(
+        "DD_PRO_RBAC_ENABLED is unset in this process but the database was switched over to RBAC roles.",
+        hint=SET_EVERYWHERE,
+        id="pro_rbac.E001",
+    )]
 
 
 @checks.register(deploy=True)

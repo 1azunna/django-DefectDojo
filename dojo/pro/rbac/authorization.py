@@ -107,14 +107,35 @@ def _on_product_type(access, product_type, perm):
     return product_type.pk in through_type_roles and Product.objects.filter(prod_type_id=product_type.pk).exists()
 
 
-def _last_owner(row, parent_attr):
-    """True when ``row`` is the only Owner membership row of its parent (that Owner may not remove themselves)."""
+# The Owner rows of a parent: a direct or group membership with an owner role, on an asset or organization; a member
+# role on a group. Keyed by parent attribute; each entry lists (model name, filter on the parent).
+_OWNER_TABLES = {
+    "product": ("Product_Member", "Product_Group"),
+    "product_type": ("Product_Type_Member", "Product_Type_Group"),
+    "group": ("Dojo_Group_Member",),
+}
+
+
+def is_last_owner(row):
+    """
+    True when ``row`` (a membership) holds an Owner role and is the only Owner row of its parent: no other direct or
+    group membership of the asset or organization, or no other member of the group, is an Owner. That Owner may not be
+    removed or demoted, not even by themselves.
+    """
+    from dojo.pro.rbac import models as rbac_models  # noqa: PLC0415 -- lazy import, keeps this module's imports minimal
+
     if not row.role_id or not getattr(row.role, "is_owner", False):
         return False
-    model = type(row)
+    parent_attr = rbac_permissions.MEMBERSHIP_ACTIONS[type(row).__name__][0]
     parent_id = getattr(row, f"{parent_attr}_id")
-    return not model.objects.filter(**{f"{parent_attr}_id": parent_id, "role__is_owner": True}).exclude(
-        pk=row.pk).exists()
+    for model_name in _OWNER_TABLES[parent_attr]:
+        others = getattr(rbac_models, model_name).objects.filter(**{f"{parent_attr}_id": parent_id,
+                                                                    "role__is_owner": True})
+        if model_name == type(row).__name__:
+            others = others.exclude(pk=row.pk)
+        if others.exists():
+            return False
+    return True
 
 
 def _membership_permission(user, access, row, parent_attr, perm):
@@ -122,13 +143,14 @@ def _membership_permission(user, access, row, parent_attr, perm):
     # Self-removal: a user may always leave, except the last Owner of the object.
     if perm in {Permissions.Product_Member_Delete, Permissions.Product_Type_Member_Delete,
                 Permissions.Group_Member_Delete} and getattr(row, "user_id", None) == user.pk:
-        return not _last_owner(row, parent_attr)
+        return not is_last_owner(row)
     if perm is None:
         return False
-    return _object_permission(access, parent, perm)
+    return object_permission(access, parent, perm)
 
 
-def _object_permission(access, obj, perm):
+def object_permission(access, obj, perm):
+    """``perm`` (an id) on ``obj`` for the holder of ``access``: the object check without the superuser bypass."""
     if isinstance(obj, Product_Type):
         return _on_product_type(access, obj, perm)
     if type(obj).__name__ == "Dojo_Group":
@@ -164,7 +186,7 @@ def user_has_permission(user, obj, permission):
             msg = f"No RBAC authorization implemented for class {type(obj).__name__}"
             raise NoAuthorizationImplementedError(msg)
         return False
-    return _object_permission(access, obj, perm)
+    return object_permission(access, obj, perm)
 
 
 def _role_id(role):

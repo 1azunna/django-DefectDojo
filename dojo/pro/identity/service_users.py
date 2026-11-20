@@ -4,7 +4,7 @@ Service Users (P4 4.1, owner answer Q6): API-only accounts for pipelines and sca
 A service user is a ``Dojo_User`` with a ``ServiceUser`` row: no email, no usable password, never staff or superuser
 (``enforce_account_rules``, on every save), and refused by every sign-in (signals.py: ``user_logged_in``, OSS token
 creation, SSO association). It is authorized like any user, through OSS ``authorized_users`` on Organizations and
-Assets; this module never grants access.
+Assets, or in RBAC mode through its memberships (direct or group) and global role; this module never grants access.
 
 Its one token is ``ddsu_<lookup>_<secret>``: ``lookup`` (12 letters and digits) is stored in clear to find the row, and
 only the SHA-256 of the whole token is kept, compared in constant time. A secret of 256 random bits needs no slow hash.
@@ -40,6 +40,7 @@ from dojo.pro.identity.constants import (
     SERVICE_USERNAME_PREFIX,
 )
 from dojo.pro.identity.models import ServiceUser
+from dojo.pro.rbac import mode as rbac_mode
 from dojo.pro.safe_logging import log_error
 from dojo.utils import get_system_setting
 
@@ -287,7 +288,26 @@ def _own_rows():
     models = [ServiceUser, user_model, user_model.groups.through, user_model.user_permissions.through,
               Product.authorized_users.through, Product_Type.authorized_users.through,
               *(apps.get_model(label) for label in labels)]
+    if rbac_mode.enabled():
+        # Its memberships and global role go with it. Deleting a user collects them through the dojo shells' CASCADE
+        # foreign keys (dojo.authorization.models), so those are the models the collector reports.
+        models += [apps.get_model("dojo", name) for name in RBAC_OWN_ROWS]
     return {model._meta.concrete_model for model in models}
+
+
+# The adopted RBAC tables that hold a user's own grants (dojo shell model names).
+RBAC_OWN_ROWS = ("Product_Member", "Product_Type_Member", "Dojo_Group_Member", "Global_Role")
+
+
+def member_of(model, user):
+    """
+    A Q on Organizations or Assets (``model``) the user is a member of: listed in ``authorized_users`` under OSS
+    authorization; a direct or group membership in RBAC mode, where ``authorized_users`` is only a mirror.
+    """
+    if not rbac_mode.enabled():
+        return Q(authorized_users=user)
+    return Q(id__in=model.objects.filter(Q(pro_rbac_members__user=user)
+                                         | Q(pro_rbac_groups__group__members__user=user)).values("id"))
 
 
 def delete_blockers(service_user: ServiceUser) -> list[str]:
