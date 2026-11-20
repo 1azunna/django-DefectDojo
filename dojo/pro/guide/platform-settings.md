@@ -52,6 +52,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Appearance: instance colours, Legacy preset, Legibility | P3 | M | none | yes: the Legacy preset's palette, and whether to support Pro's Neutral Tint |
 | Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
+| Customizable Page Layouts (Finding page first) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first |
 
 ## Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data
 
@@ -882,6 +883,66 @@ require extra fields, and expand Optional Fields by default." Administrators onl
 
 **Watch for.** A configuration must never make an OSS form accept less than its model requires; Always Required is
 computed from the model, not stored.
+
+## Customizable Page Layouts (Finding page first)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-20). Six object pages have layouts:
+Organization, Asset, Engagement, Test, Finding and Risk Acceptance (`page_key` `organization`, `asset`, `engagement`,
+`test`, `finding`, `risk_acceptance`). Lists and dashboards are not page layouts.
+- **Page Layout button** (grid icon, aria-label "Page Layout") in the page header next to Fix and the Actions cog.
+  Its popover lists **Default** (bookmark icon, the shipped layout) and the user's layouts with a check on the active
+  one, then **New Layout**, **Manage Layouts** and **Edit Layout** (hidden while editing; the button then reads "Page
+  Layout (Editing)"). Choosing a layout sends no request: the browser keeps `localStorage` `pageLayout:<page>` =
+  `{"activeLayoutId": <id>}`, with `"__shipped__"` for Default.
+- **Edit Layout on Default** opens "Create a Personal Layout" ("The **Default** layout is owned by another user.
+  Editing creates a personal copy, visible only to its creator.", Layout Name, **Create and Edit**). **Edit mode** is a
+  12-column grid: each card has a gear (Configure Widget), a red trash (Remove Widget, confirmed with "Remove the "X"
+  widget from this layout?" Cancel / Remove) and a resize handle; the header shows **Add Widget** and **Done
+  Editing**, which saves the `widgets` and the `layout` and sends nothing when nothing changed.
+- **Add Widget** offers a catalog: Field, Simple Table, Threat Intelligence, Source Ratings, Acceptance History,
+  Security Controls, AI Verdict, Data Table, Feed and Tabs. **Configure Widget** sets a Title and Icon, and the
+  settings of composite widgets (tabs, fields, groups).
+- **Manage Layouts**: Shipped With DefectDojo (Default; Clone), Saved Layouts (Set as My Default, Rename inline,
+  Clone, Share, Transfer, Delete) and Shared Templates. **New Layout**: Layout Name and Start From **Blank Layout** or
+  **Copy of Default**. **Share With Groups**: Visible To Only Me / Specific Groups / Everyone. **Transfer Ownership**
+  moves a layout to a group.
+- JSON: `widgets = [{id, type, title, icon, config}]` and `layout = {<widget id>: {x, y, w, h, min_w, min_h, max_w,
+  max_h}}`. **Defaults**: the Instance Defaults tab lists shared layouts per page, a Default Profile has a Page
+  Layouts card with Add Page rows (Page, Select a Default), and superusers set the instance default from a shared
+  layout's own menu.
+
+**Built here (P5 5.5 part 2).** The Finding page, as the owner decided (PRO-FEATURE-MAP.md, Owner answers
+2026-11-20).
+- Store: `pro_shell.PageLayout` (owner, `shared`, Pro's `widgets` / `layout` JSON plus `hidden`, the cards the layout
+  removed) and `PageLayoutDefault` (user, profile or instance, with the same partial unique constraints as
+  `TableViewDefault`), both pghistory-tracked. Service `dojo/pro/shell/page_layouts.py`; card registry
+  `constants.PAGE_LAYOUT_PAGES`; session JSON endpoints under `shell/page-layouts/<page>` (`pro_page_layouts`,
+  `pro_page_layout`, `pro_page_layout_clone`, `pro_page_layout_default`, `pro_page_layout_instance_default`).
+- A widget is `{type: "card", config: {card: <key>}}`; every write is checked against the registry (unknown keys,
+  cards, types and positions are refused), and every read drops unknown cards and appends the registry cards a
+  layout neither shows nor hides, so a card the page gains later never disappears. "Blank" hides every card.
+- The page marks each top-level card with `data-pro-card="<key>"` (the four Pro cards carry it in their own
+  templates) and includes the button once. With Default, nothing on the page moves. With a layout,
+  `page-layouts.js` moves the cards into a 12-column grid; hidden cards stay in the DOM inside a hidden stash. The
+  server renders exactly what it rendered before: a layout only reorders, resizes or hides cards the OSS view
+  authorized, so a shared layout reveals nothing.
+- Sharing (Only Me / Everyone), Set as My Default, instance and profile defaults, and the restriction behave as for
+  saved table views (same `can_share`; restricted users cannot create, change, delete or choose a default, and get
+  the profile or instance default; instance and profile defaults must be shared, even for their author).
+
+**Deviations from Pro.**
+- Cards, not Pro's widget catalog: no Field, Simple Table, Tabs, Data Table or Feed composition. Add Widget offers the
+  cards the layout hides; Configure Widget sets the title only (icons stay the card's own).
+- A card's height is a minimum, not a fixed size: OSS cards keep their menus and collapsible sections, so their
+  content is never cut off. In edit mode cards are shown at their set height.
+- With a layout active, the button moves to a toolbar above the grid, so it stays reachable when the overview card is
+  hidden. With Default it sits next to the Actions menu.
+- Picking a layout, and the actions in Manage Layouts, reload the page (Pro switches in place).
+- Specific Groups and Transfer are shown unavailable until the Roles and Groups programme (P4 4.2).
+- Only the Finding page has layouts; Organization, Asset, Engagement, Test and Risk Acceptance are listed as coming
+  later on the Defaults page. Widgets with no fork feature (AI Verdict, Source Ratings, Security Controls,
+  reachability provenance and call path, runs_in) are out of scope.
+- The JSON API is session-based under `shell/`, not `/api/vue/page_layouts/`.
 
 ## Deliberately not planned
 
