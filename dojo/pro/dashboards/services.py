@@ -69,14 +69,30 @@ def preference_for(user):
     return DashboardPreference.objects.filter(user=user).select_related("default_layout").first()
 
 
+def customization_locked(user):
+    """Layout customization restricted to administrators for ``user`` (Defaults, P5 5.1)."""
+    from dojo.pro.shell import defaults  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return defaults.is_restricted(user)
+
+
 def resolve_default(user):
-    """The layout that loads on the Dashboards landing page (read-only: never creates anything)."""
-    preference = preference_for(user)
-    if preference and preference.default_layout and preference.default_layout.can_view(user):
-        return preference.default_layout
+    """
+    The layout that loads on the Dashboards landing page (read-only: never creates anything): the user's own
+    default, their Default Profile's dashboard, the global default, their own layouts, then the starter template.
+    While layout customization is restricted for them, their own default and layouts are skipped (and kept).
+    """
+    from dojo.pro.shell import defaults  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    locked = defaults.is_restricted(user)
+    if not locked:
+        preference = preference_for(user)
+        if preference and preference.default_layout and preference.default_layout.can_view(user):
+            return preference.default_layout
+    profile_layout = defaults.default_dashboard(user)
+    if profile_layout is not None:
+        return profile_layout
     candidates = (
         DashboardLayout.objects.filter(is_global_default=True).filter(Q(is_catalog=True) | Q(is_shared=True)),
-        own_layouts(user),
+        DashboardLayout.objects.none() if locked else own_layouts(user),
         catalog_layouts().filter(is_starter=True),
         catalog_layouts(),
     )
@@ -242,6 +258,11 @@ def set_global_default(layout):
         layout.save(update_fields=["is_global_default", "updated"])
 
 
+def clear_global_default():
+    """Superuser only: no global default, so everyone without a default of their own gets the built-in one."""
+    DashboardLayout.objects.filter(is_global_default=True).update(is_global_default=False)
+
+
 def save_layout(layout, widgets, positions, expected_updated=None):
     """Owner only: replace the widgets and positions (edit mode). Refuses a stale edit."""
     if expected_updated and layout.updated.isoformat() != expected_updated:
@@ -258,7 +279,7 @@ def layout_payload(layout, user, preference=None):
         "id": layout.pk, "name": layout.name, "description": layout.description, "category": layout.category,
         "icon": layout.icon, "is_catalog": layout.is_catalog, "is_shared": layout.is_shared,
         "is_starter": layout.is_starter, "is_owned": layout.owner_id == user.id,
-        "can_manage": layout.can_manage(user), "is_default": default_id == layout.pk,
+        "can_manage": layout.can_manage(user) and not customization_locked(user), "is_default": default_id == layout.pk,
         "is_global_default": layout.is_global_default, "widgets": layout.widgets or [], "layout": layout.layout or {},
         "settings": layout.settings or {}, "updated": layout.updated.isoformat() if layout.updated else None,
         "owner": (layout.owner.get_full_name() or layout.owner.username) if layout.owner_id else None,

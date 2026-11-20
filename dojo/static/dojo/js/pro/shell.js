@@ -242,6 +242,8 @@
     DDShell.togglePin = function (key) {
         var entry = navByKey[key];
         if (!entry || !entry.to) { return false; }
+        // Layout customization restricted to administrators (Defaults): the server refuses pins too.
+        if (config.pinsLocked) { DDShell.toast('Layout customization is restricted to administrators.', 'warn'); return false; }
         var pins = (DDShell.prefs.pins || []).slice();
         var target = pinKeyOf(entry);
         var idx = -1;

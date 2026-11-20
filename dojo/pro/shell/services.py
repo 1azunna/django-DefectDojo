@@ -18,6 +18,7 @@ from dojo.caching import dojo_settings_cache, invalidate_dojo_settings_cache
 from dojo.pro.shell import appearance, whats_new
 from dojo.pro.shell.constants import (
     INSTANCE_THEME_CACHE_KEY,
+    MAX_LANDING_KEY_LENGTH,
     MAX_PIN_PATH_LENGTH,
     MAX_PIN_QUERY_KEYS,
     MAX_PIN_VALUE_LENGTH,
@@ -242,19 +243,30 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None, apply_prese
 
     With ``apply_preset``, the entries the user's sidebar preset hides are left out of ``sections`` and ``pinned``
     (so out of the rail and the palette). Hiding runs after permission filtering, so a preset never shows an entry;
-    the hidden pages stay pinned in ``prefs`` and come back when the preset shows them again.
+    the hidden pages stay pinned in ``prefs`` and come back when the preset shows them again. A user without a
+    usable preset of their own, or whose layout customization is restricted, gets the default preset (P5 5.1).
+
+    While layout customization is restricted for the user (``pins_locked``), their pins are left out of ``pinned``
+    and of the returned ``prefs`` and stay stored, so they come back when the restriction is lifted.
     """
+    from dojo.pro.shell import defaults  # noqa: PLC0415 -- lazy import, avoids circular dependency
     ctx = NavContext(request=request, user=user)
     if prefs is None:
         prefs = _stored_prefs(ctx.user)
     hidden_keys = frozenset()
-    if apply_preset and prefs["sidebar_preset"] is not None:
-        found = _preset_hidden_keys(ctx.user, prefs["sidebar_preset"])
-        if found is None:
-            # A deleted or no longer usable preset: the full sidebar, and the choice is dropped on the next save.
-            prefs = {**prefs, "sidebar_preset": None}
-        else:
-            hidden_keys = found
+    pins_locked = apply_preset and ctx.authenticated and defaults.is_restricted(ctx.user)
+    if apply_preset:
+        own = None
+        if prefs["sidebar_preset"] is not None:
+            own = _preset_hidden_keys(ctx.user, prefs["sidebar_preset"])
+            if own is None:
+                # A deleted or no longer usable preset, dropped on the next save.
+                prefs = {**prefs, "sidebar_preset": None}
+        if own is not None and not pins_locked:
+            hidden_keys = own
+        elif ctx.authenticated:
+            preset_id, _source = defaults.default_sidebar_preset(ctx.user)
+            hidden_keys = (_preset_hidden_keys(ctx.user, preset_id) if preset_id else None) or frozenset()
     sections = []
     for section in registry():
         section_label = _text(section.label)
@@ -289,7 +301,7 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None, apply_prese
                 leaves_by_pin.setdefault(node["pin_key"], node)
 
     pinned = []
-    for pin in prefs["pins"]:
+    for pin in [] if pins_locked else prefs["pins"]:
         node = leaves_by_pin.get(pin_key(pin["to"], pin["query"]))
         if node is not None and not node["pinned"]:
             node["pinned"] = True
@@ -304,14 +316,16 @@ def build_nav(request=None, *, user=None, prefs: dict | None = None, apply_prese
     for section in sections:
         _recompute_open(section["items"])
 
+    prefs = _prune_pins(prefs, set(leaves_by_pin))
     return {
         "sections": sections,
         "pinned": pinned,
         "pinned_collapsed": PINNED_SECTION_KEY in prefs["collapsed_sections"],
         "current": current,
+        "pins_locked": pins_locked,
         # Pins that no longer resolve to a leaf the user may open never reach the client, which echoes its pins
         # back. Pins of entries the preset hides are kept: they return when the preset shows the entry again.
-        "prefs": _prune_pins(prefs, set(leaves_by_pin)),
+        "prefs": {**prefs, "pins": []} if pins_locked else prefs,
     }
 
 
@@ -399,7 +413,7 @@ def palette_entries(nav: dict) -> list[dict]:
 
 def default_prefs() -> dict:
     return {"pins": [], "collapsed_sections": [], "rail_collapsed": False, "theme": THEME_SYSTEM,
-            "sidebar_preset": None, "whats_new_seen": None}
+            "sidebar_preset": None, "whats_new_seen": None, "landing_page": None}
 
 
 def _is_preset_id(value) -> bool:
@@ -429,6 +443,9 @@ def _normalize_stored(raw) -> dict:
         prefs["sidebar_preset"] = raw["sidebar_preset"]
     if isinstance(raw.get("whats_new_seen"), str) and whats_new.VERSION.match(raw["whats_new_seen"]):
         prefs["whats_new_seen"] = raw["whats_new_seen"]
+    landing = raw.get("landing_page")
+    if isinstance(landing, str) and landing and len(landing) <= MAX_LANDING_KEY_LENGTH:
+        prefs["landing_page"] = landing
     return prefs
 
 
@@ -530,6 +547,10 @@ def validate_prefs_patch(user, patch, *, allowed: set[str] | None = None) -> dic
     """
     if not isinstance(patch, dict):
         raise ShellPrefsError(_("Preferences must be a JSON object."))
+    from dojo.pro.shell import defaults  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    if {"pins", "sidebar_preset", "landing_page"} & set(patch):
+        # Layout customization restricted to administrators (P5 5.1): refused here, not only hidden in the rail.
+        defaults.check_unrestricted(user, ShellPrefsError)
     clean: dict = {}
     if "pins" in patch:
         pins = patch["pins"]
@@ -589,6 +610,12 @@ def validate_prefs_patch(user, patch, *, allowed: set[str] | None = None) -> dic
             clean["whats_new_seen"] = value
         elif value is None or value != _stored_prefs(user)["whats_new_seen"]:
             raise ShellPrefsError(_("Unknown release."))
+    if "landing_page" in patch:
+        # A page of the user's own navigation, never a URL (P5 5.2); null follows the defaults.
+        try:
+            clean["landing_page"] = defaults.clean_landing_key(user, patch["landing_page"]) or None
+        except defaults.DefaultsError as e:
+            raise ShellPrefsError(str(e)) from None
     return clean
 
 

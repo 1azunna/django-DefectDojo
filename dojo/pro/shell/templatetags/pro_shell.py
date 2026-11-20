@@ -51,6 +51,8 @@ def shell_state(context):
                     "searchUrl": reverse("pro_shell_search"),
                     "searchTypes": list(search_types()),
                     "simpleSearchUrl": reverse("simple_search"),
+                    # Layout customization restricted to administrators (P5 5.1): no pin toggles.
+                    "pinsLocked": nav["pins_locked"],
                 },
             })
             bundle = whats_new.current()

@@ -10,6 +10,9 @@
     {% if read_only_mode %}
         <div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i><div>{% trans "Read-only mode is on, so presets cannot be created, changed or applied." %}</div></div>
     {% endif %}
+    {% if customization_locked %}
+        <div class="dd-alert dd-alert--info" role="status" data-sp-locked><i class="fa-solid fa-lock" aria-hidden="true"></i><div>{{ restricted_message }} {% trans "Your sidebar uses the default preset your administrators chose; your own presets and choice are kept and come back when the restriction is lifted." %}</div></div>
+    {% endif %}
 
     <div class="dd-preset-bar" role="group" aria-label="{% trans 'Sidebar Preset' %}">
         <label class="sr-only" for="sp-picker">{% trans "Select a Preset" %}</label>
@@ -26,18 +29,18 @@
                     {% csrf_token %}
                     <input type="hidden" name="preset" value="">
                     <input type="hidden" name="back" value="{{ preset.id }}">
-                    <button type="submit" class="dd-preset-bar__btn is-active" title="{% trans 'Stop using this preset. The sidebar shows every entry again.' %}"{% if read_only_mode %} disabled{% endif %} data-sp-stop><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "In Use" %}</button>
+                    <button type="submit" class="dd-preset-bar__btn is-active" title="{% trans 'Stop using this preset. The sidebar shows every entry again.' %}"{% if read_only_mode or customization_locked %} disabled{% endif %} data-sp-stop><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "In Use" %}</button>
                 </form>
             {% else %}
                 <form method="post" action="{% url 'pro_sidebar_preset_use' %}" class="contents">
                     {% csrf_token %}
                     <input type="hidden" name="preset" value="{{ preset.id }}">
-                    <button type="submit" class="dd-preset-bar__btn" title="{% trans 'Make this preset shape the sidebar.' %}"{% if read_only_mode %} disabled{% endif %} data-sp-use><i class="fa-solid fa-circle" aria-hidden="true"></i> {% trans "Use for Me" %}</button>
+                    <button type="submit" class="dd-preset-bar__btn" title="{% trans 'Make this preset shape the sidebar.' %}"{% if read_only_mode or customization_locked %} disabled{% endif %} data-sp-use><i class="fa-solid fa-circle" aria-hidden="true"></i> {% trans "Use for Me" %}</button>
                 </form>
             {% endif %}
             <form method="post" action="{% url 'pro_sidebar_preset_duplicate' preset.id %}" class="contents">
                 {% csrf_token %}
-                <button type="submit" class="dd-preset-bar__btn dd-preset-bar__btn--icon" aria-label="{% trans 'Duplicate' %}" title="{% trans 'Duplicate' %}"{% if read_only_mode %} disabled{% endif %} data-sp-duplicate><i class="fa-solid fa-copy" aria-hidden="true"></i></button>
+                <button type="submit" class="dd-preset-bar__btn dd-preset-bar__btn--icon" aria-label="{% trans 'Duplicate' %}" title="{% trans 'Duplicate' %}"{% if read_only_mode or customization_locked %} disabled{% endif %} data-sp-duplicate><i class="fa-solid fa-copy" aria-hidden="true"></i></button>
             </form>
             {% if editable %}
                 <form method="post" action="{% url 'pro_sidebar_preset_delete' preset.id %}" class="contents" data-sp-confirm="{% trans 'Delete this preset? Users who picked it see the full sidebar again.' %}" data-sp-confirm-title="{% trans 'Delete Sidebar Preset' %}" data-sp-confirm-ok="{% trans 'Delete' %}">
@@ -46,7 +49,7 @@
                 </form>
             {% endif %}
         {% endif %}
-        {% if not read_only_mode %}<a class="dd-preset-bar__btn dd-preset-bar__btn--icon" href="{% url 'pro_sidebar_presets' %}?new=1" aria-label="{% trans 'New Preset' %}" title="{% trans 'New Preset' %}" data-sp-new><i class="fa-solid fa-plus" aria-hidden="true"></i></a>{% endif %}
+        {% if not read_only_mode and not customization_locked %}<a class="dd-preset-bar__btn dd-preset-bar__btn--icon" href="{% url 'pro_sidebar_presets' %}?new=1" aria-label="{% trans 'New Preset' %}" title="{% trans 'New Preset' %}" data-sp-new><i class="fa-solid fa-plus" aria-hidden="true"></i></a>{% endif %}
     </div>
 
     <section class="dd-card" aria-labelledby="sp-yours-title">
@@ -56,13 +59,13 @@
                 {% csrf_token %}
                 <div class="flex-1 min-w-[220px]">
                     <label class="block font-semibold mb-1" for="sp-choice">{% trans "Sidebar Preset" %}</label>
-                    <select id="sp-choice" name="preset" class="dd-select w-full"{% if read_only_mode %} disabled{% endif %}>
+                    <select id="sp-choice" name="preset" class="dd-select w-full"{% if read_only_mode or customization_locked %} disabled{% endif %}>
                         <option value=""{% if not current_choice %} selected{% endif %}>{% trans "Full Sidebar" %}</option>
                         {% for p in presets %}<option value="{{ p.id }}"{% if p.id == current_choice %} selected{% endif %}>{{ p.name }}{% if p.is_shared %} &middot; {% trans "Shared" %}{% endif %}</option>{% endfor %}
                     </select>
                 </div>
                 {% if preset %}<input type="hidden" name="back" value="{{ preset.id }}">{% endif %}
-                <button type="submit" class="dd-btn dd-btn--primary"{% if read_only_mode %} disabled{% endif %}><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
+                <button type="submit" class="dd-btn dd-btn--primary"{% if read_only_mode or customization_locked %} disabled{% endif %}><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Submit" %}</button>
             </form>
             <p class="text-sm text-text-muted mt-2 mb-0">{% trans "Hiding an entry removes it from the sidebar and the menu search. It does not remove access: direct links, bookmarks and the API keep working, and permissions decide who can open a page. A preset only hides entries you are already allowed to see, and a page it hides also leaves the Pinned section until the preset shows it again." %}</p>
         </div>

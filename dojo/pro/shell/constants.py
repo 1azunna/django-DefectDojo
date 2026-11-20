@@ -44,3 +44,19 @@ SEARCH_RATE_PER_MINUTE = 120
 # Appearance instance colours (P5 5.6): the dojo.caching key of the saved singleton, and the largest change body.
 INSTANCE_THEME_CACHE_KEY = "pro_shell.instance_theme"
 MAX_APPEARANCE_BODY = 4 * 1024
+
+# Instance Defaults and Default Profiles (P5 5.1), Default Landing Page (P5 5.2)
+UI_DEFAULTS_CACHE_KEY = "pro_shell.ui_defaults"
+MAX_DEFAULT_PROFILES = 50
+MAX_PROFILE_USERS = 200
+MAX_PROFILE_NAME_LENGTH = 100
+MAX_PROFILE_DESCRIPTION_LENGTH = 500
+MAX_LANDING_KEY_LENGTH = 100
+MAX_DEFAULTS_BODY = 32 * 1024
+CUSTOMIZATION_INHERIT = "inherit"
+CUSTOMIZATION_ALLOWED = "allowed"
+CUSTOMIZATION_RESTRICTED = "restricted"
+CUSTOMIZATION_CHOICES = (CUSTOMIZATION_INHERIT, CUSTOMIZATION_ALLOWED, CUSTOMIZATION_RESTRICTED)
+# Seconds after sign-in during which the first visit to Home sends the user to their landing page.
+LANDING_AFTER_LOGIN_SECONDS = 120
+LANDING_SESSION_KEY = "pro_landing_after_login"

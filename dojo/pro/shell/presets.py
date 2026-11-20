@@ -4,7 +4,9 @@ Sidebar presets (P5 5.3): named sets of hidden navigation keys, personal or shar
 Who may do what (Pro's SidebarPresetAdd and SidebarPresetShare; this fork has neither permission):
 * any signed-in user creates, edits and deletes their own personal presets, and duplicates any preset they can see;
 * only superusers create, edit, share, unshare and delete shared presets; everyone else sees them read-only;
-* a user uses (applies to their own sidebar) a shared preset or one of their own personal presets.
+* a user uses (applies to their own sidebar) a shared preset or one of their own personal presets;
+* while layout customization is restricted for a user (Defaults, P5 5.1), they change and use none: they get the
+  default preset, and their own presets and choice are kept.
 
 Hidden never means granted: the rail is permission-filtered first and a preset only removes entries from what is
 left (``services.build_nav``). No view, URL permission or API consults a preset, so hidden pages stay reachable by
@@ -16,7 +18,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils.translation import gettext as _
 
-from dojo.pro.shell import services
+from dojo.pro.shell import defaults, services
 from dojo.pro.shell.constants import (
     MAX_PERSONAL_PRESETS,
     MAX_PRESET_DESCRIPTION_LENGTH,
@@ -150,6 +152,7 @@ def _save(preset: SidebarPreset) -> SidebarPreset:
 # ---------------------------------------------------------------------------
 
 def create_preset(user, *, name, description="", is_shared=False, hidden_keys=()) -> SidebarPreset:
+    defaults.check_unrestricted(user, SidebarPresetError)
     if is_shared and not can_share(user):
         raise SidebarPresetError(_("Only superusers can share presets."), field="is_shared")
     name, description = _clean_text(name, description)
@@ -162,6 +165,7 @@ def create_preset(user, *, name, description="", is_shared=False, hidden_keys=()
 
 def update_preset(user, preset: SidebarPreset, *, name, description="", is_shared=None,
                   hidden_keys=()) -> SidebarPreset:
+    defaults.check_unrestricted(user, SidebarPresetError)
     if not can_edit(user, preset):
         raise SidebarPresetError(_("You cannot change this preset."))
     shared = preset.is_shared if is_shared is None else bool(is_shared)
@@ -188,6 +192,7 @@ def update_preset(user, preset: SidebarPreset, *, name, description="", is_share
 
 def delete_preset(user, preset: SidebarPreset) -> None:
     """Delete ``preset``. Users who picked it get the full sidebar (their choice is pruned on read and save)."""
+    defaults.check_unrestricted(user, SidebarPresetError)
     if not can_edit(user, preset):
         raise SidebarPresetError(_("You cannot delete this preset."))
     preset.delete()

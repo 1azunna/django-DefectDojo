@@ -43,6 +43,17 @@ def _owned_or_403(request, layout_id):
     return layout
 
 
+def _check_customization(request):
+    """Layout customization restricted to administrators (P5 5.1): every layout change is refused with the reason."""
+    if services.customization_locked(request.user):
+        from dojo.pro.shell.defaults import RESTRICTED_MESSAGE  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "message": str(RESTRICTED_MESSAGE)}, status=403)
+        messages.add_message(request, messages.ERROR, str(RESTRICTED_MESSAGE), extra_tags="alert-danger")
+        return render(request, "403.html", {}, status=403)
+    return None
+
+
 def _catalog_groups():
     groups = {}
     for layout in services.catalog_layouts():
@@ -78,6 +89,7 @@ def _render_layout(request, layout):
         "catalog_groups": _catalog_groups(),
         "default_id": preference.default_layout_id if preference else None,
         "is_superuser": user.is_superuser,
+        "customization_locked": services.customization_locked(user),
     })
 
 
@@ -160,6 +172,8 @@ def _done(request, message, url, level=messages.SUCCESS, status=200):
 @login_required
 @require_POST
 def layout_create(request):
+    if (refused := _check_customization(request)) is not None:
+        return refused
     try:
         layout = services.create_layout(request.user, request.POST.get("name"))
     except services.LayoutError as error:
@@ -173,6 +187,8 @@ def layout_create(request):
 def layout_action(request, layout_id, action):
     user = request.user
     back = reverse("pro_dashboard", args=[layout_id])
+    if action != "global-default" and (refused := _check_customization(request)) is not None:
+        return refused
     try:
         if action in {"use", "duplicate"}:
             source = _visible_or_404(request, layout_id)
@@ -215,6 +231,8 @@ def _reject_constant(name):
 @require_POST
 def layout_save(request, layout_id):
     """Edit mode: save widgets and positions (JSON body). Owner only."""
+    if (refused := _check_customization(request)) is not None:
+        return refused
     layout = _owned_or_403(request, layout_id)
     try:
         # NaN / Infinity are not JSON and the database refuses them: a 400, not a 500 on save.

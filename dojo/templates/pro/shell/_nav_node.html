@@ -16,9 +16,9 @@
     <i class="{{ node.icon }} fa-fw dd-nav-item__icon" aria-hidden="true"></i>
     <span class="dd-nav-item__text"><span class="dd-nav-item__label">{{ node.label }}</span>{% include "pro/shell/_nav_tag.html" %}</span>
   </a>
-  <button type="button" class="dd-pin{% if node.pinned %} is-pinned{% endif %}" data-dd-pin="{{ node.key }}" aria-pressed="{% if node.pinned %}true{% else %}false{% endif %}"
+  {% if not nav.pins_locked %}<button type="button" class="dd-pin{% if node.pinned %} is-pinned{% endif %}" data-dd-pin="{{ node.key }}" aria-pressed="{% if node.pinned %}true{% else %}false{% endif %}"
           aria-label="{% if node.pinned %}{% blocktrans with label=node.label %}Unpin {{ label }} from the sidebar{% endblocktrans %}{% else %}{% blocktrans with label=node.label %}Pin {{ label }} to the sidebar{% endblocktrans %}{% endif %}"
           title="{% if node.pinned %}{% trans 'Unpin from sidebar' %}{% else %}{% trans 'Pin to sidebar' %}{% endif %}">
     <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-  </button>
+  </button>{% endif %}
 {% endif %}</li>

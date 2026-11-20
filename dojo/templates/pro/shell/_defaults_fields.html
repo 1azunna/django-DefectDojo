@@ -1,0 +1,28 @@
+{% load i18n %}{# Landing page, sidebar preset and dashboard selects shared by the Instance Defaults and a Default Profile. #}
+<div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start">
+    <label class="font-semibold" for="ld-landing">{% trans "Landing Page" %}</label>
+    <div>
+        <select class="dd-select w-full" id="ld-landing" name="landing_page" aria-describedby="ld-landing-help">
+            <option value="">{% if profile_mode %}{% trans "Instance Default" %}{% else %}{% trans "Built-in Default (Home)" %}{% endif %}</option>
+            {% for choice in landing_choices %}<option value="{{ choice.key }}"{% if choice.key == values_landing %} selected{% endif %}>{{ choice.path }} / {{ choice.label }}</option>{% endfor %}
+        </select>
+        <p class="text-sm text-text-muted m-0" id="ld-landing-help">{% trans "Where users arrive after signing in. Anyone who cannot open the page gets the next default instead; the site root always shows Home." %}</p>
+        {% if errors.landing_page %}<small class="dd-field-error">{{ errors.landing_page }}</small>{% endif %}
+    </div>
+    <label class="font-semibold" for="ld-dashboard">{% trans "Dashboard" %}</label>
+    <div>
+        <select class="dd-select w-full" id="ld-dashboard" name="dashboard">
+            <option value="">{% if profile_mode %}{% trans "Instance Default" %}{% else %}{% trans "Built-in Default" %}{% endif %}</option>
+            {% for layout in layout_choices %}<option value="{{ layout.pk }}"{% if layout.pk|stringformat:"s" == values_dashboard|stringformat:"s" %} selected{% endif %}>{{ layout.name }}{% if layout.is_catalog %} &middot; {% trans "Template" %}{% else %} &middot; {% trans "Shared" %}{% endif %}</option>{% endfor %}
+        </select>
+        {% if errors.dashboard %}<small class="dd-field-error">{{ errors.dashboard }}</small>{% endif %}
+    </div>
+    <label class="font-semibold" for="ld-preset">{% trans "Sidebar Preset" %}</label>
+    <div>
+        <select class="dd-select w-full" id="ld-preset" name="sidebar_preset">
+            <option value="">{% if profile_mode %}{% trans "Instance Default" %}{% else %}{% trans "Full Sidebar" %}{% endif %}</option>
+            {% for p in preset_choices %}<option value="{{ p.pk }}"{% if p.pk|stringformat:"s" == values_preset|stringformat:"s" %} selected{% endif %}>{{ p.name }}</option>{% endfor %}
+        </select>
+        {% if errors.sidebar_preset %}<small class="dd-field-error">{{ errors.sidebar_preset }}</small>{% endif %}
+    </div>
+</div>

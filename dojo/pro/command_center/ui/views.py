@@ -14,6 +14,7 @@ from django.views.decorators.http import require_GET
 from dojo.models import IMPORT_ACTIONS, Test, Test_Import
 from dojo.pro.archived import live, live_q
 from dojo.pro.command_center import formula, queries, services
+from dojo.pro.shell.defaults import landing_after_login
 from dojo.utils import add_breadcrumb
 
 ROTATIONS = ((0, _("No Rotation")), (20, _("Every 20 Seconds")), (30, _("Every 30 Seconds")),
@@ -38,6 +39,10 @@ def _page_context(request, scene, window, as_of, today):
 @login_required
 @require_GET
 def home(request):
+    # Default Landing Page (P5 5.2): only the first visit right after sign-in is forwarded, and only to a page of the
+    # viewer's own navigation; every other visit to the site root renders Home as before (kiosks, bookmarks).
+    if not request.GET and (landing := landing_after_login(request)) is not None:
+        return redirect(landing["href"])
     window, as_of, today = _scene_request(request)
     scene = services.build_scene(request.user, window, as_of)
     add_breadcrumb(title=_("Home"), top_level=True, request=request)

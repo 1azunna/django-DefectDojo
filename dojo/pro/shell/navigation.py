@@ -357,6 +357,12 @@ def _settings() -> NavSection:
             NavItem("ui_defaults.sidebar_presets", _("Sidebar Presets"), "fa-table-list", ("pro_sidebar_presets",),
                     active_for=("pro_sidebar_preset",), keywords=("hide", "sidebar", "navigation", "preset"),
                     description=_("Named sets of hidden sidebar entries, shared with everyone or kept to yourself.")),
+            # Every signed-in user may open it: My Defaults is anyone's; the instance tabs are superuser only (P5 5.1)
+            NavItem("ui_defaults.defaults", _("Defaults"), "fa-object-group", ("pro_layout_defaults",),
+                    active_for=("pro_default_profile", "pro_default_profile_create"),
+                    keywords=("layout defaults", "landing page", "default profiles", "restrict customization"),
+                    description=_("Instance-wide defaults for dashboards, page layouts, and table views, and the "
+                                  "switch that restricts customization to them.")),
         )),
         NavItem("users_permissions", _("Users & Permissions"), "fa-users", dom_id="id_user_menu", children=(
             NavItem("users_permissions.users", _("Users"), "fa-user", ("users",),

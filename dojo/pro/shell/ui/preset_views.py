@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods, require_POST
 
-from dojo.pro.shell import presets, services
+from dojo.pro.shell import defaults, presets, services
 from dojo.pro.shell.constants import MAX_PRESET_DESCRIPTION_LENGTH, MAX_PRESET_NAME_LENGTH
 
 DOCS_URL = "https://docs.defectdojo.com/navigation/pro__sidebar_presets/"
@@ -58,12 +58,16 @@ def _render(request, *, preset=None, creating=False, form=None, errors=None, sta
     # Entries added to the sidebar since the preset was last saved (Pro's "New Since Last Saved").
     known = preset.known_keys if preset is not None and isinstance(preset.known_keys, list) else ()
     read_only_mode = _read_only_mode()
+    customization_locked = defaults.is_restricted(user)
+    editable = editable and not customization_locked
     context = {
         "presets": listed,
         "preset": preset,
         "creating": creating,
         "editable": editable and not read_only_mode,
         "read_only_mode": read_only_mode,
+        "customization_locked": customization_locked,
+        "restricted_message": defaults.RESTRICTED_MESSAGE,
         "can_share": presets.can_share(user),
         "current_choice": current_choice,
         "form": form,

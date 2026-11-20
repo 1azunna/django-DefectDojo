@@ -1,0 +1,166 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}layout-defaults{% endblock %}
+{% block pro_icon %}fa-solid fa-object-group{% endblock %}
+{% block pro_title %}{% trans "Defaults" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Instance-wide defaults for dashboards, page layouts, and table views, and the switch that restricts customization to them." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-ld-page>
+    {% if tabs|length > 1 %}
+    <nav class="dd-tabs" role="tablist" aria-label="{% trans 'Defaults' %}">
+        {% for key, label, icon in tabs %}
+            <a class="dd-tab{% if key == tab %} is-active{% endif %}" role="tab" aria-selected="{% if key == tab %}true{% else %}false{% endif %}" href="?tab={{ key }}" data-ld-tab="{{ key }}"><i class="{{ icon }}" aria-hidden="true"></i> {{ label }}</a>
+        {% endfor %}
+    </nav>
+    {% endif %}
+    {% if errors.form %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{{ errors.form }}</div></div>{% endif %}
+
+    {% if tab == "instance" %}
+    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "These defaults apply to everyone whose Default Profile does not set its own. A user's own choices come first unless layout customization is restricted for them; superusers are never restricted." %}</div></div>
+    <form method="post" class="flex flex-col gap-4" novalidate data-ld-instance>
+        {% csrf_token %}
+        <input type="hidden" name="form" value="instance">
+        <section class="dd-card" aria-labelledby="ld-customization">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="ld-customization">{% trans "Customization" %}</h2></div>
+            <div class="dd-card__body flex items-start gap-3">
+                <input type="checkbox" class="dd-switch mt-1" role="switch" id="ld-restrict" name="restrict"{% if instance.restrict %} checked{% endif %} aria-describedby="ld-restrict-help">
+                <div>
+                    <label class="font-semibold" for="ld-restrict">{% trans "Restrict Layout Customization" %}</label>
+                    <p class="text-sm text-text-muted m-0" id="ld-restrict-help">{% trans "When on, only superusers can create or change dashboards, page layouts, sidebar presets, and table views. Everyone else sees the defaults below, or the built-in defaults when none is set. Personal layouts are kept and come back when the switch is turned off. A Default Profile can allow or restrict its users either way." %}</p>
+                </div>
+            </div>
+        </section>
+        <section class="dd-card" aria-labelledby="ld-defaults">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="ld-defaults">{% trans "Defaults" %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-4">
+                {% include "pro/shell/_defaults_fields.html" with values_landing=instance.landing_page values_preset=instance.sidebar_preset|default_if_none:"" values_dashboard=global_default_id|default_if_none:"" %}
+                {% for key, label, reason in unavailable %}
+                <div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-center" data-ld-unavailable="{{ key }}">
+                    <span class="font-semibold">{{ label }}</span>
+                    <span class="text-text-muted"><span aria-hidden="true">&mdash;</span> {{ reason }}</span>
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+        <div class="flex justify-end"><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button></div>
+    </form>
+
+    {% elif tab == "profiles" %}
+    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "A user with several profiles gets the one ranked highest. A profile's empty values fall through to the Instance Defaults." %} {{ groups_unavailable }}</div></div>
+    <section class="dd-card" aria-labelledby="ld-profiles">
+        <div class="dd-card__header">
+            <h2 class="dd-card__title" id="ld-profiles">{% trans "Default Profiles" %}</h2>
+            <div class="dd-card__actions"><a class="dd-btn dd-btn--primary dd-btn--sm" href="{% url 'pro_default_profile_create' %}" data-ld-new><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Profile" %}</a></div>
+        </div>
+        {% if profiles %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Rank" %}</th><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Groups" %}</th>
+                    <th scope="col">{% trans "Users" %}</th><th scope="col">{% trans "Layout Customization" %}</th><th scope="col">{% trans "Description" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                {% for p in profiles %}
+                    <tr data-ld-profile="{{ p.pk }}">
+                        <td class="whitespace-nowrap">
+                            <span class="font-mono">{{ p.rank }}</span>
+                            <form method="post" action="{% url 'pro_default_profile_move' p.pk %}" class="inline">{% csrf_token %}<input type="hidden" name="direction" value="up"><button type="submit" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" aria-label="{% blocktrans with name=p.name %}Rank {{ name }} higher{% endblocktrans %}" title="{% trans 'Rank higher' %}"{% if forloop.first %} disabled{% endif %}><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button></form>
+                            <form method="post" action="{% url 'pro_default_profile_move' p.pk %}" class="inline">{% csrf_token %}<input type="hidden" name="direction" value="down"><button type="submit" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" aria-label="{% blocktrans with name=p.name %}Rank {{ name }} lower{% endblocktrans %}" title="{% trans 'Rank lower' %}"{% if forloop.last %} disabled{% endif %}><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button></form>
+                        </td>
+                        <td><a class="dd-link" href="{% url 'pro_default_profile' p.pk %}">{{ p.name }}</a></td>
+                        <td class="text-text-muted" title="{{ groups_unavailable }}">{% trans "Unavailable" %}</td>
+                        <td>{% for u in p.users.all|slice:preview_users %}{{ u.username }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if p.user_count > preview_users %} {% blocktrans count n=p.user_count|add:0 %}({{ n }} user){% plural %}({{ n }} users){% endblocktrans %}{% elif not p.user_count %}<span class="text-text-muted">&mdash;</span>{% endif %}</td>
+                        <td>{{ p.get_layout_customization_display }}</td>
+                        <td class="text-text-muted">{{ p.description|default:"—" }}</td>
+                        <td class="whitespace-nowrap"><a class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" href="{% url 'pro_default_profile' p.pk %}" aria-label="{% blocktrans with name=p.name %}Edit {{ name }}{% endblocktrans %}" title="{% trans 'Edit' %}"><i class="fa-solid fa-pen" aria-hidden="true"></i></a></td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="dd-empty"><p class="dd-empty__title">{% trans "No Default Profiles found." %}</p><p class="dd-empty__text">{% trans "Everyone gets the Instance Defaults." %}</p></div>
+        {% endif %}
+    </section>
+
+    {% if profile_form %}
+    <form method="post" action="{% if creating %}{% url 'pro_default_profile_create' %}{% else %}{% url 'pro_default_profile' profile.pk %}{% endif %}" class="flex flex-col gap-4" novalidate data-ld-profile-form>
+        {% csrf_token %}
+        <section class="dd-card" aria-labelledby="ld-profile-title">
+            <div class="dd-card__header"><h2 class="dd-card__title" id="ld-profile-title">{% if creating %}{% trans "New Profile" %}{% else %}{{ profile.name }}{% endif %}</h2></div>
+            <div class="dd-card__body flex flex-col gap-4">
+                <div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start">
+                    <label class="font-semibold" for="ld-name">{% trans "Name" %}</label>
+                    <div><input class="dd-input w-full" id="ld-name" name="name" maxlength="{{ max_name }}" value="{{ profile_form.name }}" required>{% if errors.name %}<small class="dd-field-error">{{ errors.name }}</small>{% endif %}</div>
+                    <label class="font-semibold" for="ld-description">{% trans "Description" %}</label>
+                    <div><input class="dd-input w-full" id="ld-description" name="description" maxlength="{{ max_description }}" value="{{ profile_form.description }}">{% if errors.description %}<small class="dd-field-error">{{ errors.description }}</small>{% endif %}</div>
+                    <label class="font-semibold" for="ld-customization-select">{% trans "Layout Customization" %}</label>
+                    <div><select class="dd-select w-full" id="ld-customization-select" name="layout_customization">{% for key, label in customization_choices %}<option value="{{ key }}"{% if key == profile_form.layout_customization %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>{% if errors.layout_customization %}<small class="dd-field-error">{{ errors.layout_customization }}</small>{% endif %}</div>
+                </div>
+                {% include "pro/shell/_defaults_fields.html" with values_landing=profile_form.landing_page values_preset=profile_form.sidebar_preset values_dashboard=profile_form.dashboard profile_mode=True %}
+                <div class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start">
+                    <label class="font-semibold" for="ld-users">{% trans "Users" %}</label>
+                    <div>
+                        <textarea class="dd-input w-full font-mono" id="ld-users" name="users" rows="4" aria-describedby="ld-users-help">{{ profile_form.users }}</textarea>
+                        <p class="text-sm text-text-muted m-0" id="ld-users-help">{% trans "Usernames of active users, one per line." %}</p>
+                        {% if errors.users %}<small class="dd-field-error">{{ errors.users }}</small>{% endif %}
+                    </div>
+                    <span class="font-semibold">{% trans "Groups" %}</span>
+                    <span class="text-text-muted" data-ld-groups-unavailable><span aria-hidden="true">&mdash;</span> {{ groups_unavailable }}</span>
+                </div>
+            </div>
+        </section>
+        <div class="flex justify-end gap-2">
+            <a class="dd-btn dd-btn--secondary" href="?tab=profiles">{% trans "Cancel" %}</a>
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button>
+        </div>
+    </form>
+    {% if profile and not creating %}
+    <form method="post" action="{% url 'pro_default_profile_delete' profile.pk %}" class="flex items-center justify-end gap-3" data-ld-delete>
+        {% csrf_token %}
+        <span class="text-sm text-text-muted">{% trans "Deleting a profile gives its users the Instance Defaults." %}</span>
+        <button type="submit" class="dd-btn dd-btn--danger"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Delete Profile" %}</button>
+    </form>
+    {% endif %}
+    {% endif %}
+
+    {% else %}
+    {% if mine.restricted %}
+    <div class="dd-alert dd-alert--info" role="status" data-ld-locked><i class="fa-solid fa-lock" aria-hidden="true"></i><div>{{ restricted_message }} {% trans "You see the defaults your administrators chose. Your own choices are kept and come back when the restriction is lifted." %}</div></div>
+    {% endif %}
+    <section class="dd-card" aria-labelledby="ld-mine">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="ld-mine">{% trans "My Defaults" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-4">
+            <form method="post" class="grid gap-1 md:grid-cols-[14rem_1fr] md:items-start" novalidate data-ld-mine>
+                {% csrf_token %}
+                <input type="hidden" name="form" value="mine">
+                <label class="font-semibold" for="ld-my-landing">{% trans "Landing Page" %}</label>
+                <div class="flex flex-col gap-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <select class="dd-select flex-1 min-w-[220px]" id="ld-my-landing" name="landing_page" aria-describedby="ld-my-landing-help"{% if mine.restricted %} disabled{% endif %}>
+                            <option value="">{% trans "Use the Default" %}</option>
+                            {% for choice in landing_choices %}<option value="{{ choice.key }}"{% if choice.key == mine.own_landing %} selected{% endif %}>{{ choice.path }} / {{ choice.label }}</option>{% endfor %}
+                        </select>
+                        <button type="submit" class="dd-btn dd-btn--primary"{% if mine.restricted %} disabled{% endif %}><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button>
+                    </div>
+                    <p class="text-sm text-text-muted m-0" id="ld-my-landing-help">{% trans "Where you arrive after signing in, and where the /landing link goes. The site root always shows Home." %}</p>
+                    {% if errors.landing_page %}<small class="dd-field-error">{{ errors.landing_page }}</small>{% endif %}
+                </div>
+            </form>
+            <dl class="grid gap-x-4 gap-y-2 md:grid-cols-[14rem_1fr] m-0" data-ld-effective>
+                <dt class="font-semibold">{% trans "Your Landing Page" %}</dt>
+                <dd class="m-0"><a class="dd-link" href="{{ mine.landing.href }}">{{ mine.landing.label }}</a> <span class="text-text-muted">&middot; {{ mine.landing_source }}</span></dd>
+                <dt class="font-semibold">{% trans "Sidebar Preset" %}</dt>
+                <dd class="m-0">{% if mine.preset %}{{ mine.preset.name }}{% else %}{% trans "Full Sidebar" %}{% endif %} <span class="text-text-muted">&middot; {{ mine.preset_source }}</span></dd>
+                <dt class="font-semibold">{% trans "Dashboard" %}</dt>
+                <dd class="m-0">{% if mine.dashboard %}<a class="dd-link" href="{% url 'pro_dashboards' %}">{{ mine.dashboard.name }}</a>{% else %}<span class="text-text-muted">&mdash;</span>{% endif %}</dd>
+                <dt class="font-semibold">{% trans "Layout Customization" %}</dt>
+                <dd class="m-0">{% if mine.restricted %}{% trans "Restricted to administrators" %}{% else %}{% trans "Allowed" %}{% endif %}</dd>
+                {% if mine.profile %}<dt class="font-semibold">{% trans "Default Profile" %}</dt><dd class="m-0">{{ mine.profile.name }}</dd>{% endif %}
+            </dl>
+        </div>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

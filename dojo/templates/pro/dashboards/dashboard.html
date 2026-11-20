@@ -28,22 +28,29 @@
                     <div class="dd-dash-menu__label">{% trans "Template" %}</div>
                     <a class="dd-menu__item is-active" role="menuitem" href="{% url 'pro_dashboard' layout.pk %}" aria-current="page"><i class="{{ layout.icon|default:'fas fa-table-columns' }}" aria-hidden="true"></i><span>{{ layout.name }}</span></a>
                 {% endif %}
-                <div class="dd-menu__sep"></div>
-                <button type="button" class="dd-menu__item" role="menuitem" data-dash-open="dd-dash-manage"><i class="fas fa-gears" aria-hidden="true"></i><span>{% trans "Manage Layouts" %}</span></button>
+                {% if not customization_locked %}<div class="dd-menu__sep"></div>
+                <button type="button" class="dd-menu__item" role="menuitem" data-dash-open="dd-dash-manage"><i class="fas fa-gears" aria-hidden="true"></i><span>{% trans "Manage Layouts" %}</span></button>{% endif %}
             </div>
         </div>
+        {% if not customization_locked %}
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-new" title="{% trans 'New Layout' %}" aria-label="{% trans 'New Layout' %}"><i class="fas fa-plus" aria-hidden="true"></i></button>
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-manage" title="{% trans 'Manage Layouts' %}" aria-label="{% trans 'Manage Layouts' %}"><i class="fas fa-gears" aria-hidden="true"></i></button>
+        {% endif %}
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-refresh-all" title="{% trans 'Refresh All Widgets' %}" aria-label="{% trans 'Refresh All Widgets' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-rotate" aria-hidden="true"></i></button>
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-print" title="{% trans 'Export as PDF (opens the print dialog; choose Save as PDF)' %}" aria-label="{% trans 'Export as PDF' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-file-pdf" aria-hidden="true"></i></button>
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" data-dash-open="dd-dash-tv" title="{% trans 'Present on TV' %}" aria-label="{% trans 'Present on TV' %}"{% if not layout %} disabled{% endif %}><i class="fas fa-tv" aria-hidden="true"></i></button>
         <span title="{% trans 'Scheduled Exec Pack emails are not available in this installation: they need a scheduled report-delivery service.' %}"><button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" disabled aria-label="{% trans 'Schedule Exec Pack (not available)' %}"><i class="fas fa-calendar-check" aria-hidden="true"></i></button></span>
         <button type="button" class="dd-btn dd-btn--secondary dd-btn--icon" id="dd-dash-edit" aria-pressed="false"
-                title="{% if layout and layout.is_catalog %}{% trans 'Templates are read-only: Use Layout to make a copy you can edit' %}{% elif layout and not layout_json.can_manage %}{% trans 'Only the owner can edit this layout: Duplicate it to make your own copy' %}{% else %}{% trans 'Toggle Edit Mode' %}{% endif %}"
+                title="{% if customization_locked %}{% trans 'Layout customization is restricted to administrators.' %}{% elif layout and layout.is_catalog %}{% trans 'Templates are read-only: Use Layout to make a copy you can edit' %}{% elif layout and not layout_json.can_manage %}{% trans 'Only the owner can edit this layout: Duplicate it to make your own copy' %}{% else %}{% trans 'Toggle Edit Mode' %}{% endif %}"
                 aria-label="{% trans 'Toggle Edit Mode' %}"{% if not layout_json.can_manage %} disabled{% endif %}><i class="fas fa-table-cells-large" aria-hidden="true"></i></button>
     </div>
 
-    {% if layout and layout.is_catalog %}
+    {% if customization_locked %}
+        <div class="dd-alert dd-alert--info dd-dash-notice" role="note" data-dash-locked>
+            <i class="fas fa-lock" aria-hidden="true"></i>
+            <span>{% trans "Layout customization is restricted to administrators. You see the dashboard your administrators chose; your own layouts are kept and come back when the restriction is lifted." %}</span>
+        </div>
+    {% elif layout and layout.is_catalog %}
         <div class="dd-alert dd-dash-notice" role="note">
             <i class="fas fa-circle-info" aria-hidden="true"></i>
             <span>{% blocktrans with name=layout.name %}You are viewing the “{{ name }}” template. Use Layout to add a personal copy you can rename, share and edit.{% endblocktrans %}</span>

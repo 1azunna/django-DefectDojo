@@ -69,3 +69,72 @@ class InstanceTheme(models.Model):
 
     def __str__(self):
         return "Instance Colors"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class UiDefaults(models.Model):
+
+    """
+    Instance Defaults (P5 5.1): a singleton (pk=1), written by superusers only through ``defaults.update_instance``.
+    With no row, nothing is restricted and every default is the built-in one. ``landing_page`` is a navigation
+    registry key (never a URL); the default dashboard is ``DashboardLayout.is_global_default``.
+    """
+
+    restrict_layout_customization = models.BooleanField(default=False)
+    landing_page = models.CharField(max_length=100, blank=True, default="")
+    sidebar_preset = models.ForeignKey(SidebarPreset, null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Instance Defaults")
+        verbose_name_plural = _("Instance Defaults")
+
+    def __str__(self):
+        return "Instance Defaults"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class DefaultProfile(models.Model):
+
+    """
+    A ranked Default Profile (P5 5.1) assigned to users: the lowest ``rank`` assigned to a user applies to them,
+    between their own choices and the Instance Defaults. Per-group assignment waits for the RBAC programme (P4 4.2).
+    Every value is optional; an empty one falls through to the Instance Defaults.
+    """
+
+    name = models.CharField(max_length=100)
+    description = models.CharField(max_length=500, blank=True, default="")
+    rank = models.PositiveIntegerField(default=0)
+    layout_customization = models.CharField(max_length=10, default="inherit", choices=(
+        ("inherit", _("Instance Setting")), ("allowed", _("Allowed")), ("restricted", _("Restricted"))))
+    landing_page = models.CharField(max_length=100, blank=True, default="")
+    sidebar_preset = models.ForeignKey(SidebarPreset, null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="+")
+    dashboard = models.ForeignKey("pro_dashboards.DashboardLayout", null=True, blank=True,
+                                  on_delete=models.SET_NULL, related_name="+")
+    users = models.ManyToManyField("dojo.Dojo_User", blank=True, related_name="pro_default_profiles")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Default Profile")
+        ordering = ("rank", "id")
+        constraints = [
+            models.UniqueConstraint(Lower("name"), name="pro_shell_default_profile_name_unique"),
+        ]
+
+    def __str__(self):
+        return self.name
