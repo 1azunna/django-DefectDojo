@@ -832,6 +832,12 @@ line `rf"^{URL_PREFIX}scim/v2/"` to `LOGIN_EXEMPT_URLS` (`dojo/settings/settings
 
 **Watch for.** Constant-time token comparison; SCIM must never touch groups it did not create.
 
+**R4 (RBAC mode, built).** `scim/v2/Groups` (list with `displayName`, `externalId` and `id` filters, get, POST, PUT,
+PATCH members and displayName, DELETE) is served only with `DD_PRO_RBAC_ENABLED` set; otherwise Groups are not
+advertised and answer 501. SCIM touches only the groups its provider created (`ScimGroup`), writes memberships through
+the RBAC membership services with the token's creator (an active superuser) as the actor of record, never gives Owner,
+and never removes a group's last Owner. LDAP and SSO group mapping are built the same way (guide/rbac.md §5 R4).
+
 **Owner decision.** Use `django-scim2` or hand-build the small endpoint subset above; whether SCIM ships before RBAC
 mode (users only) or waits for it (users and groups).
 

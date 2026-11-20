@@ -8,11 +8,11 @@ queried again: the built-in permission sets and contracts in identity.md are alr
 nothing below depends on UI detail beyond them. File:line references are from that commit and shift as the code
 changes; find each place by name.
 
-Build status: R1a, R1b, R2, R3a and R3b (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC
+Build status: R1a, R1b, R2, R3a, R3b and R4 (§5) are built in `dojo/pro/rbac/` (PROGRESS.md "RBAC core, R1a", "RBAC
 start-up, switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2", "RBAC membership and group services and
-APIs, R3a" and "RBAC Groups pages and member cards, R3b"); R4 (identity integrations) is next. Where R1b, R2, R3a or R3b
-settled a question this plan left open, or deviates from it, the section says so under "R1b:", "R2:", "R3a:" or
-"R3b:".
+APIs, R3a", "RBAC Groups pages and member cards, R3b" and "RBAC identity integrations, R4"); R5 (ownership and
+oversight) is next. Where R1b, R2, R3a, R3b or R4 settled a question this plan left open, or deviates from it, the
+section says so under "R1b:", "R2:", "R3a:", "R3b:" or "R4:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -689,6 +689,36 @@ R3b: built as follows.
   everyone).
 - **Query counts**: constant per page whatever the number of rows (tested for All Groups, the three group tabs and the
   asset page).
+
+R4: built as follows (commits d6a30abb0 R4a, 4675db1d1 R4b). Everything is inert while RBAC mode is off: the group
+fields stay unavailable on the provider, Defaults and layout pages, the new routes answer 404 and SCIM `/Groups` 501.
+- **Group mapping** (`identity_sync.py`, models `GroupMapping`, `SyncedMembership`): a superuser maps IdP groups (OIDC
+  and OAuth claim values, SAML attribute values, LDAP group DNs and cn under the Group Search Base, Group Type
+  groupOfNames / groupOfUniqueNames / posixGroup) to Dojo groups with a role, on each provider's page (Group Mapping
+  card, `pro_sso_group_mapping`). Each sign-in (social pipeline `pro_sync_groups`, SAML ACS, LDAP backend) touches only
+  listed groups, never gives Owner, and writes through `member_services` with the configuring superuser as the actor of
+  record. A row is inert once that user is no longer an active superuser, or while its group holds grants beyond the
+  snapshot approved when the row was saved (global role, asset and organization grants, configuration permissions), so
+  giving a mapped group more access later never reaches users through the sync until a superuser saves the mapping
+  again. Removal (Remove Stale Group Memberships) only of memberships the sync created; a last-Owner refusal is logged
+  and skipped; a provider that sends no group claim changes nothing; roles changed by hand are kept. Nothing creates a
+  group (identity.md's "creates missing groups" is not followed: only listed groups are touched).
+- **Default group** (`DefaultGroupSettings`, All Groups page, superusers): 0268 dropped the three System_Settings
+  columns and this fork had no Pro app to copy them to, so they start empty. Applied to every user created while RBAC
+  is on (a post_save receiver connected with the mirror), email pattern `re.fullmatch`, never Owner, same actor and
+  approval rule.
+- **SCIM Groups** (`scim/service.py`, `ScimGroup` in pro_identity): a token manages only groups its provider created;
+  members listed and accepted only when the provider owns them; new members Reader; hand-added members removed when
+  SCIM sets the member list; last Owner kept; delete keeps users and is refused while the group holds an asset's or
+  organization's only Owner grant. The actor of record is the token's creator, who must still be an active superuser.
+  `member_services.create_provisioned_group` creates the group without an Owner member.
+- **Default Profiles per group** (`DefaultProfile.groups`): user's own choice > profile assigned to the user > top-ranked
+  profile of one of their groups > instance > built-in.
+- **Specific Groups and Transfer** for page layouts and table views (`shell/group_sharing.py`): Visible To Only Me /
+  Specific Groups / Everyone (Everyone still needs the publish permission; an author names only groups they can see);
+  Transfer needs Group_Edit on the target; afterwards only that group's Owners and Maintainers (and superusers) manage
+  the item, its members use it. A viewer never sees groups they cannot see, or items shared with groups they are not in.
+- Upstream suites: unset run unchanged; setting-on run compared with the R1b triage (PROGRESS R4 row and the R4 report).
 
 R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of
 the Access page, which stay R5): the Product_Type creator-Owner

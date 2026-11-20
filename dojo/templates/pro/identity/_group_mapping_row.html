@@ -1,5 +1,5 @@
 {% load i18n %}
-<li class="flex flex-wrap items-center gap-2" data-pro-gm-row>
+<li class="grid items-center gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_minmax(0,12rem)_auto]" data-pro-gm-row>
     <input type="text" class="dd-input" name="idp_group" value="{{ idp_group }}" maxlength="512" required placeholder="{% trans 'Identity provider group' %}" aria-label="{% trans 'Identity provider group' %}">
     <i class="fa-solid fa-arrow-right text-text-muted" aria-hidden="true"></i>
     <select class="dd-select" name="group" required aria-label="{% trans 'DefectDojo group' %}"><option value="">{% trans "Select a group" %}</option>{% for g in group_mapping.groups %}<option value="{{ g.pk }}"{% if g.pk == group_id %} selected{% endif %}>{{ g.name }}</option>{% endfor %}</select>

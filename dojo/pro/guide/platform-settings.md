@@ -884,6 +884,13 @@ require extra fields, and expand Optional Fields by default." Administrators onl
 **Watch for.** A configuration must never make an OSS form accept less than its model requires; Always Required is
 computed from the model, not stored.
 
+**R4 (RBAC mode, 2026-11-20): Default Profiles per group.** With `DD_PRO_RBAC_ENABLED` set, a Default Profile may be
+assigned to groups as well as users. Resolution order of every default: the user's own choice (unless layout
+customization is restricted for them) > the top-ranked profile assigned to the user > the top-ranked profile assigned to
+a group the user is a member of > the Instance Defaults > the built-in default. A profile assigned directly always
+beats a group's, whatever the ranks. With RBAC mode off, group assignments are ignored and the column stays
+unavailable.
+
 ## Customizable Page Layouts
 
 **Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-20). Six object pages have layouts:
@@ -955,7 +962,11 @@ Add Page rows offer all six pages; nothing is listed as coming later.
 - With a layout active, the button moves to a toolbar above the grid, so it stays reachable when the overview card is
   hidden. With Default it sits next to the Actions menu.
 - Picking a layout, and the actions in Manage Layouts, reload the page (Pro switches in place).
-- Specific Groups and Transfer are shown unavailable until the Roles and Groups programme (P4 4.2).
+- Specific Groups and Transfer are shown unavailable while RBAC mode is off. With it on (R4), for page layouts and
+  saved table views alike: Specific Groups shares with members of the chosen groups (an author names only groups they
+  can see); Transfer Ownership moves the item to a group whose Owners and Maintainers (Group_Edit) then manage it, and
+  needs Group_Edit on that group; a viewer never sees groups they cannot see or items shared with groups they are not
+  in.
 - Widgets with no fork feature (AI Verdict, Source Ratings, Security Controls,
   reachability provenance and call path, runs_in) are out of scope.
 - The JSON API is session-based under `shell/`, not `/api/vue/page_layouts/`.
