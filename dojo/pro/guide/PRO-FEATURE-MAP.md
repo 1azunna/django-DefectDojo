@@ -662,3 +662,25 @@ The owner accepted every recommended answer above (questions 1-28) except questi
 - **Dedupe Pools across Organizations: keep Pro's behaviour.** A superuser may build a pool spanning Organizations, as the Pro demo allows. Accepted consequence: a finding in one Organization can be marked a duplicate of an original in another, and the OSS finding pages then show that original's asset name to users who cannot open it. This is a deliberate exception to the fork's hidden-data rule, limited to superuser-configured pools.
 - **False-positive history across a pool: off.** `FINDING_FALSE_POSITIVE_HISTORY_SCOPE_METHOD` stays unset (the built `fp_history_scope` is not wired), so OSS's false-positive history and its query counts are unchanged.
 - **Order of work:** Phase 4 (identity and access), then Phase 5 (workspace).
+
+## Owner answers (2026-11-20)
+
+Customizable Page Layouts (5.5 part 2), after a read-only capture of the Pro demo (six object pages: Organization,
+Asset, Engagement, Test, Finding, Risk Acceptance; a "Page Layout" button with layout picker, New Layout, Manage
+Layouts, Edit Layout on a 12-column grid; personal and shared layouts; per-page defaults on Instance Defaults and
+Default Profiles):
+
+- **Fidelity: arrange existing cards.** Users reorder, hide and resize the cards the OSS page already renders, with
+  Pro's grid editor, picker, Manage Layouts and Defaults. The stored JSON keeps Pro's `layout`/`widgets` shape so
+  real widgets can follow. Pro's widget composition (Field, Simple Table, Tabs, Data Table, Feed, Configure Widget)
+  is a recorded deviation.
+- **Scope: Finding page first**, then Organization, Asset, Engagement, Test and Risk Acceptance as follow-ups on the
+  same engine.
+- **OSS touches accepted:** one `Pro:` include line per page plus a `data-pro-card` attribute on each top-level
+  panel (about 20 on `view_finding.html`). No OSS view, URL or model change.
+- **Details as recommended:** sharing Only Me / Everyone (publish: superusers and the configuration permission);
+  Specific Groups and Transfer shown unavailable until RBAC. Active layout kept per browser as Pro does, plus a
+  server "Set as My Default". Editing Default makes a personal copy; New Layout offers Blank or Copy of Default.
+  Instance default chosen on the Defaults page and, for superusers, from a shared layout's menu. Widgets with no
+  fork feature (AI Verdict, Source Ratings, Security Controls, reachability provenance and call path, runs_in) are
+  out of scope.
