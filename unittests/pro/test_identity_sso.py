@@ -324,7 +324,7 @@ class SSORegistryTest(PinnedMfaClockMixin, SSOWorld):
             self.assertEqual(200, self.client.get(url).status_code, url)
         for query in ("", "?provider=nope", "?provider=oidc", "?provider=saml"):
             self.assertEqual(404, self.client.get(reverse("pro_sso_oauth_settings") + query).status_code, query)
-        self.assertEqual(404, self.client.post(reverse("pro_sso_validate", args=["saml"])).status_code)
+        self.assertEqual(404, self.client.post(reverse("pro_sso_validate", args=["ldap"])).status_code)
         self.assertEqual(405, self.client.get(reverse("pro_sso_validate", args=["oidc"])).status_code)
         csrf_client = Client(enforce_csrf_checks=True)
         csrf_client.force_login(self.admin)

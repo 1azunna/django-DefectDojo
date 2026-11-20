@@ -19,7 +19,7 @@ from unittests.pro.test_governance_audit import assert_denied
 PRO_PROVIDER_KEYS = {"saml", "oidc", "google", "azuread", "okta", "keycloak", "auth0", "gitlab", "github_enterprise",
                      "ldap", "scim"}
 MODEL_BACKEND = "django.contrib.auth.backends.ModelBackend"
-SAML = "djangosaml2.backends.Saml2Backend"
+LDAP = "django_auth_ldap.backend.LDAPBackend"
 
 
 def configure_google(*, secret, enabled=True):
@@ -174,17 +174,17 @@ class SettingsViewTest(PinnedMfaClockMixin, DojoTestCase):
                 assert_denied(self, self.client.get(reverse(name, args=args)))
 
     def test_configured_provider_drawer_shows_presence_not_secrets(self):
-        # The drawer is kept for providers configured by local settings (SAML, LDAP, SCIM); Google has its own page
+        # The drawer is kept for providers configured by local settings (LDAP, SCIM); Google and SAML have their own page
         self.client.force_login(self.admin, backend=MODEL_BACKEND)
-        with override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, SAML), SAML_CONFIG={"key": "very-secret-value"},
-                               SAML_ATTRIBUTE_MAPPING={"uid": "client-id-123"}):
+        with override_settings(AUTHENTICATION_BACKENDS=(MODEL_BACKEND, LDAP), AUTH_LDAP_BIND_DN="very-secret-value",
+                               AUTH_LDAP_SERVER_URI="ldaps://client-id-123"):
             page = self.client.get(reverse("pro_authorization_providers")).content.decode()
-            drawer = self.client.get(reverse("pro_authorization_provider", args=["saml"])).content.decode()
+            drawer = self.client.get(reverse("pro_authorization_provider", args=["ldap"])).content.decode()
         self.assertIn("Manage Configuration", page)
         for body in (page, drawer):
             self.assertNotIn("very-secret-value", body)
             self.assertNotIn("client-id-123", body)
-        self.assertIn("SAML_CONFIG", drawer)
+        self.assertIn("AUTH_LDAP_BIND_DN", drawer)
         configure_google(secret="very-secret-value")  # noqa: S106
         page = self.client.get(reverse("pro_authorization_providers")).content.decode()
         self.assertIn(f'href="{reverse("pro_sso_oauth_settings")}?provider=google"', page)
