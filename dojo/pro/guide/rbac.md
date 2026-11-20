@@ -623,6 +623,16 @@ R3a: built as follows.
   an actor holding each changed permission may change); edit 2206, delete 2207 (the `auth_group` is deleted with it).
   Writes take an advisory lock on the parent (no unique constraint on a dojo table), run under a pghistory context,
   pass through the mirror and evict the request's cached access.
+- **Last-Owner guard** (review fix, `owner_guard.py`): with RBAC on, a `pre_delete` receiver on the five membership
+  kinds (this app's models and the dojo shells, through which deleting a user, product or product type collects
+  them) refuses any delete that would leave an asset, organization or group without an Owner: removing the row,
+  deleting a group holding the only Owner grant, deleting a user who is the only Owner (OSS user page and API, service
+  users, Django admin). Allowed when the delete's origin is the parent itself (or the asset's organization, or the
+  group's Django group), and for the RBAC machinery (`owner_guard.bypassed()`: switch-over, role reassign);
+  `async_delete` removes rows with compiled SQL and sends no signal. The refusal is a 400 (DRF `APIException`) in the
+  API and a message and redirect in web views (`middleware`); `delete_group` and `service_users.delete` refuse up front
+  with a message, and `dojo_groups/{id}/delete_preview/` answers 400 with the blocker. **Superusers get no override**:
+  give the object another Owner (or delete it) first.
 - **Creator becomes Owner**: a `post_save` receiver on `Product_Type` (connected only with RBAC on) gives a signed-in
   non-superuser creator an Owner `Product_Type_Member` (§1.5).
 - **APIs**: `dojo_groups`, `dojo_group_members`, `global_roles`, `product_members`, `product_groups`,
