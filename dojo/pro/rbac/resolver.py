@@ -14,10 +14,17 @@ a membership on the product, or a membership on its product type. The answer is 
 Lists filter on the same in-memory product and product-type id sets (``product_scope``), so a list and an object
 check can never disagree. Superusers pass everything; anonymous users nothing; ``is_staff`` grants no object access
 (owner answer: staff become global Maintainers at switch-over and keep only the configuration bypass).
+
+Fail closed: until the switch-over has run (no ``RbacState`` row) the role map is empty, so no role grants anything and
+only superusers have object access. The condition is part of the role map query, so it costs no extra query.
+
+``invalidate_effective_access`` drops the cached access (and the cached ``get_authorized_*`` querysets, which embed
+the id sets) from the current request or task, so a check made after a membership change in the same request sees it.
 """
+import re
 from dataclasses import dataclass, field
 
-from django.db.models import F, IntegerField, Q, Value
+from django.db.models import Exists, F, IntegerField, Q, Value
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.rbac.builtins import GLOBAL
@@ -28,9 +35,10 @@ from dojo.pro.rbac.models import (
     Product_Member,
     Product_Type_Group,
     Product_Type_Member,
+    RbacState,
     RolePermission,
 )
-from dojo.request_cache import cache_for_request_or_task
+from dojo.request_cache import cache_for_request_or_task, get_request_cache, get_task_cache
 
 # Source kinds in the UNION query.
 _GLOBAL, _PRODUCT_TYPE, _PRODUCT, _GROUP = 1, 2, 3, 4
@@ -53,7 +61,9 @@ class RoleMap:
 @cache_for_request_or_task
 def rbac_role_map():
     object_perms, global_perms, owners = {}, {}, set()
-    for role_id, permission, scope, is_owner in RolePermission.objects.values_list(
+    # Empty until the switch-over has run: RBAC then grants nothing beyond the superuser bypass.
+    switched_over = Exists(RbacState.objects.all())
+    for role_id, permission, scope, is_owner in RolePermission.objects.filter(switched_over).values_list(
             "role_id", "permission", "scope", "role__is_owner"):
         target = global_perms if scope == GLOBAL else object_perms
         target.setdefault(role_id, set()).add(permission)
@@ -169,6 +179,27 @@ def rbac_effective_access(user_pk):
         prod_type_of=prod_type_of,
         group_roles={k: frozenset(v) for k, v in group_roles.items()},
     )
+
+
+# cache_for_request_or_task keys are str((function name, current user pk, *args, marker, ...)).
+# The lists: every get_authorized_* wrapper, and api_v3's organization id set built from one.
+_CACHED_LISTS_PREFIXES = ("('get_authorized_", "('_authorized_organization_ids'")
+_ACCESS_PREFIX = "('rbac_effective_access', "
+
+
+def invalidate_effective_access(user_pk=None):
+    """
+    Drop cached access from the current request and task cache: ``user_pk``'s access, or everyone's when None (a
+    group or global-role change reaches several users), plus every cached list built from access.
+    """
+    own_entry = None if user_pk is None else re.compile(rf"^\('rbac_effective_access', (?:None|\d+), {int(user_pk)}, ")
+    for cache in (get_request_cache(), get_task_cache()):
+        if cache is None:
+            continue
+        for key in [k for k in vars(cache) if isinstance(k, str)]:
+            if key.startswith(_CACHED_LISTS_PREFIXES) or (
+                    key.startswith(_ACCESS_PREFIX) and (own_entry is None or own_entry.match(key))):
+                delattr(cache, key)
 
 
 def is_unrestricted_user(user):

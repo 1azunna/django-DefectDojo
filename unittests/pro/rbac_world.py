@@ -22,18 +22,28 @@ from dojo.pro.rbac.models import (
     Product_Member,
     Product_Type_Group,
     Product_Type_Member,
+    RbacState,
     Role,
 )
 
 
 class RbacShadowMixin:
 
-    """Installs the shadow for each test and uninstalls it afterwards, as R1b's ready() will do once per process."""
+    """
+    Installs the shadow for each test and uninstalls it afterwards, as ready() does once per process when RBAC is on.
+    In a run with DD_PRO_RBAC_ENABLED set, ready() has installed it already, and it stays installed.
+    """
 
     def setUp(self):
         super().setUp()
-        shadow.install()
-        self.addCleanup(shadow.uninstall)
+        if not shadow.is_installed():
+            shadow.install()
+            self.addCleanup(shadow.uninstall)
+
+
+def mark_switched_over():
+    """The switch-over has run (RBAC fails closed without it), without running it."""
+    RbacState.objects.get_or_create(pk=RbacState.SINGLETON_ID, defaults={"switched_over_at": timezone.now()})
 
 
 def role(name):
@@ -56,12 +66,14 @@ class RbacWorld:
     direct_<role> (a Product_Member of A1 per built-in role), pt_writer (Product_Type_Member of PT1),
     group_product (member of a group with Product_Group A1 Writer), group_pt (member of a group with
     Product_Type_Group PT1 Reader), global_reader / global_owner (Global_Role), global_group_maintainer (member of a
-    group holding the global Maintainer role), staff (is_staff, no role), admin (superuser), outsider.
+    group holding the global Maintainer role), staff (is_staff, no role), admin (superuser), outsider. The instance
+    counts as switched over.
     """
 
     @classmethod
     def build_world(cls, prefix):
         now = timezone.now()
+        mark_switched_over()
         cls.admin = Dojo_User.objects.create(username=f"{prefix}-admin", is_superuser=True, is_staff=True)
         cls.staff = Dojo_User.objects.create(username=f"{prefix}-staff", is_staff=True)
         cls.outsider = Dojo_User.objects.create(username=f"{prefix}-outsider")

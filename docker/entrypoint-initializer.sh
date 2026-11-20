@@ -22,5 +22,6 @@ umask 0002
 
 wait_for_database_to_be_reachable
 python manage.py complete_initialization
+python manage.py pro_rbac_switch_over --if-enabled  # Pro: RBAC switch-over after migrate (dojo/pro/rbac); a no-op unless DD_PRO_RBAC_ENABLED
 
 exec "$@"

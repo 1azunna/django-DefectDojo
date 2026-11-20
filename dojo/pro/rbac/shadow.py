@@ -12,17 +12,21 @@ The runtime shadow (build plan §1.3): swaps OSS authorization for RBAC in a run
    the patched source module. The ``_or_403`` variants, the decorators, the template filters, the middleware and the
    DRF permission classes call the leaves through their module globals, so they follow without being patched.
 2. Replaces the 30 ``get_authorized_*`` registry entries with ``queries.REGISTRY`` (``override=True``).
+3. Connects the one-way ``authorized_users`` mirror, its write guard and the cache eviction (``mirror.connect()``),
+   and swaps the API serializers' ``authorized_users`` validation for the RBAC one, which refuses any change.
 
-``uninstall()`` restores both exactly: every recorded binding, plus any binding of an RBAC function made by a module
-imported while installed. Both are idempotent and serialized by a re-entrant module lock. R1a: only tests call them; R1b calls ``install()`` from ``ready()``
-when ``DD_PRO_RBAC_ENABLED`` is set.
+``uninstall()`` restores all of it exactly: every recorded binding, plus any binding of an RBAC function made by a
+module imported while installed. Both are idempotent and serialized by a re-entrant module lock. ``ready()`` calls
+``install()`` when ``DD_PRO_RBAC_ENABLED`` is set; tests call both.
 """
 import sys
 import threading
 
 from dojo.authorization import authorization as oss_authorization
 from dojo.authorization import query_filters
+from dojo.authorization.serializer_guards import AuthorizedUsersMemberGuardMixin
 from dojo.pro.rbac import authorization as rbac_authorization
+from dojo.pro.rbac import mirror
 from dojo.pro.rbac.queries import REGISTRY
 
 _SWEPT_PREFIXES = ("dojo.", "unittests.")
@@ -95,6 +99,9 @@ def _install():
     for key, implementation in REGISTRY.items():
         _REGISTRY_PREV[key] = query_filters.get_auth_filter(key)
         query_filters.register_auth_filter(key, implementation, override=True)
+    AuthorizedUsersMemberGuardMixin._validate_authorized_users_change = mirror.guard_serializer_validation(
+        AuthorizedUsersMemberGuardMixin._validate_authorized_users_change)
+    mirror.connect()
     _state["modules_at_install"] = frozenset(sys.modules)
     _state["installed"] = True
 
@@ -125,6 +132,9 @@ def _uninstall():
             query_filters._AUTH_FILTER_REGISTRY.pop(key, None)
         else:
             query_filters.register_auth_filter(key, previous, override=True)
+    mirror.disconnect()
+    AuthorizedUsersMemberGuardMixin._validate_authorized_users_change = (
+        AuthorizedUsersMemberGuardMixin._validate_authorized_users_change.pro_rbac_original)
     _ORIGINALS.clear()
     _REGISTRY_PREV.clear()
     _state["modules_at_install"] = frozenset()

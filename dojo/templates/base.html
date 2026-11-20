@@ -337,6 +337,9 @@
                         {% endif %}
                     </div>
                 {% endfor %}
+                {% for banner in shell.banners %}{# Pro: shell banners (dojo/pro/shell/banners.py) #}
+                    <div role="alert" class="announcement-banner alert alert-{{ banner.style }} show" data-source="{{ banner.source }}">{{ banner.message }}</div>
+                {% endfor %}
                 <div class="container-fluid">
                     <!-- start of tabs -->
                     {% block tab_bar %}

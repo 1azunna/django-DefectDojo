@@ -1,4 +1,9 @@
+import logging
+
 from django.apps import AppConfig
+from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 
 class RbacConfig(AppConfig):
@@ -6,6 +11,22 @@ class RbacConfig(AppConfig):
     label = "pro_rbac"
     verbose_name = "Pro: RBAC"
 
-    # R1a: shadow.install() is callable (tests use it) but is not called from ready(); R1b installs it here when
-    # dojo.pro.rbac.enabled(). This app stays last among the dojo.pro apps so that, once it does, every other ready()
-    # has run first.
+    def ready(self):
+        from dojo.pro.rbac import checks  # noqa: F401, PLC0415 -- registers pro_rbac.E002
+
+        # Read once, at start-up (owner decision): unset installs nothing, so authorization is OSS exactly. This app is
+        # the last of the dojo.pro apps, so every other ready() has bound the OSS functions by now. Never any database
+        # work here: the switch-over runs from the initializer or by hand (pro_rbac_switch_over).
+        if settings.PRO_RBAC_ENABLED:
+            self.enable()
+        else:
+            logger.info("pro_rbac: RBAC mode is off (OSS authorization)")
+
+    @staticmethod
+    def enable():
+        from dojo.pro.rbac import checks, shadow  # noqa: PLC0415 -- lazy import, app registry
+        from dojo.pro.shell import banners  # noqa: PLC0415 -- lazy import, app registry
+
+        shadow.install()
+        banners.register(checks.banner)
+        logger.info("pro_rbac: RBAC mode is on (DD_PRO_RBAC_ENABLED)")

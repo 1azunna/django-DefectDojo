@@ -82,6 +82,7 @@ from dojo.pro.connectors.models import (
 from dojo.pro.connectors.registry import ConnectorSpec, get_spec, subtype_on
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event, redact_text
+from dojo.pro.rbac import mode as rbac_mode
 from dojo.tool_config.factory import create_API
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from dojo.utils_ssrf import SSRFError
@@ -506,8 +507,9 @@ def apply_asset_record(
     - adds lowercased spec-prefixed tags (truncated to 255 chars); with spec.prune_tags, removes the spec-prefixed
       tags the discovery no longer gives (authorized users are never removed)
     - updates lifecycle if empty or matching last written value (_lifecycle)
-    - adds existing member_emails to product.authorized_users
-    Counts go to op.summary (assets_created, assets_updated, renames_skipped, members_added).
+    - adds existing member_emails to product.authorized_users; not while RBAC mode is on, where that list follows the
+      memberships and refuses other writes (dojo/pro/rbac/mirror.py): the matching users are counted as members_skipped
+    Counts go to op.summary (assets_created, assets_updated, renames_skipped, members_added, members_skipped).
     """
     if not record.product_id or not record.product or not is_live(record.product):
         return  # an archived asset is left as it was (P3 3.7)
@@ -615,6 +617,12 @@ def apply_asset_record(
             matching_users = list(Dojo_User.objects.filter(email__in=emails))
             current_user_ids = set(product.authorized_users.values_list("id", flat=True))
             users_to_add = [u for u in matching_users if u.id not in current_user_ids]
+            if users_to_add and rbac_mode.enabled():
+                if op is not None:
+                    if not isinstance(op.summary, dict):
+                        op.summary = {}
+                    op.summary["members_skipped"] = op.summary.get("members_skipped", 0) + len(users_to_add)
+                users_to_add = []
             if users_to_add:
                 product.authorized_users.add(*users_to_add)
                 product_dirty = True

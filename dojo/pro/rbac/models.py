@@ -7,8 +7,8 @@ migration 0001 adopts them state-only: no DDL ever runs on a ``dojo_*`` table, a
 OSS code that imports them. The fields match the upstream columns exactly. The tables have no unique (object, user)
 constraint; the resolver unions duplicate rows, and writers (R3) enforce uniqueness in the application.
 
-Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, and
-LegacyRbacSnapshot, which the switch-over (R1b) fills before it prunes stale rows.
+Side tables (Pro's own): RoleDetail and RolePermission, tracked by pghistory for Role History, LegacyRbacSnapshot,
+which the switch-over fills before it prunes stale rows, and RbacState, which records that it ran.
 
 Deletion: every foreign key from an adopted model to a model outside this app (Dojo_User, Product, Product_Type,
 auth.Group) is DO_NOTHING, because the dojo shell's foreign key on the same column is CASCADE and already collects
@@ -191,3 +191,20 @@ class LegacyRbacSnapshot(models.Model):
 
     def __str__(self):
         return f"{self.table} @ {self.created}"
+
+
+class RbacState(models.Model):
+
+    """
+    The switch-over has run (build plan §3.2): at most one row, id 1. Without it RBAC fails closed, granting object
+    access to superusers only; ``pro_rbac_switch_back`` deletes it.
+    """
+
+    SINGLETON_ID = 1
+
+    switched_over_at = models.DateTimeField()
+    switched_over_by = models.CharField(max_length=150, blank=True, default="")
+    counts = models.JSONField(default=dict)
+
+    def __str__(self):
+        return f"switched over @ {self.switched_over_at}"

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from unittest.mock import patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 from dojo.models import (
@@ -33,8 +34,10 @@ from dojo.pro.connectors.registry import (
     ConnectorSpec,
     DiscoveredRecord,
 )
+from dojo.pro.rbac import shadow
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.rbac_world import mark_switched_over
 from unittests.pro.test_connectors_upstream import (
     SSRF_CHECK,
     ConnectorWorldMixin,
@@ -226,6 +229,35 @@ class ConnectorsAssetsTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIn(u2, self.asset_a.authorized_users.all())
         self.assertFalse(Dojo_User.objects.filter(email="nonexistent@example.com").exists())
         self.assertEqual((op.summary or {}).get("members_added"), 2)
+
+    @override_settings(PRO_RBAC_ENABLED=True)
+    def test_member_emails_are_skipped_while_rbac_is_on(self):
+        # RBAC mode: authorized_users follows the memberships and refuses other writes, so the sync leaves it alone
+        # and counts the users it would have added.
+        if not shadow.is_installed():
+            shadow.install()
+            self.addCleanup(shadow.uninstall)
+        mark_switched_over()
+        Dojo_User.objects.create(username="asset_user_1", email="u1@example.com")
+        rec = UpstreamRecord.objects.create(
+            connector=self.connector, vendor_id="asset-1", vendor_name="Asset One", state=RecordState.NEW,
+        )
+        services.map_record(rec, product=self.asset_a)
+        before = set(self.asset_a.authorized_users.values_list("id", flat=True))
+        FakeAssetFetcher.discover_records = [
+            DiscoveredRecord(vendor_id="asset-1", vendor_name="Asset One", description="new description",
+                             member_emails=("u1@example.com",)),
+        ]
+
+        op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
+        op = services.execute_operation(op.id)
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        self.assertEqual(set(self.asset_a.authorized_users.values_list("id", flat=True)), before)
+        self.assertEqual((op.summary or {}).get("members_skipped"), 1)
+        self.assertIsNone((op.summary or {}).get("members_added"))
+        self.asset_a.refresh_from_db()
+        self.assertEqual(self.asset_a.description, "new description")
 
     def test_vanished_item_becomes_missing_and_returns(self):
         rec = UpstreamRecord.objects.create(

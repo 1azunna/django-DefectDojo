@@ -2,9 +2,9 @@
 Template tags for the global shell (base.html).
 
 ``{% shell_state as shell %}`` resolves the permission-filtered navigation, the
-user's shell preferences and the breadcrumb trail once per request. It never
-raises: error pages (500.html) and RequestFactory-rendered views get ``None`` or
-a minimal state, and base.html degrades to no rail.
+user's shell preferences, the breadcrumb trail and the shell banners (``banners``)
+once per request. It never raises: error pages (500.html) and RequestFactory-rendered
+views get ``None`` or a minimal state, and base.html degrades to no rail.
 """
 import logging
 
@@ -14,7 +14,7 @@ from django.contrib.messages import constants as message_constants
 from django.urls import reverse
 from django.utils.translation import gettext
 
-from dojo.pro.shell import services, whats_new
+from dojo.pro.shell import banners, services, whats_new
 from dojo.pro.shell.constants import THEME_DARK
 from dojo.pro.shell.queries import search_types
 
@@ -70,6 +70,7 @@ def shell_state(context):
             state["theme_css"] = services.instance_theme_css()
         except Exception:
             logger.exception("shell: instance colors could not be read")
+        state["banners"] = banners.collect(request)
     classes = []
     if state["nav"] is not None:
         classes.append("dd-has-rail")

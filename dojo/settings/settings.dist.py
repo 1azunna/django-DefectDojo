@@ -1093,6 +1093,7 @@ DJANGO_MIDDLEWARE_CLASSES = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "dojo.middleware.LanguagePreferenceMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "dojo.pro.rbac.middleware.RbacManagedAccessMiddleware",  # Pro: RBAC refuses authorized_users writes with a message (dojo/pro/rbac)
     "django_htmx.middleware.HtmxMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "dojo.pro.identity.middleware.MFAMiddleware",  # Pro: MFA (#32), must stay before LoginRequiredMiddleware
