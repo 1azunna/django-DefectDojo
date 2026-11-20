@@ -30,7 +30,7 @@ from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from dojo.models import Dojo_User, Product, Product_Type
-from dojo.pro.rbac import mirror, tiers
+from dojo.pro.rbac import mirror, owner_guard, tiers
 from dojo.pro.rbac.models import (
     Dojo_Group,
     Dojo_Group_Member,
@@ -100,7 +100,7 @@ def switch_over(*, by="", dry_run=False):
     Run the switch-over, or with ``dry_run`` only count what it would do. Returns ``{"already": state or None,
     "counts": {...}}``; ``already`` is the existing ``RbacState`` when the switch-over had run before.
     """
-    with transaction.atomic(), mirror.suspended():
+    with transaction.atomic(), mirror.suspended(), owner_guard.bypassed():
         if dry_run:
             state = RbacState.objects.filter(pk=RbacState.SINGLETON_ID).first()
             if state is not None:

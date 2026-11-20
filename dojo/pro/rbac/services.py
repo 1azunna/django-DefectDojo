@@ -26,7 +26,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 
 from dojo.models import Dojo_User
-from dojo.pro.rbac import catalog, tiers
+from dojo.pro.rbac import catalog, owner_guard, tiers
 from dojo.pro.rbac.models import (
     UPDATE,
     Dojo_Group_Member,
@@ -267,7 +267,7 @@ def delete_role(actor, role, *, reassign_to=None):
             msg = f'The role "{role.name}" is in use ({held}). Choose a role to reassign them to.'
             raise RoleInUseError(msg)
         moved = {}
-        with _context(actor, "delete", role):
+        with _context(actor, "delete", role), owner_guard.bypassed():
             if target is not None:
                 for model in ROLE_HOLDERS:
                     # The (object, user) pairs do not change, so authorized_users needs no recompute. A queryset

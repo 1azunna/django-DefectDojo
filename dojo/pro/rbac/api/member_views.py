@@ -15,10 +15,13 @@ an id that does not exist. Everything is a 404 while RBAC mode is off.
 """
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import extend_schema
 from rest_framework import permissions, serializers, status
+from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
+from dojo.api_v2.serializers import DeletePreviewSerializer
 from dojo.api_v2.views import DojoModelViewSet
 from dojo.pro.rbac import member_services, mode
 from dojo.pro.rbac.models import (
@@ -270,6 +273,15 @@ class DojoGroupViewSet(_RbacViewSet):
     def destroy(self, request, *args, **kwargs):
         member_services.delete_group(request.user, self.get_object())
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(methods=["GET"], responses={status.HTTP_200_OK: DeletePreviewSerializer(many=True)})
+    @action(detail=True, methods=["get"], filter_backends=[], suffix="List")
+    def delete_preview(self, request, pk=None):
+        # A group holding an asset's or organization's only Owner grant cannot be deleted: say so instead of previewing.
+        blockers = member_services.group_delete_blockers(self.get_object())
+        if blockers:
+            return Response({"detail": " ".join(blockers)}, status=status.HTTP_400_BAD_REQUEST)
+        return super().delete_preview(request, pk=pk)
 
 
 # Upstream's routes and basenames (dojo/urls.py before 0268).

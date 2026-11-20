@@ -39,7 +39,7 @@ from django.db.models import Q
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Dojo_User, Product, Product_Type
-from dojo.pro.rbac import queries, services
+from dojo.pro.rbac import owner_guard, queries, services
 from dojo.pro.rbac.authorization import (
     is_last_owner,
     object_permission,
@@ -517,13 +517,32 @@ def update_group(actor, group, *, name=None, description=None, email=None, confi
     return group
 
 
+def group_delete_blockers(group):
+    """Why ``group`` cannot be deleted: one message per asset or organization whose only Owner grant it holds."""
+    rows = owner_guard.last_owner_rows(("Product_Group", "Product_Type_Group"), group=group)
+    return [f"The group is the only Owner of {owner_guard.describe(row)}. Give it another Owner first."
+            for row in rows]
+
+
 def delete_group(actor, group):
+    """Delete a group, refused while it holds the last Owner grant of an asset or organization."""
     _require_user(actor)
     _group_or_404(actor, group)
     if not _can(actor, group, P.Group_Delete):
         msg = "You are not permitted to delete this group."
         raise MembershipForbiddenError(msg)
     with transaction.atomic(), _context(actor, "delete_group"):
+        # The group's own lock and its grants' parents' locks (sorted, as every writer takes them one at a time), so
+        # no membership write on those objects can race the last-Owner check.
+        _lock("group", group.pk)
+        parents = sorted({(attr, pk) for model, attr in ((Product_Group, "product"), (Product_Type_Group,
+                                                                                        "product_type"))
+                          for pk in model.objects.filter(group=group).values_list(f"{attr}_id", flat=True)})
+        for attr, pk in parents:
+            _lock(attr, pk)
+        blockers = group_delete_blockers(group)
+        if blockers:
+            raise MembershipError(" ".join(blockers))
         auth_group_id = group.auth_group_id
         group.delete()
         # The adopted foreign key does not cascade to the Django group (upstream deleted it in a receiver).

@@ -20,6 +20,8 @@ While RBAC is on, ``authorized_users`` follows the memberships one way (build pl
 
 - **History (R3).** Every save and delete of an adopted membership, group or global-role row records a manual
   pghistory event (``models._recorded``; no trigger on the ``dojo_*`` tables), under the current pghistory context.
+- **Last-Owner guard (R3).** No delete may leave an asset, organization or group without an Owner
+  (``owner_guard.refuse_last_owner``, a pre_delete receiver on this app's membership models and the dojo shells).
 - **Creator becomes Owner (R3).** A ``Product_Type`` created by a signed-in user who is not a superuser gives that user
   an Owner ``Product_Type_Member``, as upstream did before 0268; otherwise a creator who holds only the global
   Organization Add permission could not see the organization they created.
@@ -39,6 +41,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from dojo.models import Product, Product_Type
+from dojo.pro.rbac import owner_guard
 from dojo.pro.rbac.models import (
     DELETE,
     INSERT,
@@ -91,6 +94,10 @@ def mirroring():
 def suspended():
     """The mirror does nothing inside this block (the switch-over rewrites memberships and the list together)."""
     return _set(_suspended)
+
+
+def is_suspended():
+    return _suspended.get()
 
 
 # --- Mirror ---
@@ -299,6 +306,7 @@ def _receivers():
     yield post_save, _record_save, RECORDED_MODELS
     yield post_delete, _record_delete, RECORDED_MODELS
     yield post_save, _creator_becomes_owner, (Product_Type,)
+    yield pre_delete, owner_guard.refuse_last_owner, owner_guard.guarded_models()
 
 
 _UID_PREFIX = "pro_rbac:"

@@ -338,6 +338,13 @@ def delete_blockers(service_user: ServiceUser) -> list[str]:
 
 def delete(service_user: ServiceUser, *, acting_user) -> None:
     """Delete the service user with its token and memberships. Refused while other records refer to it."""
+    if rbac_mode.enabled():
+        from dojo.pro.rbac import owner_guard  # noqa: PLC0415 -- lazy import, app registry
+
+        if rows := owner_guard.last_owner_rows(user=service_user.user):
+            raise ServiceUserError(_("This service user is the only Owner of %(objects)s, so it cannot be deleted. "
+                                     "Give those another Owner first, or disable it instead.")
+                                   % {"objects": ", ".join(owner_guard.describe(row) for row in rows)})
     if blockers := delete_blockers(service_user):
         raise ServiceUserError(_("This service user is recorded on other records (%(kinds)s), so it cannot be "
                                  "deleted. Disable it instead.") % {"kinds": ", ".join(blockers)})
