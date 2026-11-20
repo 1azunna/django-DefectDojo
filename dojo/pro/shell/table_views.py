@@ -371,8 +371,9 @@ def resolve_default(user, table) -> tuple[object | None, str]:
         by_source[source] = row.view
     for source in (defaults.SOURCE_USER, defaults.SOURCE_PROFILE, defaults.SOURCE_INSTANCE):
         view = by_source.get(source)
-        if view is not None and view.table == table and (
-                view.shared or (view.owner_id == user.pk and not state["restricted"])):
+        # Instance and profile defaults must be shared views; only the user's own choice may be their personal view.
+        own = source == defaults.SOURCE_USER and view is not None and view.owner_id == user.pk and not state["restricted"]
+        if view is not None and view.table == table and (view.shared or own):
             return view, source
     return None, defaults.SOURCE_BUILT_IN
 

@@ -338,6 +338,21 @@ class TableViewsTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
         self.assertEqual((None, "built_in"), self._resolved(self.reader))
         self.assertEqual(200, client.get(page).status_code)
 
+    def test_unshared_view_is_no_instance_or_profile_default_even_for_its_author(self):
+        view = self._create(self.admin, name="Was shared", shared=True)
+        defaults.update_instance(fresh(self.admin), restrict=False, landing_page="", sidebar_preset="",
+                                 dashboard="", table_views={"root_causes": str(view.pk)})
+        defaults.create_profile(fresh(self.admin), {"name": "Admins", "users": [self.admin.username],
+                                                    "table_views": {"root_causes": str(view.pk)}})
+        self.assertEqual((view.pk, "profile"), self._resolved(self.admin))
+        TableView.objects.filter(pk=view.pk).update(shared=False)
+        # The author has no personal default: the now-private view is not served as their profile/instance default.
+        self.assertEqual((None, "built_in"), self._resolved(self.admin))
+        self.assertEqual(200, self._client(self.admin).get(reverse("pro_root_causes")).status_code)
+        # Chosen as the author's own default, their personal view still applies.
+        table_views.set_user_default(fresh(self.admin), "root_causes", view.pk)
+        self.assertEqual((view.pk, "user"), self._resolved(self.admin))
+
     def _resolved(self, user):
         view, source = table_views.resolve_default(fresh(user), "root_causes")
         return (view.pk if view else None), source
