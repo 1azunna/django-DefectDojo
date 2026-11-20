@@ -134,6 +134,11 @@ def _object_permission(access, obj, perm):
     if type(obj).__name__ == "Dojo_Group":
         return access.on_group(obj.pk, perm)
     product = _product_of(obj)
+    # A global role grants its ids on every object, including those with no product (a Location with no product
+    # reference, an Endpoint without a product, a Risk_Acceptance on no engagement), exactly as the lists return
+    # every row to its holder. _product_of runs first so an uncovered class still raises.
+    if access.global_grants(perm):
+        return True
     if product is None:
         return False
     products = product if isinstance(product, list) else [product]

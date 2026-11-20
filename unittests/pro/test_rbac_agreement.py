@@ -110,6 +110,15 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
             o["vulnerability"].append(vulnerability)
             o["vulnerability_reference"].append(FindingVulnerabilityReference.objects.create(
                 finding=finding, vulnerability=vulnerability, order=0))
+        # Objects that belong to no product: a global role reaches them (the lists return every row to its holder),
+        # membership roles do not. Added to the keys' object lists so the agreement test covers them.
+        cls.productless = {
+            "risk_acceptance": Risk_Acceptance.objects.create(name="rba RA orphan", owner=cls.admin),
+            "location": Location.objects.create(location_type="url", location_value="https://rba-orphan.example.com"),
+            "endpoint": Endpoint.objects.create(product=None, host="rba-orphan.example.com"),
+        }
+        for name, obj in cls.productless.items():
+            cls.objects[name].append(obj)
 
     # key -> (objects, carrier: object -> what user_has_permission checks for it, permissions tried, call)
     def table(self):
@@ -209,6 +218,24 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
                 o["vulnerability_reference"], lambda ref: ref.finding, FINDING_PERMS,
                 lambda p, u: get("vulnerability_id.get_authorized_references")(p, user=u)),
         }
+
+    def test_productless_objects_follow_global_grants_in_lists_and_checks(self):
+        lists = {
+            "risk_acceptance": lambda _u: get("risk_acceptance.get_authorized_risk_acceptances")(P.Engagement_View),
+            "location": lambda u: get("location.get_authorized_locations")(P.Location_View, user=u),
+            "endpoint": lambda u: get("endpoint.get_authorized_endpoints")(P.Location_View, user=u),
+        }
+        permission = {"risk_acceptance": P.Engagement_View, "location": P.Location_View,
+                      "endpoint": P.Location_View}
+        expected = {self.admin: True, self.global_reader: True, self.global_group_maintainer: True,
+                    self.direct["Owner"]: False, self.pt_writer: False, self.group_pt: False, self.staff: False,
+                    self.outsider: False}
+        for name, obj in self.productless.items():
+            for user, reaches in expected.items():
+                with self.subTest(object=name, user=user.username), impersonate(user):
+                    self.assertEqual(can(user, obj, permission[name]), reaches)
+                    self.assertEqual(lists[name](user).filter(pk=obj.pk).exists(), reaches)
+                    self.assertEqual(can(user, obj, "view"), reaches)
 
     def test_every_registered_key_is_covered(self):
         covered = set(self.table()) | {"user.get_authorized_users", "user.get_authorized_users_for_product_type",
