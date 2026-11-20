@@ -22,6 +22,7 @@ from dojo.models import Product
 from dojo.pro.archived import live
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.rbac import ownership
 from dojo.pro.rules import egress, nodes, recipients
 from dojo.pro.rules.constants import (
     PREVIEW_DEFAULT_LIMIT,
@@ -82,8 +83,10 @@ def check_control_permission(user, rule):
     Raise PermissionDenied unless ``user`` may switch ``rule`` on or off, run it by hand or delete it.
 
     A rule acts with its owner's authority, so this needs what saving it would need: edit access to every asset
-    it is scoped to, or, for an unscoped rule someone else owns, to every asset that owner can edit.
+    it is scoped to, or, for an unscoped rule someone else owns, to every asset that owner can edit. A rule
+    transferred to a group is controlled only by the group's Owners and Maintainers (RBAC R5a, ``ownership``).
     """
+    ownership.check_manage(user, "rule", rule)
     if scoped_product_ids(rule.graph or {}):
         check_scope_permission(user, rule.graph)
         return
@@ -141,8 +144,11 @@ def save_rule(*, user, rule=None, name, description="", mode=Mode.SIMULATE, enab
     Validate and save a rule, snapshotting a RuleVersion when anything but ``enabled`` changed.
 
     The saver becomes the owner: a rule always acts with the authority of whoever last decided what it does.
+    A rule transferred to a group is saved only by the group's Owners and Maintainers (``ownership``).
     Raises RuleValidationError (with every message) or PermissionDenied.
     """
+    if rule is not None:
+        ownership.check_manage(user, "rule", rule)
     errors = []
     name = (name or "").strip()
     if not name:

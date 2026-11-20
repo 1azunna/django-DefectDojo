@@ -395,6 +395,12 @@ def _settings() -> NavSection:
                     active_for=("pro_group", "pro_group_history"),
                     keywords=("rbac", "user groups", "teams", "members", "group roles"),
                     description=_("Groups of users, and the roles they hold on organizations and assets.")),
+            # Superusers only (R5a); while DD_PRO_RBAC_ENABLED is unset the page says it is unavailable (it needs groups)
+            NavItem("users_permissions.unowned_content", _("Unowned Content"), "fa-box-open", ("pro_unowned_content",),
+                    visible=_superuser,
+                    keywords=("group ownership", "orphaned", "transfer ownership", "deleted owner", "unowned"),
+                    description=_("Rules, report templates and schedules whose owner is gone, to transfer to a group "
+                                  "or the instance.")),
             # RBAC mode only (R2): the page is a 404 while DD_PRO_RBAC_ENABLED is unset. Anyone signed in may read it.
             NavItem("users_permissions.roles", _("Roles"), "fa-user-tag", ("pro_roles",), visible=_rbac_mode,
                     active_for=("pro_role_users",),

@@ -346,3 +346,35 @@ class DefaultGroupSettings(models.Model):
 
     def __str__(self):
         return "Default group settings"
+
+
+@_tracked
+class ContentOwner(models.Model):
+
+    """
+    Who owns a piece of Pro content after an Unowned Content transfer (R5a, P4 4.3; ``ownership``): a group, whose
+    Owners and Maintainers then manage it, or the instance. Content without a row keeps its own owner field (a rule's
+    ``owner``, a schedule's ``created_by``). A row whose group was deleted (``group`` set to null, ``owner_type``
+    still ``group``) makes the content unowned again. ``kind`` is an ``ownership.KINDS`` key.
+    """
+
+    GROUP, INSTANCE = "group", "instance"
+    OWNER_TYPES = ((GROUP, _("Group")), (INSTANCE, _("Instance")))
+
+    kind = models.CharField(max_length=32)
+    object_id = models.PositiveBigIntegerField()
+    owner_type = models.CharField(max_length=16, choices=OWNER_TYPES)
+    group = models.ForeignKey(Dojo_Group, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                              db_constraint=False)
+    transferred_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="+")
+    transferred_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["kind", "object_id"], name="pro_rbac_content_owner_unique"),
+        ]
+        indexes = [models.Index(fields=["group"])]
+
+    def __str__(self):
+        return f"{self.kind}:{self.object_id} -> {self.owner_type}:{self.group_id}"

@@ -51,6 +51,7 @@ from django.utils.translation import gettext as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.archived import live
+from dojo.pro.rbac import ownership
 from dojo.pro.reporting import services
 from dojo.pro.reporting.constants import (
     CRON_SEARCH_DAYS,
@@ -316,12 +317,26 @@ def attachment_max_bytes():
 # ---- who sees what -----------------------------------------------------------------------------------------------
 
 def visible_schedules(user):
-    """Schedules ``user`` may see and manage: their own; superusers see all (Pro: the creator, or report deleters)."""
+    """
+    Schedules ``user`` may see and manage: their own; superusers see all (Pro: the creator, or report deleters). With
+    RBAC mode on, a schedule transferred to a group is its Owners' and Maintainers' instead of its owner's, and one
+    given to the instance is superusers' (``ownership.visible_q``).
+    """
     last_run = ReportScheduleRun.objects.filter(schedule=OuterRef("pk")).order_by("-id")
     qs = ReportSchedule.objects.select_related("template", "created_by").annotate(
         last_run_status=Subquery(last_run.values("status")[:1]),
         last_run_error=Subquery(last_run.values("error_message")[:1]))
-    return qs if user.is_superuser else qs.filter(created_by=user)
+    return qs if user.is_superuser else qs.filter(ownership.visible_q("schedule", user))
+
+
+def runs_as(schedule, editor):
+    """
+    Who a schedule saved by ``editor`` runs as: a new one, or one transferred to a group or the instance (it has no
+    owner of its own to run as), as ``editor``; any other keeps its owner.
+    """
+    if schedule is None or ownership.is_transferred("schedule", schedule):
+        return editor
+    return schedule.created_by
 
 
 def can_download_run(user, run):
@@ -343,8 +358,13 @@ def can_download_run(user, run):
 
 def save_schedule(*, editor, schedule=None, template, scope, name, file_format, trigger_expression, tz_name,
                   recipients, enabled):
-    """Create or update a schedule (values already validated). A new schedule is owned by, and runs as, ``editor``."""
-    schedule = schedule or ReportSchedule(created_by=editor)
+    """
+    Create or update a schedule (values already validated). A new schedule is owned by, and runs as, ``editor``; so
+    does a transferred one once saved (``runs_as``).
+    """
+    run_as = runs_as(schedule, editor)
+    schedule = schedule or ReportSchedule()
+    schedule.created_by = run_as
     schedule.template = template
     schedule.name = (name or "").strip()[:255]
     schedule.file_format = file_format

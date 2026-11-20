@@ -5,14 +5,17 @@ Who can do what:
 * Any signed-in user lists templates, blocks and themes, previews them and generates reports. Every block
   reads only the user's authorized data, and the object a report is about must be viewable by the user.
 * Creating, editing, duplicating and deleting templates, blocks and themes is instance-wide configuration:
-  ``pro_reporting.<action>_<model>`` configuration permission (superusers and staff in this edition).
+  ``pro_reporting.<action>_<model>`` configuration permission (superusers and staff in this edition). With RBAC
+  mode on, one transferred to a group from Unowned Content is edited and deleted only by the group's Owners and
+  Maintainers (``dojo.pro.rbac.ownership``).
 * Generated reports are private to their requester (superusers see all). Downloads re-check that the
   requester may still view the report's object.
 * Calendar Feeds & Exports (shown while the calendar is enabled): any signed-in user exports their own events and
   manages their own iCal feeds; another user's feed answers 404 like a missing one. The feed URL itself is
   login-exempt and authenticated only by its token (see ``calendar_feeds.py``).
 * Report schedules: any signed-in user schedules reports that run as themselves. A schedule is seen and managed by
-  its owner and by superusers; anyone else gets the same 404 as for a missing one. A run's file is also served to
+  its owner and by superusers (with RBAC mode on, a transferred one by its group's Owners and Maintainers, or by
+  superusers only); anyone else gets the same 404 as for a missing one. A run's file is also served to
   its recipients, re-checked as they download it (see ``schedules.can_download_run``).
 """
 from datetime import timedelta
@@ -37,6 +40,7 @@ from django_ratelimit.core import is_ratelimited
 from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout
+from dojo.pro.rbac import ownership
 from dojo.pro.reporting import calendar_feeds, charts, registry, schedules, services, writers
 from dojo.pro.reporting.constants import (
     CALENDAR_FEED_RATE,
@@ -282,6 +286,7 @@ def template_add(request):
 @require_http_methods(["GET", "POST"])
 def template_edit(request, template_id):
     template = get_object_or_404(ReportTemplate, pk=template_id)
+    ownership.check_manage(request.user, "template", template)
     form = ReportTemplateForm(request.POST or None, instance=template)
     if request.method == "POST" and form.is_valid():
         form.save()
@@ -304,6 +309,7 @@ def template_duplicate(request, template_id):
 @require_POST
 def template_delete(request, template_id):
     template = get_object_or_404(ReportTemplate, pk=template_id)
+    ownership.check_manage(request.user, "template", template)
     name = template.name
     template.delete()
     messages.success(request, _("Report template %(name)s was deleted.") % {"name": name})
@@ -455,6 +461,7 @@ def block_add(request):
 @require_http_methods(["GET", "POST"])
 def block_edit(request, block_id):
     block = get_object_or_404(ReportBlock, pk=block_id)
+    ownership.check_manage(request.user, "block", block)
     target = _target_template(request)
     form = ReportBlockForm(request.POST or None, request.FILES or None, instance=block)
     if request.method == "POST" and form.is_valid():
@@ -479,6 +486,7 @@ def block_duplicate(request, block_id):
 @require_POST
 def block_delete(request, block_id):
     block = get_object_or_404(ReportBlock, pk=block_id)
+    ownership.check_manage(request.user, "block", block)
     name = block.name
     if block.image:
         block.image.delete(save=False)
@@ -550,6 +558,7 @@ def theme_add(request):
 @require_http_methods(["GET", "POST"])
 def theme_edit(request, theme_id):
     theme = get_object_or_404(ReportTheme, pk=theme_id)
+    ownership.check_manage(request.user, "theme", theme)
     form = ReportThemeForm(request.POST or None, request.FILES or None, instance=theme)
     if request.method == "POST" and form.is_valid():
         form.save()
@@ -562,6 +571,7 @@ def theme_edit(request, theme_id):
 @require_POST
 def theme_delete(request, theme_id):
     theme = get_object_or_404(ReportTheme, pk=theme_id)
+    ownership.check_manage(request.user, "theme", theme)
     name = theme.name
     for attr in ("header_image", "footer_image"):
         if getattr(theme, attr):
@@ -632,7 +642,7 @@ def _schedule_form(request, schedule):
                                      else 0)
     else:
         template = schedule.template if schedule else None
-    owner = schedule.created_by if schedule else editor
+    owner = schedules.runs_as(schedule, editor)
     title = _("Edit Report Schedule") if schedule else _("New Report Schedule")
     context = {"schedule": schedule, "template": template, "title": title, "pdf_help": PDF_HELP,
                "templates": ReportTemplate.objects.order_by("name", "id").values_list("id", "name")[:500],

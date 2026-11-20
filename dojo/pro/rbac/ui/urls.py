@@ -1,12 +1,15 @@
 from django.urls import path
 
-from dojo.pro.rbac.ui import group_views, views
+from dojo.pro.rbac.ui import group_views, ownership_views, views
 
 urlpatterns = [
     path("settings/roles", views.roles, name="pro_roles"),
     path("settings/roles/data", views.roles_data, name="pro_roles_data"),
     path("settings/roles/permissions-catalog", views.roles_catalog, name="pro_roles_catalog"),
     path("settings/roles/<int:rid>/users", group_views.role_users, name="pro_role_users"),
+    path("settings/unowned-content", ownership_views.unowned_content, name="pro_unowned_content"),
+    path("settings/unowned-content/transfer", ownership_views.unowned_content_transfer,
+         name="pro_unowned_content_transfer"),
     path("group/all", group_views.groups, name="pro_groups"),
     path("group/new", group_views.group_create, name="pro_group_create"),
     path("group/default", group_views.default_group, name="pro_group_default"),

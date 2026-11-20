@@ -1,0 +1,88 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}unowned-content{% endblock %}
+{% block pro_icon %}fa-solid fa-box-open{% endblock %}
+{% block pro_title %}{% trans "Unowned Content" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Content whose owner was deleted or disabled, or whose owning group was deleted. Transfer it to a group, whose Owners and Maintainers then manage it, or to the instance." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-unowned-title" data-pro-unowned>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-unowned-title">{% trans "Unowned Content" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+    {% if not available %}
+        <div class="dd-empty" data-pro-unowned-unavailable>
+            <i class="fa-solid fa-lock dd-empty__icon" aria-hidden="true"></i>
+            <p class="dd-empty__title">{% trans "Unowned Content is not available." %}</p>
+            <p class="dd-empty__text">{% trans "Content is owned by groups only in RBAC mode (DD_PRO_RBAC_ENABLED). Without it every item keeps its own owner, and nothing is listed or transferred here." %}</p>
+        </div>
+    {% else %}
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <form method="get" class="m-0">
+                <label class="sr-only" for="pro-unowned-kind">{% trans "Kind of content" %}</label>
+                <select id="pro-unowned-kind" name="kind" class="dd-select" style="width: 240px;" data-pro-autosubmit>
+                    {% for key, label, count in kind_options %}<option value="{{ key }}"{% if key == kind.key %} selected{% endif %}>{{ label }} ({{ count }})</option>{% endfor %}
+                </select>
+            </form>
+            <span class="flex-1"></span>
+            <span class="text-sm text-text-muted" data-pro-selected-count data-template="{% trans '%(n)s selected' %}"></span>
+            <button type="button" class="dd-btn dd-btn--secondary" data-pro-rbac-open="pro-unowned-transfer" data-pro-needs-selection disabled><i class="fa-solid fa-right-left" aria-hidden="true"></i> {% trans "Transfer" %}</button>
+        </div>
+        <div class="dd-table-wrap" data-pro-selection="unowned">
+            <table class="dd-table">
+                <thead>
+                    <tr>
+                        <th scope="col" class="w-8"><input type="checkbox" class="dd-checkbox" data-pro-select-all aria-label="{% trans 'Select all on this page' %}"{% if not rows %} disabled{% endif %}></th>
+                        <th scope="col">{% trans "Name" %}</th>
+                        <th scope="col">{% trans "Reason" %}</th>
+                        <th scope="col">{% trans "Enabled" %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr data-row-id="{{ row.obj.pk }}">
+                        <td class="w-8"><input type="checkbox" class="dd-checkbox" value="{{ row.obj.pk }}" data-pro-select-row aria-label="{% blocktrans with name=row.name %}Select {{ name }}{% endblocktrans %}"></td>
+                        <td>{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td>
+                        <td data-reason="{{ row.obj.unowned_reason }}">{{ row.reason }}</td>
+                        <td>{% if row.enabled is None %}<span class="text-text-muted">{% trans "Not applicable" %}</span>{% elif row.enabled %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "Yes" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "No" %}</span>{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="4" class="text-text-muted">{% trans "No unowned items of this type." %}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if page.has_other_pages %}
+        <nav class="flex items-center justify-end gap-2 text-sm text-text-muted" aria-label="{% trans 'Pagination' %}">
+            {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?kind={{ kind.key }}&amp;page={{ page.previous_page_number }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+            <span>{% blocktrans with page=page.number pages=page.paginator.num_pages %}Page {{ page }} of {{ pages }}{% endblocktrans %}</span>
+            {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?kind={{ kind.key }}&amp;page={{ page.next_page_number }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+        </nav>
+        {% endif %}
+    {% endif %}
+    </div>
+</section>
+{% if available %}
+<dialog class="dd-dialog m-auto w-[min(32rem,calc(100vw-2rem))]" id="pro-unowned-transfer" aria-labelledby="pro-unowned-transfer-title" data-pro-rbac-dialog>
+    <form method="post" action="{% url 'pro_unowned_content_transfer' %}" class="m-0" data-pro-selection-form="unowned">
+        {% csrf_token %}<input type="hidden" name="kind" value="{{ kind.key }}">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-unowned-transfer-title">{% blocktrans with kind=kind.label %}Transfer {{ kind }}{% endblocktrans %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "New Owner" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="target" class="dd-select" required>
+                    <option value="">{% trans "Select a group or the instance" %}</option>
+                    <option value="instance">{% trans "The instance" %}</option>
+                    {% for g in groups %}<option value="{{ g.pk }}">{% blocktrans with name=g.name %}Group: {{ name }}{% endblocktrans %}</option>{% endfor %}
+                </select>
+            </label>
+            <p class="m-0 text-sm text-text-muted">{% trans "A group's Owners and Maintainers manage what it owns. Content of the instance is managed by everyone holding its permission; report schedules and webhook receivers of the instance by superusers only. Rules, report schedules and webhook receivers are turned off by a transfer; a rule or schedule runs again as whoever saves it next." %}</p>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Transfer" %}</button></div>
+    </form>
+</dialog>
+{% include "pro/rbac/_dialogs.html" with next_url=request.get_full_path %}
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/rbac_selection.js' %}?v={% static_v 'dojo/js/pro/rbac_selection.js' %}"></script>
+{% endblock %}

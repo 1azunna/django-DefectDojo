@@ -51,6 +51,7 @@ from django_ratelimit.core import is_ratelimited
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.services import record_event
+from dojo.pro.rbac import ownership
 from dojo.pro.rules import conditions
 from dojo.pro.rules.constants import (
     DEDUPE_WINDOW_DEFAULT_SECONDS,
@@ -129,17 +130,26 @@ def dedupe_window_seconds() -> int:
 
 
 def visible_receivers(user):
-    """Receivers ``user`` may see: their own, or every receiver for a superuser."""
+    """
+    Receivers ``user`` may see: their own, or every receiver for a superuser. With RBAC mode on, a receiver transferred
+    to a group is its Owners' and Maintainers' instead of its former owner's, and one given to the instance is
+    superusers' (``ownership.visible_q``).
+    """
     queryset = WebhookReceiver.objects.all()
     if user is None or not user.is_active:
         return queryset.none()
-    return queryset if user.is_superuser else queryset.filter(owner=user)
+    return queryset if user.is_superuser else queryset.filter(ownership.visible_q("receiver", user))
 
 
 def can_listen(owner, receiver) -> bool:
     """A rule may listen to a receiver only while its owner is active and may see that receiver."""
-    return bool(owner is not None and owner.is_active and receiver is not None
-                and (owner.is_superuser or receiver.owner_id == owner.id))
+    if owner is None or not owner.is_active or receiver is None:
+        return False
+    if owner.is_superuser:
+        return True
+    if not ownership.available():
+        return receiver.owner_id == owner.id
+    return visible_receivers(owner).filter(pk=receiver.pk).exists()
 
 
 def receiver_url(receiver, token):

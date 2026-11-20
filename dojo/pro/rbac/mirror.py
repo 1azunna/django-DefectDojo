@@ -27,6 +27,8 @@ While RBAC is on, ``authorized_users`` follows the memberships one way (build pl
   Organization Add permission could not see the organization they created.
 - **Default group (R4).** A user created by any path joins the default group of new users, when one is set
   (``identity_sync.apply_default_group``).
+- **Group content (R5a).** Deleting a group turns off the rules, report schedules and webhook receivers transferred to
+  it, which become Unowned Content (``ownership.turn_off_group_content``).
 
 ``connect()``/``disconnect()`` are called by ``shadow.install()``/``uninstall()``, so nothing is connected while RBAC
 is off. Writes through the dojo shell models (``dojo.authorization.models``) are not watched: no OSS code writes
@@ -44,7 +46,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
 from dojo.models import Dojo_User, Product, Product_Type
-from dojo.pro.rbac import owner_guard
+from dojo.pro.rbac import owner_guard, ownership
 from dojo.pro.rbac.models import (
     DELETE,
     INSERT,
@@ -322,6 +324,7 @@ def _receivers():
     yield post_save, _creator_becomes_owner, (Product_Type,)
     yield post_save, _default_group_for_new_user, (User, Dojo_User)
     yield pre_delete, owner_guard.refuse_last_owner, owner_guard.guarded_models()
+    yield pre_delete, ownership.turn_off_group_content, (Dojo_Group,)
 
 
 _UID_PREFIX = "pro_rbac:"
