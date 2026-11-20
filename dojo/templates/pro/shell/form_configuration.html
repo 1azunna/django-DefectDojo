@@ -111,7 +111,7 @@
     <section class="dd-card" aria-labelledby="fc-fixed">
         <div class="dd-card__header"><h2 class="dd-card__title" id="fc-fixed">{% trans "Not Configurable" %}</h2></div>
         <div class="dd-card__body">
-            <p class="text-sm text-text-muted mt-0">{% trans "These fields stay where the form puts them: the form's own checks or the page read them, so they cannot be moved, disabled or made optional." %}</p>
+            <p class="text-sm text-text-muted mt-0">{% trans "These fields are not on the configurable list (the form's own checks or the page read many of them, and others are not stored as plain values), so they stay where the form puts them and cannot be moved, disabled or made optional." %}</p>
             <ul class="flex flex-wrap gap-2 list-none p-0 m-0">{% for name in not_configurable %}<li><span class="dd-tag dd-tag--sm dd-tag--neutral font-mono">{{ name }}</span></li>{% endfor %}</ul>
         </div>
     </section>
