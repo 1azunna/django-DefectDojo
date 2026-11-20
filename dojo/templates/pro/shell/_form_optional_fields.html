@@ -1,0 +1,5 @@
+{% load i18n %}
+<details class="dd-optional-fields" data-pro-optional-fields{% if optional.open %} open{% endif %}>
+    <summary class="dd-optional-fields__summary">{% trans "Optional Fields" %}</summary>
+    {% include "dojo/form_fields.html" with form=optional %}
+</details>

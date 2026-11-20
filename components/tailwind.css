@@ -3210,3 +3210,17 @@ span.dd-preset-row__caret { cursor: default; }
 .dd-preset-row.is-hidden > .dd-preset-row__label { color: var(--dd-muted); text-decoration: line-through; }
 .dd-preset-row.is-inherited > .dd-preset-row__switch { opacity: .55; }
 .dd-preset-row .dd-tag[hidden] { display: none; }
+/* Form Configuration (P5 5.4): the Optional Fields section on OSS forms, and the field list on the settings page. */
+.dd-optional-fields { margin: .5rem 0 1rem; border: 1px solid var(--dd-line); border-radius: .5rem; background: var(--dd-card-bg); }
+.dd-optional-fields > .dd-optional-fields__summary {
+  display: flex; align-items: center; gap: .5rem; padding: .6rem 1rem; cursor: pointer; font-weight: 600; color: var(--dd-text); list-style: none;
+}
+.dd-optional-fields > .dd-optional-fields__summary::-webkit-details-marker { display: none; }
+.dd-optional-fields > .dd-optional-fields__summary::before { content: "\25B8"; color: var(--dd-muted); transition: transform .15s ease; }
+.dd-optional-fields[open] > .dd-optional-fields__summary::before { transform: rotate(90deg); }
+.dd-optional-fields > .dd-optional-fields__summary:focus-visible { outline: 2px solid var(--dd-accent); outline-offset: -2px; }
+.dd-optional-fields[open] > .dd-optional-fields__summary { border-bottom: 1px solid var(--dd-line); margin-bottom: .75rem; }
+.dd-fc-row.is-dragging { opacity: .5; }
+.dd-fc-row.is-drop-target > td { box-shadow: inset 0 2px 0 var(--dd-accent); }
+.dd-fc-row__handle { cursor: grab; color: var(--dd-muted); }
+.dd-fc-row.is-disabled .dd-fc-row__name { color: var(--dd-muted); text-decoration: line-through; }

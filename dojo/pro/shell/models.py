@@ -138,3 +138,33 @@ class DefaultProfile(models.Model):
 
     def __str__(self):
         return self.name
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class FormConfiguration(models.Model):
+
+    """
+    Form Configuration (P5 5.4): how one create/edit form of ``form_config.FORMS`` is laid out, instance-wide.
+
+    Written by superusers only through ``form_config.save_configuration``; Reset to Defaults deletes the row, and no
+    row means the OSS form exactly as upstream. ``fields`` is the form's rows in order, ``[{name, state, label,
+    help_text, default}]``; every read passes ``form_config.normalize``, and Always Required is computed from the
+    form and model, never stored.
+    """
+
+    form_key = models.CharField(max_length=40, unique=True)
+    fields = models.JSONField(default=list, blank=True)
+    expand_optional = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Form Configuration")
+
+    def __str__(self):
+        return self.form_key

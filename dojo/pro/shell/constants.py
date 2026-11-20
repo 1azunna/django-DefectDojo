@@ -60,3 +60,10 @@ CUSTOMIZATION_CHOICES = (CUSTOMIZATION_INHERIT, CUSTOMIZATION_ALLOWED, CUSTOMIZA
 # Seconds after sign-in during which the first visit to Home sends the user to their landing page.
 LANDING_AFTER_LOGIN_SECONDS = 120
 LANDING_SESSION_KEY = "pro_landing_after_login"
+
+# Form Configuration (P5 5.4)
+FORM_CONFIG_CACHE_KEY = "pro_shell.form_configurations"
+MAX_FORM_CONFIG_BODY = 32 * 1024
+MAX_FORM_LABEL_LENGTH = 100
+MAX_FORM_HELP_LENGTH = 300
+MAX_FORM_DEFAULT_LENGTH = 1000

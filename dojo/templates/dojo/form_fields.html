@@ -94,6 +94,7 @@
         {% endif %}
     </div>
 {% endfor %}
+{% if form.pro_optional_fields %}{% include "pro/shell/_form_optional_fields.html" with optional=form.pro_optional_fields %}{% endif %}{# Pro: Form Configuration, the Optional Fields section #}
 
 {% if form.disclaimer %}
     <div class="form-group" style="background-color:#DADCE2; border:1px solid #003333; padding:.8em; margin:.8em; ">

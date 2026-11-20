@@ -353,6 +353,10 @@ def _settings() -> NavSection:
                     description=_("The SMTP server DefectDojo sends notifications and reports through.")),
         )),
         NavItem("ui_defaults", _("UI Defaults"), "fa-table-cells", children=(
+            NavItem("ui_defaults.forms", _("Form Configuration"), "fa-list-check", ("pro_form_configuration",),
+                    visible=_superuser, keywords=("forms", "required fields", "optional fields", "field order"),
+                    description=_("Choose which fields the create and edit forms show, require extra fields, and "
+                                  "expand Optional Fields by default.")),
             # Every signed-in user may open it: personal presets are anyone's, shared ones are read-only (P5 5.3)
             NavItem("ui_defaults.sidebar_presets", _("Sidebar Presets"), "fa-table-list", ("pro_sidebar_presets",),
                     active_for=("pro_sidebar_preset",), keywords=("hide", "sidebar", "navigation", "preset"),

@@ -1,6 +1,6 @@
 from django.urls import re_path
 
-from dojo.pro.shell.ui import defaults_views, preset_views, views
+from dojo.pro.shell.ui import defaults_views, form_config_views, preset_views, views
 
 urlpatterns = [
     re_path(r"^settings/all$", views.settings_all, name="pro_settings_all"),
@@ -14,6 +14,7 @@ urlpatterns = [
             name="pro_sidebar_preset_delete"),
     re_path(r"^settings/sidebar-preferences/(?P<preset_id>\d+)/duplicate$", preset_views.sidebar_preset_duplicate,
             name="pro_sidebar_preset_duplicate"),
+    re_path(r"^settings/form-configuration$", form_config_views.form_configuration, name="pro_form_configuration"),
     re_path(r"^settings/layout-defaults$", defaults_views.layout_defaults, name="pro_layout_defaults"),
     re_path(r"^settings/layout-defaults/profiles/new$", defaults_views.default_profile_create,
             name="pro_default_profile_create"),

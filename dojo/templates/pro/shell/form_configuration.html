@@ -1,0 +1,136 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}form-configuration{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Form Configuration" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Choose which fields the create and edit forms show, require extra fields, and expand Optional Fields by default." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-fc-page>
+    <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div>{% trans "Each form saves separately and applies to everyone. A configuration can add requirements, but never makes optional a field the form or its record requires, never changes the REST API, and never skips a permission check. A Disabled field is removed from the form: editing a record keeps its stored value, and a new record gets the default below or the built-in one." %}</div></div>
+
+    <nav class="dd-tabs" role="tablist" aria-label="{% trans 'Forms' %}">
+        {% for f in forms %}
+        <a class="dd-tab{% if f.key == form_key %} is-active{% endif %}" role="tab" aria-selected="{% if f.key == form_key %}true{% else %}false{% endif %}" href="?form={{ f.key }}" data-fc-form="{{ f.key }}">{{ f.label }}{% if f.row %} <span class="dd-tag dd-tag--sm dd-tag--accent">{% trans "Customized" %}</span>{% endif %}</a>
+        {% endfor %}
+    </nav>
+
+    {% if errors.form %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{{ errors.form }}</div></div>{% elif errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i><div>{% trans "The configuration was not saved. Check the fields marked below." %}</div></div>{% endif %}
+
+    <form method="post" class="flex flex-col gap-4" novalidate data-fc-editor>
+        {% csrf_token %}
+        <input type="hidden" name="form" value="{{ form_key }}">
+        <input type="hidden" name="action" value="save">
+        <section class="dd-card" aria-labelledby="fc-fields">
+            <div class="dd-card__header">
+                <h2 class="dd-card__title" id="fc-fields">{% blocktrans with form=form_label %}{{ form }} Fields{% endblocktrans %}</h2>
+                <span class="text-sm text-text-muted">{% if saved %}{% blocktrans with when=saved.updated_at|date:"DATETIME_FORMAT" who=saved.updated_by|default:"—" %}Saved {{ when }} by {{ who }}{% endblocktrans %}{% else %}{% trans "Not customized: the form is as built in." %}{% endif %}</span>
+            </div>
+            <div class="dd-table-wrap">
+                <table class="dd-table" data-fc-table>
+                    <thead><tr>
+                        <th scope="col"><span class="sr-only">{% trans "Order" %}</span></th>
+                        <th scope="col">{% trans "Field" %}</th>
+                        <th scope="col">{% trans "State" %}</th>
+                        <th scope="col">{% trans "Label" %}</th>
+                        <th scope="col">{% trans "Help Text" %}</th>
+                        <th scope="col">{% trans "Default" %}</th>
+                    </tr></thead>
+                    <tbody data-fc-rows>
+                    {% for row in rows %}
+                        <tr class="dd-fc-row{% if row.state == 'disabled' %} is-disabled{% endif %}" draggable="true" data-fc-row="{{ row.name }}">
+                            <td class="whitespace-nowrap">
+                                <input type="hidden" name="field" value="{{ row.name }}">
+                                <span class="dd-fc-row__handle" aria-hidden="true" title="{% trans 'Drag to reorder' %}"><i class="fa-solid fa-grip-vertical"></i></span>
+                                <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-fc-move="up" aria-label="{% blocktrans with name=row.label %}Move {{ name }} up{% endblocktrans %}" title="{% trans 'Move up' %}"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
+                                <button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-fc-move="down" aria-label="{% blocktrans with name=row.label %}Move {{ name }} down{% endblocktrans %}" title="{% trans 'Move down' %}"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
+                            </td>
+                            <td>
+                                <span class="dd-fc-row__name font-semibold">{{ row.label }}</span>
+                                <span class="block text-xs text-text-muted font-mono">{{ row.name }}</span>
+                            </td>
+                            <td>
+                                {% if row.kind == "always_required" %}
+                                    <input type="hidden" name="state_{{ row.name }}" value="main">
+                                    <span class="dd-tag dd-tag--sm dd-tag--neutral" title="{% trans 'Required by the form or its record: it stays mandatory and can only be reordered, relabelled and given help text.' %}">{% trans "Always Required" %}</span>
+                                {% else %}
+                                    <label class="sr-only" for="fc-state-{{ row.name }}">{% blocktrans with name=row.label %}State of {{ name }}{% endblocktrans %}</label>
+                                    <select class="dd-select dd-select--sm" id="fc-state-{{ row.name }}" name="state_{{ row.name }}" data-fc-state>
+                                        {% for key, label in row.states %}<option value="{{ key }}"{% if key == row.state %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                                    </select>
+                                {% endif %}
+                                {% if row.error %}<small class="dd-field-error block" role="alert">{{ row.error }}</small>{% endif %}
+                            </td>
+                            <td>
+                                <label class="sr-only" for="fc-label-{{ row.name }}">{% blocktrans with name=row.label %}Label of {{ name }}{% endblocktrans %}</label>
+                                <input class="dd-input dd-input--sm w-full" id="fc-label-{{ row.name }}" name="label_{{ row.name }}" maxlength="{{ max_label }}" value="{{ row.custom_label }}" placeholder="{{ row.label }}">
+                            </td>
+                            <td>
+                                <label class="sr-only" for="fc-help-{{ row.name }}">{% blocktrans with name=row.label %}Help text of {{ name }}{% endblocktrans %}</label>
+                                <input class="dd-input dd-input--sm w-full" id="fc-help-{{ row.name }}" name="help_{{ row.name }}" maxlength="{{ max_help }}" value="{{ row.help_text }}">
+                            </td>
+                            <td>
+                                {% if not row.accepts_default %}
+                                    <span class="text-text-muted" title="{% trans 'Its choices depend on the viewer, so it cannot have a default.' %}">&mdash;</span>
+                                {% elif row.boolean %}
+                                    <label class="sr-only" for="fc-default-{{ row.name }}">{% blocktrans with name=row.label %}Default of {{ name }}{% endblocktrans %}</label>
+                                    <select class="dd-select dd-select--sm" id="fc-default-{{ row.name }}" name="default_{{ row.name }}">
+                                        <option value=""{% if row.default == "" %} selected{% endif %}>{% trans "Built-in" %}</option>
+                                        <option value="true"{% if row.default == "true" %} selected{% endif %}>{% trans "Checked" %}</option>
+                                        <option value="false"{% if row.default == "false" %} selected{% endif %}>{% trans "Unchecked" %}</option>
+                                    </select>
+                                {% else %}
+                                    <label class="sr-only" for="fc-default-{{ row.name }}">{% blocktrans with name=row.label %}Default of {{ name }}{% endblocktrans %}</label>
+                                    <input class="dd-input dd-input--sm w-full" id="fc-default-{{ row.name }}" name="default_{{ row.name }}" maxlength="{{ max_default }}" value="{{ row.default }}">
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="dd-card__body flex items-start gap-3">
+                <input type="checkbox" class="dd-checkbox mt-1" id="fc-expand" name="expand_optional"{% if expand_optional %} checked{% endif %} aria-describedby="fc-expand-help">
+                <div>
+                    <label class="font-semibold" for="fc-expand">{% trans "Expand Optional Fields by Default" %}</label>
+                    <p class="text-sm text-text-muted m-0" id="fc-expand-help">{% trans "Fields placed in Optional show in a collapsible Optional Fields section after the main fields. It also opens whenever one of its fields has an error." %}</p>
+                </div>
+            </div>
+        </section>
+        <div class="flex justify-end gap-2">
+            <button type="submit" class="dd-btn dd-btn--secondary" form="fc-reset"{% if not saved %} disabled{% endif %}><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Reset to Defaults" %}</button>
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {% trans "Save" %}</button>
+        </div>
+    </form>
+    <form method="post" id="fc-reset" data-fc-reset>
+        {% csrf_token %}
+        <input type="hidden" name="form" value="{{ form_key }}">
+        <input type="hidden" name="action" value="reset">
+    </form>
+
+    {% if not_configurable %}
+    <section class="dd-card" aria-labelledby="fc-fixed">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="fc-fixed">{% trans "Not Configurable" %}</h2></div>
+        <div class="dd-card__body">
+            <p class="text-sm text-text-muted mt-0">{% trans "These fields stay where the form puts them: the form's own checks or the page read them, so they cannot be moved, disabled or made optional." %}</p>
+            <ul class="flex flex-wrap gap-2 list-none p-0 m-0">{% for name in not_configurable %}<li><span class="dd-tag dd-tag--sm dd-tag--neutral font-mono">{{ name }}</span></li>{% endfor %}</ul>
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="dd-card" aria-labelledby="fc-unavailable">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="fc-unavailable">{% trans "Not Available in This Edition" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-2">
+            {% for label, reason in unavailable %}
+            <div class="grid gap-1 md:grid-cols-[16rem_1fr]" data-fc-unavailable>
+                <span class="font-semibold">{{ label }}</span>
+                <span class="text-text-muted"><span aria-hidden="true">&mdash;</span> {{ reason }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+    <p class="sr-only" aria-live="polite" data-fc-live data-moved="{% trans 'Moved to position %(position)s of %(total)s.' %}"></p>
+</div>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static "dojo/js/pro/form-configuration.js" %}?v={% static_v "dojo/js/pro/form-configuration.js" %}"></script>
+{% endblock %}
