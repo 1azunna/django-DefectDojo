@@ -12,8 +12,8 @@ Build status: R1a, R1b, R2, R3a, R3b and R4 (§5) are built in `dojo/pro/rbac/` 
 start-up, switch-over and mirror, R1b", "RBAC Roles page and Roles API, R2", "RBAC membership and group services and
 APIs, R3a", "RBAC Groups pages and member cards, R3b" and "RBAC identity integrations, R4"), and so is R5a, the
 ownership and Access Administration half of R5 (PROGRESS "RBAC Unowned Content and Access Administration group parts,
-R5a"); R5b (View As) is next. Where R1b, R2, R3a, R3b or R4 settled a question this plan left open, or deviates from it, the
-section says so under "R1b:", "R2:", "R3a:", "R3b:", "R4:" or "R5a:".
+R5a"), and R5b, View As (PROGRESS "RBAC View As User, R5b"). Where R1b, R2, R3a, R3b, R4 or R5 settled a question this
+plan left open, or deviates from it, the section says so under "R1b:", "R2:", "R3a:", "R3b:", "R4:", "R5a:" or "R5b:".
 
 Owner decisions (settled, not reopened here): `DD_PRO_RBAC_ENABLED` is read once at start-up, and unset means OSS
 authorization exactly. The wire-in is a runtime shadow at the end of `ready()`, with no `Pro:` lines in
@@ -722,7 +722,7 @@ fields stay unavailable on the provider, Defaults and layout pages, the new rout
 - Upstream suites: unset run unchanged; setting-on run compared with the R1b triage (PROGRESS R4 row and the R4 report).
 
 R5 is split: **R5a** (4.3 Unowned Content and the group parts of 4.4 Access Administration; built) and **R5b** (4.5 View
-As, which needs its own security review; not started).
+As, which needs its own security review; built).
 
 R5a: built as follows. Everything is inert while RBAC mode is off: the Unowned Content page says it is unavailable and
 lists nothing, stored ownership is ignored (every kind keeps its own owner rule), and Access Administration computes
@@ -778,6 +778,50 @@ from OSS authorization exactly as before (same tables, same CSV columns).
 - **R3a review item (Django admin)**: deleting the last Owner from Django admin already ended in the RBAC middleware's
   message and redirect (`middleware.RbacManagedAccessMiddleware` handles `LastOwnerError` in any view); now tested
   (`AdminLastOwnerTest`, through a test URLconf that mounts admin, which is off unless `DD_DJANGO_ADMIN_ENABLED`).
+
+R5b: built as follows (`view_as.py`, `ui/view_as_views.py`). RBAC mode only: Q7 keeps View As with the RBAC programme,
+and nothing in the spec allows it on OSS authorization, so with the setting unset Start is a 404, the Access page has no
+button and the middleware drops any leftover state and does nothing else.
+- **Start and eligibility**: the View As button on a user's Access page posts to `rbac/view-as/<uid>` (Pro starts from
+  the user page with `POST api/vue/view_as/<id>/`, no reason, no dialog; same here). Superusers only (anyone else 404);
+  never as themselves, another superuser, a disabled user (cannot sign in) or a service user (cannot sign in to the UI);
+  only users `get_authorized_users` gives the superuser; only from a session MFAMiddleware has let through (checked
+  again in `start`). The same target rules are re-checked on every request while it lasts.
+- **Where `request.user` is swapped**: `ViewAsMiddleware`, one `Pro:` line in settings.dist.py MIDDLEWARE right after
+  LoginSettingsMiddleware. Before it (sessions, authentication, LanguagePreference, messages, RbacManagedAccess, MFA,
+  LoginRequired with the forced password reset, Login Settings) the real user; it sets `request.user` and
+  `request._cached_user` to the target, and everything after it (ReadOnlyMode, PgHistory, crum, AuthorizationMiddleware,
+  the request cache, the views, DRF's SessionAuthentication, which reads the Django request's user, the template
+  context and the shell) sees the target. `request.pro_view_as` holds the real user, the target and the state; pages the
+  middleware renders itself run under `crum.impersonate(target)`. Nothing else reads the real user: no code reads
+  `_auth_user_id` from the request's session (SCIM's session purge reads other sessions by user id, which only ends a
+  View As whose target is deactivated through the per-request re-check).
+- **Session**: the state (id, superuser, target, start time) lives in the superuser's own session; Start and Stop cycle
+  the key (no fixation); logout (any method) ends it first and runs as the superuser; the session expiring removes it;
+  nothing signs in as the target. Hard cap 3600 s by the server clock; a non-safe request arriving after the cap (or
+  after either user stops qualifying) is refused, never run as the superuser.
+- **Read-only, layered** (`dojo/pro/read_only.py` is not reused: its ProTask skip is instance-wide read-only mode, not
+  one session, and covers only Pro tasks): (1) every non-safe method refused before the view, Stop (POST, CSRF-protected,
+  as the superuser) and logout aside; (2) a safe request runs in its own savepoint under a connection execute wrapper
+  that refuses every data-changing statement (INSERT, UPDATE, DELETE, MERGE, TRUNCATE, DDL, COPY, a data-modifying
+  WITH), the savepoint keeping the caller's transaction usable, and a streamed body stays under the guard while it is
+  read; (3) Celery publishing is refused (`app.send_task` is wrapped by `view_as.install()` from `RbacConfig.enable()`;
+  Celery's own signals swallow exceptions, so `before_task_publish` cannot refuse), and a task a block-execution target
+  would run inline is under the write guard; (4) the user's own credential pages (API key, change password, MFA pages,
+  My MCP Clients and OAuth consent, calendar feed add/rotate/revoke) are refused even to read. The audit row is the
+  only write. API and token requests without the superuser's session cookie are not affected at all.
+- **GET handlers with side effects**: a GET of every URL pattern as a Writer with real ids found OSS `ad_hoc_finding`
+  (creates an "Ad Hoc Engagement"); by code reading `pic_token` (a FileAccessToken per image on finding and report
+  pages), `download_finding_pic` (deletes its token) and `api_v2_key` (Token get-or-create). Each is refused (a 403 page
+  with Stop); none is changed, they are OSS.
+- **Banner and audit**: the shell banner registry shows who is being viewed and when it ends, with Stop added by
+  shell.js from the shell config's `viewAs` entry; every impersonated response is no-store. Diagnostics events (source
+  System) `view_as_start`, `view_as_stop` with reason (stopped, logged_out, expired, ended), `view_as_refused` (method,
+  path without query string, refused statement's verb and table, or "credentials"), ids only, correlated by the View As
+  id. An abandoned View As has a start event and no end event (it ends at the next request or with the session).
+- **Deviations**: the button is on the Pro Access page, not the OSS user page (`dojo/templates/dojo/view_user.html` is OSS; a
+  `{# Pro: #}` include there needs owner decision); disabled and service users cannot be viewed as; non-database side
+  effects of a GET (outbound HTTP, e-mail, files) are not intercepted, and the sweep found none.
 
 R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of
 the Access page, which stay R5): the Product_Type creator-Owner

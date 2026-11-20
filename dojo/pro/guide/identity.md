@@ -760,8 +760,9 @@ permanent; (2) runtime shadow or a marked call in `dojo/authorization/`; (3) how
 Unowned Content, superusers; transfer ownerless rules, report templates, blocks, themes, schedules and webhook
 receivers to a group or the instance; `dojo/pro/rbac/ownership.py`) and the group parts of Access Administration (Role
 column, Via Group, Global Roles, Groups table, the audit's Global Roles and Groups columns and CSV, Add To / Remove From
-on the Permission Audit). Deviations and what is not covered: `rbac.md` §5 "R5a: built as follows". View As (4.5) is
-R5b.
+on the Permission Audit). Deviations and what is not covered: `rbac.md` §5 "R5a: built as follows". R5b: View As (4.5),
+read-only, one hour, superusers only, audited, started from a user's Access page (`dojo/pro/rbac/view_as.py`); how
+`request.user` is swapped, what is refused and the deviations: `rbac.md` §5 "R5b: built as follows".
 
 ## LDAP provider (BETA)
 
