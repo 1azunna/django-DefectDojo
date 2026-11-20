@@ -596,13 +596,14 @@ class PagesOffTest(DojoTestCase):
         self.assertNotIn("users_permissions.groups", nav_keys(self.admin))
 
     def render(self, name, args):
-        self.client.force_login(self.admin)
+        # Signed in once by the caller: force_login updates last_login, which the user page shows.
         response = self.client.get(reverse(name, args=args))
         self.assertEqual(response.status_code, 200)
         return CSRF.sub("", response.content.decode())
 
     def test_oss_pages_are_byte_identical_and_the_overlay_is_off(self):
         self.assertFalse(overlay.is_installed())
+        self.client.force_login(self.admin)
         pages = [("view_product_type", (self.product_type.pk,)), ("view_user", (self.admin.pk,)),
                  ("view_product", (self.product.pk,))]
         for name, args in pages:

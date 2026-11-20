@@ -16,6 +16,8 @@ from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
 HIDDEN_BY_DESIGN: dict[str, str] = {
     "users_permissions.roles": "RBAC mode only: hidden, and a 404 for everyone, while DD_PRO_RBAC_ENABLED is unset "
                                "(unittests.pro.test_rbac_roles.RolesOffTest)",
+    "users_permissions.groups": "RBAC mode only: hidden, and a 404 for everyone, while DD_PRO_RBAC_ENABLED is unset "
+                                "(unittests.pro.test_rbac_pages.PagesOffTest)",
 }
 
 # Every System_Settings field a _setting(...) predicate in dojo/pro/shell/navigation.py reads.
