@@ -697,3 +697,15 @@ RBAC programme (4.2, then 4.3, 4.5 and the group parts of 4.4, 4.6, 5.1 and 5.5)
 - **Custom roles:** allowed without a flag; created and edited by superusers and built-in global Owners. Built-in
   roles are read-only (clone only).
 - **Order:** the RBAC programme first, then every remaining item in the plan.
+
+RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
+
+- **Legacy access becomes Reader.** At switch-over each `authorized_users` entry on an asset or organization becomes a
+  membership with the built-in **Reader** role. Accepted consequence: existing members lose write access until an
+  administrator gives them a higher role.
+- **Staff become global Maintainers** at switch-over; afterwards `is_staff` keeps only its configuration bypass.
+- **`authorized_users` kept in sync one-way** from memberships while RBAC is on, so unsetting `DD_PRO_RBAC_ENABLED`
+  falls back to matching access (under OSS semantics, where any listed user may edit).
+- **Stale pre-0268 membership rows:** snapshot all, delete those `authorized_users` does not back, cap any kept row
+  at Reader. Switch-over runs from the initializer after `migrate` and by hand through a management command, never in
+  `ready()`; until it has run, only superusers have object access (fails closed).
