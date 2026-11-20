@@ -14,12 +14,13 @@
 {% block content %}
     <div class="row">
         <div class="col-md-8">
-            <div class="panel panel-default">
+            <div class="panel panel-default" data-pro-card="description">
                 <div class="panel-heading">
                     <div class="clearfix">
                         <h4 class="pull-left">
                             <i class="fa-solid fa-align-left dd-card-icon" aria-hidden="true"></i>Description
                         </h4>
+                        {% load pro_shell %}{% pro_page_layout "engagement" %}{# Pro: Page Layout button #}
                         <div class="dropdown pull-right">
                             <button class="btn btn-primary dropdown-toggle" type="button" id="dropdownMenu1"
                                 data-toggle="dropdown" aria-expanded="true" aria-label="{% trans 'Engagement options' %}">
@@ -113,7 +114,7 @@
             {% if eng.preset %}
                 <div class="row">
                     <div id="tests" class="col-md-12">
-                        <div class="panel panel-default">
+                        <div class="panel panel-default" data-pro-card="presets">
                             <div class="panel-heading">
                                 <div class="clearfix">
                                     <h4 class="pull-left">
@@ -192,7 +193,7 @@
             {% endif %}
             <div class="row">
                 <div id="tests" class="col-md-12">
-                    <div class="panel panel-default">
+                    <div class="panel panel-default" data-pro-card="tests">
                         <div class="panel-heading">
                             <div class="clearfix">
                                 <h4>
@@ -376,7 +377,7 @@
             </div>
             <div class="row">
                 <div id="risk" class="col-md-12">
-                    <div class="panel panel-default">
+                    <div class="panel panel-default" data-pro-card="risk_acceptances">
                         <div class="panel-heading">
                             <h4> <i class="fa-solid fa-handshake dd-card-icon" aria-hidden="true"></i>Risk Acceptance
                                 {% if eng.product.enable_full_risk_acceptance %}
@@ -467,7 +468,7 @@
                 </div>
             </div>
             {% block global_risk_acceptances %}{% endblock %}
-            <div class="panel panel-default">
+            <div class="panel panel-default" data-pro-card="additional_features">
                 <div class="panel-heading">
                     <h4><i class="fa-solid fa-puzzle-piece dd-card-icon" aria-hidden="true"></i>Additional Features<span class="pull-right"><a name="collapsible" data-toggle="collapse" href="#add_feat">
                         <i class="fa-solid fa-chevron-down"></i></a></span>
@@ -718,7 +719,7 @@
             <!-- Sidebar -->
         </div>
         <div class="col-md-4">
-            <div class="panel panel-default-secondary">
+            <div class="panel panel-default-secondary" data-pro-card="details">
                 <div class="panel-heading">
                     <h3 class="panel-title"><span class="fa-solid fa-circle-info fa-fw dd-card-icon" aria-hidden="true"></span>
                         {% if eng.name %}
@@ -874,7 +875,7 @@
             {% load pro_custom_fields %}{% record_custom_fields eng %}
             {% if eng.engagement_type == "CI/CD" %}
                 <div>
-                    <div class="panel panel-default-secondary">
+                    <div class="panel panel-default-secondary" data-pro-card="cicd">
                         <div class="panel-heading">
                             <h3 class="panel-title"><span class="fa-solid fa-server dd-card-icon" aria-hidden="true"></span>
                                 CI/CD Engagement Details

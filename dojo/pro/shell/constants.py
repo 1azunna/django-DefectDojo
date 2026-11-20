@@ -195,12 +195,12 @@ TABLES = {
     },
 }
 
-# Customizable page layouts (P5 5.5 part 2). PAGE_LAYOUT_PAGES is the registry of object pages a layout can arrange:
+# Customizable page layouts (P5 5.5 parts 2 and 3). PAGE_LAYOUT_PAGES is the registry of object pages a layout can arrange:
 # per page, its ``cards`` in the page's built-in order, keyed by the ``data-pro-card`` attribute the page's template
 # puts on each top-level card, with the label and icon the editor shows and the height (in grid rows) a card gets
 # when it is added. A layout only reorders, resizes and hides cards the OSS view already rendered and authorized; it
-# stores card keys and positions, never data. PAGE_LAYOUT_PAGES_LATER are the object pages Pro also offers,
-# listed as coming later (not faked).
+# stores card keys and positions, never data. The pages are Pro's six object pages, in Pro's order.
+# PAGE_LAYOUT_PAGES_LATER (object pages Pro offers that are not registered yet) is empty since part 3.
 PAGE_LAYOUT_COLUMNS = 12
 PAGE_LAYOUT_ROW_PX = 40  # one grid row; a card's height is a minimum, so its content is never cut off
 PAGE_LAYOUT_MAX_ROWS = 24  # tallest card, in rows
@@ -214,6 +214,58 @@ MAX_PAGE_LAYOUT_TITLE_LENGTH = 100
 MAX_PAGE_LAYOUT_BODY = 32 * 1024
 
 PAGE_LAYOUT_PAGES = {
+    "organization": {
+        "label": "Organization",
+        "cards": {
+            "description": {"label": "Description", "icon": "fa-solid fa-align-left", "h": 3},
+            "assets": {"label": "Assets", "icon": "fa-solid fa-list-ul", "h": 6},
+            "authorized_users": {"label": "Authorized Users", "icon": "fa-solid fa-users", "h": 3},
+            "details": {"label": "Organization Details", "icon": "fa-solid fa-circle-info", "h": 3},
+        },
+    },
+    "asset": {
+        "label": "Asset",
+        "cards": {
+            "description": {"label": "Description", "icon": "fa-solid fa-align-left", "h": 3},
+            "metrics": {"label": "Metrics", "icon": "fa-solid fa-chart-pie", "h": 3},
+            "technologies": {"label": "Technologies", "icon": "fa-solid fa-bolt", "h": 3},
+            "regulations": {"label": "Regulations", "icon": "fa-solid fa-gavel", "h": 3},
+            "benchmarks": {"label": "Benchmark Progress", "icon": "fa-solid fa-scale-balanced", "h": 3},
+            "authorized_users": {"label": "Authorized Users", "icon": "fa-solid fa-users", "h": 3},
+            "metadata": {"label": "Metadata", "icon": "fa-solid fa-circle-info", "h": 6},
+            "custom_fields": {"label": "Custom Fields", "icon": "fa-solid fa-list-check", "h": 3},
+            "sla": {"label": "Service Level Agreement", "icon": "fa-solid fa-calendar-check", "h": 5},
+            "languages": {"label": "Languages", "icon": "fa-solid fa-language", "h": 5},
+            "product_metadata": {"label": "Metadata Fields", "icon": "fa-solid fa-wand-magic-sparkles", "h": 3},
+            "contacts": {"label": "Contacts", "icon": "fa-solid fa-users", "h": 3},
+            "notifications": {"label": "Notifications", "icon": "fa-solid fa-bell", "h": 5},
+        },
+    },
+    "engagement": {
+        "label": "Engagement",
+        "cards": {
+            "description": {"label": "Description", "icon": "fa-solid fa-align-left", "h": 3},
+            "presets": {"label": "Engagement Presets", "icon": "fa-solid fa-sliders", "h": 3},
+            "tests": {"label": "Tests", "icon": "fa-solid fa-flask", "h": 5},
+            "risk_acceptances": {"label": "Risk Acceptance", "icon": "fa-solid fa-handshake", "h": 3},
+            "additional_features": {"label": "Additional Features", "icon": "fa-solid fa-puzzle-piece", "h": 2},
+            "details": {"label": "Engagement Details", "icon": "fa-solid fa-circle-info", "h": 8},
+            "custom_fields": {"label": "Custom Fields", "icon": "fa-solid fa-list-check", "h": 3},
+            "cicd": {"label": "CI/CD Engagement Details", "icon": "fa-solid fa-server", "h": 4},
+        },
+    },
+    "test": {
+        "label": "Test",
+        "cards": {
+            "overview": {"label": "Test Overview", "icon": "fa-solid fa-flask", "h": 4},
+            "description": {"label": "Details", "icon": "fa-solid fa-circle-info", "h": 2},
+            "import_history": {"label": "Import History", "icon": "fa-solid fa-clock-rotate-left", "h": 2},
+            "finding_groups": {"label": "Groups", "icon": "fa-solid fa-layer-group", "h": 2},
+            "findings": {"label": "Findings", "icon": "fa-solid fa-bug", "h": 8},
+            "files": {"label": "Files", "icon": "fa-solid fa-paperclip", "h": 2},
+            "notes": {"label": "Notes", "icon": "fa-solid fa-note-sticky", "h": 4},
+        },
+    },
     "finding": {
         "label": "Finding",
         "grid_class": "view-finding",  # the OSS wrapper class its description panels are styled under
@@ -246,11 +298,17 @@ PAGE_LAYOUT_PAGES = {
             "notes": {"label": "Notes", "icon": "fa-solid fa-note-sticky", "h": 4},
         },
     },
+    "risk_acceptance": {
+        "label": "Risk Acceptance",
+        "cards": {
+            "expired": {"label": "Expired", "icon": "fa-solid fa-hourglass-end", "h": 1},
+            "overview": {"label": "Risk Acceptance", "icon": "fa-solid fa-handshake", "h": 6},
+            "decision": {"label": "Decision & Recommendation", "icon": "fa-solid fa-check-to-slot", "h": 3},
+            "accepted_findings": {"label": "Findings Accepted", "icon": "fa-solid fa-bug", "h": 5},
+            "add_findings": {"label": "Accept Additional Findings", "icon": "fa-solid fa-bug", "h": 4},
+            "proof": {"label": "Uploaded Proof", "icon": "fa-solid fa-paperclip", "h": 2},
+            "notes": {"label": "Notes", "icon": "fa-solid fa-note-sticky", "h": 4},
+        },
+    },
 }
-PAGE_LAYOUT_PAGES_LATER = (
-    ("organization", "Organization"),
-    ("asset", "Asset"),
-    ("engagement", "Engagement"),
-    ("test", "Test"),
-    ("risk_acceptance", "Risk Acceptance"),
-)
+PAGE_LAYOUT_PAGES_LATER = ()

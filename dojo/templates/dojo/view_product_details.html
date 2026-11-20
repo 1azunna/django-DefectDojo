@@ -14,10 +14,11 @@
 {% pro_asset_hierarchy prod as pro_hier %}{# Pro: parent, children and direct / indirect counts #}
 <div class="row">
   <div class="col-md-8">
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="description">
       <div class="panel-heading tight">
         <div class="clearfix">
           <h3 class="pull-left"><i class="fa-solid fa-align-left dd-card-icon" aria-hidden="true"></i>{% trans "Description" %}</h3>
+          {% load pro_shell %}{% pro_page_layout "asset" %}{# Pro: Page Layout button #}
           <div class="dropdown pull-right">
             <div class="btn-group">
               {% include "pro/hierarchy/_asset_detail_button.html" %}{# Pro: open the asset in the hierarchy #}
@@ -123,7 +124,7 @@
 
 <div class="row">
 <div class="col-md-12">
-  <div class="panel panel-default">
+  <div class="panel panel-default" data-pro-card="metrics">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-chart-pie dd-card-icon" aria-hidden="true"></span>{% trans "Metrics" %}{% include "pro/hierarchy/_asset_detail_counts.html" %}{# Pro: direct / indirect findings #}</h3>
     </div>
@@ -163,7 +164,7 @@
 <!-- end metrics -->
 <div class="row">
   <div class="col-md-6">
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="technologies">
       <div class="panel-heading">
         <h3 class="panel-title"><span class="fa-solid fa-bolt dd-card-icon" aria-hidden="true"></span>{% trans "Technologies" %} {% if app_analysis %}({{ app_analysis.count }}){% endif %}
             {% if prod|has_object_permission:"add" %}
@@ -211,7 +212,7 @@
 </div>
   </div>
   <div class="col-md-6">
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="regulations">
       <div class="panel-heading">
         <h3 class="panel-title"><span class="fa-solid fa-gavel dd-card-icon" aria-hidden="true"></span>{% trans "Regulations" %} {% if prod.regulations.count > 0%}({{ prod.regulations.count }}){%endif%}</h3>
       </div>
@@ -231,7 +232,7 @@
 {% if system_settings.enable_benchmark %}
 <div class="row">
   <div class="col-md-12">
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="benchmarks">
       <div class="panel-heading">
         <h3 class="panel-title"><span class="fa-solid fa-scale-balanced dd-card-icon" aria-hidden="true"></span>{% trans "Benchmark Progress" %}</h3>
       </div>
@@ -276,7 +277,7 @@
 {% endif %}
 
     {% block authorized_users_panel %}
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="authorized_users">
         <div class="panel-heading">
             <div class="clearfix">
                 <h4 class="pull-left"><i class="fa-solid fa-users dd-card-icon" aria-hidden="true"></i>{% trans "Authorized Users" %}</h4>
@@ -357,7 +358,7 @@
 </div>
 <!-- Meta Data -->
 <div class="col-md-4">
-  <div class="panel panel-default panel-default-secondary">
+  <div class="panel panel-default panel-default-secondary" data-pro-card="metadata">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-circle-info fa-fw dd-card-icon" aria-hidden="true"></span>{% trans "Metadata" %}</h3>
     </div>
@@ -425,7 +426,7 @@
 {% load pro_custom_fields %}{% record_custom_fields prod %}
 <!-- SLA -->
     {% if system_settings.enable_finding_sla %}
-    <div class="panel panel-default panel-default-secondary">
+    <div class="panel panel-default panel-default-secondary" data-pro-card="sla">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-calendar-check fa-fw dd-card-icon" aria-hidden="true"></span>Service Level Agreement</h3>
     </div><div class="panel-body">
@@ -483,7 +484,7 @@
 <!-- End SLA -->
 <!-- Lang -->
 {% if languages %}
-  <div class="panel panel-default panel-default-secondary">
+  <div class="panel panel-default panel-default-secondary" data-pro-card="languages">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-language dd-card-icon" aria-hidden="true"></span>{% trans "Languages" %} ({{ languages.count }})</h3>
     </div>
@@ -508,7 +509,7 @@
 <!-- end lang  -->
 <!-- Custom fields -->
 {% if product_metadata %}
-  <div class="panel panel-default panel-default-secondary">
+  <div class="panel panel-default panel-default-secondary" data-pro-card="product_metadata">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-wand-magic-sparkles fa-fw dd-card-icon" aria-hidden="true"></span>{% trans "Custom Fields" %}</h3>
     </div>
@@ -528,7 +529,7 @@
 {% endif %}
 <!-- end custom fields -->
 <!-- Contacts -->
-  <div class="panel panel-default panel-default-secondary">
+  <div class="panel panel-default panel-default-secondary" data-pro-card="contacts">
     <div class="panel-heading">
       <h3 class="panel-title"><span class="fa-solid fa-users fa-fw dd-card-icon" aria-hidden="true"></span>{% trans "Contacts" %}</h3>
     </div>
@@ -553,7 +554,7 @@
   </div>
 <!-- end contacts -->
 <!-- Notifications -->
-<div class="panel panel-default panel-default-secondary" id="edit_notifications">
+<div class="panel panel-default panel-default-secondary" id="edit_notifications" data-pro-card="notifications">
   <div class="panel-heading">
     {% url 'notifications' as notifications_url %}
     <h3 class="panel-title"><span class="fa-solid fa-users fa-fw dd-card-icon" aria-hidden="true"></span>{% trans "Notifications" %}

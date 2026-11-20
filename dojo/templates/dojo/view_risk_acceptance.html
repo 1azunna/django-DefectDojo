@@ -12,7 +12,7 @@
 {% block content %}
     {{ block.super }}
     {% if risk_acceptance.is_expired %}
-        <div class="danger-zone panel panel-danger">
+        <div class="danger-zone panel panel-danger" data-pro-card="expired">
             <div class="panel-heading">
                 <h3><i class="fa-solid fa-hourglass-end dd-card-icon" aria-hidden="true"></i>Expired</h3>
             </div>
@@ -42,13 +42,14 @@
             </form>
         </div>
     {% else %}
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-pro-card="overview">
             <div class="panel-heading tight">
                 <div class="clearfix">
                     <h3 class="pull-left">
                         <i class="fa-solid fa-handshake dd-card-icon" aria-hidden="true"></i>Risk Acceptance <small>added by {{ risk_acceptance.owner.get_full_name }}, Updated {{ risk_acceptance.updated|naturaltime|default_if_none:"" }}, Created {{ risk_acceptance.created|naturaltime|default_if_none:"" }}</small>
                     </h3>
 
+                    {% load pro_shell %}{% pro_page_layout "risk_acceptance" %}{# Pro: Page Layout button #}
                     <div class="dropdown pull-right">
                         <button class="btn btn-primary dropdown-toggle" type="button" id="dropdownMenu1"
                                 data-toggle="dropdown" aria-expanded="true" aria-label="{% trans 'Risk acceptance options' %}">
@@ -122,7 +123,7 @@
             </div>
         </div>
 
-        <div class="panel panel-default table-responsive">
+        <div class="panel panel-default table-responsive" data-pro-card="decision">
             <div class="panel-heading">
                 <h3><i class="fa-solid fa-check-to-slot dd-card-icon" aria-hidden="true"></i>Decision & Recommendation</h3>
             </div>
@@ -155,7 +156,7 @@
         </div>
     {% endif %}
 
-    <div id="risk_acceptance" class="panel panel-default table-responsive">
+    <div id="risk_acceptance" class="panel panel-default table-responsive" data-pro-card="accepted_findings">
         <div class="panel-heading">
             <h3><i class="fa-solid fa-bug dd-card-icon" aria-hidden="true"></i>Findings Accepted</h3>
         </div>
@@ -215,7 +216,7 @@
     </div>
 
     {% if engagement|has_object_permission:"edit" %}
-        <div class="panel panel-default">
+        <div class="panel panel-default" data-pro-card="add_findings">
             <div class="panel-heading">
                 <h3><i class="fa-solid fa-bug dd-card-icon" aria-hidden="true"></i>Accept Additional Findings</h3>
             </div>
@@ -237,7 +238,7 @@
         </div>
     {% endif %}
 
-    <div class="panel panel-default table-responsive">
+    <div class="panel panel-default table-responsive" data-pro-card="proof">
         <div class="panel-heading">
             <h3><i class="fa-solid fa-paperclip dd-card-icon" aria-hidden="true"></i>Uploaded Proof</h3>
         </div>
@@ -281,7 +282,7 @@
         </table>
     </div>
 
-    <div class="panel panel-default">
+    <div class="panel panel-default" data-pro-card="notes">
         <div class="panel-heading">
             <h3><i class="fa-solid fa-note-sticky dd-card-icon" aria-hidden="true"></i>Notes</h3>
         </div>

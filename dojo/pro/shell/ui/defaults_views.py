@@ -139,7 +139,6 @@ def _render(request, tab, *, status=200, errors=None, profile=None, profile_form
         context["table_view_rows"] = _table_view_rows(profile_form.get("table_views") or {})
         context["page_layout_rows"] = _page_layout_rows(profile_form.get("page_layouts") or {})
     if "page_layout_rows" in context:
-        context["page_layouts_later"] = page_layouts.later_pages()
         context["page_layouts_any_shared"] = any(row["layouts"] for row in context["page_layout_rows"])
     if tab == TAB_PROFILES:
         context.update({

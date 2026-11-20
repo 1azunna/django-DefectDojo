@@ -219,9 +219,10 @@ class PageLayoutsTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     def test_unknown_page_rejected(self):
         client = self._client(self.reader)
         self.assertEqual(404, client.get(reverse("pro_page_layouts", args=["dashboard"])).status_code)
-        self.assertEqual(404, self._post(client, reverse("pro_page_layouts", args=["asset"]), {"name": "x"}).status_code)
+        self.assertEqual(404, self._post(client, reverse("pro_page_layouts", args=["product_list"]), {"name": "x"})
+                         .status_code)
         with self.assertRaises(page_layouts.PageLayoutError):
-            page_layouts.create_layout(fresh(self.reader), "asset", name="x")
+            page_layouts.create_layout(fresh(self.reader), "product_list", name="x")
 
     # --- who may use and change a layout -----------------------------------------------------
 

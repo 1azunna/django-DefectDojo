@@ -124,7 +124,17 @@
             host.appendChild(toolbar);
             host.appendChild(grid);
             host.appendChild(stash);
-            if (first) { first.parentNode.insertBefore(host, first); } else { (document.getElementById('test') || document.body).appendChild(host); }
+            // The grid goes where the cards' closest common ancestor holds the first card, so on a page with columns
+            // (col-md-8 / col-md-4) it spans the whole row; on a single stack that is just before the first card.
+            var keys = Object.keys(cards);
+            var common = first ? first.parentNode : null;
+            while (common && !keys.every(function (key) { return common.contains(cards[key]); })) { common = common.parentNode; }
+            var anchor = first;
+            while (anchor && common && anchor.parentNode !== common) { anchor = anchor.parentNode; }
+            if (anchor && common) {
+                if (common.classList.contains('row')) { host.classList.add('dd-pl-host--row'); }
+                common.insertBefore(host, anchor);
+            } else { (document.getElementById('test') || document.body).appendChild(host); }
             toolbar.appendChild(root);  // the button stays reachable whichever cards the layout hides
         }
 

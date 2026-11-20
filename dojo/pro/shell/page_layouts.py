@@ -380,7 +380,8 @@ def picker_context(request, page) -> dict:
                 "configure": _("Configure Widget"),
                 "removeWidget": _("Remove Widget"),
                 "add": _("Add"),
-                "notShown": _("Not shown for this finding: the page has nothing to show in this card."),
+                "notShown": _("Not shown for this %(record)s: the page has nothing to show in this card.")
+                % {"record": spec["label"].lower()},
                 "notOnPage": _("Not on this record"),
                 "empty": _("This layout shows no cards. Choose Edit Layout, then Add Widget."),
                 "emptyEditing": _("This layout is empty. Use Add Widget to place cards."),
@@ -545,6 +546,7 @@ def default_choices() -> list[dict]:
 
 
 def later_pages() -> tuple:
+    """Object pages Pro offers that have no registry entry yet: none since part 3 (all six are registered)."""
     return PAGE_LAYOUT_PAGES_LATER
 
 

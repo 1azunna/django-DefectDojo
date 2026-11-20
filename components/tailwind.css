@@ -3260,6 +3260,7 @@ span.dd-preset-row__caret { cursor: default; }
 .dd-pl-add__note { font-size: .8rem; color: var(--dd-muted); }
 
 .dd-pl-host { display: flex; flex-direction: column; gap: .75rem; margin-bottom: 1rem; }
+.dd-pl-host--row { padding-inline: 15px; } /* inside a Bootstrap .row (its -15px margins), level with the columns */
 .dd-pl-toolbar { display: flex; justify-content: flex-end; align-items: center; min-height: 2.25rem; }
 .dd-pl-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: minmax(40px, auto); gap: 12px; min-width: 0; }
 .dd-pl-stash, .dd-pl-stash[hidden] { display: none !important; }

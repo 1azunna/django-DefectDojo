@@ -113,11 +113,12 @@ class LayoutDefaultsTests(DojoTestCase):
 
     def test_unavailable_defaults_are_shown_not_faked(self):
         response = self._client(self.admin).get(reverse("pro_layout_defaults"))
-        # Page layouts exist since P5 5.5 part 2: the instance picks a default shared layout per page instead, and the
-        # object pages that have no layouts yet are listed as coming later.
+        # Page layouts exist since P5 5.5 part 2: the instance picks a default shared layout per page instead, and
+        # since part 3 every object page has layouts (none is listed as coming later).
         self.assertNotContains(response, 'data-ld-unavailable="page_layouts"')
         self.assertContains(response, "data-ld-page-layouts")
-        self.assertContains(response, 'data-ld-pl-later="organization"')
+        self.assertContains(response, 'name="page_layout__organization"')
+        self.assertNotContains(response, "data-ld-pl-later")
         # Saved table views exist since P5 5.5: the instance picks a default shared view per table instead.
         self.assertNotContains(response, 'data-ld-unavailable="table_views"')
         self.assertContains(response, "data-ld-table-views")
