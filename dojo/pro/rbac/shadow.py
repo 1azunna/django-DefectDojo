@@ -14,10 +14,11 @@ The runtime shadow (build plan §1.3): swaps OSS authorization for RBAC in a run
 2. Replaces the 30 ``get_authorized_*`` registry entries with ``queries.REGISTRY`` (``override=True``).
 
 ``uninstall()`` restores both exactly: every recorded binding, plus any binding of an RBAC function made by a module
-imported while installed. Both are idempotent. R1a: only tests call them; R1b calls ``install()`` from ``ready()``
+imported while installed. Both are idempotent and serialized by a re-entrant module lock. R1a: only tests call them; R1b calls ``install()`` from ``ready()``
 when ``DD_PRO_RBAC_ENABLED`` is set.
 """
 import sys
+import threading
 
 from dojo.authorization import authorization as oss_authorization
 from dojo.authorization import query_filters
@@ -29,6 +30,10 @@ _SWEPT_PREFIXES = ("dojo.", "unittests.")
 _ORIGINALS = {}      # (module name, attribute) -> OSS function it held
 _REGISTRY_PREV = {}  # registry key -> implementation before install
 _state = {"installed": False, "modules_at_install": frozenset()}
+# Serializes install() and uninstall(): each reads and rewrites module globals, the registry and the records above in
+# several steps, and two threads interleaving them could record an RBAC function as an "original". Re-entrant, so a
+# caller already holding it (or a nested call) does not deadlock.
+_LOCK = threading.RLock()
 
 
 def _replacements():
@@ -76,6 +81,11 @@ def is_installed():
 
 
 def install():
+    with _LOCK:
+        _install()
+
+
+def _install():
     if _state["installed"]:
         return
     pairs = _replacements()
@@ -90,6 +100,11 @@ def install():
 
 
 def uninstall():
+    with _LOCK:
+        _uninstall()
+
+
+def _uninstall():
     if not _state["installed"]:
         return
     rbac_to_original = {}
