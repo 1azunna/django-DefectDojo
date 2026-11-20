@@ -52,7 +52,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Appearance: instance colours, Legacy preset, Legibility | P3 | M | none | yes: the Legacy preset's palette, and whether to support Pro's Neutral Tint |
 | Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
-| Customizable Page Layouts (Finding page first) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first |
+| Customizable Page Layouts (all six object pages) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first (part 2), the other five in part 3 |
 
 ## Housekeeping: Selenium sidebar tests, Tagulous console error, leftover dev data
 
@@ -884,7 +884,7 @@ require extra fields, and expand Optional Fields by default." Administrators onl
 **Watch for.** A configuration must never make an OSS form accept less than its model requires; Always Required is
 computed from the model, not stored.
 
-## Customizable Page Layouts (Finding page first)
+## Customizable Page Layouts
 
 **Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-20). Six object pages have layouts:
 Organization, Asset, Engagement, Test, Finding and Risk Acceptance (`page_key` `organization`, `asset`, `engagement`,
@@ -930,6 +930,23 @@ Organization, Asset, Engagement, Test, Finding and Risk Acceptance (`page_key` `
   saved table views (same `can_share`; restricted users cannot create, change, delete or choose a default, and get
   the profile or instance default; instance and profile defaults must be shared, even for their author).
 
+**Built here (P5 5.5 part 3).** The same engine, unchanged, on the other five object pages. Each OSS template has
+one `Pro:` line with `{% pro_page_layout "<page>" %}` in its first card's header (next to the Actions menu) and a
+`data-pro-card` attribute on each top-level panel; the Pro Custom Fields card carries its own. Card registry:
+- Organization (`view_product_type.html`): description, assets, authorized_users, details.
+- Asset (`view_product_details.html`): description, metrics, technologies, regulations, benchmarks,
+  authorized_users, metadata, custom_fields (Pro), sla, languages, product_metadata, contacts, notifications.
+- Engagement (`view_eng.html`): description, presets, tests, risk_acceptances, additional_features (the checklist,
+  questionnaires, notes and files stay inside it, as on the page), details, custom_fields (Pro), cicd.
+- Test (`view_test.html`): overview, description, import_history, finding_groups (a wrapper around the Groups
+  heading and its collapsible table, which are two sibling panels), findings, files, notes (a wrapper around the
+  notes include).
+- Risk Acceptance (`view_risk_acceptance.html`): expired, overview, decision, accepted_findings, add_findings, proof,
+  notes. The button is on the view only; the edit form (same template, `edit_mode`) is left as OSS renders it.
+On the two-column pages (Organization, Asset, Engagement) a layout's grid spans the whole row: it is placed where
+the cards' closest common ancestor holds the first card. Instance Defaults has a row per page and a Default Profile's
+Add Page rows offer all six pages; nothing is listed as coming later.
+
 **Deviations from Pro.**
 - Cards, not Pro's widget catalog: no Field, Simple Table, Tabs, Data Table or Feed composition. Add Widget offers the
   cards the layout hides; Configure Widget sets the title only (icons stay the card's own).
@@ -939,8 +956,7 @@ Organization, Asset, Engagement, Test, Finding and Risk Acceptance (`page_key` `
   hidden. With Default it sits next to the Actions menu.
 - Picking a layout, and the actions in Manage Layouts, reload the page (Pro switches in place).
 - Specific Groups and Transfer are shown unavailable until the Roles and Groups programme (P4 4.2).
-- Only the Finding page has layouts; Organization, Asset, Engagement, Test and Risk Acceptance are listed as coming
-  later on the Defaults page. Widgets with no fork feature (AI Verdict, Source Ratings, Security Controls,
+- Widgets with no fork feature (AI Verdict, Source Ratings, Security Controls,
   reachability provenance and call path, runs_in) are out of scope.
 - The JSON API is session-based under `shell/`, not `/api/vue/page_layouts/`.
 
