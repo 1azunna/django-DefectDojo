@@ -295,7 +295,7 @@ class SSORegistryTest(PinnedMfaClockMixin, SSOWorld):
         page = self.client.get(reverse("pro_authorization_providers")).content.decode()
         self.assertIn(f'href="{reverse("pro_sso_oidc_settings")}"', page)
         self.assertIn(f'href="{reverse("pro_sso_oauth_settings")}?provider=azure_ad"', page)
-        self.assertIn(reverse("pro_authorization_provider", args=["ldap"]), page)  # no page yet: the drawer
+        self.assertIn(reverse("pro_authorization_provider", args=["scim"]), page)  # no page yet: the drawer
         self.assertNotIn(SECRET, page)
 
     def test_backends_import_cleanly_and_stay_inert_without_configuration(self):
@@ -324,7 +324,7 @@ class SSORegistryTest(PinnedMfaClockMixin, SSOWorld):
             self.assertEqual(200, self.client.get(url).status_code, url)
         for query in ("", "?provider=nope", "?provider=oidc", "?provider=saml"):
             self.assertEqual(404, self.client.get(reverse("pro_sso_oauth_settings") + query).status_code, query)
-        self.assertEqual(404, self.client.post(reverse("pro_sso_validate", args=["ldap"])).status_code)
+        self.assertEqual(404, self.client.post(reverse("pro_sso_validate", args=["scim"])).status_code)
         self.assertEqual(405, self.client.get(reverse("pro_sso_validate", args=["oidc"])).status_code)
         csrf_client = Client(enforce_csrf_checks=True)
         csrf_client.force_login(self.admin)
