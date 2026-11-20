@@ -1,0 +1,27 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}role-users{% endblock %}
+{% block pro_icon %}fa-solid fa-user-tag{% endblock %}
+{% block pro_title %}{% blocktrans with name=role.name %}Global holders of {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "Users and groups holding this role as a global role that you may see." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_roles' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Back to Roles" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-role-users-title" data-pro-role-users>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-role-users-title"><i class="fa-solid fa-user" aria-hidden="true"></i> {% trans "Users" %} <span class="dd-tag ml-1">{{ users|length }}</span></h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "User" %}</th></tr></thead>
+            <tbody>{% for u in users %}<tr><td><a href="{% url 'view_user' u.user.pk %}">{{ u.label }}</a></td></tr>{% empty %}<tr><td><p class="m-0 text-text-muted">{% trans "No user you may see holds this role directly." %}</p></td></tr>{% endfor %}</tbody>
+        </table></div>
+    </div>
+</section>
+<section class="dd-card mt-3" aria-labelledby="pro-role-groups-title" data-pro-role-groups>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-role-groups-title"><i class="fa-solid fa-users" aria-hidden="true"></i> {% trans "Groups" %} <span class="dd-tag ml-1">{{ groups|length }}</span></h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Group" %}</th><th scope="col">{% trans "Members" %}</th></tr></thead>
+            <tbody>{% for g in groups %}<tr><td><a href="{% url 'pro_group' g.group.pk %}">{{ g.group.name }}</a></td><td>{{ g.members|join:", " }}</td></tr>{% empty %}<tr><td colspan="2"><p class="m-0 text-text-muted">{% trans "No group you may see holds this role." %}</p></td></tr>{% endfor %}</tbody>
+        </table></div>
+    </div>
+</section>
+{% endblock %}

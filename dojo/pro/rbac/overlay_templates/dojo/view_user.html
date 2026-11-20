@@ -1,0 +1,3 @@
+{% extends "dojo/view_user.html" %}{% load pro_rbac %}
+{% comment %}RBAC overlay (dojo/pro/rbac/overlay.py): on the template path only while RBAC is on. Adds the Global Role card above the user's organizations; with RBAC off the block renders the OSS block unchanged.{% endcomment %}
+{% block user_product_types_panel %}{% pro_rbac_on as rbac_on %}{% if rbac_on %}{% pro_rbac_global_role_card user %}{% endif %}{{ block.super }}{% endblock %}

@@ -57,7 +57,7 @@
                             <td data-col="name">{{ role.name }}</td>
                             <td data-col="description" class="max-w-[320px] truncate" title="{{ role.description|default:'' }}">{{ role.description|default:"" }}</td>
                             <td data-col="permissions"><button type="button" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-link);" data-pro-role-permissions="{{ role.id }}">{% blocktrans count counter=role.permissions|length %}{{ counter }} Permission{% plural %}{{ counter }} Permissions{% endblocktrans %}</button></td>
-                            <td data-col="users" class="tabular-nums" title="{% trans 'Users holding this role as a global role, directly or through a group' %}">{{ role.global_user_count }}</td>
+                            <td data-col="users" class="tabular-nums" title="{% trans 'Users holding this role as a global role, directly or through a group' %}">{% if role.global_user_count %}<a href="{% url 'pro_role_users' role.id %}" style="color: var(--dd-link);">{{ role.global_user_count }}</a>{% else %}0{% endif %}</td>
                             <td data-col="type">{% if role.is_system %}<span class="dd-tag dd-tag--blue">{% trans "Built-in" %}</span>{% else %}<span class="dd-tag dd-tag--ok">{% trans "Custom" %}</span>{% endif %}</td>
                         </tr>
                     {% empty %}

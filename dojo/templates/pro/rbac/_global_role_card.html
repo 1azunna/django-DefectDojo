@@ -1,0 +1,22 @@
+{% load i18n %}{% with c=card %}
+{# RBAC (R3b): the user page's Global Role. Shown only to someone who may see the role (dojo.pro.rbac.pages.user_global_role); changed only by superusers and built-in global Owners, through member_services. #}
+{% if c.row or c.can_manage %}
+<section class="dd-card my-3" aria-labelledby="pro-rbac-global-role-title" data-pro-card="rbac_global_role">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-rbac-global-role-title"><i class="fa-solid fa-globe" aria-hidden="true"></i> {% trans "Global Role" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0" data-pro-rbac-global-role>{% if c.row and c.row.role %}{{ c.row.role.name }}{% else %}<span class="text-text-muted">{% trans "Not specified" %}</span>{% endif %}</p>
+        <p class="m-0 text-sm text-text-muted">{% trans "A global role applies to every organization and asset." %}</p>
+        {% if c.can_manage %}
+        <form method="post" action="{% url 'pro_user_global_role' c.user.pk %}" class="m-0 flex flex-wrap items-end gap-2" data-pro-rbac-confirm="{% trans 'Change this user’s global role?' %}">
+            {% csrf_token %}<input type="hidden" name="next" value="{{ next_url }}">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Global Role" %}</span>
+                <select name="role" class="dd-select"><option value="">{% trans "No global role" %}</option>{% for r in c.choices %}<option value="{{ r.pk }}"{% if c.row.role_id == r.pk %} selected{% endif %}>{{ r.name }}</option>{% endfor %}</select>
+            </label>
+            <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm">{% trans "Save" %}</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+{% include "pro/rbac/_dialogs.html" %}
+{% endif %}
+{% endwith %}

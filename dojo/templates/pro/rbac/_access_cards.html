@@ -1,0 +1,94 @@
+{% load i18n static display_tags %}{% with c=card %}
+{# RBAC (R3b): the Members and Groups cards of an asset or organization page, in place of the OSS Authorized Users card. Rows and pickers come from dojo.pro.rbac.pages (the hidden-data rule); every change is a POST through member_services. #}
+<section class="dd-card my-3" aria-labelledby="pro-rbac-members-title" data-pro-card="rbac_members" data-pro-rbac-card>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rbac-members-title"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "Members" %} <span class="dd-tag ml-1">{{ c.members|length }}</span></h2>
+        {% if c.member_can.add and c.member_roles %}<button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-pro-rbac-open="pro-rbac-add-member"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> {% trans "Add Member" %}</button>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if c.members %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th><th scope="col">{% trans "User" %}</th><th scope="col">{% trans "Role" %}</th></tr></thead>
+                <tbody>
+                {% for m in c.members %}
+                    <tr data-pro-rbac-row="{{ m.row.pk }}">
+                        <td class="w-8">{% include "pro/rbac/_row_menu.html" with slug=c.member_slug row=m.row name=m.label can_edit=c.member_can.edit can_remove=m.can_remove roles_id="pro-rbac-member-roles" %}</td>
+                        <td>{{ m.label }}</td>
+                        <td>{{ m.row.role.name }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="dd-empty__title m-0 text-text-muted">{% blocktrans with noun=c.noun %}This {{ noun }} has no members.{% endblocktrans %}</p>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card my-3" aria-labelledby="pro-rbac-groups-title" data-pro-card="rbac_groups">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-rbac-groups-title"><i class="fa-solid fa-users" aria-hidden="true"></i> {% trans "Groups" %} <span class="dd-tag ml-1">{{ c.groups|length }}</span></h2>
+        {% if c.group_can.add and c.group_roles and c.add_groups %}<button type="button" class="dd-btn dd-btn--secondary dd-btn--sm" data-pro-rbac-open="pro-rbac-add-group"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Group" %}</button>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if c.groups %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col" class="w-8"><span class="sr-only">{% trans "Actions" %}</span></th><th scope="col">{% trans "Group" %}</th><th scope="col">{% trans "Role" %}</th></tr></thead>
+                <tbody>
+                {% for g in c.groups %}
+                    <tr data-pro-rbac-row="{{ g.row.pk }}">
+                        <td class="w-8">{% include "pro/rbac/_row_menu.html" with slug=c.group_slug row=g.row name=g.row.group.name can_edit=c.group_can.edit can_remove=g.can_remove roles_id="pro-rbac-group-roles" %}</td>
+                        <td><a href="{% url 'pro_group' g.row.group_id %}">{{ g.row.group.name }}</a></td>
+                        <td>{{ g.row.role.name }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="m-0 text-text-muted">{% blocktrans with noun=c.noun %}No groups have access to this {{ noun }}.{% endblocktrans %}</p>
+        {% endif %}
+    </div>
+</section>
+
+{% if c.member_can.add and c.member_roles %}
+<dialog class="dd-dialog m-auto w-[min(32rem,calc(100vw-2rem))]" id="pro-rbac-add-member" aria-labelledby="pro-rbac-add-member-title" data-pro-rbac-dialog>
+    <form method="post" action="{% url 'pro_membership_add' c.member_slug %}" class="m-0">
+        {% csrf_token %}<input type="hidden" name="parent" value="{{ c.parent.pk }}"><input type="hidden" name="next" value="{{ next_url }}">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-rbac-add-member-title">{% trans "Add Member" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "User" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="principal" class="dd-select" required data-dd-search="true"><option value="">{% trans "Select a user" %}</option>{% for u in c.add_users %}<option value="{{ u.pk }}">{{ u.username }}{% if u.first_name or u.last_name %} ({{ u.first_name }} {{ u.last_name }}){% endif %}</option>{% endfor %}</select>
+            </label>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Role" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="role" class="dd-select" required><option value="">{% trans "Select a role" %}</option>{% for r in c.member_roles %}<option value="{{ r.pk }}">{{ r.name }}</option>{% endfor %}</select>
+            </label>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Add Member" %}</button></div>
+    </form>
+</dialog>
+{% endif %}
+{% if c.group_can.add and c.group_roles and c.add_groups %}
+<dialog class="dd-dialog m-auto w-[min(32rem,calc(100vw-2rem))]" id="pro-rbac-add-group" aria-labelledby="pro-rbac-add-group-title" data-pro-rbac-dialog>
+    <form method="post" action="{% url 'pro_membership_add' c.group_slug %}" class="m-0">
+        {% csrf_token %}<input type="hidden" name="parent" value="{{ c.parent.pk }}"><input type="hidden" name="next" value="{{ next_url }}">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-rbac-add-group-title">{% trans "Add Group" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Group" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="principal" class="dd-select" required><option value="">{% trans "Select a group" %}</option>{% for g in c.add_groups %}<option value="{{ g.pk }}">{{ g.name }}</option>{% endfor %}</select>
+            </label>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Role" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="role" class="dd-select" required><option value="">{% trans "Select a role" %}</option>{% for r in c.group_roles %}<option value="{{ r.pk }}">{{ r.name }}</option>{% endfor %}</select>
+            </label>
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Add Group" %}</button></div>
+    </form>
+</dialog>
+{% endif %}
+{{ c.member_roles_json|json_script:"pro-rbac-member-roles" }}
+{{ c.group_roles_json|json_script:"pro-rbac-group-roles" }}
+{% include "pro/rbac/_dialogs.html" %}
+{% endwith %}

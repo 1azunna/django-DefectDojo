@@ -278,7 +278,7 @@ class DojoGroupViewSet(_RbacViewSet):
     @action(detail=True, methods=["get"], filter_backends=[], suffix="List")
     def delete_preview(self, request, pk=None):
         # A group holding an asset's or organization's only Owner grant cannot be deleted: say so instead of previewing.
-        blockers = member_services.group_delete_blockers(self.get_object())
+        blockers = member_services.group_delete_blockers(self.get_object(), viewer=request.user)
         if blockers:
             return Response({"detail": " ".join(blockers)}, status=status.HTTP_400_BAD_REQUEST)
         return super().delete_preview(request, pk=pk)

@@ -14,6 +14,8 @@ The runtime shadow (build plan §1.3): swaps OSS authorization for RBAC in a run
 2. Replaces the 30 ``get_authorized_*`` registry entries with ``queries.REGISTRY`` (``override=True``).
 3. Connects the one-way ``authorized_users`` mirror, its write guard and the cache eviction (``mirror.connect()``),
    and swaps the API serializers' ``authorized_users`` validation for the RBAC one, which refuses any change.
+4. Puts the template overlay on the loader path (``overlay.install()``, R3b): the asset, organization and user pages
+   show the RBAC member, group and global-role cards.
 
 ``uninstall()`` restores all of it exactly: every recorded binding, plus any binding of an RBAC function made by a
 module imported while installed. Both are idempotent and serialized by a re-entrant module lock. ``ready()`` calls
@@ -26,7 +28,7 @@ from dojo.authorization import authorization as oss_authorization
 from dojo.authorization import query_filters
 from dojo.authorization.serializer_guards import AuthorizedUsersMemberGuardMixin
 from dojo.pro.rbac import authorization as rbac_authorization
-from dojo.pro.rbac import mirror
+from dojo.pro.rbac import mirror, overlay
 from dojo.pro.rbac.queries import REGISTRY
 
 _SWEPT_PREFIXES = ("dojo.", "unittests.")
@@ -102,6 +104,7 @@ def _install():
     AuthorizedUsersMemberGuardMixin._validate_authorized_users_change = mirror.guard_serializer_validation(
         AuthorizedUsersMemberGuardMixin._validate_authorized_users_change)
     mirror.connect()
+    overlay.install()
     _state["modules_at_install"] = frozenset(sys.modules)
     _state["installed"] = True
 
@@ -133,6 +136,7 @@ def _uninstall():
         else:
             query_filters.register_auth_filter(key, previous, override=True)
     mirror.disconnect()
+    overlay.uninstall()
     AuthorizedUsersMemberGuardMixin._validate_authorized_users_change = (
         AuthorizedUsersMemberGuardMixin._validate_authorized_users_change.pro_rbac_original)
     _ORIGINALS.clear()

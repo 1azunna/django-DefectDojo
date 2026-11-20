@@ -156,10 +156,11 @@ def role_object_permissions(role):
     return frozenset(RolePermission.objects.filter(role=role, scope=OBJECT).values_list("permission", flat=True))
 
 
-def may_grant_on(actor, role, parent):
+def may_grant_on(actor, role, parent, permissions=None):
     """
     True when ``actor`` may give ``role`` on ``parent`` (an asset, organization or group): a superuser always; anyone
-    else only when they hold every object permission of the role on that object themselves.
+    else only when they hold every object permission of the role on that object themselves. ``permissions`` is the
+    role's object permissions when the caller has read them already (``role_catalogue``).
     """
     if not _is_user(actor):
         return False
@@ -168,7 +169,39 @@ def may_grant_on(actor, role, parent):
     access = effective_access(actor)
     if access is None:
         return False
-    return all(object_permission(access, parent, permission) for permission in role_object_permissions(role))
+    if permissions is None:
+        permissions = role_object_permissions(role)
+    return all(object_permission(access, parent, permission) for permission in permissions)
+
+
+def role_catalogue():
+    """Every role with its object permissions, read once for a page's role pickers: [(role, frozenset of ids)]."""
+    permissions = {}
+    for role_id, permission in RolePermission.objects.filter(scope=OBJECT).values_list("role_id", "permission"):
+        permissions.setdefault(role_id, set()).add(permission)
+    return [(role, frozenset(permissions.get(role.pk, ()))) for role in Role.objects.order_by("name")]
+
+
+def grantable_roles(actor, model, parent, catalogue=None):
+    """
+    The roles ``actor`` may give in a ``model`` membership on ``parent`` (the pages' role pickers): the rule
+    ``add_membership`` and ``change_membership_role`` apply (``_check_role``), Owner only with the kind's Add_Owner.
+    """
+    if not _is_user(actor):
+        return []
+    kind = _kind(model)
+    if catalogue is None:
+        catalogue = role_catalogue()
+    owner_allowed = _can(actor, parent, kind.add_owner)
+    return [role for role, permissions in catalogue
+            if (owner_allowed or not role.is_owner) and may_grant_on(actor, role, parent, permissions)]
+
+
+def grantable_global_roles(actor):
+    """The roles ``actor`` may give as a global role (empty unless they may manage global roles)."""
+    if not can_manage_global_roles(actor):
+        return []
+    return [role for role in Role.objects.order_by("name") if services.may_grant(actor, role)]
 
 
 def can_manage_global_roles(actor):
@@ -517,11 +550,21 @@ def update_group(actor, group, *, name=None, description=None, email=None, confi
     return group
 
 
-def group_delete_blockers(group):
-    """Why ``group`` cannot be deleted: one message per asset or organization whose only Owner grant it holds."""
+def group_delete_blockers(group, viewer=None):
+    """
+    Why ``group`` cannot be deleted: one message per asset or organization whose only Owner grant it holds. With a
+    ``viewer``, an object they cannot view is not named.
+    """
     rows = owner_guard.last_owner_rows(("Product_Group", "Product_Type_Group"), group=group)
-    return [f"The group is the only Owner of {owner_guard.describe(row)}. Give it another Owner first."
-            for row in rows]
+    messages = []
+    for row in rows:
+        parent_attr = _kind(row).parent_attr
+        if viewer is None or viewer.is_superuser or _can(viewer, getattr(row, parent_attr), PARENT_VIEW[parent_attr]):
+            what = owner_guard.describe(row)
+        else:
+            what = f"an {'asset' if parent_attr == 'product' else 'organization'} you cannot view"
+        messages.append(f"The group is the only Owner of {what}. Give it another Owner first.")
+    return messages
 
 
 def delete_group(actor, group):
@@ -540,7 +583,7 @@ def delete_group(actor, group):
                           for pk in model.objects.filter(group=group).values_list(f"{attr}_id", flat=True)})
         for attr, pk in parents:
             _lock(attr, pk)
-        blockers = group_delete_blockers(group)
+        blockers = group_delete_blockers(group, viewer=actor)
         if blockers:
             raise MembershipError(" ".join(blockers))
         auth_group_id = group.auth_group_id

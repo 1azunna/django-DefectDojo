@@ -1,0 +1,4 @@
+{% extends "dojo/view_product_details.html" %}{% load pro_rbac %}
+{% comment %}RBAC overlay (dojo/pro/rbac/overlay.py): on the template path only while RBAC is on. Replaces the OSS authorized users card with the RBAC Members and Groups cards; with RBAC off each block renders the OSS block unchanged.{% endcomment %}
+{% block authorized_users_panel %}{% pro_rbac_on as rbac_on %}{% if not rbac_on %}{{ block.super }}{% endif %}{% endblock %}
+{% block rbac_members_panel %}{% pro_rbac_on as rbac_on %}{% if rbac_on %}{% pro_rbac_access_cards prod %}{% else %}{{ block.super }}{% endif %}{% endblock %}
