@@ -675,3 +675,57 @@ def parent_queryset(actor, parent_attr):
     if parent_attr == "product_type":
         return queries.get_authorized_product_types(P.Product_Type_View, user=actor)
     return visible_groups(actor)
+
+
+# --- Several users at once (Access Administration's Add To / Remove From, R5a) ---
+
+# Pro's three targets of Add To / Remove From: the direct membership each one makes or removes.
+BULK_KINDS = {"group": Dojo_Group_Member, "organization": Product_Type_Member, "asset": Product_Member}
+MAX_BULK_USERS = 100
+MAX_BULK_TARGETS = 50
+
+
+def _bulk_pairs(users, parents):
+    if not users or not parents or len(users) > MAX_BULK_USERS or len(parents) > MAX_BULK_TARGETS:
+        msg = (f"Choose between 1 and {MAX_BULK_USERS} users and between 1 and {MAX_BULK_TARGETS} targets.")
+        raise MembershipError(msg)
+    return [(user, parent) for parent in parents for user in users]
+
+
+def bulk_add(actor, kind, users, parents, role):
+    """
+    Give each of ``users`` ``role`` on each of ``parents`` (``kind`` a ``BULK_KINDS`` key). Each pair is its own
+    ``add_membership``, with every rule it checks; returns (added, [(user, parent, reason)] for each refused pair).
+    """
+    model = BULK_KINDS[kind]
+    added, refused = 0, []
+    for user, parent in _bulk_pairs(users, parents):
+        try:
+            add_membership(actor, model, parent, user, role)
+        except MembershipError as error:
+            refused.append((user, parent, str(error)))
+        else:
+            added += 1
+    return added, refused
+
+
+def bulk_remove(actor, kind, users, parents):
+    """
+    Remove each of ``users``' direct membership of each of ``parents``. Each pair is its own ``remove_membership`` (the
+    last Owner stays); a user with no such membership is refused as "not a member". Returns (removed, refused pairs).
+    """
+    model = BULK_KINDS[kind]
+    parent_attr = KINDS[model].parent_attr
+    removed, refused = 0, []
+    for user, parent in _bulk_pairs(users, parents):
+        row = model.objects.filter(**{parent_attr: parent, "user": user}).first()
+        if row is None:
+            refused.append((user, parent, "Not a member."))
+            continue
+        try:
+            remove_membership(actor, row)
+        except MembershipError as error:
+            refused.append((user, parent, str(error)))
+        else:
+            removed += 1
+    return removed, refused

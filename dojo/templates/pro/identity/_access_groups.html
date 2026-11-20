@@ -1,0 +1,44 @@
+{% load i18n %}{# The Groups table of the Access page (RBAC mode): the user's groups that the viewer can see, with the user's group role. #}
+<section class="dd-card" aria-labelledby="pro-access-groups-title" data-pro-access-groups data-pro-access-table="groups">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-access-groups-title"><i class="fa-solid fa-users text-accent" aria-hidden="true"></i> {% trans "Groups" %}</h2>
+        <div class="dd-card__actions"><span class="dd-tag dd-tag--sm dd-tag--neutral" data-pro-access-total>{{ table.total }}</span></div>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
+            <form method="get" class="flex-1" style="min-width: 220px; max-width: 420px;" role="search">
+                {% for key, values in request.GET.lists %}{% if key != "groups_q" and key != "groups_page" %}{% for value in values %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}{% endif %}{% endfor %}
+                <label class="sr-only" for="pro-access-groups-q">{% trans "Search by name" %}</label>
+                <span class="dd-input-icon" style="width: 100%;">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input id="pro-access-groups-q" type="search" name="groups_q" value="{{ query }}" class="dd-input" style="width: 100%;" placeholder="{% trans 'Search by name' %}">
+                </span>
+            </form>
+        </div>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Group Role" %}</th></tr></thead>
+                <tbody>
+                    {% for row in table.rows %}
+                    <tr data-row-id="{{ row.group_id }}"><td><a href="{% url 'pro_group' row.group_id %}">{{ row.name }}</a></td><td data-role>{{ row.role_name }}</td></tr>
+                    {% empty %}
+                    <tr><td colspan="2" class="text-text-muted">{% if query %}{% trans "Nothing matches the search." %}{% else %}{% trans "No groups." %}{% endif %}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 py-2 text-sm text-text-muted">
+            <div>
+                {% if table.count %}{% blocktrans with start=table.start end=table.end n=table.count %}Showing <strong class="text-text">{{ start }}</strong> to <strong class="text-text">{{ end }}</strong> of <strong class="text-text">{{ n }}</strong>{% endblocktrans %}{% endif %}
+                {% if limited %}<span data-pro-access-limited>{% trans "Only groups you can see are shown." %}</span>{% endif %}
+            </div>
+            {% if pages.previous or pages.next %}
+            <nav class="flex items-center gap-1" aria-label="{% trans 'Pagination' %}">
+                {% if pages.previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pages.previous }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+                <span class="px-1">{% blocktrans with page=table.page pages=table.num_pages %}Page {{ page }} of {{ pages }}{% endblocktrans %}</span>
+                {% if pages.next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{{ pages.next }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+            </nav>
+            {% endif %}
+        </div>
+    </div>
+</section>

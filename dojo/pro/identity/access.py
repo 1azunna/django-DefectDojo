@@ -30,8 +30,12 @@ RBAC mode (``DD_PRO_RBAC_ENABLED``, dojo/pro/rbac): roles replace ``authorized_u
 membership tables are read instead (``_reached``): an Organization or Asset is reached Directly through a direct or a
 group membership on it, and through its Organization by one on the Organization; ``authorized_users`` is only a mirror
 there. ``reaches_everything`` already follows the RBAC global roles (the shadow replaces the OSS function), staff no
-longer reach everything (they hold a global role instead), and the audit's "All" ordering follows the same rule. The
-Role column, Via Group and Global Roles wait for RBAC slice R5.
+longer reach everything (they hold a global role instead), and the audit's "All" ordering follows the same rule.
+RBAC slice R5a fills in what OSS lacks: every row carries its Role, a group membership is its own Via Group row (an
+Asset reached through its Organization names the group when the Organization grant is a group's), the Access Summary
+lists the user's Global Roles (their own and their groups'), and a Groups table and the audit's Global Roles and Groups
+columns (CSV too) list the groups. A group the viewer cannot see (``member_services.visible_groups``) is never named:
+its rows still count, as the access they give is the user's, but read "a group you cannot see".
 
 Archived Organizations and Assets are shown, marked Archived: OSS authorization still grants access to them (its
 lists show them), so hiding them would under-report what a user can reach. This departs from the Pro-page Archive
@@ -69,8 +73,10 @@ from dojo.pro.rbac import mode as rbac_mode
 from dojo.product.queries import get_authorized_products
 
 VIA_DIRECT = "direct"
+VIA_GROUP = "group"
 VIA_ORGANIZATION = "organization"
-ASSET_VIAS = (VIA_DIRECT, VIA_ORGANIZATION)
+ASSET_VIAS = (VIA_DIRECT, VIA_GROUP, VIA_ORGANIZATION)
+ORGANIZATION_VIAS = (VIA_DIRECT, VIA_GROUP)
 # Pro's Inactive flag: no sign-in for 90 days, or never
 INACTIVE_AFTER = timedelta(days=90)
 PAGE_SIZE = 25
@@ -185,8 +191,10 @@ def _page_number(page, count):
     return min(max(page, 1), num_pages), num_pages
 
 
-def organization_table(target, viewer, *, query="", page=1):
+def organization_table(target, viewer, *, query="", via="", page=1):
     """The target's Organizations that the viewer can see; nothing is counted outside them."""
+    if rbac_mode.enabled():
+        return _rbac_organization_table(target, viewer, query=query, via=via, page=page)
     visible = _organizations(target).filter(id__in=_ids(authorized_organizations(viewer)))
     total = visible.count()
     if query:
@@ -208,6 +216,8 @@ def asset_table(target, viewer, *, query="", via="", page=1):
     twice, as on Pro); ``total`` counts each Asset once. Only Assets the viewer can see are listed or counted, and an
     Organization named in Via that the viewer cannot see is not named.
     """
+    if rbac_mode.enabled():
+        return _rbac_asset_table(target, viewer, query=query, via=via, page=page)
     branches = _asset_branches(target)
     visible_ids = _ids(authorized_products(viewer))
     vias, parts = {}, []
@@ -248,6 +258,140 @@ def asset_table(target, viewer, *, query="", via="", page=1):
     return Table(rows=listed, count=count, total=total, page=page, num_pages=num_pages, vias=vias)
 
 
+# RBAC mode (R5a): roles, Via Group, global roles and groups ------------------------------------------------------
+
+_NULL_ID = Cast(Value(None), IntegerField())
+_ROW_COLUMNS = ("id", "name", "via", "via_id", "via_name", "group_id", "group_name", "role_name", "archived")
+
+
+def _branch(queryset, via, *, role, via_id=None, via_name=None, group=None):
+    """
+    One way of reaching rows, as ``_ROW_COLUMNS``. ``role`` and ``group`` name fields across the relation the
+    queryset was just filtered on, so each row carries that membership's role and group (the annotation reuses the
+    filter's join).
+    """
+    return queryset.annotate(
+        via=Value(via, CharField()),
+        via_id=F(via_id) if via_id else _NULL_ID,
+        via_name=F(via_name) if via_name else Value("", CharField()),
+        group_id=F(f"{group}_id") if group else _NULL_ID,
+        group_name=F(f"{group}__name") if group else Value("", CharField()),
+        role_name=F(role)).values(*_ROW_COLUMNS)
+
+
+def _visible_group_ids(viewer, group_ids):
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+
+    if not group_ids:
+        return set()
+    return set(member_services.visible_groups(viewer).filter(id__in=group_ids).values_list("id", flat=True))
+
+
+def _rbac_table(branches, *, query, via, page, total, viewer):
+    """
+    Rows from ``branches`` ((via, values queryset) pairs), one per membership and way, filtered by ``query`` and
+    ``via``. A group or an Organization the viewer cannot see is not named.
+    """
+    vias, parts = {}, []
+    for name, rows in branches:
+        reached = rows.count()
+        if reached:
+            vias[name] = vias.get(name, 0) + reached
+        if via and via != name:
+            continue
+        parts.append(rows.filter(name__icontains=query) if query else rows)
+    if not parts:
+        return Table(rows=[], count=0, total=total, vias=vias)
+    combined = parts[0].union(*parts[1:], all=True) if len(parts) > 1 else parts[0]
+    count = sum(vias.values()) if not query and not via else combined.count()
+    page, num_pages = _page_number(page, count)
+    start = (page - 1) * PAGE_SIZE
+    listed = list(combined.order_by("name", "id", "via", "group_name", "role_name")[start:start + PAGE_SIZE])
+    groups = _visible_group_ids(viewer, {row["group_id"] for row in listed if row["group_id"]})
+    via_ids = {row["via_id"] for row in listed if row["via_id"]}
+    named = set(_ids(authorized_organizations(viewer)).filter(id__in=via_ids).values_list("id", flat=True)) \
+        if via_ids else set()
+    for row in listed:
+        row["group_hidden"] = bool(row["group_id"]) and row["group_id"] not in groups
+        if row["group_hidden"]:
+            row["group_id"], row["group_name"] = None, ""
+        if row["via"] == VIA_ORGANIZATION and row["via_id"] not in named:
+            row["via_id"], row["via_name"] = None, ""
+    return Table(rows=listed, count=count, total=total, page=page, num_pages=num_pages, vias=vias)
+
+
+def _rbac_organization_table(target, viewer, *, query, via, page):
+    visible = Product_Type.objects.filter(id__in=_ids(authorized_organizations(target))).filter(
+        id__in=_ids(authorized_organizations(viewer))).annotate(archived=_ARCHIVED_ORGANIZATION)
+    branches = [
+        (VIA_DIRECT, _branch(visible.filter(pro_rbac_members__user=target), VIA_DIRECT,
+                             role="pro_rbac_members__role__name")),
+        (VIA_GROUP, _branch(visible.filter(pro_rbac_groups__group__members__user=target), VIA_GROUP,
+                            role="pro_rbac_groups__role__name", group="pro_rbac_groups__group")),
+    ]
+    total = visible.filter(_member_of(Product_Type, target)).count()
+    return _rbac_table(branches, query=query, via=via, page=page, total=total, viewer=viewer)
+
+
+def _rbac_asset_table(target, viewer, *, query, via, page):
+    visible = Product.objects.filter(id__in=_ids(authorized_products(target))).filter(
+        id__in=_ids(authorized_products(viewer))).annotate(archived=_ARCHIVED_PRODUCT)
+    organization = {"via_id": "prod_type_id", "via_name": "prod_type__name"}
+    branches = [
+        (VIA_DIRECT, _branch(visible.filter(pro_rbac_members__user=target), VIA_DIRECT,
+                             role="pro_rbac_members__role__name")),
+        (VIA_GROUP, _branch(visible.filter(pro_rbac_groups__group__members__user=target), VIA_GROUP,
+                            role="pro_rbac_groups__role__name", group="pro_rbac_groups__group")),
+        (VIA_ORGANIZATION, _branch(visible.filter(prod_type__pro_rbac_members__user=target), VIA_ORGANIZATION,
+                                   role="prod_type__pro_rbac_members__role__name", **organization)),
+        (VIA_ORGANIZATION, _branch(visible.filter(prod_type__pro_rbac_groups__group__members__user=target),
+                                   VIA_ORGANIZATION, role="prod_type__pro_rbac_groups__role__name",
+                                   group="prod_type__pro_rbac_groups__group", **organization)),
+    ]
+    total = visible.filter(_reached(target) | _reached(target, "prod_type__")).aggregate(
+        n=Count("id", distinct=True))["n"]
+    return _rbac_table(branches, query=query, via=via, page=page, total=total, viewer=viewer)
+
+
+def group_table(target, viewer, *, query="", page=1):
+    """The groups ``target`` belongs to that ``viewer`` can see, with the target's group role (RBAC mode)."""
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.models import Dojo_Group_Member  # noqa: PLC0415 -- lazy import, app registry
+
+    rows = Dojo_Group_Member.objects.filter(
+        user=target, group_id__in=member_services.visible_groups(viewer).order_by().values("id"))
+    total = rows.count()
+    if query:
+        rows = rows.filter(group__name__icontains=query)
+    count = rows.count() if query else total
+    page, num_pages = _page_number(page, count)
+    start = (page - 1) * PAGE_SIZE
+    listed = list(rows.order_by("group__name", "id").values("group_id", name=F("group__name"),
+                                                             role_name=F("role__name"))[start:start + PAGE_SIZE])
+    return Table(rows=listed, count=count, total=total, page=page, num_pages=num_pages)
+
+
+def global_roles(target, viewer):
+    """
+    The target's global roles (RBAC mode): their own and each of their groups', as dicts with ``role``, ``owner`` (the
+    role is an Owner role), ``group_id`` and ``group_name`` (both empty for their own, and for a group the viewer
+    cannot see, which is marked ``group_hidden``). They are the user's access, so whoever may open the page sees them.
+    """
+    from dojo.pro.rbac.models import Global_Role  # noqa: PLC0415 -- lazy import, app registry
+
+    rows = list(Global_Role.objects.filter(Q(user=target) | Q(group__members__user=target), role__isnull=False)
+                .order_by("group__name", "id").values("group_id", "role__name", "role__is_owner",
+                                                       group_name=F("group__name")))
+    groups = _visible_group_ids(viewer, {row["group_id"] for row in rows if row["group_id"]})
+    result = []
+    for row in rows:
+        hidden = bool(row["group_id"]) and row["group_id"] not in groups
+        result.append({"role": row["role__name"], "owner": row["role__is_owner"],
+                       "group_id": None if hidden else row["group_id"],
+                       "group_name": "" if hidden else (row["group_name"] or ""), "group_hidden": hidden})
+    return result
+
+
 def configuration_permissions(target):
     """
     ``(rows, count)``: the Django permissions OSS's configuration checks consult for ``target``, each with where it
@@ -275,19 +419,27 @@ class Summary:
     flags: list
     permissions: list | None
     permission_count: int | None
+    global_roles: list | None = None  # RBAC mode: ``global_roles``; None under OSS authorization (it has none)
 
 
-def summary(target, *, limited=False):
+def _elevated_by(roles):
+    """Pro's Elevated through roles: an Owner global role, or any global role held through a group."""
+    return any(role["owner"] or role["group_id"] or role["group_hidden"] for role in roles or ())
+
+
+def summary(target, *, limited=False, viewer=None):
     """
     The Access Summary. ``limited`` (``is_limited``): the viewer sees only part of the target's access, so the No
-    Access flag, which needs all of it, is neither computed nor shown.
+    Access flag, which needs all of it, is neither computed nor shown. ``viewer`` (default the target) decides which
+    groups are named.
     """
     from dojo.pro.identity.service_users import is_service_user  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
     everything = reaches_everything(target)
     permissions, permission_count = configuration_permissions(target)
+    roles = global_roles(target, viewer or target) if rbac_mode.enabled() else None
     flags = []
-    if target.is_superuser or target.is_staff or permission_count:
+    if target.is_superuser or target.is_staff or permission_count or _elevated_by(roles):
         flags.append(ELEVATED)
     if not limited and not (everything or _organizations(target).exists() or authorized_products(target).exists()):
         flags.append(NO_ACCESS)
@@ -295,7 +447,7 @@ def summary(target, *, limited=False):
         flags.append(INACTIVE)
     return Summary(target=target, superuser=target.is_superuser, staff=target.is_staff, reaches_everything=everything,
                    service_user=is_service_user(target), flags=flags, permissions=permissions,
-                   permission_count=permission_count)
+                   permission_count=permission_count, global_roles=roles)
 
 
 # Permission Audit -------------------------------------------------------------------------------------------------
@@ -323,8 +475,9 @@ def audit_users(viewer, *, status="active", query=""):
     reaches everything, whether they have any access at all (the No Access flag). Every count is a subquery, so a
     page costs the same whatever its users hold. The Asset count uses OSS's authorized-products condition (direct or
     through the Organization), checked against ``authorized_products`` by the parity tests. ``audit_everything``
-    (superuser or staff, OSS's unrestricted users) only orders the rows; what a row shows comes from
-    ``reaches_everything``, and the tests check the two agree.
+    (superuser or staff, OSS's unrestricted users) orders the rows; what a row shows comes from
+    ``reaches_everything`` under OSS authorization and, in RBAC mode, where that function reads each user's roles, from
+    ``audit_everything`` itself (the function ``audit_everything``); the tests check the two agree.
     """
     from dojo.pro.identity.models import ServiceUser  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
@@ -352,7 +505,29 @@ def audit_users(viewer, *, status="active", query=""):
             audit_organization_member=Exists(Product_Type.objects.filter(_reached(member))),
             audit_asset_member=Exists(Product.objects.filter(_reached(member))),
         )
+    if rbac_mode.enabled():
+        users = _audit_rbac_columns(users, viewer, member)
     return users
+
+
+def _audit_rbac_columns(users, viewer, member):
+    """
+    RBAC mode: each user's global roles (their own and their groups', as role names), whether one makes them Elevated,
+    and the names of their groups the viewer can see; all subqueries, so a page still costs the same.
+    """
+    from django.contrib.postgres.expressions import ArraySubquery  # noqa: PLC0415 -- lazy import, postgres only
+
+    from dojo.pro.rbac import member_services  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.models import Dojo_Group_Member, Global_Role  # noqa: PLC0415 -- lazy import, app registry
+
+    roles = Global_Role.objects.filter(Q(user=member) | Q(group__members__user=member), role__isnull=False)
+    groups = Dojo_Group_Member.objects.filter(
+        user=member, group_id__in=member_services.visible_groups(viewer).order_by().values("id"))
+    return users.annotate(
+        audit_global_roles=ArraySubquery(roles.order_by("role__name").values("role__name")),
+        audit_global_elevated=Exists(roles.filter(Q(role__is_owner=True) | Q(group__isnull=False))),
+        audit_groups=ArraySubquery(groups.order_by("group__name").values("group__name")),
+    )
 
 
 def _everything_q():
@@ -394,11 +569,20 @@ def audit_order(users, order):
     return users.order_by(F("audit_everything").asc(), F("audit_sort").asc(nulls_last=True), "username", "id")
 
 
+def audit_everything(user):
+    """
+    ``reaches_everything`` for one ``audit_users`` row. In RBAC mode it is the row's ``audit_everything`` (the same rule
+    as a subquery, which the tests check agrees), so a page costs the same whatever its users hold; under OSS
+    authorization the function itself, which reads no table.
+    """
+    return user.audit_everything if rbac_mode.enabled() else reaches_everything(user)
+
+
 def audit_flags(user, now=None):
     """Pro's flags for one ``audit_users`` row (no query); No Access only when the viewer reaches everything."""
-    everything = reaches_everything(user)
+    everything = audit_everything(user)
     flags = []
-    if user.is_superuser or user.is_staff or user.audit_configuration:
+    if user.is_superuser or user.is_staff or user.audit_configuration or getattr(user, "audit_global_elevated", False):
         flags.append(ELEVATED)
     if hasattr(user, "audit_asset_member") and not everything and not user.audit_organization_member \
             and not user.audit_asset_member:

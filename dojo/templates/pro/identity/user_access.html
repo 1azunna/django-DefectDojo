@@ -26,6 +26,8 @@
         </div>
         <div class="dd-alert dd-alert--info m-0" data-pro-access-reach="{% if summary.superuser %}superuser{% elif summary.reaches_everything %}staff{% else %}members{% endif %}">
             {% if summary.superuser %}{% trans "A superuser reaches everything." %}
+            {% elif rbac and summary.reaches_everything %}{% trans "A global role reaches every organization and asset its permissions allow. The tables list the other roles." %}
+            {% elif rbac %}{% trans "Reaches the Organizations and Assets listed below, each with the role that grants it." %}{% if limited %} {% trans "Only those within your own reach are listed." %}{% endif %}
             {% elif summary.reaches_everything %}{% trans "Staff reach every Organization and Asset and may delete; superuser-only actions are refused." %}
             {% elif limited %}{% trans "Reaches only the Organizations and Assets it is a member of; only those within your own reach are listed below. Membership allows view, edit, add and import on their records; delete needs staff." %}
             {% else %}{% trans "Reaches only the Organizations and Assets listed below. Membership allows view, edit, add and import on their records; delete needs staff." %}{% endif %}
@@ -33,7 +35,8 @@
         {% if not target.is_active %}<div class="dd-alert dd-alert--warn m-0">{% trans "This account is disabled: it cannot sign in or use API tokens, and holds no configuration permission. The access below is what it would have if enabled." %}</div>{% endif %}
         <div class="flex flex-wrap items-center gap-2">
             <span class="font-semibold">{% trans "Global Roles" %}</span>
-            <span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles. Staff is the nearest: it reaches every Organization and Asset.' %}">{% trans "Unavailable" %}</span>
+            {% if rbac %}{% for role in summary.global_roles %}<span class="dd-tag dd-tag--sm dd-tag--neutral" data-global-role="{{ role.role }}">{{ role.role }}{% if role.group_id %} · <a href="{% url 'pro_group' role.group_id %}">{{ role.group_name }}</a>{% elif role.group_hidden %} · {% trans "a group you cannot see" %}{% endif %}</span>{% empty %}<span class="text-text-muted" data-global-role-none>{% trans "None" %}</span>{% endfor %}
+            {% else %}<span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles. Staff is the nearest: it reaches every Organization and Asset.' %}">{% trans "Unavailable" %}</span>{% endif %}
         </div>
         <div class="flex flex-col gap-2">
             <div class="flex flex-wrap items-center gap-2">
@@ -60,9 +63,12 @@
     </div>
 </section>
 
-{% include "pro/identity/_access_table.html" with table=organizations prefix="organizations" title_id="pro-access-organizations-title" kind="organizations" query=organizations_q pages=organizations_pages vias=None limited=limited %}
+{% include "pro/identity/_access_table.html" with table=organizations prefix="organizations" title_id="pro-access-organizations-title" kind="organizations" query=organizations_q pages=organizations_pages vias=organizations_vias limited=limited %}
 {% include "pro/identity/_access_table.html" with table=assets prefix="assets" title_id="pro-access-assets-title" kind="assets" query=assets_q pages=assets_pages vias=assets_vias limited=limited %}
 
+{% if rbac %}
+{% include "pro/identity/_access_groups.html" with table=groups prefix="groups" query=groups_q pages=groups_pages %}
+{% else %}
 <section class="dd-card" aria-labelledby="pro-access-groups-title" data-pro-access-groups>
     <div class="dd-card__header">
         <h2 class="dd-card__title" id="pro-access-groups-title"><i class="fa-solid fa-users text-accent" aria-hidden="true"></i> {% trans "Groups" %}</h2>
@@ -75,6 +81,7 @@
         </div>
     </div>
 </section>
+{% endif %}
 </div>
 {% endif %}
 {% endblock %}

@@ -13,6 +13,14 @@
     <div class="dd-card__body">
         <div class="dd-toolbar flex flex-wrap items-center gap-2 mb-2">
             <a class="dd-btn dd-btn--primary" href="{{ export_url }}" data-pro-audit-export><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Export" %}</a>
+            {% if rbac %}{% for action, action_label, icon in bulk_actions %}
+            <details class="relative" data-pro-menu>
+                <summary class="dd-btn dd-btn--secondary list-none cursor-pointer" data-pro-bulk-menu="{{ action }}"><i class="fa-solid {{ icon }}" aria-hidden="true"></i> {{ action_label }} <i class="fa-solid fa-chevron-down text-xs" aria-hidden="true"></i></summary>
+                <div class="dd-menu absolute left-0 mt-1 w-max z-10">
+                    {% for key, target in bulk.targets.items %}<button type="button" class="dd-menu__item w-full" data-pro-rbac-open="pro-audit-{{ action }}-{{ key }}" data-pro-needs-selection disabled>{% if action == "add" %}{% blocktrans with kind=target.label %}Add to {{ kind }}{% endblocktrans %}{% else %}{% blocktrans with kind=target.label %}Remove from {{ kind }}{% endblocktrans %}{% endif %}</button>{% endfor %}
+                </div>
+            </details>
+            {% endfor %}<span class="text-sm text-text-muted" data-pro-selected-count data-template="{% trans '%(n)s selected' %}"></span>{% endif %}
             <form method="get" class="flex flex-wrap items-center gap-2 flex-1" role="search">
                 <input type="hidden" name="o" value="{{ order }}">
                 <input type="hidden" name="page_size" value="{{ page_size }}">
@@ -30,10 +38,11 @@
         <p class="text-sm text-text-muted">{% trans "Permission Audit shows what each user can reach: their configuration permissions, and the Organizations and Assets their memberships open. Flags mark accounts with elevated access, no access, or no sign-in in 90 days. Counts include only what you can see. Open a user to see where each grant comes from." %}</p>
         {% if timeout %}<div class="dd-alert dd-alert--danger" role="alert" data-pro-access-timeout>{{ timeout }}</div>{% else %}
         {% include "pro/prioritization/_pager.html" with pager_id="top" %}
-        <div class="dd-table-wrap">
+        <div class="dd-table-wrap"{% if rbac %} data-pro-selection="audit"{% endif %}>
             <table class="dd-table">
                 <thead>
                     <tr>
+                        {% if rbac %}<th scope="col" class="w-8"><input type="checkbox" class="dd-checkbox" data-pro-select-all aria-label="{% trans 'Select all on this page' %}"></th>{% endif %}
                         {% for key, label, sortable in columns %}
                             <th scope="col"{% if sortable %} aria-sort="{% if order == key %}ascending{% elif order == '-'|add:key %}descending{% else %}none{% endif %}"{% endif %}>
                                 {% if sortable %}
@@ -49,21 +58,22 @@
                     {% for row in rows %}
                     {% with u=row.user %}
                     <tr data-user-id="{{ u.id }}">
+                        {% if rbac %}<td class="w-8"><input type="checkbox" class="dd-checkbox" value="{{ u.id }}" data-pro-select-row aria-label="{% blocktrans with name=u.username %}Select {{ name }}{% endblocktrans %}"></td>{% endif %}
                         <td style="min-width: 180px"><a href="{% url 'pro_user_access' u.id %}">{{ u.username }}</a>
                             {% if u.first_name or u.last_name %}<div class="text-sm text-text-muted">{{ u.first_name }} {{ u.last_name }}</div>{% endif %}
                             {% if u.audit_service_user %} <span class="dd-tag dd-tag--sm dd-tag--info">{% trans "Service User" %}</span>{% endif %}
                             {% if not u.is_active %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
                         <td><span class="inline-flex flex-wrap gap-1">{% for flag in row.flags %}<span class="dd-tag dd-tag--sm dd-tag--{{ flag.tag }}" data-flag="{{ flag.key }}">{{ flag.label }}</span>{% endfor %}</span></td>
-                        <td><span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles.' %}"></span></td>
+                        <td data-col="global_roles">{% if rbac %}<span class="inline-flex flex-wrap gap-1">{% for name in row.global_roles %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{{ name }}</span>{% endfor %}</span>{% else %}<span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization has no global roles.' %}"></span>{% endif %}</td>
                         <td data-col="configuration">{% if row.configuration is None %}{% trans "All" %}{% else %}{{ row.configuration }}{% endif %}</td>
                         <td data-col="organizations">{% if row.everything %}{% trans "All" %}{% else %}{{ u.audit_organizations }}{% endif %}</td>
                         <td data-col="assets">{% if row.everything %}{% trans "All" %}{% else %}{{ u.audit_assets }}{% endif %}</td>
-                        <td><span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization does not consult groups.' %}"></span></td>
+                        <td data-col="groups">{% if rbac %}{{ row.groups|join:", " }}{% else %}<span class="dd-unavailable" title="{% trans 'Not available in this edition: OSS authorization does not consult groups.' %}"></span>{% endif %}</td>
                         <td class="whitespace-nowrap">{{ u.last_login|date:"M. d, Y h:i A"|default:_("Never") }}</td>
                     </tr>
                     {% endwith %}
                     {% empty %}
-                    <tr><td colspan="8">
+                    <tr><td colspan="{% if rbac %}9{% else %}8{% endif %}">
                         <div class="dd-empty">
                             <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
                             <p class="dd-empty__title">{% trans "No users match" %}</p>
@@ -78,7 +88,9 @@
         {% endif %}
     </div>
 </section>
+{% if rbac %}{% include "pro/identity/_audit_bulk_dialogs.html" %}{% endif %}
 {% endblock %}
 {% block pro_scripts %}
     <script src="{% static "dojo/js/pro/identity.js" %}?v={% static_v "dojo/js/pro/identity.js" %}"></script>
+    {% if rbac %}<script src="{% static 'dojo/js/pro/rbac_selection.js' %}?v={% static_v 'dojo/js/pro/rbac_selection.js' %}"></script>{% endif %}
 {% endblock %}

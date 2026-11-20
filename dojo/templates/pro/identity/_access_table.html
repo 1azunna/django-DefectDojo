@@ -28,8 +28,8 @@
                     <tr data-row-id="{{ row.id }}" data-via="{{ row.via }}">
                         <td>{% if kind == "organizations" %}<a href="{% url 'view_product_type' row.id %}">{{ row.name }}</a>{% else %}<a href="{% url 'view_product' row.id %}">{{ row.name }}</a>{% endif %}
                             {% if row.archived %} <span class="dd-tag dd-tag--sm dd-tag--neutral" title="{% trans 'Archived. OSS authorization still grants this access.' %}">{% trans "Archived" %}</span>{% endif %}</td>
-                        <td><span class="dd-unavailable" title="{% trans 'OSS authorization has no per-object roles: membership allows view, edit, add and import; delete needs staff.' %}"></span></td>
-                        <td>{% if row.via == "organization" %}{% if row.via_id %}{% trans "Organization" %}: <a href="{% url 'view_product_type' row.via_id %}">{{ row.via_name }}</a>{% else %}{% trans "Organization" %}: <span class="text-text-muted">{% trans "one you cannot see" %}</span>{% endif %}{% else %}{% trans "Direct" %}{% endif %}</td>
+                        <td>{% if rbac %}<span data-role>{{ row.role_name }}</span>{% else %}<span class="dd-unavailable" title="{% trans 'OSS authorization has no per-object roles: membership allows view, edit, add and import; delete needs staff.' %}"></span>{% endif %}</td>
+                        <td>{% if row.via == "organization" %}{% if row.via_id %}{% trans "Organization" %}: <a href="{% url 'view_product_type' row.via_id %}">{{ row.via_name }}</a>{% else %}{% trans "Organization" %}: <span class="text-text-muted">{% trans "one you cannot see" %}</span>{% endif %}{% if row.group_id or row.group_hidden %} ({% include "pro/identity/_access_group.html" %}){% endif %}{% elif row.via == "group" %}{% include "pro/identity/_access_group.html" %}{% else %}{% trans "Direct" %}{% endif %}</td>
                     </tr>
                     {% empty %}
                     <tr><td colspan="3" class="text-text-muted">{% if query %}{% trans "Nothing matches the search." %}{% elif kind == "organizations" %}{% trans "No organizations." %}{% else %}{% trans "No assets." %}{% endif %}</td></tr>

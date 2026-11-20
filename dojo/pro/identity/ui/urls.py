@@ -70,4 +70,5 @@ urlpatterns = [
     path("user/permission-audit", access_views.permission_audit, name="pro_permission_audit"),
     path("user/permission-audit/export.csv", access_views.permission_audit_export,
          name="pro_permission_audit_export"),
+    path("user/permission-audit/bulk", access_views.permission_audit_bulk, name="pro_permission_audit_bulk"),
 ]

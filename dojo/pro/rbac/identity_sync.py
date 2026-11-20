@@ -361,6 +361,9 @@ def apply_default_group(user):
         return False
     if row.email_pattern and not re.fullmatch(row.email_pattern, user.email or ""):
         return False
+    # A local user is saved twice on creation (User, then Dojo_User): the second save finds the membership made
+    if Dojo_Group_Member.objects.filter(group=row.group, user=user).exists():
+        return False
     reason = _usable(row, row.group)
     if reason:
         logger.warning("Default group: user %s not added to group %s: %s", user.pk, row.group_id, reason)

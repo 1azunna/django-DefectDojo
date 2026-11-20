@@ -1,0 +1,24 @@
+{% load i18n static display_tags %}{# Add To / Remove From on the Permission Audit (RBAC mode): one dialog per action and kind of target. The selected rows are posted as "ids"; the server checks every user and target pair (member_services). #}
+{% for action, action_label, icon in bulk_actions %}{% for key, target in bulk.targets.items %}
+<dialog class="dd-dialog m-auto w-[min(32rem,calc(100vw-2rem))]" id="pro-audit-{{ action }}-{{ key }}" aria-labelledby="pro-audit-{{ action }}-{{ key }}-title" data-pro-rbac-dialog>
+    <form method="post" action="{% url 'pro_permission_audit_bulk' %}" class="m-0" data-pro-selection-form="audit">
+        {% csrf_token %}<input type="hidden" name="action" value="{{ action }}"><input type="hidden" name="kind" value="{{ key }}"><input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-audit-{{ action }}-{{ key }}-title">{% if action == "add" %}{% blocktrans with kind=target.label %}Add to {{ kind }}{% endblocktrans %}{% else %}{% blocktrans with kind=target.label %}Remove from {{ kind }}{% endblocktrans %}{% endif %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon dd-btn--sm" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-regular fa-circle-xmark" aria-hidden="true"></i></button></div>
+        <div class="dd-dialog__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted"><span data-pro-selected-count data-template="{% trans '%(n)s users selected.' %}"></span> {% trans "Each user and target is its own change, with its own permission check; a refused one is named afterwards with the reason." %}</p>
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{{ target.label }} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="targets" class="dd-select" multiple required>
+                    {% for choice in target.choices %}<option value="{{ choice.id }}">{{ choice.name }}</option>{% endfor %}
+                </select>
+            </label>
+            {% if action == "add" %}
+            <label class="m-0 flex flex-col gap-1 font-normal"><span class="text-sm font-semibold">{% trans "Role" %} <i class="dd-required" aria-hidden="true">*</i></span>
+                <select name="role" class="dd-select" required><option value="">{% trans "Select a role" %}</option>{% for role in bulk.roles %}<option value="{{ role.id }}">{{ role.name }}</option>{% endfor %}</select>
+            </label>
+            {% endif %}
+        </div>
+        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--secondary" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="submit" class="dd-btn {% if action == 'add' %}dd-btn--primary{% else %}dd-btn--danger{% endif %}">{% trans "Submit" %}</button></div>
+    </form>
+</dialog>
+{% endfor %}{% endfor %}
+<script src="{% static 'dojo/js/pro/rbac_access.js' %}?v={% static_v 'dojo/js/pro/rbac_access.js' %}"></script>
