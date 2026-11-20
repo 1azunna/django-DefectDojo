@@ -909,6 +909,7 @@ AUTHENTICATION_BACKENDS = (
     "dojo.pro.identity.sso.backends.ProGitLabOAuth2",
     "dojo.pro.identity.sso.backends.ProGithubEnterpriseOAuth2",
     "dojo.pro.identity.sso.saml.ProSamlBackend",  # Pro: SAML 2.0 (4.6), session-only; imports without pysaml2
+    "dojo.pro.identity.sso.ldap_auth.ProLDAPBackend",  # Pro: LDAP (4.6, BETA), password form only; imports without python-ldap
 )
 SOCIAL_AUTH_URL_NAMESPACE = "social"
 SOCIAL_AUTH_SANITIZE_REDIRECTS = True

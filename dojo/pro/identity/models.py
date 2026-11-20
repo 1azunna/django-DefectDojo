@@ -328,6 +328,31 @@ class SamlIdentity(models.Model):
         return f"SAML identity of user {self.user_id}"
 
 
+class LdapIdentity(models.Model):
+
+    """
+    A directory entry (the server's host and the entry's identifier: entryUUID, objectGUID or the DN) linked to an
+    account: a returning LDAP user is found by it only. ``identity_key`` is the SHA-256 of both, which is also the uid
+    of its ``SSOIdentityTombstone`` (provider ``ldap``) once the link is deleted. Linking one marks the account
+    SSO-linked (signals.py). ``dn`` is the entry's DN at the last sign-in, for display only.
+    """
+
+    user = models.ForeignKey("dojo.Dojo_User", on_delete=models.CASCADE, related_name="+")
+    identity_key = models.CharField(max_length=64, unique=True)
+    server = models.CharField(max_length=255)
+    entry_id = models.CharField(max_length=1024)
+    dn = models.CharField(max_length=1024, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_login_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("LDAP Identity")
+        verbose_name_plural = _("LDAP Identities")
+
+    def __str__(self):
+        return f"LDAP identity of user {self.user_id}"
+
+
 class SamlAssertionUse(models.Model):
 
     """

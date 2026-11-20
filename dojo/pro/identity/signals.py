@@ -20,6 +20,7 @@ from dojo.pro.identity import mfa, providers, service_users, sign_ins
 from dojo.pro.identity.constants import SERVICE_OSS_TOKEN_REFUSED, SERVICE_SIGN_IN_REFUSED, SETTINGS_CACHE_KEY
 from dojo.pro.identity.models import (
     IdentityProviderConfig,
+    LdapIdentity,
     MFADevice,
     MFASettings,
     SamlIdentity,
@@ -140,6 +141,8 @@ def tombstone_sso_identities(sender, instance, **kwargs):
     identities = list(instance.social_auth.values_list("provider", "uid"))
     identities += [("saml", key) for key in SamlIdentity.objects.filter(user_id=instance.pk)
                    .values_list("identity_key", flat=True)]
+    identities += [("ldap", key) for key in LdapIdentity.objects.filter(user_id=instance.pk)
+                   .values_list("identity_key", flat=True)]
     if identities:
         SSOIdentityTombstone.objects.bulk_create(
             [SSOIdentityTombstone(provider=provider, uid=uid, user_id=instance.pk, username=instance.username[:150])
@@ -198,4 +201,31 @@ def tombstone_saml_identity(sender, instance, origin=None, **kwargs):
     username = Dojo_User.objects.filter(pk=instance.user_id).values_list("username", flat=True).first() or ""
     SSOIdentityTombstone.objects.bulk_create(
         [SSOIdentityTombstone(provider="saml", uid=instance.identity_key, user_id=instance.user_id,
+                              username=username[:150])], ignore_conflicts=True)
+
+
+@receiver(pre_save, sender=LdapIdentity, dispatch_uid="pro_identity_ldap_no_service_user")
+def refuse_ldap_service_user(sender, instance, **kwargs):
+    """A service user is never linked to an LDAP identity (the sign-in is rolled back and refused)."""
+    if service_users.is_service_user(instance.user_id):
+        raise ServiceUserRefused(str(SERVICE_SIGN_IN_REFUSED))
+
+
+@receiver(post_save, sender=LdapIdentity, dispatch_uid="pro_identity_ldap_linked_account")
+def mark_ldap_linked_account(sender, instance, created, **kwargs):
+    """As for an SSO association: the account is SSO-linked for good and never linked by email again."""
+    if created:
+        SSOLinkedAccount.objects.get_or_create(user_id=instance.user_id, defaults={"provider": "ldap"})
+
+
+@receiver(pre_delete, sender=LdapIdentity, dispatch_uid="pro_identity_ldap_tombstone")
+def tombstone_ldap_identity(sender, instance, origin=None, **kwargs):
+    """A deleted LDAP link leaves its identity's tombstone (uid: the identity key), as for an SSO association."""
+    origin_model = origin.model if isinstance(origin, QuerySet) else type(origin)
+    if not issubclass(origin_model, get_user_model()):
+        SSOLinkedAccount.objects.get_or_create(user_id=instance.user_id, defaults={
+            "provider": "ldap", "first_linked_at": instance.created_at or timezone.now()})
+    username = Dojo_User.objects.filter(pk=instance.user_id).values_list("username", flat=True).first() or ""
+    SSOIdentityTombstone.objects.bulk_create(
+        [SSOIdentityTombstone(provider="ldap", uid=instance.identity_key, user_id=instance.user_id,
                               username=username[:150])], ignore_conflicts=True)

@@ -268,8 +268,11 @@ def configured_sso_providers():
 
 
 def enabled_sign_in_providers():
-    """Sign-in providers a user could sign in with right now (configured and their library installed)."""
-    return [p for p in provider_catalog() if p.enabled and p.kind == "authentication"]
+    """
+    Sign-in providers a user could sign in with right now (configured and their library installed), without the
+    password form: LDAP signs in through it, so it is no way in once password login is off.
+    """
+    return [p for p in provider_catalog() if p.enabled and p.kind == "authentication" and not p.password_form]
 
 
 @dataclass(frozen=True)

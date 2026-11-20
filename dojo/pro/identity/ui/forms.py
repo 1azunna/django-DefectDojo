@@ -372,6 +372,131 @@ class SamlKeyPairForm(forms.Form):
 
 
 # ---------------------------------------------------------------------------
+# LDAP (P4 4.6, BETA): Pro's LDAP Settings card, in its order
+# ---------------------------------------------------------------------------
+
+class LdapSettingsForm(forms.Form):
+
+    """
+    The LDAP page. The bind password is write-only (never rendered) and required again when the server URI or bind
+    DN changes; the transport rule is checked here, as at every connection.
+    """
+
+    server_uri = forms.CharField(
+        label=_("Server URI"), max_length=1024,
+        help_text=_("One server, such as ldaps://ldap.example.com:636. Use ldaps://, or ldap:// with StartTLS."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off",
+                                      "placeholder": "ldaps://ldap.example.com:636"}))
+    bind_dn = forms.CharField(
+        label=_("Bind DN"), max_length=1024,
+        help_text=_("The service account that searches for users, such as cn=defectdojo,ou=services,dc=example,dc=com."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off"}))
+    bind_password = forms.CharField(
+        label=_("Bind Password"), required=False, max_length=1024, strip=False,
+        help_text=_("Stored encrypted and never shown again. Leave blank to keep the saved password."),
+        widget=forms.PasswordInput(render_value=False, attrs={"class": "dd-input", "autocomplete": "new-password"}))
+    user_search_base = forms.CharField(
+        label=_("User Search Base"), max_length=1024,
+        help_text=_("Where users are searched, such as ou=people,dc=example,dc=com."),
+        widget=forms.TextInput(attrs={"class": "dd-input", "autocomplete": "off"}))
+    user_search_filter = forms.CharField(
+        label=_("User Search Filter"), max_length=1024,
+        help_text=_("Must contain %(user)s, which is replaced by the escaped username: (uid=%(user)s) or "
+                    "(sAMAccountName=%(user)s). Exactly one entry must match."),
+        widget=forms.TextInput(attrs={"class": "dd-input font-mono", "autocomplete": "off",
+                                      "placeholder": "(uid=%(user)s)"}))
+    id_attribute = forms.ChoiceField(
+        label=_("Entry Identifier"),
+        help_text=_("How a returning user's directory entry is recognised. entryUUID and objectGUID survive renames; "
+                    "the DN does not."),
+        widget=forms.Select(attrs={"class": "dd-select"}))
+    start_tls = _checkbox(_("Use StartTLS"), _("Upgrade an ldap:// connection to TLS before binding. The server's "
+                                               "certificate is always verified."))
+    allow_plain_ldap = _checkbox(_("Allow Plain LDAP"),
+                                 _("Send the bind password and users' passwords unencrypted over ldap:// without "
+                                   "StartTLS. Allowed only for a server whose addresses are all private."))
+    always_update_user = _checkbox(_("Always Update User"),
+                                   _("Refresh the mapped first name, last name and email at every sign-in."))
+    create_unknown_user = _checkbox(_("Create Unknown User"),
+                                    _("Create an account, with no role or permission, for a directory user with no "
+                                      "matching account. A username never links an existing account."))
+    enabled = _checkbox(_("Enable LDAP"), _("Accept directory usernames and passwords on the login page's form."))
+
+    def __init__(self, row, *args, **kwargs):
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import
+
+        saved = ldap_auth.values(row) if row else {}
+        initial = {**ldap_auth.BOOLEAN_DEFAULTS, "id_attribute": "entryUUID",
+                   "user_search_filter": ldap_auth.DEFAULT_FILTER,
+                   **{name: saved[name] for name in self.base_fields if name in saved},
+                   "enabled": bool(row and row["enabled"])}
+        kwargs.setdefault("initial", initial)
+        super().__init__(*args, **kwargs)
+        self.row = row
+        self.saved = saved
+        self.fields["id_attribute"].choices = ldap_auth.ID_ATTRIBUTES
+
+    def clean_server_uri(self):
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import
+
+        try:
+            return ldap_auth.normalized_uri(self.cleaned_data.get("server_uri"))
+        except ldap_auth.ConfigError as error:
+            raise forms.ValidationError(str(error)) from error
+
+    def clean_user_search_filter(self):
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import
+
+        try:
+            return ldap_auth.clean_filter(self.cleaned_data.get("user_search_filter"))
+        except ldap_auth.ConfigError as error:
+            raise forms.ValidationError(str(error)) from error
+
+    def clean(self):
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import
+
+        cleaned = super().clean()
+        for name in ("bind_dn", "user_search_base"):
+            cleaned[name] = (cleaned.get(name) or "").strip()
+        if "server_uri" not in self.errors:
+            try:
+                ldap_auth.connection_plan(cleaned)
+            except ldap_auth.ConfigError as error:
+                self.add_error("server_uri", str(error))
+        if self.errors:
+            return cleaned
+        if not cleaned.get("bind_password"):
+            if not (self.row and self.row.get("secret")):
+                self.add_error("bind_password", _("Enter the bind password."))
+            elif self.row.get("secret_binding") != ldap_auth.secret_binding(cleaned):
+                self.add_error("bind_password", _("Enter the bind password again: the server URI or bind DN changed."))
+        return cleaned
+
+    def values(self):
+        names = ("server_uri", "bind_dn", "user_search_base", "user_search_filter", "id_attribute", "start_tls",
+                 "allow_plain_ldap", "always_update_user", "create_unknown_user")
+        return {name: self.cleaned_data.get(name) for name in names}
+
+
+class LdapAttributeMappingForm(ClaimMappingForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["claim"].label = _("LDAP Attribute")
+
+    def clean_claim(self):
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import
+
+        try:
+            return ldap_auth.clean_attribute_name(self.cleaned_data.get("claim"))
+        except ldap_auth.ConfigError as error:
+            raise forms.ValidationError(str(error)) from error
+
+
+LdapAttributeMappingFormSet = forms.formset_factory(LdapAttributeMappingForm, formset=BaseSamlAttributeMappingFormSet,
+                                                    extra=0, can_delete=True, max_num=20, validate_max=True)
+
+
+# ---------------------------------------------------------------------------
 # Service users (P4 4.1)
 # ---------------------------------------------------------------------------
 

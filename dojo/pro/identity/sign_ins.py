@@ -12,6 +12,7 @@ and the MCP consent view.
 from functools import wraps
 
 from dojo.pro.identity import ledger
+from dojo.pro.identity.sso.ldap_auth import BACKEND_PATH as LDAP_BACKEND
 
 API_TOKEN_URL_NAME = "api-token-auth"  # noqa: S105 -- a URL name, not a token
 API_TOKEN_BACKEND = "api-token-auth"  # noqa: S105 -- a ledger backend value, not a token
@@ -62,7 +63,7 @@ def signed_in(request, user):
     from dojo.pro.identity.models import LoginAttempt  # noqa: PLC0415 -- lazy import, app registry
 
     route = password_route(request)
-    if route is not None:
+    if route is not None and getattr(user, "backend", "") != LDAP_BACKEND:  # LDAP records its own (backend ldap)
         ledger.record_sign_in(request, password_kind(request), route, LoginAttempt.SUCCESS, user=user)
 
 

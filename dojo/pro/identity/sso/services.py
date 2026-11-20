@@ -135,3 +135,54 @@ def remove_saml_key_pair(user=None):
         row.updated_by = user
         row.save()
     return row
+
+
+# ---------------------------------------------------------------------------
+# LDAP (P4 4.6, BETA): the only writers of the ldap row
+# ---------------------------------------------------------------------------
+
+LDAP_KEPT = ("connection_test",)  # settings only these writers change
+
+
+def _ldap_row():
+    from dojo.pro.identity.models import IdentityProviderConfig  # noqa: PLC0415 -- lazy import, app registry
+
+    return (IdentityProviderConfig.objects.select_for_update().filter(key="ldap").first()
+            or IdentityProviderConfig(key="ldap"))
+
+
+def save_ldap(values, *, bind_password, attribute_mapping, enabled, user=None):
+    """
+    Save the LDAP page. A non-empty ``bind_password`` replaces the stored one, encrypted and bound to this server URI
+    and bind DN; an empty one keeps the stored password, usable only while both are unchanged (the form requires it
+    again otherwise). A changed server URI or bind DN drops the last Test Connection result.
+    """
+    from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import, ldap_auth.py imports providers
+
+    with transaction.atomic():
+        row = _ldap_row()
+        previous = row.settings or {}
+        same_server = all(previous.get(name) == values.get(name) for name in ("server_uri", "bind_dn"))
+        kept = {name: previous[name] for name in LDAP_KEPT if name in previous and same_server}
+        row.settings = {**kept, **values}
+        if bind_password:
+            row.secret = dojo_crypto_encrypt(bind_password)
+            row.secret_binding = ldap_auth.secret_binding(row.settings)
+            row.secret_updated_at = timezone.now()
+        row.enabled = bool(enabled)
+        row.claim_mapping = [{"claim": m["claim"], "field": m["field"]} for m in attribute_mapping]
+        row.updated_by = user
+        row.save()
+    return row
+
+
+def store_ldap_connection_test(checks):
+    """The Celery Test Connection's result, kept on the row until the server URI or bind DN changes."""
+    with transaction.atomic():
+        row = _ldap_row()
+        if row.pk is None:
+            return False
+        row.settings = {**(row.settings or {}), "connection_test": {"at": timezone.now().isoformat(),
+                                                                    "checks": list(checks)}}
+        row.save(update_fields=["settings", "updated_at"])
+    return True

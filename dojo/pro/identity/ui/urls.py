@@ -1,7 +1,7 @@
 from django.urls import include, path
 
 from dojo.pro.identity.sso import saml_views as saml_sign_in
-from dojo.pro.identity.ui import access_views, saml_views, service_user_views, sso_views, views
+from dojo.pro.identity.ui import access_views, ldap_views, saml_views, service_user_views, sso_views, views
 
 urlpatterns = [
     path("settings/mfa", views.mfa_settings, name="pro_mfa_settings"),
@@ -29,6 +29,8 @@ urlpatterns = [
     path("settings/saml/initial", saml_views.saml_settings_data, name="pro_sso_saml_settings_data"),
     path("settings/saml/key-pair", saml_views.saml_key_pair, name="pro_sso_saml_key_pair"),
     path("settings/saml/refresh-metadata", saml_views.saml_refresh_metadata, name="pro_sso_saml_refresh_metadata"),
+    path("settings/ldap", ldap_views.ldap_settings, name="pro_sso_ldap_settings"),
+    path("settings/ldap/test-connection", ldap_views.ldap_test_connection, name="pro_sso_ldap_test_connection"),
     path("settings/sso/<slug:key>/validate", sso_views.validate_settings, name="pro_sso_validate"),
     path("settings/login/login-attempts", sso_views.login_attempts, name="pro_login_attempts"),
     path("settings/login/login-attempts/capture", sso_views.login_attempts_capture, name="pro_login_attempts_capture"),

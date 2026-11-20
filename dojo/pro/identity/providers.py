@@ -11,8 +11,12 @@ instance's state:
 - SAML (P4 4.6) has its own page and the same row (sso/saml.py): ``configured`` = an entity ID, at least one
   attribute mapping and parsed IdP metadata; ``installed`` = pysaml2, djangosaml2, xmlschema and xmlsec1 present;
   ``enabled`` = both and its Enable box ticked.
-- LDAP and SCIM have no page yet: ``configured`` = their library backend is listed in AUTHENTICATION_BACKENDS
-  (or INSTALLED_APPS for SCIM) by local settings; ``enabled`` = configured and the library installed.
+- LDAP (P4 4.6, BETA) has its own page and row (sso/ldap_auth.py): ``configured`` = server URI, bind DN with its
+  bound password, search base and filter, and at least one attribute mapping; ``installed`` = python-ldap present;
+  ``enabled`` = both and its Enable box ticked. It signs users in through the password form (``password_form``), so
+  it has no login button and does not count as a way to sign in without password login.
+- SCIM has no page yet: ``configured`` = its library app is listed in INSTALLED_APPS by local settings; ``enabled``
+  = configured and the library installed.
 
 Rows are read at most once per request or task (``dojo.caching``; ``signals.py`` drops the cache on save/delete).
 Nothing here reads a row's secret except ``client_secret()``.
@@ -32,6 +36,7 @@ from dojo.utils import prepare_for_view
 ROWS_CACHE_KEY = "dojo.pro.identity.sso_providers"
 OIDC = "oidc"
 SAML = "saml"
+LDAP = "ldap"
 
 # The claims OIDC maps by default, and the DefectDojo fields a claim may feed
 STANDARD_CLAIMS = (("preferred_username", "username"), ("email", "email"), ("given_name", "first_name"),
@@ -81,6 +86,7 @@ class ProviderSpec:
     button_text: str = ""
     button_text_field: str = ""       # a field whose value replaces button_text (Keycloak)
     group_label: str = ""             # the provider's own label for "Enable Group Mapping" ("" = none offered)
+    password_form: bool = False       # signs in through the username and password form (no button of its own)
 
     @property
     def callback_path(self):
@@ -177,10 +183,10 @@ SPECS = (
                       placeholder="https://github.example.com/api/v3")),
            ("url", "api_url"), _("Enable GitHub Enterprise OAuth"), _("Login With GitHub")),
     ProviderSpec(
-        key="ldap", name="LDAP", protocol="LDAP", kind="authentication", beta=True, icon="fa-solid fa-sitemap",
-        docs_slug="ldap", settings_route="settings/ldap", backend="django_auth_ldap.backend.LDAPBackend",
-        module="django_auth_ldap", package="django-auth-ldap",
-        settings_names=("AUTH_LDAP_SERVER_URI", "AUTH_LDAP_BIND_DN", "AUTH_LDAP_USER_SEARCH")),
+        key=LDAP, name="LDAP", protocol="LDAP", kind="authentication", beta=True, icon="fa-solid fa-sitemap",
+        docs_slug="ldap", settings_route="settings/ldap", page=True,
+        backend="dojo.pro.identity.sso.ldap_auth.ProLDAPBackend", module="ldap", package="python-ldap",
+        enable_label=_("Enable LDAP"), group_label=_("Enable Group Mapping"), password_form=True),
     ProviderSpec(
         key="scim", name="SCIM Provisioning", protocol="SCIM 2.0", kind="provisioning", beta=True,
         icon="fa-solid fa-users-gear", docs_slug="scim", settings_route="settings/scim", backend="django_scim",
@@ -242,6 +248,8 @@ class ProviderState:
                 return reverse("pro_sso_oidc_settings")
             if self.spec.key == SAML:
                 return reverse("pro_sso_saml_settings")
+            if self.spec.key == LDAP:
+                return reverse("pro_sso_ldap_settings")
             return f"{reverse('pro_sso_oauth_settings')}?provider={self.spec.query_value}"
         except NoReverseMatch:
             return ""
@@ -296,7 +304,23 @@ def _saml_state(spec, row, is_installed):
                          has_secret=saml.has_key_pair(row))
 
 
+def _ldap_state(spec, row, is_installed):
+    from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import, ldap_auth.py imports this module
+
+    if row is None:
+        return ProviderState(spec=spec, installed=is_installed, configured=False, enabled=False)
+    configured = ldap_auth.configured(row)
+    return ProviderState(spec=spec, installed=is_installed, configured=configured,
+                         enabled=configured and is_installed and bool(row["enabled"]), values=ldap_auth.values(row),
+                         has_secret=ldap_auth.has_bind_password(row))
+
+
 def provider_state(spec, rows=None):
+    if spec.key == LDAP:
+        from dojo.pro.identity.sso import ldap_auth  # noqa: PLC0415 -- lazy import, ldap_auth.py imports this module
+
+        rows = saved_rows() if rows is None else rows
+        return _ldap_state(spec, rows.get(spec.key), ldap_auth.available())
     if spec.key == SAML:
         from dojo.pro.identity.sso import saml  # noqa: PLC0415 -- lazy import, saml.py imports this module
 
@@ -326,9 +350,10 @@ def get_provider(key):
 
 
 def enabled_sso_providers():
-    """The SSO providers a user can sign in with right now, in registry order (the login buttons)."""
+    """The SSO providers a user can sign in with right now, in registry order (the login buttons; not LDAP)."""
     rows = saved_rows()
-    return [state for state in (provider_state(spec, rows) for spec in PAGE_SPECS) if state.enabled]
+    return [state for state in (provider_state(spec, rows) for spec in PAGE_SPECS if not spec.password_form)
+            if state.enabled]
 
 
 def enabled_state_for_backend(backend_name):

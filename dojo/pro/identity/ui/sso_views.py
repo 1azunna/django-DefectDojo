@@ -114,6 +114,10 @@ def validate_settings(request, key):
         from dojo.pro.identity.ui.saml_views import validate_saml  # noqa: PLC0415 -- lazy import, import cycle
 
         return validate_saml(request)
+    if spec.key == providers.LDAP:
+        from dojo.pro.identity.ui.ldap_views import validate_ldap  # noqa: PLC0415 -- lazy import, import cycle
+
+        return validate_ldap(request)
     row = _row(spec)
     form = ProviderSettingsForm(spec, row, request.POST)
     form.is_valid()
