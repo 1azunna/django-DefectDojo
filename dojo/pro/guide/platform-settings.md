@@ -1005,6 +1005,11 @@ a preset targets SLA configurations, which assets then point at. A preview is no
 History lists applications only. A preset may update an existing configuration (Pro only creates), behind a confirm
 step when the configuration is the default or used by any asset. Pages are server-rendered (no dialogs).
 
+**Built** (2026-11-22, PROGRESS "Framework Presets"): as above, in `dojo/pro/compliance/preset_registry.py`,
+`presets.py` and `ui/preset_views.py`, migration `pro_compliance.0004_framework_presets`. Revert asks in the page's
+confirm dialog before it posts. Apply dispatches OSS's recalculation from inside `SLA_Configuration.save()`, within the
+apply transaction, as the Pro SLA page's own save does; the saves run last so the commit follows at once.
+
 **Done when.**
 - Tests in new `unittests/pro/test_compliance_presets.py`: registry values equal the cited numbers; a preview GET
   writes nothing (captured queries); Apply writes exactly the planned rows in one transaction and nothing on a failure;
