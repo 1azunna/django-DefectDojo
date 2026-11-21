@@ -51,6 +51,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Layout Defaults (`/settings/layout-defaults`) | P3 | M | none | yes: confirm that restricting layout customization is wanted |
 | Appearance: instance colours, Legacy preset, Legibility | P3 | M | none | yes: the Legacy preset's palette, and whether to support Pro's Neutral Tint |
 | Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
+| Framework Presets (`/settings/framework-presets`) | P6 | M | Scan Cadence, Risk-based SLA | decided (Q3, Q18): preset content from the public framework text in the fork's own wording; superuser-only, no flag |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
 | Customizable Page Layouts (all six object pages) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first (part 2), the other five in part 3 |
 
@@ -898,6 +899,124 @@ Profile").** Targeted Risk Analyses and PCI Scan Evidence are not built; CRA Art
 
 **Watch for.** These pages record what people did and when; they never claim a submission happened, and nothing is
 sent to any authority from DefectDojo.
+
+## Framework Presets (`/settings/framework-presets`)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22, `/ui/settings/framework-presets`, with
+`GET /api/vue/framework_presets/` and `GET /api/vue/preset_applications/`; every non-GET request was blocked, so no
+preview was recorded on the demo. Pro's public docs have no page for it). Rail: SETTINGS › Finding Workflow ›
+**Framework Presets** (BETA tag), after Service Level Agreements. Pro gates it behind the `framework_presets` flag.
+- One card per bundled preset (UK Cyber Essentials; Australian Essential Eight), each naming the scheme, its version and
+  publisher, a summary, and Details, Use Preset and Export buttons; Import Preset in the header. Details lists what the
+  preset installs per section (SLA configuration, scan cadence policy, response policy, checks, tag conventions) with a
+  note for each, plus "Check Answers" (counts such as active Critical and High findings older than 14 days).
+- Use Preset opens a dialog: a Variant select (Essential Eight: Maturity Level One, Two, Three), then "Preview Plan"
+  ("Nothing is written until the exact changes have been reviewed"). The plan lists each item with an action (create,
+  update, skip) and a reason, and the current and proposed values.
+- History table (Preset, Variant, Scope, Status, Date, By; a ⋮ menu with Details): every preview and every
+  application, newest first. Revert restores what an application changed and removes what it created, unless a row was
+  edited since. Drift (`drifted`, `drift_detected_at`) is recorded per application.
+- Applying "never moves an asset onto a new SLA configuration": it creates a configuration and leaves pointing assets
+  at it as a manual step. Pro's scan cadence policies are installed disabled; on the demo the plan skips them ("not
+  wired on this release yet").
+- Pro's Cyber Essentials preset cites v3.2 (April 2025) and installs a 30-day cadence policy the scheme does not ask
+  for. Its Essential Eight preset cites the November 2023 model and installs a fortnightly scan of untrusted-content
+  applications at Maturity Level One, where the model says weekly. The fork does not copy Pro's text or numbers; it
+  takes both from the published sources below.
+
+**Sources (checked 2026-11-22; cited here, never in the UI as a claim).**
+- NCSC, *Cyber Essentials: Requirements for IT Infrastructure v3.3*, April 2026 (current since 27 April 2026;
+  https://www.ncsc.gov.uk/cyberessentials/resources), Security Update Management: software must be licensed and
+  supported, removed when unsupported, and "updated, including vulnerability fixes, within 14 days of release" where
+  the update fixes vulnerabilities the vendor calls critical or high risk, has a CVSS v3 base score of 7 or above, or
+  comes with no severity from the vendor. Applying every update within 14 days is recommended, not mandatory. The
+  scheme sets no scanning interval.
+- ASD, *Essential Eight Maturity Model*, November 2023 (the current edition on cyber.gov.au; read from the Internet
+  Archive copy of 2026-10-20, because cyber.gov.au refused the connection), Patch applications and Patch operating
+  systems:
+  | Asset class | ML1 | ML2 | ML3 |
+  |---|---|---|---|
+  | Online services; internet-facing servers and network devices | scan daily; 48 hours if vendor-critical or a working exploit exists, otherwise two weeks | same | same |
+  | Office suites, browsers and extensions, email clients, PDF software, security products ("untrusted-content applications") | scan weekly; two weeks | scan weekly; two weeks | scan weekly; 48 hours if vendor-critical or exploit, otherwise two weeks |
+  | Other applications | no requirement | scan fortnightly; one month | scan fortnightly; one month |
+  | Workstations, non-internet-facing servers and network devices (OS); drivers and firmware from ML3 | scan fortnightly; one month | scan fortnightly; one month | scan fortnightly; 48 hours if vendor-critical or exploit, otherwise one month |
+
+**Build (as built in this fork).**
+- Registry in code, `dojo/pro/compliance/presets.py`: each preset has a key, its own definition version, the source
+  (title, version, publisher, URL), our own summary, its SLA items, cadence items and the requirements this fork cannot
+  express ("Not available here", with the reason). Essential Eight has variants `ml1`, `ml2`, `ml3`.
+  - **UK Cyber Essentials** (`uk_cyber_essentials`): one SLA configuration "UK Cyber Essentials": Critical 14 and
+    High 14, enforced. Medium and Low are not governed: a new configuration takes the default configuration's day
+    counts with enforcement off, and an existing one keeps its Medium and Low. No cadence policy (the scheme sets no
+    interval).
+  - **Australian Essential Eight** (`au_essential_eight`): three SLA configurations per maturity level, one per asset
+    class, because an SLA configuration is chosen per asset and the model's windows depend on asset class. Severity
+    stands in for the vendor's assessment (Critical = assessed critical; High, Medium and Low = non-critical); "48
+    hours" is 2 days, "two weeks" 14, "one month" 30:
+    | Configuration | ML1 | ML2 | ML3 |
+    |---|---|---|---|
+    | Online services | 2 / 14 / 14 / 14 | 2 / 14 / 14 / 14 | 2 / 14 / 14 / 14 |
+    | Untrusted-content applications | 14 / 14 / 14 / 14 | 14 / 14 / 14 / 14 | 2 / 14 / 14 / 14 |
+    | Other systems (other applications, workstation and internal OS) | 30 / 30 / 30 / 30 | 30 / 30 / 30 / 30 | 2 / 30 / 30 / 30 |
+    (Critical / High / Medium / Low days, all enforced.) One scan cadence policy per level, "scan every asset at least
+    every 14 days", scope All, installed disabled with alerts off. Not available here: the 48-hour window when a
+    working exploit exists (needs exploit-aware deadlines; the risk-based SLA's Cap by KEV due date uses CISA's KEV
+    date, not 48 hours, so presets leave it off), the daily and weekly scans by asset class (Scan Cadence cannot scope
+    by internet exposure or application type), removal of unsupported software (no support data). Cyber Essentials
+    lists the last one too.
+- Page `pro_framework_presets` (`settings/framework-presets`): one card per preset (source, version, summary, a
+  "Details" disclosure listing every item, the unavailable items and the "aligns, does not certify" note) with a
+  Preview button; History table of applications with status, drift and a link to each application.
+- Preview `pro_framework_preset_preview` (`settings/framework-presets/<key>`, GET, writes nothing): a variant select
+  and, per SLA item, a target select: create the preset's named configuration (default when no configuration has that
+  name) or update an existing configuration (default when one has the preset's name). The plan table shows, per item,
+  the action, the current and proposed value of each governed field with changed fields marked, and for an existing
+  target how many assets use it and whether it is the default. A target the default configuration or one any asset
+  uses needs the "I understand" confirm checkbox on Apply. Cadence items show create or skip (a policy with that name
+  exists).
+- Apply `pro_framework_preset_apply` (POST, CSRF, superuser): re-plans from the posted variant and targets and refuses
+  if the plan's fingerprint (current values of every target) differs from the previewed one, if a target is still
+  recalculating (`async_updating`), if a new configuration's name is taken, or if confirmation is missing. One
+  `transaction.atomic()` under `pghistory.context(source="pro_framework_preset", ...)`: locks the targets, writes the
+  `FrameworkPresetApplication` row and one `FrameworkPresetChange` per item (object id, name, the governed values
+  before and after), creates cadence policies, then saves SLA configurations through `SLA_Configuration.save()` as the
+  OSS and Pro SLA pages do, so OSS sets `async_updating` and dispatches
+  `async_update_sla_expiration_dates_sla_config_sync` for the changed severities exactly as on a manual edit. A new
+  configuration is never assigned to any asset.
+- Revert `pro_framework_preset_revert` (POST, CSRF, superuser), from the application page
+  `pro_framework_preset_application`: refused as a whole, naming each item, if any governed value changed since the
+  apply, an updated configuration was deleted, a target is recalculating, or a created configuration is used by an
+  asset. Otherwise, atomically: updated configurations get their before values through the model save, created
+  configurations and cadence policies are deleted, and the application is marked reverted (by, at). A cadence policy's
+  Enabled and Alert switches are the user's to change and do not count as drift.
+- Drift: computed when the page is read (two queries for all applied applications): an applied item whose governed
+  values differ from what was applied, or whose object is gone, is listed with each field's applied and current value.
+- Access (Q18): no flag; every route is superuser-only (403 otherwise, RBAC mode on or off), because a preset changes
+  instance-wide SLA configurations and cadence policies. Nav item `finding_workflow.framework_presets` after Service
+  Level Agreements, visible to superusers.
+- Audit: `FrameworkPresetApplication` and `FrameworkPresetChange` are pghistory-tracked; the OSS saves run inside the
+  pghistory context above.
+
+**Deviations from Pro.** Content is the fork's own reading of the current sources (CE v3.3, not v3.2; E8 weekly
+scans of untrusted-content applications at ML1; three asset-class configurations per Essential Eight level instead of
+one, with the vendor-critical 48 hours as a 2-day Critical window), and no 30-day Cyber Essentials cadence policy.
+No checks, check answers, response policy, tag conventions, Import or Export, and no instance/organization/asset scope:
+a preset targets SLA configurations, which assets then point at. A preview is not recorded (GET writes nothing), so
+History lists applications only. A preset may update an existing configuration (Pro only creates), behind a confirm
+step when the configuration is the default or used by any asset. Pages are server-rendered (no dialogs).
+
+**Done when.**
+- Tests in new `unittests/pro/test_compliance_presets.py`: registry values equal the cited numbers; a preview GET
+  writes nothing (captured queries); Apply writes exactly the planned rows in one transaction and nothing on a failure;
+  an updated configuration dispatches the same OSS recalculation a manual edit does; the confirm step, the stale-plan,
+  recalculating and taken-name refusals; Revert restores the exact before values and deletes what was created; Revert
+  after a manual change is refused and changes nothing; drift lists the changed fields; superuser-only with RBAC mode
+  on and off; the page's query count does not grow with applications.
+- Nav conformance, ruff, check and makemigrations as for the other pages.
+
+**Watch for.** Never say a preset makes an instance compliant or certified: it aligns SLA deadlines and scan cadence
+with the scheme's published timeframes. Never point an asset at a configuration, and never change a configuration that
+assets use without the confirm step.
 
 ## Form Configuration (`/settings/form-configuration`)
 
