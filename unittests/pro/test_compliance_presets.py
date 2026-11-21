@@ -355,6 +355,20 @@ class PresetPagesTest(PresetWorld, DojoTestCase):
             self.client.post(revert)
         self.assertEqual((7, 30), (values(self.used)["critical"], values(self.used)["high"]))
 
+    def test_application_page_lists_fields_in_order_and_drops_now_after_revert(self):
+        with patch(DISPATCH):
+            application = self.apply(CE, None, {"ce_sla": self.spare.id})
+        url = reverse("pro_framework_preset_application", args=[application.id])
+        page = self.client.get(url)
+        (change,) = page.context["changes"]
+        self.assertEqual(["Critical days", "Enforce Critical", "High days", "Enforce High"],
+                         [str(row["field"]) for row in change["rows"]])
+        self.assertContains(page, "As applied")
+        SLA_Configuration.objects.filter(pk=self.spare.pk).update(async_updating=False)
+        with patch(DISPATCH):
+            presets.revert(self.admin, application.id)
+        self.assertNotContains(self.client.get(url), "As applied")
+
     def test_superuser_only_with_rbac_on_and_off(self):
         with patch(DISPATCH):
             application = self.apply(CE)

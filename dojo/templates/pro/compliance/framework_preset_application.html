@@ -25,14 +25,14 @@ One application of a preset: what it created or changed (the revert log), what c
             <h3 class="text-sm font-semibold m-0">{{ change.get_action_display }} {{ change.get_kind_display }} "{{ change.object_name }}"{% if row.drift.missing %} <span class="dd-tag dd-tag--warn">{% trans "Deleted since" %}</span>{% elif row.drift %} <span class="dd-tag dd-tag--warn">{% trans "Changed since applied" %}</span>{% endif %}</h3>
             <div class="dd-table-wrap">
                 <table class="dd-table">
-                    <thead><tr><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "Applied" %}</th><th scope="col">{% trans "Now" %}</th></tr></thead>
+                    <thead><tr><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "Applied" %}</th>{% if revertable %}<th scope="col">{% trans "Now" %}</th>{% endif %}</tr></thead>
                     <tbody>
                     {% for value in row.rows %}
                         <tr{% if value.drifted %} data-drifted{% endif %}>
                             <th scope="row" class="font-semibold">{{ value.field }}</th>
                             <td class="tabular-nums">{% if change.action == "create" %}<span class="text-text-muted">{% trans "Created" %}</span>{% else %}{{ value.before }}{% endif %}</td>
                             <td class="tabular-nums">{{ value.after }}</td>
-                            <td class="tabular-nums">{% if value.drifted %}<span class="font-semibold">{{ value.current }}</span>{% elif row.drift.missing %}<span class="text-text-muted">{% trans "Deleted" %}</span>{% else %}<span class="text-text-muted">{% trans "As applied" %}</span>{% endif %}</td>
+                            {% if revertable %}<td class="tabular-nums">{% if value.drifted %}<span class="font-semibold">{{ value.current }}</span>{% elif row.drift.missing %}<span class="text-text-muted">{% trans "Deleted" %}</span>{% else %}<span class="text-text-muted">{% trans "As applied" %}</span>{% endif %}</td>{% endif %}
                         </tr>
                     {% endfor %}
                     </tbody>

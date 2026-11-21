@@ -26,6 +26,9 @@ FIELD_LABELS = {
     "interval_days": gettext_lazy("Interval (Days)"), "grace_days": gettext_lazy("Grace (Days)"),
 }
 
+# Postgres JSONB returns keys in its own order; rows are shown in this one.
+FIELD_ORDER = {name: index for index, name in enumerate(FIELD_LABELS)}
+
 
 def _superuser_or_403(user):
     if not user.is_superuser:
@@ -135,7 +138,8 @@ def framework_preset_application(request, pk):
         changes.append({"change": change, "drift": found, "rows": [
             {"field": FIELD_LABELS.get(name, name), "before": _shown((change.before or {}).get(name)),
              "after": _shown(value), "drifted": name in now, "current": _shown(now.get(name))}
-            for name, value in change.after.items()]})
+            for name, value in sorted(change.after.items(), key=lambda item: FIELD_ORDER.get(item[0], len(FIELD_ORDER)))
+        ]})
     return render(request, "pro/compliance/framework_preset_application.html", {
         "application": application, "label": _application_label(application), "changes": changes,
         "preset": preset_registry.get(application.preset_key), "drifted": bool(drifted),
