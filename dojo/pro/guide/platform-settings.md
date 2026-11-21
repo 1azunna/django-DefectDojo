@@ -826,7 +826,7 @@ enrichment is in `dojo/pro/prioritization/`.
    their record fields.
 
 **Built as (Regulatory Profile, build step 4 and the profile half of step 1; 2026-11-21, PROGRESS "Regulatory
-Profile").** CRA Article 14 Reports, Targeted Risk Analyses and PCI Scan Evidence are not built.
+Profile").** Targeted Risk Analyses and PCI Scan Evidence are not built; CRA Article 14 Reports is built (below).
 - `pro_compliance.RegulatoryProfile` (migration `0002_regulatory_profile`): one-to-one `dojo.Product`
   (`related_name="pro_regulatory_profile"`), Pro's field names `supports_critical_or_important_function`,
   `cra_product_class` (Pro's five values), `support_period_end`, `security_contact` (an email address or an http(s)
@@ -854,6 +854,39 @@ Profile").** CRA Article 14 Reports, Targeted Risk Analyses and PCI Scan Evidenc
   `submission_stage`, `patch_cycle_*`) are left to 6.4 and 6.7, with the `confirm_scope`, `history` and `inventory`
   API actions; no `archived_at`/`archive_batch`. In RBAC mode Product_Edit is Maintainer and up, so Writers read the
   profile only. The Pro pages were not captured, so the layout follows the fork's settings and custom-fields cards.
+
+**Built as (CRA Article 14 Reports, build steps 1-3, 5 and 6; 2026-11-21, PROGRESS "CRA Article 14 Reports").**
+- `pro_compliance.CraReport` (migration `0003_cra_reports`, pghistory-tracked): the spec's fields, with linked findings as a
+  many-to-many `findings` instead of one `finding` FK (a vulnerability can show up as several findings), plus
+  `created_by`/`updated_by`. `CraSuggestionDismissal` (one per finding) and `CraDeadlineAlert` (one per report and stage).
+- `dojo/pro/compliance/cra.py`: `deadlines(report, tz)` from Regulation (EU) 2024/2847 Art. 14 (text checked on EUR-Lex):
+  24 h and 72 h after awareness as elapsed time; the final report 14 days after a corrective or mitigating measure
+  (vulnerability) or one month after the incident notification was submitted (incident), counted on the calendar of
+  `settings.TIME_ZONE` at the same wall-clock time (a month without that day ends on its last day). The deadline shown
+  is that instant, not the end of that day, so it is never later than the statutory one. Stage status: Submitted (Late
+  when after the deadline), Overdue, Due Soon (12 h), Due, Not Yet Due (final report waiting for its start).
+- Marks (`regulatory/reports/<id>/mark/<stage>`, POST + CSRF + Product_Edit) take an optional submission time (UTC,
+  default now) and go in order, once each; a time in the future, before awareness or before the previous stage is
+  refused, and so is a vulnerability's final report before a corrective measure is recorded. No undo: a wrong mark is
+  corrected in the Django admin where it is enabled, and pghistory keeps both values.
+- Pages: list (`pro_cra_reports`) with the spec's columns, paginated, scoped by `get_authorized_products(Product_View)`;
+  record page with deadlines, facts, linked findings (only those `get_authorized_findings(Finding_View)` returns) and
+  Delete; New/Edit form (asset among the editor's assets; asset and kind fixed after creation; owner among the people
+  who can view the asset; linked findings among the asset's findings the editor can see, links the editor cannot see
+  kept). All times are shown and entered in UTC. The record page links to the asset's Regulatory Profile.
+- Suggested card: open `known_exploited` findings the viewer can see, on live assets whose profile class is not Not
+  Applicable, not linked to a report and not dismissed; the 50 newest by KEV date plus the total, in fixed queries. Start
+  Report (POST, editors) opens a vulnerability report linked to the finding, owned by the editor, aware now; Dismiss
+  (POST, editors) hides the finding for everyone. Nothing starts a report by itself.
+- Switch (Q18): the Regulatory Profiles setting from 6.1. While off: the nav item is hidden, every page is a 404 and no
+  alert is sent.
+- Alerts: `send_cra_deadline_alerts`, hourly beat entry `pro-cra-deadline-alerts-hourly` (the spec says daily, which
+  cannot alert 12 hours before a 24-hour deadline), one `create_notification(event="other", product=...)` per report
+  stage once its deadline is 12 hours away or past, claimed in `CraDeadlineAlert` and released if sending fails; at most
+  200 per run; a Diagnostics event only when something was sent or failed.
+- Nav: `cra_reports` in ACT after Risk Acceptances (every signed-in user while the setting is on; the list is scoped).
+- Not built: a REST API (the spec names none); Targeted Risk Analyses and PCI Scan Evidence (6.4). The wording is the
+  fork's own, from the regulation text; the pages say that DefectDojo records statements and submits nothing.
 
 **Done when.**
 - Routes return 200 for authorized users and 404 for a report or profile on an asset the user cannot see; writes are
