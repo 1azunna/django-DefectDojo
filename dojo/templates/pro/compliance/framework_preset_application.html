@@ -1,0 +1,53 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+One application of a preset: what it created or changed (the revert log), what changed since (drift), and Revert
+(POST), which is refused as a whole while anything drifted.
+{% endcomment %}
+{% block pro_page_key %}framework-preset-application{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{{ label }}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with when=application.applied_at|date:"Y-m-d H:i" user=application.applied_by.username|default:"-" version=application.preset_version %}Applied {{ when }} UTC by {{ user }} (preset definition {{ version }}).{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_framework_presets' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Presets" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-preset-application-title" data-pro-preset-application="{{ application.id }}" data-status="{{ application.status }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-preset-application-title">{% trans "Changes" %}</h2>
+        <span class="dd-tag {% if application.status == 'applied' %}dd-tag--ok{% else %}dd-tag--neutral{% endif %}">{{ application.get_status_display }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if application.reverted_at %}<p class="text-sm m-0">{% blocktrans with when=application.reverted_at|date:"Y-m-d H:i" user=application.reverted_by.username|default:"-" %}Reverted {{ when }} UTC by {{ user }}.{% endblocktrans %}</p>{% endif %}
+        {% if drifted %}<div class="dd-alert dd-alert--warn" data-pro-preset-drift><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Some values were changed after the preset was applied. Revert is refused until they match what was applied, so nothing edited since is overwritten." %}</p></div>{% endif %}
+        {% for row in changes %}{% with change=row.change %}
+        <div class="flex flex-col gap-2" data-pro-preset-change="{{ change.id }}"{% if row.drift %} data-drifted{% endif %}>
+            <h3 class="text-sm font-semibold m-0">{{ change.get_action_display }} {{ change.get_kind_display }} "{{ change.object_name }}"{% if row.drift.missing %} <span class="dd-tag dd-tag--warn">{% trans "Deleted since" %}</span>{% elif row.drift %} <span class="dd-tag dd-tag--warn">{% trans "Changed since applied" %}</span>{% endif %}</h3>
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Before" %}</th><th scope="col">{% trans "Applied" %}</th><th scope="col">{% trans "Now" %}</th></tr></thead>
+                    <tbody>
+                    {% for value in row.rows %}
+                        <tr{% if value.drifted %} data-drifted{% endif %}>
+                            <th scope="row" class="font-semibold">{{ value.field }}</th>
+                            <td class="tabular-nums">{% if change.action == "create" %}<span class="text-text-muted">{% trans "Created" %}</span>{% else %}{{ value.before }}{% endif %}</td>
+                            <td class="tabular-nums">{{ value.after }}</td>
+                            <td class="tabular-nums">{% if value.drifted %}<span class="font-semibold">{{ value.current }}</span>{% elif row.drift.missing %}<span class="text-text-muted">{% trans "Deleted" %}</span>{% else %}<span class="text-text-muted">{% trans "As applied" %}</span>{% endif %}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endwith %}{% empty %}
+        <p class="text-sm text-text-muted m-0">{% trans "This application changed nothing." %}</p>
+        {% endfor %}
+    </div>
+</section>
+{% if revertable %}
+<form method="post" action="{% url 'pro_framework_preset_revert' application.id %}" class="m-0" data-pro-confirm-dialog="{% trans 'Revert this preset? Updated SLA configurations get their earlier values back and what the preset created is deleted.' %}" data-pro-preset-revert>
+    {% csrf_token %}
+    <button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Revert" %}</button>
+</form>
+{% endif %}
+{% endblock %}

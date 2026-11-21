@@ -126,3 +126,22 @@ CRA_TITLE_LENGTH = 300
 MAX_CRA_SUGGESTIONS = 50  # suggestions listed on the page; the card says how many more there are
 MAX_CRA_ALERTS_PER_RUN = 200
 MAX_CRA_FINDING_OPTIONS = 500  # findings offered when linking findings to a report
+
+
+class PresetStatus(models.TextChoices):
+    APPLIED = "applied", _("Applied")
+    REVERTED = "reverted", _("Reverted")
+
+
+class PresetChangeKind(models.TextChoices):
+    SLA_CONFIGURATION = "sla_configuration", _("SLA Configuration")
+    CADENCE_POLICY = "cadence_policy", _("Scan Cadence Policy")
+
+
+class PresetChangeAction(models.TextChoices):
+    CREATE = "create", _("Create")
+    UPDATE = "update", _("Update")
+
+
+PRESET_HISTORY_ROWS = 50  # applications listed on the Framework Presets page, newest first
+MAX_PRESET_TARGET_OPTIONS = 500  # SLA configurations offered as a preset target

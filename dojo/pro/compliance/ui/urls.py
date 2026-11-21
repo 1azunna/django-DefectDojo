@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.compliance.ui import cra_views, regulatory_views, views
+from dojo.pro.compliance.ui import cra_views, preset_views, regulatory_views, views
 
 urlpatterns = [
     path("scan-cadence", views.scan_cadence, name="pro_scan_cadence"),
@@ -20,4 +20,13 @@ urlpatterns = [
     path("regulatory/reports/suggestions/<int:finding_id>/dismiss", cra_views.cra_suggestion_dismiss,
          name="pro_cra_suggestion_dismiss"),
     path("settings/regulatory-profiles", regulatory_views.regulatory_settings, name="pro_regulatory_settings"),
+    path("settings/framework-presets", preset_views.framework_presets, name="pro_framework_presets"),
+    path("settings/framework-presets/applications/<int:pk>", preset_views.framework_preset_application,
+         name="pro_framework_preset_application"),
+    path("settings/framework-presets/applications/<int:pk>/revert", preset_views.framework_preset_revert,
+         name="pro_framework_preset_revert"),
+    path("settings/framework-presets/<slug:key>", preset_views.framework_preset_preview,
+         name="pro_framework_preset_preview"),
+    path("settings/framework-presets/<slug:key>/apply", preset_views.framework_preset_apply,
+         name="pro_framework_preset_apply"),
 ]

@@ -1,0 +1,86 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Framework Presets: one card per bundled preset (source, summary, what it sets, what it cannot) and the history of
+applications with their drift. Superusers only. Preview is a GET; Apply and Revert are POSTs on the next pages.
+{% endcomment %}
+{% block pro_page_key %}framework-presets{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Framework Presets" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Set SLA deadlines and scan cadence from a published scheme's timeframes. Preview what would change, apply it, and revert it later." %}{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ not_certification }} {% trans "Applying never moves an asset onto an SLA configuration; point assets at the new configurations yourself." %}</p></div>
+<div class="grid gap-4" style="grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));">
+{% for preset in presets %}
+<section class="dd-card flex flex-col" aria-labelledby="pro-preset-{{ preset.key }}" data-pro-preset="{{ preset.key }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-preset-{{ preset.key }}">{{ preset.name }}</h2>
+        <span class="dd-tag dd-tag--info">{% trans "Bundled" %}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3 flex-1">
+        <p class="text-sm text-text-muted m-0">{{ preset.framework }}, {{ preset.source_version }}, {{ preset.publisher }}. <a href="{{ preset.source_url }}" target="_blank" rel="noopener noreferrer">{% trans "Source" %}</a></p>
+        <p class="m-0">{{ preset.summary }}</p>
+        <details data-pro-preset-details>
+            <summary class="cursor-pointer font-semibold">{% trans "Details" %}</summary>
+            <div class="flex flex-col gap-3 mt-3">
+                <p class="text-sm m-0">{{ preset.notes }}</p>
+                {% for variant in preset.variants %}
+                <div class="flex flex-col gap-2">
+                    {% if variant.label %}<h3 class="text-sm font-semibold m-0">{{ variant.label }}</h3><p class="text-sm text-text-muted m-0">{{ variant.description }}</p>{% endif %}
+                    <ul class="m-0 pl-5 text-sm flex flex-col gap-1">
+                        {% for item in variant.sla %}<li><span class="font-semibold">{% trans "SLA configuration" %} "{{ item.name }}":</span> {% for severity, days in item.days.items %}{{ severity|capfirst }} {{ days }}{% if not forloop.last %}, {% endif %}{% endfor %} {% trans "days, enforced." %} <span class="text-text-muted">{{ item.note }}</span></li>{% endfor %}
+                        {% for item in variant.cadence %}<li><span class="font-semibold">{% trans "Scan cadence policy" %} "{{ item.name }}":</span> {% blocktrans with days=item.interval_days %}every asset at least every {{ days }} days.{% endblocktrans %} <span class="text-text-muted">{{ item.note }}</span></li>{% endfor %}
+                    </ul>
+                    {% if variant.unavailable %}
+                    <p class="text-sm font-semibold m-0">{% trans "Not available here" %}</p>
+                    <ul class="m-0 pl-5 text-sm flex flex-col gap-1" data-pro-preset-unavailable>
+                        {% for item in variant.unavailable %}<li>{{ item.text }} <span class="text-text-muted">{{ item.reason }}</span></li>{% endfor %}
+                    </ul>
+                    {% endif %}
+                </div>
+                {% endfor %}
+                <p class="text-xs text-text-muted m-0">{% blocktrans with version=preset.version %}Preset definition {{ version }}.{% endblocktrans %}</p>
+            </div>
+        </details>
+        <div class="flex flex-wrap gap-2 mt-auto">
+            <a class="dd-btn dd-btn--primary" href="{% url 'pro_framework_preset_preview' preset.key %}" data-pro-preset-preview><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Preview" %}</a>
+        </div>
+    </div>
+</section>
+{% endfor %}
+</div>
+
+<section class="dd-card" aria-labelledby="pro-preset-history-title" data-pro-preset-history>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-preset-history-title">{% trans "History" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "Every application, newest first. Revert restores what an application changed and removes what it created, unless something was changed since." %}</p>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Preset" %}</th>
+                    <th scope="col">{% trans "Status" %}</th>
+                    <th scope="col">{% trans "Applied (UTC)" %}</th>
+                    <th scope="col">{% trans "By" %}</th>
+                    <th scope="col">{% trans "Reverted (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}{% with application=row.application %}
+                    <tr data-application-id="{{ application.id }}" data-status="{{ application.status }}"{% if row.drift %} data-drifted{% endif %}>
+                        <td><a href="{% url 'pro_framework_preset_application' application.id %}">{{ row.label }}</a></td>
+                        <td><span class="dd-tag {% if application.status == 'applied' %}dd-tag--ok{% else %}dd-tag--neutral{% endif %}">{{ application.get_status_display }}</span>{% if row.drift %} <span class="dd-tag dd-tag--warn">{% blocktrans count counter=row.drift|length %}Changed since applied ({{ counter }} item){% plural %}Changed since applied ({{ counter }} items){% endblocktrans %}</span>{% endif %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{{ application.applied_at|date:"Y-m-d H:i" }}</td>
+                        <td>{{ application.applied_by.username|default:"" }}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if application.reverted_at %}{{ application.reverted_at|date:"Y-m-d H:i" }}{% if application.reverted_by %} ({{ application.reverted_by.username }}){% endif %}{% endif %}</td>
+                    </tr>
+                {% endwith %}{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if total > history_rows %}<p class="text-sm text-text-muted m-0">{% blocktrans with shown=history_rows %}Showing the newest {{ shown }} of {{ total }}.{% endblocktrans %}</p>{% endif %}
+        {% else %}
+        <p class="text-sm text-text-muted m-0">{% trans "No preset has been applied yet." %}</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

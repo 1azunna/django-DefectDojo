@@ -26,6 +26,9 @@ from dojo.pro.compliance.constants import (
     CraProductClass,
     CraReportKind,
     CraStage,
+    PresetChangeAction,
+    PresetChangeKind,
+    PresetStatus,
     Scope,
 )
 from dojo.product.models import Product
@@ -286,3 +289,56 @@ class CraDeadlineAlert(models.Model):
 
     def __str__(self):
         return f"{self.report_id}/{self.stage}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class FrameworkPresetApplication(models.Model):
+
+    """One application of a Framework Preset: which definition, by whom, and whether it was reverted."""
+
+    preset_key = models.CharField(max_length=64)
+    preset_version = models.CharField(max_length=32)
+    variant = models.CharField(max_length=16, blank=True, default="")
+    status = models.CharField(max_length=16, choices=PresetStatus.choices, default=PresetStatus.APPLIED)
+    applied_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    applied_at = models.DateTimeField()
+    reverted_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    reverted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("Framework Preset Application")
+        verbose_name_plural = _("Framework Preset Applications")
+        ordering = ("-applied_at", "-id")
+
+    def __str__(self):
+        return f"{self.preset_key} {self.variant} ({self.status})".replace("  ", " ")
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class FrameworkPresetChange(models.Model):
+
+    """
+    The revert log: one row per object an application created or updated, with the values the preset governs before
+    (None for a created object) and after. The object is referenced by id only, so the row outlives it.
+    """
+
+    application = models.ForeignKey(FrameworkPresetApplication, on_delete=models.CASCADE, related_name="changes")
+    item_key = models.CharField(max_length=64)
+    kind = models.CharField(max_length=20, choices=PresetChangeKind.choices)
+    action = models.CharField(max_length=10, choices=PresetChangeAction.choices)
+    object_id = models.PositiveIntegerField()
+    object_name = models.CharField(max_length=128)
+    before = models.JSONField(null=True, blank=True)
+    after = models.JSONField()
+
+    class Meta:
+        ordering = ("id",)
+
+    def __str__(self):
+        return f"{self.application_id}: {self.action} {self.kind} {self.object_id}"

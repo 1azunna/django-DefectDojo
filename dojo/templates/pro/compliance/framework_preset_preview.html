@@ -1,0 +1,110 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Preview a preset (GET, writes nothing): variant and target per SLA item, the planned changes with current and proposed
+values, then Apply (POST) with the plan's fingerprint so a plan that changed since this preview is refused.
+{% endcomment %}
+{% block pro_page_key %}framework-preset-preview{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% blocktrans with name=preset.name %}Preview {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ preset.framework }}, {{ preset.source_version }}, {{ preset.publisher }}.{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_framework_presets' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Presets" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% if errors %}
+<div class="dd-alert dd-alert--danger" role="alert" data-pro-preset-errors><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+{% endif %}
+{% if plan %}
+<section class="dd-card" aria-labelledby="pro-preset-choose-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-preset-choose-title">{% trans "Targets" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="get" class="flex flex-col gap-4 m-0" data-pro-preset-choose>
+            {% if preset.has_variants %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="pro-preset-variant">{% trans "Variant" %}</label>
+                <select id="pro-preset-variant" name="variant" class="dd-select w-full" data-dd-search="false">
+                    {% for variant in preset.variants %}<option value="{{ variant.key }}"{% if variant.key == plan.variant.key %} selected{% endif %}>{{ variant.label }}</option>{% endfor %}
+                </select>
+                <p class="text-sm text-text-muted m-0">{{ plan.variant.description }}</p>
+            </div>
+            {% endif %}
+            {% for row in steps %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="pro-preset-target-{{ row.step.item.key }}">{% blocktrans with name=row.step.item.name %}Target for "{{ name }}"{% endblocktrans %}</label>
+                <select id="pro-preset-target-{{ row.step.item.key }}" name="target-{{ row.step.item.key }}" class="dd-select w-full">
+                    <option value="new"{% if row.target == "new" %} selected{% endif %}>{% blocktrans with name=row.step.item.name %}Create "{{ name }}"{% endblocktrans %}</option>
+                    {% for option in options %}<option value="{{ option.id }}"{% if option.id == row.target %} selected{% endif %}>{% blocktrans with name=option.name %}Update "{{ name }}"{% endblocktrans %}{% if option.id == default_sla_id %} ({% trans "default" %}){% endif %}</option>{% endfor %}
+                </select>
+            </div>
+            {% endfor %}
+            <div><button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Update Preview" %}</button></div>
+        </form>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-preset-plan-title" data-pro-preset-plan>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-preset-plan-title">{% trans "Planned Changes" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <p class="text-sm text-text-muted m-0">{% trans "Nothing is written until you apply." %}</p>
+        {% for row in steps %}{% with step=row.step %}
+        <div class="flex flex-col gap-2" data-pro-preset-step="{{ step.item.key }}" data-action="{{ step.action }}">
+            <h3 class="text-sm font-semibold m-0">
+                {% if step.target %}{% blocktrans with name=step.target.name %}Update SLA configuration "{{ name }}"{% endblocktrans %}{% else %}{% blocktrans with name=step.item.name %}Create SLA configuration "{{ name }}"{% endblocktrans %}{% endif %}
+                {% if step.target and not step.changed %} <span class="dd-tag dd-tag--neutral">{% trans "No change" %}</span>{% endif %}
+            </h3>
+            {% if step.target %}
+                <p class="text-sm m-0{% if step.needs_confirm %} font-semibold{% endif %}" data-pro-preset-impact>{% if step.is_default %}{% trans "This is the default SLA configuration: new assets get it. " %}{% endif %}{% blocktrans count counter=step.asset_count %}{{ counter }} asset uses it; its findings' SLA deadlines are recalculated.{% plural %}{{ counter }} assets use it; their findings' SLA deadlines are recalculated.{% endblocktrans %}</p>
+            {% else %}
+                <p class="text-sm text-text-muted m-0">{% trans "No asset uses a new configuration until you point one at it." %}</p>
+            {% endif %}
+            <p class="text-sm text-text-muted m-0">{{ step.item.note }}</p>
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Field" %}</th><th scope="col">{% trans "Current" %}</th><th scope="col">{% trans "Proposed" %}</th></tr></thead>
+                    <tbody>
+                    {% for value in row.rows %}
+                        <tr{% if value.changed %} data-changed{% endif %}>
+                            <th scope="row" class="font-semibold">{{ value.field }}</th>
+                            <td class="tabular-nums">{% if value.current is None %}<span class="text-text-muted">{% trans "None" %}</span>{% else %}{{ value.current }}{% endif %}</td>
+                            <td class="tabular-nums{% if value.changed %} font-semibold{% endif %}">{{ value.proposed }}{% if value.changed and step.target %} <span class="dd-tag dd-tag--warn">{% trans "Changes" %}</span>{% endif %}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endwith %}{% endfor %}
+        {% for step in plan.cadence %}
+        <div class="flex flex-col gap-1" data-pro-preset-cadence="{{ step.item.key }}" data-action="{{ step.action }}">
+            <h3 class="text-sm font-semibold m-0">{% if step.action == "skip" %}{% blocktrans with name=step.item.name %}Skip scan cadence policy "{{ name }}"{% endblocktrans %}{% else %}{% blocktrans with name=step.item.name %}Create scan cadence policy "{{ name }}"{% endblocktrans %}{% endif %}</h3>
+            <p class="text-sm m-0">{% if step.action == "skip" %}{% trans "A policy with this name exists; it is left as it is." %}{% else %}{% blocktrans with days=step.item.interval_days %}All assets, at least every {{ days }} days, no grace period. Installed disabled with alerts off.{% endblocktrans %}{% endif %}</p>
+            <p class="text-sm text-text-muted m-0">{{ step.item.note }}</p>
+        </div>
+        {% endfor %}
+        {% if plan.variant.unavailable %}
+        <div class="flex flex-col gap-1" data-pro-preset-unavailable>
+            <h3 class="text-sm font-semibold m-0">{% trans "Not available here" %}</h3>
+            <ul class="m-0 pl-5 text-sm flex flex-col gap-1">{% for item in plan.variant.unavailable %}<li>{{ item.text }} <span class="text-text-muted">{{ item.reason }}</span></li>{% endfor %}</ul>
+        </div>
+        {% endif %}
+        <p class="text-sm text-text-muted m-0">{{ not_certification }}</p>
+        {% if not plan.errors %}
+        <form method="post" action="{% url 'pro_framework_preset_apply' preset.key %}" class="flex flex-col gap-3 m-0" data-pro-preset-apply>
+            {% csrf_token %}
+            <input type="hidden" name="variant" value="{{ plan.variant.key }}">
+            <input type="hidden" name="fingerprint" value="{{ plan.fingerprint }}">
+            {% for row in steps %}<input type="hidden" name="target-{{ row.step.item.key }}" value="{{ row.target }}">{% endfor %}
+            {% if plan.needs_confirm %}
+            <label class="flex items-start gap-2" for="pro-preset-confirm">
+                <input type="checkbox" name="confirm" id="pro-preset-confirm" class="dd-checkbox mt-1"{% if confirmed %} checked{% endif %}>
+                <span>{% trans "I understand that this changes an SLA configuration that is the default or that assets use, and that their findings' SLA deadlines are recalculated." %}</span>
+            </label>
+            {% endif %}
+            <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-check" aria-hidden="true"></i> {% trans "Apply Preset" %}</button></div>
+        </form>
+        {% endif %}
+    </div>
+</section>
+{% endif %}
+{% endblock %}

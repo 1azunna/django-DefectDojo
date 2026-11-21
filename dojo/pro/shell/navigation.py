@@ -442,6 +442,13 @@ def _settings() -> NavSection:
                                 "edit_sla_config"),
                     keywords=("sla", "risk-based sla", "criticality"),
                     description=_("Remediation deadlines by severity or risk, assignable per asset.")),
+            # Every page is superuser-only (dojo.pro.compliance.ui.preset_views; Q18: no feature flag).
+            NavItem("finding_workflow.framework_presets", _("Framework Presets"), "fa-list-check", ("pro_framework_presets",),
+                    visible=_superuser, tag=TAG_BETA,
+                    active_for=("pro_framework_preset_preview", "pro_framework_preset_apply",
+                                "pro_framework_preset_application", "pro_framework_preset_revert"),
+                    keywords=("cyber essentials", "essential eight", "ncsc", "asd", "framework", "preset"),
+                    description=_("SLA deadlines and scan cadence set from a published scheme's timeframes.")),
             NavItem("finding_workflow.remediation", _("Remediation Center"), "fa-screwdriver-wrench", ("pro_remediation_settings",),
                     tag=TAG_BETA, visible=_admin,
                     description=_("The SLA windows the Remediation Center pills use and when due-date alerts go out.")),

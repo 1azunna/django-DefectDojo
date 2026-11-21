@@ -5,6 +5,8 @@ from dojo.pro.compliance.models import (
     CraDeadlineAlert,
     CraReport,
     CraSuggestionDismissal,
+    FrameworkPresetApplication,
+    FrameworkPresetChange,
     RegulatoryProfile,
     ScanCadencePolicy,
     ScanCadenceStatus,
@@ -65,3 +67,31 @@ class CraSuggestionDismissalAdmin(admin.ModelAdmin):
 class CraDeadlineAlertAdmin(admin.ModelAdmin):
     list_display = ("id", "report", "stage", "alerted_at")
     raw_id_fields = ("report",)
+
+
+@admin.register(FrameworkPresetApplication)
+class FrameworkPresetApplicationAdmin(admin.ModelAdmin):
+
+    """Read-only: applications and their revert log are written by the Framework Presets page only."""
+
+    list_display = ("id", "preset_key", "variant", "status", "applied_by", "applied_at", "reverted_at")
+    list_filter = ("status", "preset_key")
+    readonly_fields = [f.name for f in FrameworkPresetApplication._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(FrameworkPresetChange)
+class FrameworkPresetChangeAdmin(admin.ModelAdmin):
+    list_display = ("id", "application", "kind", "action", "object_id", "object_name")
+    readonly_fields = [f.name for f in FrameworkPresetChange._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
