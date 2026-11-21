@@ -50,7 +50,7 @@ are capped (MAX_FORM_OPTIONS); a linked finding is always listed.
                 <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
                 <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full">
                     <option value="">---------</option>
-                    {% for user in form.owner_options %}<option value="{{ user.id }}"{% if user.id|stringformat:"s" == field.value|stringformat:"s" %} selected{% endif %}>{{ user.get_full_name|default:user.username }} ({{ user.username }})</option>{% endfor %}
+                    {% for user in form.owner_options %}<option value="{{ user.id }}"{% if user.id|stringformat:"s" == field.value|stringformat:"s" %} selected{% endif %}>{{ user.get_full_name|default:user.username }}</option>{% endfor %}
                 </select>
                 {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
             </div>

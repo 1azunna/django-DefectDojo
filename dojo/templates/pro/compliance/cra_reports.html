@@ -77,8 +77,8 @@ scope that no report links yet. A suggestion never starts a report; Start Report
                         <td class="tabular-nums"><a href="{% url 'pro_cra_report' report.id %}">{{ report.id }}</a></td>
                         <td class="max-w-[24rem]"><a class="block truncate" href="{% url 'pro_cra_report' report.id %}" title="{{ report.title }}">{{ report.title }}</a></td>
                         <td><a href="{% url 'view_product' report.product_id %}">{{ report.product.name }}</a></td>
-                        <td>{{ report.get_kind_display }}</td>
-                        <td>{% if report.owner %}{{ report.owner.get_full_name|default:report.owner.username }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap" title="{{ report.get_kind_display }}">{% if report.kind == "incident" %}{% trans "Incident" %}{% else %}{% trans "Vulnerability" %}{% endif %}</td>
+                        <td class="whitespace-nowrap">{% if report.owner %}{{ report.owner.username }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
                         <td class="tabular-nums whitespace-nowrap">{{ report.aware_at|utc|date:"Y-m-d H:i" }}</td>
                         {% for stage in row.stages %}<td>{% include "pro/compliance/_cra_stage.html" %}</td>{% endfor %}
                         <td class="tabular-nums whitespace-nowrap" data-col="next_deadline">{% if row.next_deadline %}{{ row.next_deadline|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
