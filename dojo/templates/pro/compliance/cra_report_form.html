@@ -1,0 +1,82 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+New / Edit CRA Article 14 report. The asset and kind are chosen once; owner and linked findings are edited afterwards
+(owners among the people who can view the asset, findings among the asset's findings the editor can see). Option lists
+are capped (MAX_FORM_OPTIONS); a linked finding is always listed.
+{% endcomment %}
+{% block pro_page_key %}cra-report-form{% endblock %}
+{% block pro_icon %}fa-solid fa-file-shield{% endblock %}
+{% block pro_title %}{% if report %}{% trans "Edit Report" %}{% else %}{% trans "New Report" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Deadlines are computed from these times under the Cyber Resilience Act, Article 14. Times are UTC." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-cra-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% if form.product %}{% with field=form.product %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full">
+                    <option value="">---------</option>
+                    {% for product in form.product_options %}<option value="{{ product.id }}"{% if product.id|stringformat:"s" == field.value|stringformat:"s" %} selected{% endif %}>{{ product.name }}</option>{% endfor %}
+                </select>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}{% endif %}
+            {% if form.kind %}{% with field=form.kind %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" data-dd-search="false">
+                    {% for value, label in field.field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <p class="text-sm text-text-muted m-0">{% trans "An actively exploited vulnerability (Article 14(2)) or a severe incident having an impact on the security of the product (Article 14(4))." %}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}{% endif %}
+            {% for field in form %}{% if field.name == "title" or field.name == "aware_at" or field.name == "corrective_measure_at" %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endif %}{% endfor %}
+            {% if form.owner %}{% with field=form.owner %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full">
+                    <option value="">---------</option>
+                    {% for user in form.owner_options %}<option value="{{ user.id }}"{% if user.id|stringformat:"s" == field.value|stringformat:"s" %} selected{% endif %}>{{ user.get_full_name|default:user.username }} ({{ user.username }})</option>{% endfor %}
+                </select>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}{% endif %}
+            {% if form.findings %}{% with field=form.findings %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" multiple>
+                    {% for finding, selected in form.finding_options %}<option value="{{ finding.id }}"{% if selected %} selected{% endif %}>#{{ finding.id }} {{ finding.title }} ({{ finding.severity }})</option>{% endfor %}
+                </select>
+                <p class="text-sm text-text-muted m-0">{% trans "Findings of this asset you can see. Links to findings you cannot see are kept." %}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}{% endif %}
+            {% with field=form.notes %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% if report %}{% url 'pro_cra_report' report.id %}{% else %}{% url 'pro_cra_reports' %}{% endif %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

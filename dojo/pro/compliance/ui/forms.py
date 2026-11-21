@@ -1,11 +1,16 @@
+from datetime import UTC, datetime
+
 from django import forms
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
-from dojo.models import Regulation, Test_Type
-from dojo.pro.compliance import queries
-from dojo.pro.compliance.constants import ATTESTATION_FORMATS, SCOPE_SELECTOR, SELECTORS
-from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile, ScanCadencePolicy
+from dojo.authorization.roles_permissions import Permissions
+from dojo.models import Dojo_User, Regulation, Test_Type
+from dojo.pro.compliance import cra, queries
+from dojo.pro.compliance.constants import ATTESTATION_FORMATS, MAX_FORM_OPTIONS, SCOPE_SELECTOR, SELECTORS
+from dojo.pro.compliance.models import ComplianceSettings, CraReport, RegulatoryProfile, ScanCadencePolicy
 from dojo.pro.compliance.regulatory import EDITABLE_FIELDS
+from dojo.user.queries import get_authorized_users_for_product_and_product_type
 
 
 class ScanCadencePolicyForm(forms.ModelForm):
@@ -81,3 +86,100 @@ class ComplianceSettingsForm(forms.ModelForm):
     class Meta:
         model = ComplianceSettings
         fields = ("regulatory_profiles_enabled",)
+
+
+class UtcDateTimeInput(forms.DateTimeInput):
+
+    """A datetime-local input whose value is UTC wall time (the pages label these fields "(UTC)")."""
+
+    input_type = "datetime-local"
+
+    def __init__(self, attrs=None):
+        super().__init__(attrs={"class": "dd-input w-full", "step": 60, **(attrs or {})}, format="%Y-%m-%dT%H:%M")
+
+    def format_value(self, value):
+        if isinstance(value, datetime) and timezone.is_aware(value):
+            value = value.astimezone(UTC).replace(tzinfo=None)
+        return super().format_value(value)
+
+
+class UtcDateTimeField(forms.DateTimeField):
+
+    """Reads a naive date and time as UTC, whatever the instance time zone."""
+
+    widget = UtcDateTimeInput
+
+    def __init__(self, **kwargs):
+        super().__init__(input_formats=["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"], **kwargs)
+
+    def to_python(self, value):
+        with timezone.override(UTC):
+            return super().to_python(value)
+
+
+class CraReportForm(forms.ModelForm):
+
+    """
+    A CRA Article 14 report. New: asset (among those the user may edit), kind, title, times, notes. Existing: the asset
+    and kind are fixed; the owner is chosen among the people who can view the asset, and linked findings among the
+    asset's findings the user can view. The submission times are recorded by the Mark ... Submitted actions only.
+    """
+
+    aware_at = UtcDateTimeField(label=_("Aware At (UTC)"), help_text=CraReport._meta.get_field("aware_at").help_text)
+    corrective_measure_at = UtcDateTimeField(
+        label=_("Corrective Measure Available At (UTC)"), required=False,
+        help_text=CraReport._meta.get_field("corrective_measure_at").help_text)
+
+    class Meta:
+        model = CraReport
+        fields = ("product", "kind", "title", "aware_at", "corrective_measure_at", "owner", "findings", "notes")
+        widgets = {
+            "title": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "notes": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+        }
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        if self.instance.pk:
+            del self.fields["product"], self.fields["kind"]
+            product = self.instance.product
+            users = Dojo_User.objects.filter(is_active=True).order_by("username")
+            self.fields["owner"].queryset = get_authorized_users_for_product_and_product_type(
+                users, product, Permissions.Product_View)
+            self.fields["findings"].queryset = cra.visible_findings(user, product)
+            self.fields["findings"].required = False
+        else:
+            del self.fields["owner"], self.fields["findings"]
+            self.fields["product"].queryset = cra.editable_products(user).order_by("name")
+            self.fields["product"].label = _("Asset")
+
+    def finding_options(self):
+        """The options rendered for Linked Findings: the newest visible findings, plus every one already selected."""
+        if "findings" not in self.fields:
+            return []
+        selected = {str(value) for value in (self["findings"].value() or [])}
+        queryset = self.fields["findings"].queryset.select_related("test")
+        options = list(queryset.order_by("-id")[:MAX_FORM_OPTIONS])
+        shown = {str(finding.id) for finding in options}
+        missing = selected - shown
+        if missing:
+            options += list(queryset.filter(id__in=[int(i) for i in missing if i.isdigit()]))
+        return [(finding, str(finding.id) in selected) for finding in options]
+
+    def product_options(self):
+        if "product" not in self.fields:
+            return []
+        return list(self.fields["product"].queryset[:MAX_FORM_OPTIONS])
+
+    def owner_options(self):
+        if "owner" not in self.fields:
+            return []
+        return list(self.fields["owner"].queryset[:MAX_FORM_OPTIONS])
+
+
+class CraMarkForm(forms.Form):
+
+    """Mark ... Submitted: when the person submitted that report (now when left empty)."""
+
+    submitted_at = UtcDateTimeField(label=_("Submitted At (UTC)"), required=False)

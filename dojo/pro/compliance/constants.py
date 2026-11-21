@@ -81,3 +81,48 @@ PROFILES_DISABLED = "Regulatory profiles are not enabled."
 SECURITY_CONTACT_LENGTH = 255
 CVD_POLICY_URL_LENGTH = 512
 URL_SCHEMES = ("http", "https")
+
+
+class CraReportKind(models.TextChoices):
+
+    """What a CRA Article 14 report is about: Article 14(2) or Article 14(4) of Regulation (EU) 2024/2847."""
+
+    VULNERABILITY = "vulnerability", _("Actively Exploited Vulnerability")
+    INCIDENT = "incident", _("Severe Incident")
+
+
+class CraStage(models.TextChoices):
+
+    """The three reports Article 14 asks for, in the order they are due."""
+
+    EARLY_WARNING = "early_warning", _("Early Warning")
+    NOTIFICATION = "notification", _("Notification")
+    FINAL_REPORT = "final_report", _("Final Report")
+
+
+class CraStageStatus(models.TextChoices):
+    SUBMITTED = "submitted", _("Submitted")
+    OVERDUE = "overdue", _("Overdue")
+    DUE_SOON = "due_soon", _("Due Soon")
+    DUE = "due", _("Due")
+    NOT_YET_DUE = "not_yet_due", _("Not Yet Due")
+
+
+CRA_STAGE_TAG = {
+    CraStageStatus.SUBMITTED: "dd-tag--ok",
+    CraStageStatus.OVERDUE: "dd-tag--danger",
+    CraStageStatus.DUE_SOON: "dd-tag--warn",
+    CraStageStatus.DUE: "dd-tag--info",
+    CraStageStatus.NOT_YET_DUE: "dd-tag--neutral",
+}
+# The stage each mark needs submitted first.
+CRA_STAGE_BEFORE = {CraStage.NOTIFICATION: CraStage.EARLY_WARNING, CraStage.FINAL_REPORT: CraStage.NOTIFICATION}
+CRA_EARLY_WARNING_HOURS = 24  # Article 14(2)(a) and 14(4)(a): from becoming aware
+CRA_NOTIFICATION_HOURS = 72  # Article 14(2)(b) and 14(4)(b): from becoming aware
+CRA_VULNERABILITY_FINAL_DAYS = 14  # Article 14(2)(c): after a corrective or mitigating measure is available
+CRA_INCIDENT_FINAL_MONTHS = 1  # Article 14(4)(c): after the incident notification was submitted
+CRA_DUE_SOON_HOURS = 12  # a stage is "due soon", and alerted once, this close to its deadline
+CRA_TITLE_LENGTH = 300
+MAX_CRA_SUGGESTIONS = 50  # suggestions listed on the page; the card says how many more there are
+MAX_CRA_ALERTS_PER_RUN = 200
+MAX_CRA_FINDING_OPTIONS = 500  # findings offered when linking findings to a report

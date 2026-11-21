@@ -1,6 +1,14 @@
 from django.contrib import admin
 
-from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile, ScanCadencePolicy, ScanCadenceStatus
+from dojo.pro.compliance.models import (
+    ComplianceSettings,
+    CraDeadlineAlert,
+    CraReport,
+    CraSuggestionDismissal,
+    RegulatoryProfile,
+    ScanCadencePolicy,
+    ScanCadenceStatus,
+)
 
 
 @admin.register(ScanCadencePolicy)
@@ -37,3 +45,23 @@ class RegulatoryProfileAdmin(admin.ModelAdmin):
 class ComplianceSettingsAdmin(admin.ModelAdmin):
     list_display = ("id", "regulatory_profiles_enabled", "updated_at", "updated_by")
     raw_id_fields = ("updated_by",)
+
+
+@admin.register(CraReport)
+class CraReportAdmin(admin.ModelAdmin):
+    list_display = ("id", "title", "product", "kind", "aware_at", "early_warning_submitted_at",
+                    "notification_submitted_at", "final_report_submitted_at", "owner")
+    list_filter = ("kind",)
+    raw_id_fields = ("product", "findings", "owner", "created_by", "updated_by")
+
+
+@admin.register(CraSuggestionDismissal)
+class CraSuggestionDismissalAdmin(admin.ModelAdmin):
+    list_display = ("id", "finding", "dismissed_by", "dismissed_at")
+    raw_id_fields = ("finding", "dismissed_by")
+
+
+@admin.register(CraDeadlineAlert)
+class CraDeadlineAlertAdmin(admin.ModelAdmin):
+    list_display = ("id", "report", "stage", "alerted_at")
+    raw_id_fields = ("report",)

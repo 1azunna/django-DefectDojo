@@ -106,6 +106,12 @@ def _rbac_mode(ctx: NavContext) -> bool:
     return mode.enabled()
 
 
+def _regulatory_profiles(ctx: NavContext) -> bool:
+    # The CRA report views' own check: they 404 while regulatory profiles are off (dojo.pro.compliance.ui.cra_views).
+    from dojo.pro.compliance.queries import profiles_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and profiles_enabled()
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -265,6 +271,10 @@ def _act() -> NavSection:
         # The list is scoped to the viewer's risk acceptances, so every signed-in user may open it.
         NavItem("risk_acceptances", _("Risk Acceptances"), "fa-circle-check", ("pro_risk_acceptances",),
                 active_for=("view_risk_acceptance",)),
+        # Reports are scoped to the viewer's assets; the pages are a 404 while regulatory profiles are off.
+        NavItem("cra_reports", _("CRA Article 14 Reports"), "fa-file-shield", ("pro_cra_reports",),
+                active_for=("pro_cra_report", "pro_cra_report_add", "pro_cra_report_edit"), visible=_regulatory_profiles,
+                keywords=("cra", "cyber resilience act", "article 14", "enisa", "csirt", "early warning")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

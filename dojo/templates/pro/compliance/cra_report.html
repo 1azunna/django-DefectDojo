@@ -1,0 +1,95 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz display_tags %}
+{% comment %}
+One CRA Article 14 report: its stages with deadline, status and the time each was marked submitted, the facts, and
+the linked findings the viewer may see. Editors (asset edit permission) record the next submission with Mark ...
+Submitted (POST); stages are marked in order. Marks record what a person did; nothing is sent from DefectDojo.
+{% endcomment %}
+{% block pro_page_key %}cra-report{% endblock %}
+{% block pro_icon %}fa-solid fa-file-shield{% endblock %}
+{% block pro_title %}{{ report.title }}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with kind=report.get_kind_display asset=report.product.name %}{{ kind }} on {{ asset }}. Recorded deadlines under the Cyber Resilience Act, Article 14; submitting each report through the single reporting platform is done outside DefectDojo.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_cra_reports' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Reports" %}</a>
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_regulatory_profile' report.product_id %}"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {% trans "Regulatory Profile" %}</a>
+    {% if editable %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_cra_report_edit' report.id %}" data-pro-cra-edit><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Edit" %}</a>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-cra-stages-title" data-pro-cra-stages>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cra-stages-title">{% trans "Deadlines" %}</h2>
+        {% if not editable %}<span class="dd-tag dd-tag--neutral">{% trans "Read only" %}</span>{% endif %}
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Stage" %}</th>
+                    <th scope="col">{% trans "Status" %}</th>
+                    <th scope="col">{% trans "Deadline (UTC)" %}</th>
+                    <th scope="col">{% trans "Marked Submitted (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for stage in stages %}
+                    <tr data-stage="{{ stage.stage }}" data-status="{{ stage.status }}">
+                        <th scope="row" class="font-semibold">{{ stage.label }}</th>
+                        <td><span class="dd-tag {{ stage.tag }}">{{ stage.status_label }}</span>{% if stage.late %} <span class="dd-tag dd-tag--warn">{% trans "Late" %}</span>{% endif %}{% if stage.time_left and stage.time_left.total_seconds > 0 %} <span class="text-xs text-text-muted">{% blocktrans with left=stage.due|timeuntil:stage.now %}{{ left }} left{% endblocktrans %}</span>{% endif %}</td>
+                        <td class="tabular-nums whitespace-nowrap" data-col="due">{% if stage.due %}{{ stage.due|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{{ final_waits_for }}</span>{% endif %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if stage.submitted_at %}{{ stage.submitted_at|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "Not marked" %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if mark_form %}
+        <form method="post" action="{% url 'pro_cra_report_mark' report.id markable.stage %}" class="flex flex-wrap items-end gap-3 m-0" data-pro-cra-mark="{{ markable.stage }}">
+            {% csrf_token %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ mark_form.submitted_at.id_for_label }}">{{ mark_form.submitted_at.label }}</label>
+                {{ mark_form.submitted_at }}
+                <p class="text-xs text-text-muted m-0">{% trans "Leave empty for now." %}</p>
+            </div>
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-check" aria-hidden="true"></i> {% blocktrans with stage=markable.label %}Mark {{ stage }} Submitted{% endblocktrans %}</button>
+        </form>
+        <p class="text-sm text-text-muted m-0">{% trans "Mark a stage only after you have submitted it to the CSIRT designated as coordinator and ENISA through the single reporting platform. The mark records your statement; DefectDojo does not submit or verify anything." %}</p>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-cra-facts-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-cra-facts-title">{% trans "Report" %}</h2></div>
+    <div class="dd-card__body">
+        <dl class="m-0 grid gap-x-6 gap-y-3" style="grid-template-columns: max-content minmax(0, 1fr);">
+            <dt class="font-semibold">{% trans "ID" %}</dt><dd class="m-0 tabular-nums">{{ report.id }}</dd>
+            <dt class="font-semibold">{{ labels.ASSET_LABEL }}</dt><dd class="m-0"><a href="{% url 'view_product' report.product_id %}">{{ report.product.name }}</a></dd>
+            <dt class="font-semibold">{% trans "Kind" %}</dt><dd class="m-0">{{ report.get_kind_display }}</dd>
+            <dt class="font-semibold">{% trans "Owner" %}</dt><dd class="m-0">{% if report.owner %}{{ report.owner.get_full_name|default:report.owner.username }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</dd>
+            <dt class="font-semibold">{% trans "Aware At (UTC)" %}</dt><dd class="m-0 tabular-nums">{{ report.aware_at|utc|date:"Y-m-d H:i" }}</dd>
+            {% if report.kind == "vulnerability" %}<dt class="font-semibold">{% trans "Corrective Measure Available At (UTC)" %}</dt><dd class="m-0 tabular-nums">{% if report.corrective_measure_at %}{{ report.corrective_measure_at|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "Not yet" %}</span>{% endif %}</dd>{% endif %}
+            <dt class="font-semibold">{% trans "Next Deadline (UTC)" %}</dt><dd class="m-0 tabular-nums">{% if next_deadline %}{{ next_deadline|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</dd>
+            <dt class="font-semibold">{% trans "Notes" %}</dt><dd class="m-0 whitespace-pre-line">{% if report.notes %}{{ report.notes }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+        </dl>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-cra-findings-title" data-pro-cra-findings>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-cra-findings-title">{% trans "Linked Findings" %}</h2></div>
+    <div class="dd-card__body">
+        {% if findings %}
+        <ul class="m-0 pl-5 flex flex-col gap-1">
+            {% for finding in findings %}<li data-finding-id="{{ finding.id }}"><a href="{% url 'view_finding' finding.id %}">{{ finding.title }}</a> <span class="text-text-muted">({{ finding.severity }}{% if finding.known_exploited %}, {% trans "KEV" %}{% endif %})</span></li>{% endfor %}
+        </ul>
+        {% else %}<p class="text-sm text-text-muted m-0">{% trans "No linked findings you can see." %}</p>{% endif %}
+    </div>
+</section>
+
+{% if editable %}
+<form method="post" action="{% url 'pro_cra_report_delete' report.id %}" class="m-0" data-pro-confirm-dialog="{% trans 'Delete this report record? Its history stays in the Audit Log.' %}">
+    {% csrf_token %}
+    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);" data-pro-cra-delete><i class="fa-solid fa-trash-can" aria-hidden="true"></i> {% trans "Delete Report" %}</button>
+</form>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

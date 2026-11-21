@@ -1379,6 +1379,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.compliance.tasks.evaluate_scan_cadence",
         "schedule": crontab(minute=7),
     },
+    "pro-cra-deadline-alerts-hourly": {  # Pro: CRA Article 14 deadline alerts
+        "task": "dojo.pro.compliance.tasks.send_cra_deadline_alerts",
+        "schedule": crontab(minute=37),
+    },
     "pro-ingestion-health-check-hourly": {  # Pro: Ingestion Health
         "task": "dojo.pro.ingestion.tasks.check_ingestion_health",
         "schedule": crontab(minute=23),

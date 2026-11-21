@@ -1,0 +1,103 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz display_tags %}
+{% comment %}
+CRA Article 14 Reports (Pro's /ui/regulatory/reports): the reports of the assets the user may view, with each stage's
+status and deadline (dojo.pro.compliance.cra), and the Suggested card: open known-exploited findings on assets in CRA
+scope that no report links yet. A suggestion never starts a report; Start Report and Dismiss are POSTs by editors.
+{% endcomment %}
+{% block pro_page_key %}cra-reports{% endblock %}
+{% block pro_icon %}fa-solid fa-file-shield{% endblock %}
+{% block pro_title %}{% trans "CRA Article 14 Reports" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Track the reporting deadlines of the Cyber Resilience Act, Article 14, for actively exploited vulnerabilities and severe incidents. People submit the reports through the single reporting platform; DefectDojo records when they say they did and sends nothing itself." %}{% endblock %}
+{% block pro_actions %}
+    {% if can_create %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_cra_report_add' %}" data-pro-cra-new><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Report" %}</a>{% endif %}
+{% endblock %}
+{% block pro_content %}
+{% if suggestions %}
+<section class="dd-card" aria-labelledby="pro-cra-suggested-title" data-pro-cra-suggestions>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cra-suggested-title"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i> {% trans "Suggested" %}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ suggestion_total }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "Open findings listed as known exploited (KEV) on assets whose Regulatory Profile puts them in CRA scope. Whether a finding is an actively exploited vulnerability that must be reported is your determination; a suggestion starts nothing by itself." %}</p>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Finding" %}</th>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{% trans "Severity" %}</th>
+                    <th scope="col">{% trans "KEV Date" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                {% for item in suggestions %}{% with finding=item.finding %}
+                    <tr data-finding-id="{{ finding.id }}">
+                        <td class="max-w-[28rem]"><a class="block truncate" href="{% url 'view_finding' finding.id %}" title="{{ finding.title }}">{{ finding.title }}</a></td>
+                        <td><a href="{% url 'view_product' finding.test.engagement.product_id %}">{{ finding.test.engagement.product.name }}</a></td>
+                        <td>{{ finding.severity }}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if finding.kev_date %}{{ finding.kev_date|date:"Y-m-d" }}{% else %}<span class="text-text-muted">{% trans "Unknown" %}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap text-right">
+                            {% if item.can_edit %}
+                            <form method="post" action="{% url 'pro_cra_suggestion_start' finding.id %}" class="inline m-0">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm" data-pro-cra-start><i class="fa-solid fa-file-circle-plus" aria-hidden="true"></i> {% trans "Start Report" %}</button></form>
+                            <form method="post" action="{% url 'pro_cra_suggestion_dismiss' finding.id %}" class="inline m-0" data-pro-confirm-dialog="{% trans 'Dismiss this suggestion? The finding will not be suggested again.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm" data-pro-cra-dismiss>{% trans "Dismiss" %}</button></form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endwith %}{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if suggestion_total > suggestions|length %}<p class="text-sm text-text-muted m-0">{% blocktrans with shown=suggestions|length total=suggestion_total %}Showing the {{ shown }} most recent of {{ total }} suggestions.{% endblocktrans %}</p>{% endif %}
+    </div>
+</section>
+{% endif %}
+
+<section class="dd-card" aria-labelledby="pro-cra-reports-title" data-pro-cra-reports>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-cra-reports-title">{% trans "Reports" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% include "pro/compliance/_pager.html" with pager=pager %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "ID" %}</th>
+                    <th scope="col" class="min-w-[14rem]">{% trans "Report" %}</th>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{% trans "Kind" %}</th>
+                    <th scope="col">{% trans "Owner" %}</th>
+                    <th scope="col">{% trans "Aware (UTC)" %}</th>
+                    <th scope="col">{% trans "Early Warning (24h)" %}</th>
+                    <th scope="col">{% trans "Notification (72h)" %}</th>
+                    <th scope="col">{% trans "Final Report" %}</th>
+                    <th scope="col">{% trans "Next Deadline (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}{% with report=row.report %}
+                    <tr data-report-id="{{ report.id }}">
+                        <td class="tabular-nums"><a href="{% url 'pro_cra_report' report.id %}">{{ report.id }}</a></td>
+                        <td class="max-w-[24rem]"><a class="block truncate" href="{% url 'pro_cra_report' report.id %}" title="{{ report.title }}">{{ report.title }}</a></td>
+                        <td><a href="{% url 'view_product' report.product_id %}">{{ report.product.name }}</a></td>
+                        <td>{{ report.get_kind_display }}</td>
+                        <td>{% if report.owner %}{{ report.owner.get_full_name|default:report.owner.username }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{{ report.aware_at|utc|date:"Y-m-d H:i" }}</td>
+                        {% for stage in row.stages %}<td>{% include "pro/compliance/_cra_stage.html" %}</td>{% endfor %}
+                        <td class="tabular-nums whitespace-nowrap" data-col="next_deadline">{% if row.next_deadline %}{{ row.next_deadline|utc|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</td>
+                    </tr>
+                {% endwith %}{% empty %}
+                    <tr><td colspan="10">
+                        <div class="dd-empty">
+                            <i class="fa-solid fa-file-shield dd-empty__icon" aria-hidden="true"></i>
+                            <p class="dd-empty__title">{% trans "No CRA Article 14 reports yet." %}</p>
+                        </div>
+                    </td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% include "pro/compliance/_pager.html" with pager=pager bottom=True %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

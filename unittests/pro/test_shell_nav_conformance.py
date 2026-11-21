@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from django.urls import NoReverseMatch, reverse
 
 from dojo.models import BannerConf, Dojo_User, Product, Product_Type, System_Settings
+from dojo.pro.compliance.models import ComplianceSettings
 from dojo.pro.shell import services
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
 
@@ -51,6 +52,9 @@ class ShellNavHiddenMeansDeniedTests(DojoTestCase):
 
     def setUp(self):
         System_Settings.objects.update(**dict.fromkeys(FEATURE_FLAGS, True))
+        # The Regulatory Profiles switch gates CRA Article 14 Reports the way a feature flag would; the off state
+        # (hidden and a 404) is unittests.pro.test_compliance_cra.CraPagesTest.test_off_hides_the_nav_and_every_page_is_404.
+        ComplianceSettings.objects.update_or_create(pk=1, defaults={"regulatory_profiles_enabled": True})
 
     def _hidden_reversible(self, user):
         shown = {node["key"] for _section, node in services.iter_leaves(services.build_nav(user=user))}

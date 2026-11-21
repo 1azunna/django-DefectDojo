@@ -2,7 +2,8 @@
 Compliance side tables. Nothing here changes an OSS table: Scan Cadence policies point at OSS Product_Type,
 Regulation, Product and Test_Type rows, and statuses are what the evaluator last computed for each in-scope asset of a
 policy. A Regulatory Profile is a one-to-one side row of an asset; ComplianceSettings holds the superuser switch that
-turns profiles on.
+turns profiles on. A CRA report records what people did about one Article 14 obligation of an asset and when; it never
+says that anything was sent to an authority on its own.
 """
 import pghistory
 from django.core.validators import EmailValidator, MaxValueValidator, MinValueValidator, URLValidator
@@ -11,6 +12,7 @@ from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.compliance.constants import (
+    CRA_TITLE_LENGTH,
     CVD_POLICY_URL_LENGTH,
     DEFAULT_GRACE_DAYS,
     DEFAULT_INTERVAL_DAYS,
@@ -22,6 +24,8 @@ from dojo.pro.compliance.constants import (
     URL_SCHEMES,
     CadenceStatus,
     CraProductClass,
+    CraReportKind,
+    CraStage,
     Scope,
 )
 from dojo.product.models import Product
@@ -201,3 +205,84 @@ class RegulatoryProfile(models.Model):
     @property
     def in_cra_scope(self):
         return self.cra_product_class != CraProductClass.NOT_APPLICABLE
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class CraReport(models.Model):
+
+    """
+    One report obligation under Article 14 of the Cyber Resilience Act (Regulation (EU) 2024/2847) for an asset: an
+    actively exploited vulnerability or a severe incident. The deadlines are computed from ``aware_at`` (and, for the
+    final report, ``corrective_measure_at`` or ``notification_submitted_at``); the ``*_submitted_at`` fields are when a
+    person says they submitted that report through the single reporting platform. DefectDojo sends nothing.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_cra_reports")
+    kind = models.CharField(_("Kind"), max_length=20, choices=CraReportKind.choices,
+                            default=CraReportKind.VULNERABILITY)
+    title = models.CharField(_("Title"), max_length=CRA_TITLE_LENGTH)
+    findings = models.ManyToManyField("dojo.Finding", blank=True, related_name="pro_cra_reports",
+                                      verbose_name=_("Linked Findings"))
+    aware_at = models.DateTimeField(
+        _("Aware At"), help_text=_("When the manufacturer became aware of the actively exploited vulnerability or the "
+                                   "severe incident. The early warning and notification deadlines run from here."))
+    corrective_measure_at = models.DateTimeField(
+        _("Corrective Measure Available At"), null=True, blank=True,
+        help_text=_("Vulnerabilities only: when a corrective or mitigating measure became available. The final "
+                    "report is due 14 days later."))
+    early_warning_submitted_at = models.DateTimeField(_("Early Warning Submitted At"), null=True, blank=True)
+    notification_submitted_at = models.DateTimeField(_("Notification Submitted At"), null=True, blank=True)
+    final_report_submitted_at = models.DateTimeField(_("Final Report Submitted At"), null=True, blank=True)
+    owner = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                              verbose_name=_("Owner"))
+    notes = models.TextField(_("Notes"), blank=True, default="")
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("CRA Article 14 Report")
+        verbose_name_plural = _("CRA Article 14 Reports")
+        ordering = ("-aware_at", "-id")
+        indexes = [models.Index(fields=("product", "aware_at"), name="pro_cra_report_prod_idx")]
+
+    def __str__(self):
+        return self.title
+
+    def submitted_at(self, stage):
+        return getattr(self, f"{stage}_submitted_at")
+
+
+class CraSuggestionDismissal(models.Model):
+
+    """A known-exploited finding an editor said needs no Article 14 report: it is no longer suggested."""
+
+    finding = models.OneToOneField("dojo.Finding", on_delete=models.CASCADE, related_name="pro_cra_dismissal")
+    dismissed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    dismissed_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"CRA suggestion dismissed for finding {self.finding_id}"
+
+
+class CraDeadlineAlert(models.Model):
+
+    """One row per report and stage whose approaching deadline was alerted, so each stage alerts once."""
+
+    report = models.ForeignKey(CraReport, on_delete=models.CASCADE, related_name="alerts")
+    stage = models.CharField(max_length=20, choices=CraStage.choices)
+    alerted_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("report", "stage"), name="pro_cra_alert_unique")]
+
+    def __str__(self):
+        return f"{self.report_id}/{self.stage}"

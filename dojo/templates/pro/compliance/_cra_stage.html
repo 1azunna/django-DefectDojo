@@ -1,0 +1,9 @@
+{% load i18n tz %}{% comment %}
+One stage cell of a CRA report: its status tag and, below it, the deadline (or the submission time). The status and
+deadline are computed by dojo.pro.compliance.cra.stages, never in the browser.
+  stage   a cra.Stage
+{% endcomment %}<span class="inline-flex flex-col gap-0.5" data-stage="{{ stage.stage }}" data-status="{{ stage.status }}">
+    <span><span class="dd-tag {{ stage.tag }}">{{ stage.status_label }}</span>{% if stage.late %} <span class="dd-tag dd-tag--warn" title="{% trans 'Marked submitted after its deadline.' %}">{% trans "Late" %}</span>{% endif %}</span>
+    {% if stage.submitted_at %}<span class="text-xs text-text-muted tabular-nums whitespace-nowrap">{{ stage.submitted_at|utc|date:"Y-m-d H:i" }}</span>
+    {% elif stage.due %}<span class="text-xs text-text-muted tabular-nums whitespace-nowrap" title="{% trans 'Deadline (UTC)' %}">{% trans "by" %} {{ stage.due|utc|date:"Y-m-d H:i" }}</span>{% endif %}
+</span>

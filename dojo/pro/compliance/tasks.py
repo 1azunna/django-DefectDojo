@@ -1,4 +1,7 @@
-"""Celery tasks of the compliance app: the hourly Scan Cadence evaluation (beat) and its targeted re-evaluations."""
+"""
+Celery tasks of the compliance app: the hourly Scan Cadence evaluation (beat) and its targeted re-evaluations, and the
+hourly CRA Article 14 deadline alerts (beat).
+"""
 import logging
 
 from django.utils import timezone
@@ -67,3 +70,21 @@ def evaluate_scan_cadence_policy(policy_id, **kwargs):
         return counts
 
     return run_evaluation(evaluate, trigger=Trigger.UI, detail={"scope": "policy", "policy_id": policy_id})
+
+
+@app.task(base=ProTask)
+def send_cra_deadline_alerts(**kwargs):
+    """
+    CRA Article 14 deadline alerts (hourly beat entry ``pro-cra-deadline-alerts-hourly``): one alert per report stage
+    12 hours before its deadline. A Diagnostics event only when an alert was sent or failed, not every quiet hour.
+    """
+    from dojo.pro.compliance.cra import send_deadline_alerts  # noqa: PLC0415 -- app registry
+
+    started_at = timezone.now()
+    counts = send_deadline_alerts(started_at)
+    if counts["sent"] or counts["failed"]:
+        record_event(source=Source.NOTIFICATION, operation="cra.deadline_alerts",
+                     status=Status.FAILED if counts["failed"] else Status.SUCCESS, trigger=Trigger.SCHEDULED,
+                     summary=f"CRA deadline alerts: {counts['sent']} sent, {counts['failed']} failed", detail=counts,
+                     started_at=started_at)
+    return counts
