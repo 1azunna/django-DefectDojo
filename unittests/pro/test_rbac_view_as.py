@@ -3,24 +3,39 @@ RBAC R5b, View As User (P4 4.5; dojo/pro/rbac/view_as.py): a superuser browses a
 an hour, audited. Start and Stop rules, the one-hour cap (the session's start time moved back, no clock patch), identity
 (every check and list is the target's), every write refused (a representative set, then every registered URL pattern
 with POST, PUT, PATCH and DELETE under a query capture), GET handlers with side effects refused, Celery publishing
-refused, the user's own credential pages refused, the banner, the audit, logout and session restore. RBAC mode only:
-with it off nothing starts and leftover state is dropped.
+refused, the user's own credential pages refused, the banner, the audit, logout and session restore, finding images
+shown without a file access token, and the write guard's statement lexer. RBAC mode only: with it off nothing starts
+and leftover state is dropped.
 """
+import io
 import re
 import time
-from unittest import mock
+from unittest import TestCase, mock
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import connection, reset_queries
+from django.template import Context, Template
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import Resolver404, URLPattern, URLResolver, get_resolver, resolve, reverse
 from django.urls.resolvers import RoutePattern
 from django.utils import timezone
+from PIL import Image as PILImage
 from rest_framework.authtoken.models import Token
 
 from dojo.celery import app
-from dojo.models import Dojo_User, Engagement, Finding, Product, Product_Type, Test, Test_Type
+from dojo.models import (
+    Dojo_User,
+    Engagement,
+    FileAccessToken,
+    FileUpload,
+    Finding,
+    Product,
+    Product_Type,
+    Test,
+    Test_Type,
+)
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.identity.constants import CHALLENGE, SESSION_STATE
 from dojo.pro.identity.models import ServiceUser
@@ -348,6 +363,18 @@ class ViewAsReadOnlyTest(ViewAsMixin, ViewAsWorld):
         self.assertEqual("r5b Asset A1 finding", Finding.objects.get(pk=finding.pk).title)
         self.assertEqual(2, events(view_as.OPERATION_REFUSED).count())
 
+    def test_a_parenthesised_data_modifying_with_is_refused(self):
+        """A raw cursor sends ``(WITH w AS (UPDATE ...) SELECT ...)``: refused, and the finding keeps its title."""
+        finding = self.findings[self.a1.pk]
+        title = finding.title
+        self.start()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("view_as_test_raw", args=(finding.pk,)))
+        self.assertEqual(403, response.status_code)
+        self.assertEqual(title, Finding.objects.get(pk=finding.pk).title)
+        self.assertEqual([], writes(queries.captured_queries))
+        self.assertEqual("UPDATE dojo_finding", events(view_as.OPERATION_REFUSED).get().detail["statement"])
+
     def test_ad_hoc_finding_get_creates_no_engagement(self):
         """OSS ad_hoc_finding creates an "Ad Hoc Engagement" on GET: refused, and nothing is created."""
         before = Engagement.objects.filter(product=self.a1).count()
@@ -508,3 +535,150 @@ class ViewAsUrlSweepTest(ViewAsMixin, ViewAsWorld):
         self.assertIsNone(self.client.session.get("_auth_user_id"))
         self.assertEqual(["stopped", "logged_out"], [e.detail["reason"] for e in events(view_as.OPERATION_STOP)])
         self.assertEqual(settings.SESSION_ENGINE, "django.contrib.sessions.backends.db")
+
+
+# ---------- finding images ----------
+
+def _png():
+    buffer = io.BytesIO()
+    PILImage.new("RGB", (2, 2), "red").save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+PNG = _png()
+
+
+@override_settings(PRO_RBAC_ENABLED=True)
+class ViewAsFileImagesTest(ViewAsMixin, ViewAsWorld):
+
+    """
+    OSS ``pic_token`` writes a FileAccessToken per image while a report renders (and ``download_finding_pic`` deletes
+    it): while viewing as someone the image is linked through ``access_file`` instead, which checks the target's
+    permission when it is fetched, and only for an owner the target may view.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.images = {}
+        for product in (self.a1, self.b1):
+            image = FileUpload.objects.create(title=f"r5b {product.name} image",
+                                              file=ContentFile(PNG, name="r5b-image.png"))
+            self.addCleanup(image.file.delete, save=False)
+            self.findings[product.pk].files.add(image)
+            self.images[product.pk] = image
+
+    def report(self, product):
+        test = self.findings[product.pk].test
+        return reverse("test_report", args=(test.pk,)) + "?_generate=1&report_type=HTML&include_finding_images=1"
+
+    def access_url(self, product):
+        return reverse("access_file", args=(self.images[product.pk].pk, self.findings[product.pk].pk, "Finding"))
+
+    def test_a_report_with_images_renders_without_a_token(self):
+        self.start()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self.report(self.a1))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([], writes(queries.captured_queries))
+        self.assertFalse(FileAccessToken.objects.exists())
+        self.assertContains(response, f'src="{self.access_url(self.a1)}"')
+        self.assertNotContains(response, "/finding/image/")
+        self.assertFalse(events(view_as.OPERATION_REFUSED).exists())
+        # The link answers for the target, and writes nothing either
+        with CaptureQueriesContext(connection) as queries:
+            image = self.client.get(self.access_url(self.a1))
+        self.assertEqual(200, image.status_code)
+        self.assertEqual(PNG, b"".join(image.streaming_content))
+        self.assertEqual([], writes(queries.captured_queries))
+
+    def test_the_targets_unauthorized_finding_and_its_image_stay_hidden(self):
+        self.start()
+        self.assertIn(self.client.get(self.report(self.b1)).status_code, {400, 403, 404})
+        self.assertIn(self.client.get(self.access_url(self.b1)).status_code, {400, 403, 404})
+        self.assertIn(self.client.get(reverse("view_finding", args=(self.findings[self.b1.pk].pk,))).status_code,
+                      {400, 403, 404})
+        # The tag itself, for an image only on an asset the target cannot see: no link and no token
+        template = Template("{% load display_tags %}[{% pic_token image 'original' %}]")
+        session = view_as.Session(self.admin, self.target, {})
+        with view_as.read_only(session):
+            rendered = template.render(Context({"user_id": self.target.pk, "image": self.images[self.b1.pk]}))
+        self.assertEqual("[]", rendered)
+        self.assertEqual([], session.refused)
+        self.assertFalse(FileAccessToken.objects.exists())
+        # An image on both assets is linked through the one the target may view
+        shared = self.images[self.b1.pk]
+        self.findings[self.a1.pk].files.add(shared)
+        with view_as.read_only(session):
+            rendered = template.render(Context({"user_id": self.target.pk, "image": shared}))
+        self.assertEqual(f"[{reverse('access_file', args=(shared.pk, self.findings[self.a1.pk].pk, 'Finding'))}]",
+                         rendered)
+
+    def test_a_finding_page_with_an_image_renders_without_writing(self):
+        self.start()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("view_finding", args=(self.findings[self.a1.pk].pk,)))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([], writes(queries.captured_queries))
+        self.assertContains(response, self.access_url(self.a1))
+        self.assertFalse(FileAccessToken.objects.exists())
+
+    def test_download_finding_pic_stays_refused_and_keeps_its_token(self):
+        token = FileAccessToken.objects.create(user=self.target, file=self.images[self.a1.pk], size="original")
+        # OSS turns the refused DELETE into PermissionDenied; its error pages then fail in the broken transaction
+        # (Django reports that to the test client), and the middleware answers with the refusal page
+        self.client = Client(raise_request_exception=False)
+        self.client.force_login(self.admin)
+        self.start()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("download_finding_pic", args=(token.token,)))
+        self.assertContains(response, "data-pro-view-as-stop", status_code=403)
+        self.assertEqual([], writes(queries.captured_queries))
+        self.assertTrue(FileAccessToken.objects.filter(pk=token.pk).exists())
+        self.assertEqual("DELETE dojo_fileaccesstoken", events(view_as.OPERATION_REFUSED).get().detail["statement"])
+
+    def test_without_view_as_reports_still_use_a_token(self):
+        response = self.client.get(self.report(self.b1))
+        self.assertEqual(200, response.status_code)
+        token = FileAccessToken.objects.get()
+        self.assertEqual((self.admin.pk, self.images[self.b1.pk].pk), (token.user_id, token.file_id))
+        self.assertContains(response, reverse("download_finding_pic", args=(token.token,)))
+        self.assertEqual(200, self.client.get(reverse("download_finding_pic", args=(token.token,))).status_code)
+        self.assertFalse(FileAccessToken.objects.exists())
+
+
+# ---------- the statement lexer ----------
+
+class WriteStatementTest(TestCase):
+
+    def test_writes_are_named_whatever_precedes_them(self):
+        cases = {
+            "INSERT INTO dojo_finding (title) VALUES (%s)": "INSERT dojo_finding",
+            'UPDATE "dojo_finding" SET "title" = %s': "UPDATE dojo_finding",
+            "  -- a comment\n /* another */ DELETE FROM dojo_test": "DELETE dojo_test",
+            "(WITH w AS (INSERT INTO t (a) VALUES (1) RETURNING 1) SELECT * FROM w)": "INSERT t",
+            "( /* c */ ( -- c\n WITH w AS (DELETE FROM t RETURNING 1) SELECT * FROM w))": "DELETE t",
+            "WITH a AS (WITH b AS (UPDATE ONLY t AS x SET a = 1 RETURNING 1) SELECT * FROM b) SELECT * FROM a":
+                "UPDATE t",
+            "WITH w AS (MERGE INTO t USING s ON true WHEN MATCHED THEN DELETE) SELECT 1": "MERGE t",
+            "WITH w AS (DELETE/**/FROM t RETURNING 1) SELECT * FROM w": "DELETE t",
+            "SELECT 1; (INSERT INTO t VALUES (1))": "INSERT t",
+            "/* ; */ INSERT INTO t VALUES (1)": "INSERT t",
+            "EXPLAIN ANALYZE INSERT INTO t VALUES (1)": "INSERT t",
+            "((TRUNCATE t))": "TRUNCATE t",
+        }
+        for sql, statement in cases.items():
+            with self.subTest(sql=sql):
+                self.assertEqual(statement, view_as.write_statement(sql))
+
+    def test_an_unrecognised_leading_token_with_a_write_is_refused(self):
+        for sql in ("*/ INSERT INTO t VALUES (1)", "1 WITH w AS (UPDATE t SET a = 1) SELECT 1",
+                    "FOO w AS (DELETE FROM t) SELECT 1"):
+            with self.subTest(sql=sql):
+                self.assertIsNotNone(view_as.write_statement(sql))
+
+    def test_reads_pass(self):
+        for sql in ('SELECT "dojo_finding"."id" FROM "dojo_finding" WHERE "dojo_finding"."title" = %s',
+                    "(SELECT 1) UNION (SELECT 2)", "WITH w AS (SELECT 1) SELECT * FROM w", "SAVEPOINT s1",
+                    "RELEASE SAVEPOINT s1", "SET TIME ZONE 'UTC'", "SHOW server_version", "", "  ( "):
+            with self.subTest(sql=sql):
+                self.assertIsNone(view_as.write_statement(sql))

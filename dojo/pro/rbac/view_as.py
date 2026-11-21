@@ -20,6 +20,10 @@ How it works:
   data-changing SQL statement, so a GET handler with a side effect (a file access token, a get-or-create) is refused
   instead of writing; and Celery publishing from the request is refused (``app.send_task``), so no task is queued
   under the target's identity. Pages that read the user's own credentials (``CREDENTIAL_URLS``) are refused outright.
+- Finding images: OSS ``pic_token`` (report pages) writes a FileAccessToken per image, and the image link deletes it.
+  While viewing as someone the tag links the image through ``access_file`` instead, for an owner the target may view
+  (that view checks the target's permission again when the image is fetched), and writes nothing; with no such owner
+  the image has no link. The token link itself (``download_finding_pic``) stays refused.
 - Audit: Diagnostics events (source System, operation ``view_as_*``) with ids only: start, stop (stopped, logged out,
   expired or ended), and each refused request (method, path, and the refused statement's verb and table).
 """
@@ -36,7 +40,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import connections, transaction
-from django.http import HttpResponseForbidden, HttpResponseRedirect, JsonResponse
+from django.http import HttpResponseForbidden, HttpResponseRedirect, HttpResponseServerError, JsonResponse
 from django.shortcuts import render
 from django.urls import Resolver404, resolve, reverse
 from django.utils.cache import add_never_cache_headers
@@ -69,20 +73,33 @@ CREDENTIAL_URLS = frozenset({
 
 READ_ONLY = _("View As is read-only: nothing was saved.")
 
-# Statements that change data or schema. A data-modifying WITH is caught by its verb.
+# Statements that change data or schema.
 _WRITE_VERBS = frozenset({
     "INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "CREATE", "ALTER", "DROP", "GRANT", "REVOKE", "COPY",
     "REFRESH", "CALL", "DO", "LOCK", "CLUSTER", "REINDEX", "VACUUM", "COMMENT", "IMPORT", "SECURITY",
 })
-_LEADING = re.compile(r"(?:\s+|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
+# Statements that only read, or manage the transaction or the session. Any other leading word (WITH, EXPLAIN, none at
+# all) is searched for a nested write, such as a data-modifying WITH.
+_READ_VERBS = frozenset({
+    "SELECT", "SHOW", "SET", "RESET", "BEGIN", "START", "COMMIT", "ROLLBACK", "END", "SAVEPOINT", "RELEASE", "VALUES",
+    "TABLE", "FETCH", "CLOSE", "MOVE",
+})
+_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+# Whitespace, comments and opening parentheses before a statement's first word
+_LEADING = re.compile(r"(?:\s+|\(|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
 _WORD = re.compile(r"[A-Za-z]+")
-_CTE_WRITE = re.compile(r"\b(?:INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|MERGE\s+INTO)\b", re.IGNORECASE)
-_TARGET = re.compile(r"\A(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|MERGE\s+INTO)\s+(\"?[\w.]+\"?)",
-                     re.IGNORECASE)
+_NAME = r'("[^"]*"|[\w.$]+)'
+_TARGET = re.compile(
+    rf"\A(?:INSERT\s+INTO|UPDATE(?:\s+ONLY)?|DELETE\s+FROM(?:\s+ONLY)?|TRUNCATE(?:\s+TABLE)?(?:\s+ONLY)?"
+    rf"|MERGE\s+INTO(?:\s+ONLY)?)\s+{_NAME}", re.IGNORECASE)
+_NESTED_WRITE = re.compile(
+    rf"\b(INSERT\s+INTO|DELETE\s+FROM(?:\s+ONLY)?|MERGE\s+INTO(?:\s+ONLY)?)\s+{_NAME}"
+    rf"|\b(UPDATE)(?:\s+ONLY)?\s+{_NAME}(?:\s+(?:AS\s+)?\w+)?\s+SET\b", re.IGNORECASE)
 
 _active = ContextVar("pro_view_as_active", default=None)
 _audit_open = ContextVar("pro_view_as_audit_open", default=False)
 _send_task_original = None
+_pic_token_tag = None  # the OSS pic_token tag, restored by uninstall()
 
 
 class ViewAsRefused(PermissionDenied):
@@ -217,16 +234,34 @@ def audit_writes():
 # ---------- the write guard ----------
 
 def write_statement(sql):
-    """``"VERB table"`` when ``sql`` changes data or schema, else None. Every statement of a batch is checked."""
-    for statement in str(sql).split(";"):
+    """
+    ``"VERB table"`` when ``sql`` changes data or schema, else None. Every statement of a batch is checked, after any
+    leading whitespace, comments and parentheses. A statement led by anything but a known read (a WITH, an EXPLAIN, an
+    unknown or missing word) is a write when it holds a nested INSERT, UPDATE, DELETE or MERGE. The text is read with
+    comments removed and as sent, and a write in either reading counts (fail closed).
+    """
+    sql = str(sql)
+    return _first_write(_COMMENT.sub(" ", sql)) or _first_write(sql)
+
+
+def _unquoted(name):
+    return name.strip(chr(34))
+
+
+def _first_write(sql):
+    for statement in sql.split(";"):
         body = statement[_LEADING.match(statement).end():]
-        word = _WORD.match(body)
-        if word is None:
+        if not body:
             continue
-        verb = word.group(0).upper()
-        if verb in _WRITE_VERBS or (verb == "WITH" and _CTE_WRITE.search(body)):
+        word = _WORD.match(body)
+        verb = word.group(0).upper() if word else ""
+        if verb in _WRITE_VERBS:
             target = _TARGET.match(body)
-            return f"{verb} {target.group(1).strip(chr(34))}" if target else verb
+            return f"{verb} {_unquoted(target.group(1))}" if target else verb
+        if verb not in _READ_VERBS and (nested := _NESTED_WRITE.search(body)):
+            if nested.group(1):
+                return f"{nested.group(1).split()[0].upper()} {_unquoted(nested.group(2))}"
+            return f"UPDATE {_unquoted(nested.group(4))}"
     return None
 
 
@@ -273,7 +308,10 @@ def _guarded(content, request, session):
 
 
 def install():
-    """Refuse Celery publishing while a request views as someone, and show the banner (RbacConfig.enable; tests)."""
+    """
+    Refuse Celery publishing while a request views as someone, link finding images without a token, and show the
+    banner (RbacConfig.enable; tests).
+    """
     global _send_task_original  # noqa: PLW0603 -- the one saved original, restored by uninstall()
     from dojo.celery import app  # noqa: PLC0415 -- lazy import, app registry
     from dojo.pro.shell import banners  # noqa: PLC0415 -- lazy import, app registry
@@ -281,6 +319,7 @@ def install():
     if _send_task_original is None:
         _send_task_original = app.send_task
         app.send_task = _send_task
+    _install_pic_token()
     banners.register(banner)
 
 
@@ -292,11 +331,72 @@ def uninstall():
     if _send_task_original is not None:
         app.send_task = _send_task_original
         _send_task_original = None
+    _uninstall_pic_token()
     banners.unregister(banner)
 
 
 def is_installed():
     return _send_task_original is not None
+
+
+# ---------- finding images ----------
+
+def image_url(user, image):
+    """
+    A link to ``image`` that writes nothing: ``access_file`` through its first owner (finding, test, engagement) that
+    ``user`` may view, or "" when there is none. ``access_file`` checks the permission again when the image is fetched,
+    and serves the original size (every OSS ``pic_token`` caller asks for the original).
+    """
+    from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- lazy import, app registry
+    from dojo.pro.rbac.authorization import user_has_permission  # noqa: PLC0415 -- lazy import, app registry
+
+    for obj_type, owners, permission in (("Finding", image.finding_set, Permissions.Finding_View),
+                                         ("Test", image.test_set, Permissions.Test_View),
+                                         ("Engagement", image.engagement_set, Permissions.Engagement_View)):
+        for owner in owners.all():
+            if user_has_permission(user, owner, permission):
+                return reverse("access_file", args=(image.pk, owner.pk, obj_type))
+    return ""
+
+
+def _pic_token(context, image, size):
+    """The ``pic_token`` tag: OSS's own (a FileAccessToken) unless the request views as someone."""
+    from dojo.templatetags import display_tags  # noqa: PLC0415 -- lazy import, app registry
+
+    session = _active.get()
+    if session is None:
+        return display_tags.pic_token(context, image, size)
+    return image_url(session.target, image)
+
+
+def _reset_templates():
+    """Compiled templates hold the tag they were parsed with: drop them, so the next render parses again."""
+    from django.template import engines  # noqa: PLC0415 -- lazy import, template engines
+
+    for engine in engines.all():
+        for loader in getattr(getattr(engine, "engine", None), "template_loaders", []):
+            if hasattr(loader, "reset"):
+                loader.reset()
+
+
+def _install_pic_token():
+    global _pic_token_tag  # noqa: PLW0603 -- the one saved original, restored by _uninstall_pic_token()
+    from dojo.templatetags import display_tags  # noqa: PLC0415 -- lazy import, app registry
+
+    if _pic_token_tag is None:
+        _pic_token_tag = display_tags.register.tags["pic_token"]
+        display_tags.register.simple_tag(_pic_token, takes_context=True, name="pic_token")
+        _reset_templates()
+
+
+def _uninstall_pic_token():
+    global _pic_token_tag  # noqa: PLW0603 -- see _install_pic_token()
+    from dojo.templatetags import display_tags  # noqa: PLC0415 -- lazy import, app registry
+
+    if _pic_token_tag is not None:
+        display_tags.register.tags["pic_token"] = _pic_token_tag
+        _pic_token_tag = None
+        _reset_templates()
 
 
 # ---------- the request ----------
@@ -401,8 +501,15 @@ class ViewAsMiddleware:
             else:
                 # Its own transaction (a savepoint inside one): a refused statement marks it for rollback, and it is
                 # rolled back here, so the refusal page below and the audit after it run on a clean connection
-                with transaction.atomic():
-                    response = self.get_response(request)
+                try:
+                    with transaction.atomic():
+                        response = self.get_response(request)
+                except Exception:
+                    # A handler that turns the refusal into its own error (download_finding_pic: PermissionDenied)
+                    # renders the error page in the broken transaction, and that page fails too
+                    if not view_as.refused:
+                        raise
+                    response = HttpResponseServerError()
                 if view_as.refused and (response.status_code >= 500 or response.status_code in {400, 403}):
                     response = refusal_response(request)
         if getattr(response, "streaming", False):
