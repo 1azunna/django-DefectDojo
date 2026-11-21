@@ -147,8 +147,9 @@ def plan(preset, variant_key=None, targets=None, *, lock=False) -> Plan:
     by_name = {config.name: config for config in configs}
     default_id = default_sla_configuration_id()
     default = by_id.get(default_id) or SLA_Configuration.objects.filter(pk=default_id).first()
-    counts = dict(Product.objects.filter(sla_configuration_id__in=list(by_id)).values_list("sla_configuration_id")
-                  .annotate(n=Count("id")).values_list("sla_configuration_id", "n"))
+    # order_by(): Product's default ordering would join the GROUP BY and split the count per asset name.
+    counts = dict(Product.objects.filter(sla_configuration_id__in=list(by_id)).order_by()
+                  .values_list("sla_configuration_id").annotate(n=Count("id")).values_list("sla_configuration_id", "n"))
 
     steps = []
     for item in variant.sla:

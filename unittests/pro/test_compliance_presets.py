@@ -125,6 +125,13 @@ class PresetServiceTest(PresetWorld, DojoTestCase):
         self.assertEqual(1, step.asset_count)
         self.assertTrue(plan.needs_confirm)
 
+    def test_preview_counts_every_asset_on_a_target(self):
+        for name in ("Preset Count A", "Preset Count B", "Preset Count C"):
+            Product.objects.create(name=name, prod_type=self.org, description="c", sla_configuration=self.spare)
+        (step,) = presets.plan(CE, None, {"ce_sla": self.spare.id}).sla
+        self.assertEqual(3, step.asset_count)
+        self.assertTrue(step.needs_confirm)
+
     def test_apply_creates_named_configurations_and_a_disabled_policy(self):
         before = counts()
         assets = dict(Product.objects.values_list("id", "sla_configuration_id"))

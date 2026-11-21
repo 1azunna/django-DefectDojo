@@ -1,5 +1,5 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n %}
+{% load i18n static tz display_tags %}
 {% comment %}
 One application of a preset: what it created or changed (the revert log), what changed since (drift), and Revert
 (POST), which is refused as a whole while anything drifted.
@@ -7,7 +7,7 @@ One application of a preset: what it created or changed (the revert log), what c
 {% block pro_page_key %}framework-preset-application{% endblock %}
 {% block pro_icon %}fa-solid fa-list-check{% endblock %}
 {% block pro_title %}{{ label }}{% endblock %}
-{% block pro_subtitle %}{% blocktrans with when=application.applied_at|date:"Y-m-d H:i" user=application.applied_by.username|default:"-" version=application.preset_version %}Applied {{ when }} UTC by {{ user }} (preset definition {{ version }}).{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with when=application.applied_at|utc|date:"Y-m-d H:i" user=application.applied_by.username|default:"-" version=application.preset_version %}Applied {{ when }} UTC by {{ user }} (preset definition {{ version }}).{% endblocktrans %}{% endblock %}
 {% block pro_actions %}
     <a class="dd-btn dd-btn--secondary" href="{% url 'pro_framework_presets' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Presets" %}</a>
 {% endblock %}
@@ -18,7 +18,7 @@ One application of a preset: what it created or changed (the revert log), what c
         <span class="dd-tag {% if application.status == 'applied' %}dd-tag--ok{% else %}dd-tag--neutral{% endif %}">{{ application.get_status_display }}</span>
     </div>
     <div class="dd-card__body flex flex-col gap-4">
-        {% if application.reverted_at %}<p class="text-sm m-0">{% blocktrans with when=application.reverted_at|date:"Y-m-d H:i" user=application.reverted_by.username|default:"-" %}Reverted {{ when }} UTC by {{ user }}.{% endblocktrans %}</p>{% endif %}
+        {% if application.reverted_at %}<p class="text-sm m-0">{% blocktrans with when=application.reverted_at|utc|date:"Y-m-d H:i" user=application.reverted_by.username|default:"-" %}Reverted {{ when }} UTC by {{ user }}.{% endblocktrans %}</p>{% endif %}
         {% if drifted %}<div class="dd-alert dd-alert--warn" data-pro-preset-drift><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Some values were changed after the preset was applied. Revert is refused until they match what was applied, so nothing edited since is overwritten." %}</p></div>{% endif %}
         {% for row in changes %}{% with change=row.change %}
         <div class="flex flex-col gap-2" data-pro-preset-change="{{ change.id }}"{% if row.drift %} data-drifted{% endif %}>
@@ -49,5 +49,13 @@ One application of a preset: what it created or changed (the revert log), what c
     {% csrf_token %}
     <button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Revert" %}</button>
 </form>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Revert Preset" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--primary" data-pro-confirm-ok>{% trans "Revert" %}</button></div>
+</dialog>
 {% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
 {% endblock %}
