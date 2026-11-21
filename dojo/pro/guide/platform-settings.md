@@ -511,8 +511,9 @@ Assurance" (BETA) flag and also offers a dashboard widget.
 
 **Current state.** Nothing exists. Inputs are all in OSS: `Test.target_start` (non-null in OSS), `Test.test_type`,
 `Product.business_criticality` (`"very high"`, `"high"`, ...), `Product.regulations` (M2M `dojo.Regulation`),
-`Product.prod_type`. There is no regulatory profile in this fork, so "Only Critical or Important Functions" always
-uses Pro's fallback (High and Very High). Building blocks: `create_notification(event="other", ...)` as used by
+`Product.prod_type`. There was no regulatory profile in this fork, so "Only Critical or Important Functions" used
+Pro's fallback (High and Very High). Since the Regulatory Profile (2026-11-21, "Compliance records" below), it reads the
+profile's critical-function flag while a superuser has profiles enabled, and keeps the fallback while they are off. Building blocks: `create_notification(event="other", ...)` as used by
 `dojo/pro/remediation/services.py:667`; `register_post_import` in `dojo/pro/hooks.py`; `record_event` in
 `dojo/pro/diagnostics/services.py`; spreadsheet safety helpers in `dojo/utils_spreadsheet.py` (`as_text_cell`,
 `store_cells_as_text`); `openpyxl` is a dependency.
@@ -823,6 +824,36 @@ enrichment is in `dojo/pro/prioritization/`.
 6. Nav: `NavItem("cra_reports", _("CRA Article 14 Reports"), "fa-file-shield", ("pro_cra_reports",))` in `_act()` after
    `risk_acceptances`. Targeted Risk Analyses and PCI Scan Evidence follow the same pattern once the owner supplies
    their record fields.
+
+**Built as (Regulatory Profile, build step 4 and the profile half of step 1; 2026-11-21, PROGRESS "Regulatory
+Profile").** CRA Article 14 Reports, Targeted Risk Analyses and PCI Scan Evidence are not built.
+- `pro_compliance.RegulatoryProfile` (migration `0002_regulatory_profile`): one-to-one `dojo.Product`
+  (`related_name="pro_regulatory_profile"`), Pro's field names `supports_critical_or_important_function`,
+  `cra_product_class` (Pro's five values), `support_period_end`, `security_contact` (an email address or an http(s)
+  URL), `cvd_policy_url` (http(s) only; recorded, never fetched), `sla_locked`, `notes`, `created_at`, `updated_at`,
+  plus `updated_by`. pghistory-tracked, so every edit is in the Audit Log. Help text written from the regulation text
+  (CRA Article 7, Article 13(8), Annexes I, III and IV; DORA Article 8(1)), not from Pro.
+- Switch (Q18, no feature flag): `pro_compliance.ComplianceSettings.regulatory_profiles_enabled`, a pghistory-tracked
+  singleton, off by default, changed only by superusers on `settings/regulatory-profiles` (`pro_regulatory_settings`;
+  nav SETTINGS › Configuration › Regulatory Profiles, superusers only). While it is off: no Asset page card, the
+  profile page is a 404, every API route answers 403 `{"detail": "Regulatory profiles are not enabled."}`, Scan
+  Cadence uses the business-criticality fallback and SLA Locked has no effect. Stored profiles are kept.
+- UI: a "Regulatory Profile" card on the Asset page (one `Pro:` line in `dojo/templates/dojo/view_product_details.html`,
+  card key `regulatory_profile` in the Asset page-layout registry) with Edit (asset edit permission) or View; the page
+  `regulatory/profile/<int:product_id>` (`pro_regulatory_profile`) shows the form to people with
+  `Permissions.Product_Edit` on the asset and the profile read-only to people with view only; 404 for an asset the user
+  cannot see; saving is POST + CSRF and 403 without edit permission. GETs write nothing.
+- API: `/api/v2/regulatory_profiles/` (Pro's route): list (filter `product`), create, retrieve, update, partial
+  update, delete. Listed and read where the asset is viewable (else 404), written where it is editable (else 403);
+  `product` is chosen among viewable assets, cannot change after creation, and one profile per asset (400).
+- Readers: Scan Cadence's "Only Critical or Important Functions" (scope, policy form help, attestation header and the
+  "Critical or Important Function" column) and Criticality to SLA (`sla.products_to_move` skips SLA Locked assets).
+- Deviations from Pro: a card on the Asset page plus a page of its own instead of an asset tab (the asset tab bar is
+  OSS `base.html`); the PCI DSS fields (`pci_scope`, `pci_component_kind`, `pci_public_facing_web_app`,
+  `pci_assessment_anchor`, scope confirmation) and FDA 524B fields (`is_cyber_device`, `device_identifier`,
+  `submission_stage`, `patch_cycle_*`) are left to 6.4 and 6.7, with the `confirm_scope`, `history` and `inventory`
+  API actions; no `archived_at`/`archive_batch`. In RBAC mode Product_Edit is Maintainer and up, so Writers read the
+  profile only. The Pro pages were not captured, so the layout follows the fork's settings and custom-fields cards.
 
 **Done when.**
 - Routes return 200 for authorized users and 404 for a report or profile on an asset the user cannot see; writes are
