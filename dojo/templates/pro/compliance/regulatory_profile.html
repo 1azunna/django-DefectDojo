@@ -3,7 +3,7 @@
 {% block pro_page_key %}regulatory-profile{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profile" %}{% endblock %}
-{% block pro_subtitle %}{% blocktrans with name=product.name %}What {{ name }}'s manufacturer or operator has determined about it under the CRA and DORA. DefectDojo records these facts; it does not decide them.{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "What the manufacturer or operator has determined about this asset under the CRA and DORA. DefectDojo records these facts; it does not decide them." %}{% endblock %}
 {% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% blocktrans with name=product.name %}Back to {{ name }}{% endblocktrans %}</a>{% endblock %}
 {% block pro_content %}
 <section class="dd-card" aria-labelledby="pro-regulatory-profile-title" data-pro-regulatory-profile data-editable="{{ editable|yesno:'true,false' }}">
@@ -75,6 +75,6 @@
     </div>
 </section>
 {% if profile.pk and profile.updated_by %}
-    <p class="text-sm text-text-muted mt-3 mb-0">{% blocktrans with user=profile.updated_by.username when=profile.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+    <p class="text-sm text-text-muted mt-3 mb-0">{% blocktrans with user=profile.updated_by.username when=profile.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}; every change is recorded in the Audit Log.{% endblocktrans %}</p>
 {% endif %}
 {% endblock %}

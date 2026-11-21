@@ -25,7 +25,7 @@
     </div>
 </section>
 {% if saved and saved.updated_by %}
-    <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+    <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}; every change is recorded in the Audit Log.{% endblocktrans %}</p>
 {% endif %}
 <div class="flex flex-wrap gap-2">
     <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>

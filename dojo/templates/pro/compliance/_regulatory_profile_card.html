@@ -6,7 +6,7 @@
     </div>
     <div class="dd-card__body">
         {% if not profile.pk %}<p class="text-sm text-text-muted mt-0 mb-3">{% trans "No profile recorded yet; the defaults are shown." %}</p>{% endif %}
-        {% include "pro/compliance/_regulatory_profile_fields.html" with show_notes=False %}
+        {% include "pro/compliance/_regulatory_profile_fields.html" with show_notes=False stacked=True %}
     </div>
 </section>
 {% endif %}
