@@ -25,7 +25,7 @@ from dojo.pro.compliance.constants import (
     CadenceStatus,
     Scope,
 )
-from dojo.pro.compliance.models import ScanCadencePolicy, ScanCadenceStatus
+from dojo.pro.compliance.models import ComplianceSettings, ScanCadencePolicy, ScanCadenceStatus
 from dojo.pro.hierarchy.queries import ReadTimeoutError, statement_timeout  # noqa: F401 -- the shared read bound
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
@@ -38,6 +38,11 @@ def _signed_in(user):
 def can_manage(user) -> bool:
     """Pro: a global Maintainer or Owner (here: superusers and holders of the global Product_Edit permission)."""
     return _signed_in(user) and (user.is_superuser or user_has_global_permission(user, Permissions.Product_Edit))
+
+
+def profiles_enabled() -> bool:
+    """Whether a superuser has turned regulatory profiles on (Pro's ``regulatory_profile`` flag)."""
+    return ComplianceSettings.load().regulatory_profiles_enabled
 
 
 def viewable_products(user):
@@ -71,7 +76,10 @@ def visible_policies(user):
 
 
 def products_in_scope(policy):
-    """Every asset the policy covers (the evaluator's view, not scoped to a user)."""
+    """
+    Every asset the policy covers (the evaluator's view, not scoped to a user). "Only Critical or Important Functions"
+    reads the regulatory profile while profiles are enabled, and High or Very High business criticality otherwise.
+    """
     products = live(Product.objects.all())
     if policy.scope_type == Scope.ORGANIZATION:
         products = products.filter(prod_type_id=policy.product_type_id)
@@ -82,7 +90,10 @@ def products_in_scope(policy):
     elif policy.scope_type == Scope.ASSET:
         products = products.filter(id=policy.product_id)
     if policy.critical_functions_only:
-        products = products.filter(business_criticality__in=CRITICAL_FUNCTION_FALLBACK)
+        if profiles_enabled():
+            products = products.filter(pro_regulatory_profile__supports_critical_or_important_function=True)
+        else:
+            products = products.filter(business_criticality__in=CRITICAL_FUNCTION_FALLBACK)
     return products.order_by()
 
 

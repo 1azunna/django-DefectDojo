@@ -467,6 +467,11 @@ def _settings() -> NavSection:
                     description=_("The origin options assets can be tagged with.")),
             NavItem("configuration.regulations", _("Regulations"), "fa-gavel", ("regulations",),
                     description=_("Regulatory regimes assets can be marked as subject to.")),
+            NavItem("configuration.regulatory_profiles", _("Regulatory Profiles"), "fa-file-shield",
+                    ("pro_regulatory_settings",), visible=_superuser,
+                    keywords=("cra", "cyber resilience act", "dora", "critical or important function", "compliance"),
+                    description=_("Turn on per-asset CRA and DORA facts: product class, critical function, support "
+                                  "period and disclosure contacts.")),
             NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),
                     description=_("The kinds of note people can add, and which are mandatory.")),
             NavItem("configuration.test_types", _("Test Types"), "fa-flask-vial", ("test_type",),

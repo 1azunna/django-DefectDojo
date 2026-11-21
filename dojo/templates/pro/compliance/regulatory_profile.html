@@ -1,0 +1,80 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}regulatory-profile{% endblock %}
+{% block pro_icon %}fa-solid fa-file-shield{% endblock %}
+{% block pro_title %}{% trans "Regulatory Profile" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=product.name %}What {{ name }}'s manufacturer or operator has determined about it under the CRA and DORA. DefectDojo records these facts; it does not decide them.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% blocktrans with name=product.name %}Back to {{ name }}{% endblocktrans %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-regulatory-profile-title" data-pro-regulatory-profile data-editable="{{ editable|yesno:'true,false' }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-regulatory-profile-title"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {{ product.name }}</h2>
+        {% if not editable %}<span class="dd-tag dd-tag--neutral">{% trans "Read only" %}</span>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if form %}
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-regulatory-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% with field=form.supports_critical_or_important_function %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
+                    <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %} aria-describedby="{{ field.id_for_label }}-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+            </div>
+            {% endwith %}
+            {% with field=form.cra_product_class %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" data-dd-search="false" aria-describedby="{{ field.id_for_label }}-help">
+                    {% for value, label in field.field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+                <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {% for field in form %}{% if field.name == "support_period_end" or field.name == "security_contact" or field.name == "cvd_policy_url" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+            </div>
+            {% with field=form.sla_locked %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
+                    <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %} aria-describedby="{{ field.id_for_label }}-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+            </div>
+            {% endwith %}
+            {% with field=form.notes %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+        {% else %}
+            {% if not profile.pk %}<p class="text-sm text-text-muted mt-0 mb-3">{% trans "No profile recorded yet; the defaults are shown." %}</p>{% endif %}
+            {% include "pro/compliance/_regulatory_profile_fields.html" with show_notes=True %}
+        {% endif %}
+    </div>
+</section>
+{% if profile.pk and profile.updated_by %}
+    <p class="text-sm text-text-muted mt-3 mb-0">{% blocktrans with user=profile.updated_by.username when=profile.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+{% endif %}
+{% endblock %}

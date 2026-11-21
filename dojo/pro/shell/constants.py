@@ -234,6 +234,7 @@ PAGE_LAYOUT_PAGES = {
             "authorized_users": {"label": "Authorized Users", "icon": "fa-solid fa-users", "h": 3},
             "metadata": {"label": "Metadata", "icon": "fa-solid fa-circle-info", "h": 6},
             "custom_fields": {"label": "Custom Fields", "icon": "fa-solid fa-list-check", "h": 3},
+            "regulatory_profile": {"label": "Regulatory Profile", "icon": "fa-solid fa-file-shield", "h": 3},
             "sla": {"label": "Service Level Agreement", "icon": "fa-solid fa-calendar-check", "h": 5},
             "languages": {"label": "Languages", "icon": "fa-solid fa-language", "h": 5},
             "product_metadata": {"label": "Metadata Fields", "icon": "fa-solid fa-wand-magic-sparkles", "h": 3},

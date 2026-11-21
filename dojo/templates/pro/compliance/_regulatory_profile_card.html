@@ -1,0 +1,12 @@
+{% load i18n %}{% if show %}
+<section class="dd-card my-3" id="pro-regulatory-profile" aria-labelledby="pro-regulatory-profile-title-{{ product.pk }}" data-pro-card="regulatory_profile">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-regulatory-profile-title-{{ product.pk }}"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {% trans "Regulatory Profile" %}</h2>
+        <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_regulatory_profile' product.pk %}" data-pro-regulatory-action="{% if can_edit %}edit{% else %}view{% endif %}">{% if can_edit %}<i class="fa-solid fa-pen" aria-hidden="true"></i> {% trans "Edit" %}{% else %}{% trans "View" %}{% endif %}</a>
+    </div>
+    <div class="dd-card__body">
+        {% if not profile.pk %}<p class="text-sm text-text-muted mt-0 mb-3">{% trans "No profile recorded yet; the defaults are shown." %}</p>{% endif %}
+        {% include "pro/compliance/_regulatory_profile_fields.html" with show_notes=False %}
+    </div>
+</section>
+{% endif %}

@@ -28,10 +28,11 @@ WRITE = re.compile(r"(^|;)\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 CARD_ATTR = re.compile(r'data-pro-card="([a-z_]+)"')
 TEMPLATES = Path(__file__).resolve().parents[2] / "dojo" / "templates"
 CUSTOM_FIELDS_CARD = "pro/custom_fields/_record_card.html"
+REGULATORY_PROFILE_CARD = "pro/compliance/_regulatory_profile_card.html"
 # Per page: its OSS template, and the Pro card templates its Pro template tags render (they carry their own attribute).
 PAGES = {
     "organization": ("dojo/view_product_type.html", ()),
-    "asset": ("dojo/view_product_details.html", (CUSTOM_FIELDS_CARD,)),
+    "asset": ("dojo/view_product_details.html", (CUSTOM_FIELDS_CARD, REGULATORY_PROFILE_CARD)),
     "engagement": ("dojo/view_eng.html", (CUSTOM_FIELDS_CARD,)),
     "test": ("dojo/view_test.html", ()),
     "risk_acceptance": ("dojo/view_risk_acceptance.html", ()),

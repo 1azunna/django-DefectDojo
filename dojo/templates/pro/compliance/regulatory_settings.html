@@ -1,0 +1,34 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}regulatory-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-file-shield{% endblock %}
+{% block pro_title %}{% trans "Regulatory Profiles" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Per-asset CRA and DORA facts. Only superusers can turn them on or off." %}{% endblock %}
+{% block pro_content %}
+<form method="post" class="flex flex-col gap-4" novalidate>
+{% csrf_token %}
+<section class="dd-card" aria-labelledby="pro-regulatory-settings-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-regulatory-settings-title">{% trans "Regulatory Profiles" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.regulatory_profiles_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-regulatory-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-regulatory-settings-help">{{ field.help_text }}</p>
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning profiles off hides them but keeps what was recorded. Scan Cadence policies limited to critical or important functions then fall back to High and Very High business criticality, and SLA Locked stops protecting assets from Criticality to SLA moves." %}</p></div>
+    </div>
+</section>
+{% if saved and saved.updated_by %}
+    <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}. Every change is recorded in the Audit Log.{% endblocktrans %}</p>
+{% endif %}
+<div class="flex flex-wrap gap-2">
+    <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+</div>
+</form>
+{% endblock %}

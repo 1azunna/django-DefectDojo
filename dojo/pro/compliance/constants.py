@@ -1,4 +1,4 @@
-"""Scan Cadence constants: scopes, statuses and the bounds every read and the evaluator keep to."""
+"""Compliance constants: Scan Cadence scopes, statuses and bounds, and the Regulatory Profile's choices."""
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
@@ -43,7 +43,7 @@ STATUS_TAG = {
     CadenceStatus.NEVER_SCANNED: "dd-tag--neutral",
 }
 
-# "Only Critical or Important Functions": the fork has no regulatory profile, so Pro's documented fallback applies.
+# "Only Critical or Important Functions" while regulatory profiles are off: Pro's documented fallback.
 CRITICAL_FUNCTION_FALLBACK = ("very high", "high")
 
 MAX_DAYS = 36500  # Pro's bound on interval_days and grace_days
@@ -60,3 +60,24 @@ MAX_ATTESTATION_ASSETS = 10000
 MAX_ATTESTATION_DAYS = 3660
 DEFAULT_ATTESTATION_DAYS = 90
 ATTESTATION_FORMATS = ("xlsx", "csv")
+
+
+class CraProductClass(models.TextChoices):
+
+    """
+    The product's category under the Cyber Resilience Act (Regulation (EU) 2024/2847, Article 7 and Annexes III and
+    IV). Pro's ``cra_product_class`` values; anything but Not Applicable puts the asset in CRA scope.
+    """
+
+    NOT_APPLICABLE = "not_applicable", _("Not Applicable")
+    DEFAULT = "default", _("Default")
+    IMPORTANT_CLASS_1 = "important_class_1", _("Important, Class I")
+    IMPORTANT_CLASS_2 = "important_class_2", _("Important, Class II")
+    CRITICAL = "critical", _("Critical")
+
+
+# The API's 403 body while the superuser setting is off (Pro's wording for its disabled feature flag).
+PROFILES_DISABLED = "Regulatory profiles are not enabled."
+SECURITY_CONTACT_LENGTH = 255
+CVD_POLICY_URL_LENGTH = 512
+URL_SCHEMES = ("http", "https")

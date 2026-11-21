@@ -277,7 +277,10 @@ def attestation_rows(user, policy, start: date, end: date, now=None):
     if total > MAX_ATTESTATION_ASSETS:
         raise ValidationError(_("The policy covers %(count)s assets you can view; an attestation holds at most "
                                 "%(max)s. Narrow the policy's scope.") % {"count": total, "max": MAX_ATTESTATION_ASSETS})
-    assets = list(products.order_by("name", "id").values_list("id", "name", "business_criticality"))
+    profiles = queries.profiles_enabled()
+    assets = list(products.order_by("name", "id").values_list(
+        "id", "name", "business_criticality",
+        "pro_regulatory_profile__supports_critical_or_important_function" if profiles else "id"))
     ids = products.values("id")
     stats = _window_stats(policy, ids, window_start, window_end) if assets else {}
     last = queries.last_scans(policy, ids, now) if assets else {}
@@ -299,8 +302,8 @@ def attestation_rows(user, policy, start: date, end: date, now=None):
         (_("Policy ID"), policy.id),
         (_("Scope"), scope_label(policy)),
         (_("Only Critical or Important Functions"), _yes(policy.critical_functions_only),
-         _("This instance has no regulatory profile: High and Very High business criticality is the fallback.")
-         if policy.critical_functions_only else ""),
+         ("" if profiles else _("Regulatory profiles are not enabled: High and Very High business criticality is the "
+                                "fallback.")) if policy.critical_functions_only else ""),
         (_("Qualifying Test Types"), ", ".join(type_names) or _("Any")),
         (_("Interval (Days)"), policy.interval_days),
         (_("Grace (Days)"), policy.grace_days),
@@ -316,7 +319,7 @@ def attestation_rows(user, policy, start: date, end: date, now=None):
          _("Longest Gap (Days)"), _("Gap Exceeds Interval"), _("Current Status")),
     ]
     rows = []
-    for product_id, name, business_criticality in assets:
+    for product_id, name, business_criticality, critical_function in assets:
         count, first, last_in_window, inner_gap = stats.get(product_id, (0, None, None, None))
         if count:
             gap = max(first - window_start, window_end - last_in_window, inner_gap or timedelta(0))
@@ -325,7 +328,8 @@ def attestation_rows(user, policy, start: date, end: date, now=None):
         gap_days = _days(gap)
         status = classify(last.get(product_id, (None, None))[0], policy.interval_days, policy.grace_days, now)
         rows.append((policy.name, policy.interval_days, name, str(criticality.get(business_criticality or "", "")),
-                     _("Unavailable (no regulatory profile)"), count, _iso(first), _iso(last_in_window), gap_days,
+                     _yes(critical_function) if profiles else _("Unavailable (regulatory profiles are not enabled)"),
+                     count, _iso(first), _iso(last_in_window), gap_days,
                      _yes(gap_days > policy.interval_days), str(CadenceStatus(status).label)))
     return header, rows, window_days
 

@@ -424,6 +424,7 @@
 <!-- End metadata -->
 {# Pro: Custom Fields card #}
 {% load pro_custom_fields %}{% record_custom_fields prod %}
+{% load pro_compliance %}{% regulatory_profile_card prod %}{# Pro: Regulatory Profile card #}
 <!-- SLA -->
     {% if system_settings.enable_finding_sla %}
     <div class="panel panel-default panel-default-secondary" data-pro-card="sla">

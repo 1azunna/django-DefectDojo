@@ -1,20 +1,27 @@
 """
-Scan Cadence side tables. Nothing here changes an OSS table: policies point at OSS Product_Type, Regulation, Product
-and Test_Type rows, and statuses are what the evaluator last computed for each in-scope asset of a policy.
+Compliance side tables. Nothing here changes an OSS table: Scan Cadence policies point at OSS Product_Type,
+Regulation, Product and Test_Type rows, and statuses are what the evaluator last computed for each in-scope asset of a
+policy. A Regulatory Profile is a one-to-one side row of an asset; ComplianceSettings holds the superuser switch that
+turns profiles on.
 """
-from django.core.validators import MaxValueValidator, MinValueValidator
+import pghistory
+from django.core.validators import EmailValidator, MaxValueValidator, MinValueValidator, URLValidator
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
 from dojo.pro.compliance.constants import (
+    CVD_POLICY_URL_LENGTH,
     DEFAULT_GRACE_DAYS,
     DEFAULT_INTERVAL_DAYS,
     MAX_DAYS,
     NAME_LENGTH,
     SCOPE_SELECTOR,
+    SECURITY_CONTACT_LENGTH,
     SELECTORS,
+    URL_SCHEMES,
     CadenceStatus,
+    CraProductClass,
     Scope,
 )
 from dojo.product.models import Product
@@ -94,3 +101,103 @@ class ScanCadenceStatus(models.Model):
 
     def __str__(self):
         return f"{self.policy_id}/{self.product_id}: {self.status}"
+
+
+def validate_security_contact(value):
+    """An email address, or an http(s) URL of a page or form for reporting vulnerabilities."""
+    if not value:
+        return
+    if "@" in value and "://" not in value:
+        EmailValidator(message=_("Enter a valid email address or an http(s) URL."))(value)
+        return
+    URLValidator(schemes=URL_SCHEMES, message=_("Enter a valid email address or an http(s) URL."))(value)
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class ComplianceSettings(models.Model):
+
+    """Compliance instance settings: a singleton (pk=1), changed by superusers only. With no row, the defaults apply."""
+
+    regulatory_profiles_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable Regulatory Profiles"),
+        help_text=_("Show the Regulatory Profile card on each asset, let people with edit permission on the asset fill "
+                    "it in, serve /api/v2/regulatory_profiles/, and let Scan Cadence policies limited to critical or "
+                    "important functions read the profile instead of business criticality."))
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Compliance Settings")
+        verbose_name_plural = _("Compliance Settings")
+
+    def __str__(self):
+        return "Compliance Settings"
+
+    @classmethod
+    def load(cls):
+        """The saved row, or an unsaved instance with the defaults (GET handlers must not write)."""
+        return cls.objects.filter(pk=1).first() or cls()
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class RegulatoryProfile(models.Model):
+
+    """
+    Pro's per-asset Regulatory Profile: the facts regulation asks a manufacturer or financial entity to record about a
+    product. Each field is the entity's own determination; DefectDojo records it and never decides it. The PCI DSS and
+    FDA 524B fields of Pro's profile belong to later compliance-pack items and are not here.
+    """
+
+    product = models.OneToOneField("dojo.Product", on_delete=models.CASCADE, related_name="pro_regulatory_profile")
+    supports_critical_or_important_function = models.BooleanField(
+        _("Supports a Critical or Important Function"), default=False,
+        help_text=_("The asset supports a function whose disruption would materially impair the business (DORA, "
+                    "Regulation (EU) 2022/2554, Article 8(1)). Scan Cadence policies limited to critical or important "
+                    "functions cover it."))
+    cra_product_class = models.CharField(
+        _("CRA Product Class"), max_length=20, choices=CraProductClass.choices, default=CraProductClass.NOT_APPLICABLE,
+        help_text=_("The category of the product with digital elements under the Cyber Resilience Act (Regulation (EU) "
+                    "2024/2847, Article 7, Annexes III and IV). Any class other than Not Applicable puts the asset in "
+                    "CRA scope."))
+    support_period_end = models.DateField(
+        _("Support Period End"), null=True, blank=True,
+        help_text=_("The last day of the support period during which vulnerabilities are handled (CRA Article 13(8))."))
+    security_contact = models.CharField(
+        _("Security Contact"), max_length=SECURITY_CONTACT_LENGTH, blank=True, default="",
+        validators=[validate_security_contact],
+        help_text=_("Where to report a vulnerability in the product: an email address or an http(s) URL (CRA Annex I, "
+                    "Part II, point 6)."))
+    cvd_policy_url = models.URLField(
+        _("Disclosure Policy URL"), max_length=CVD_POLICY_URL_LENGTH, blank=True, default="",
+        validators=[URLValidator(schemes=URL_SCHEMES)],
+        help_text=_("The published coordinated vulnerability disclosure policy (CRA Annex I, Part II, point 5). "
+                    "Recorded only; DefectDojo never fetches it."))
+    sla_locked = models.BooleanField(
+        _("SLA Locked"), default=False,
+        help_text=_("Keep the asset's SLA configuration: Criticality to SLA mappings do not move it while regulatory "
+                    "profiles are enabled."))
+    notes = models.TextField(_("Notes"), blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("Regulatory Profile")
+        verbose_name_plural = _("Regulatory Profiles")
+
+    def __str__(self):
+        return f"Regulatory profile of {self.product_id}"
+
+    @property
+    def in_cra_scope(self):
+        return self.cra_product_class != CraProductClass.NOT_APPLICABLE

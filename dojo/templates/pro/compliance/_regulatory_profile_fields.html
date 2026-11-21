@@ -1,0 +1,22 @@
+{% load i18n %}{% comment %}
+The asset's Regulatory Profile, read-only (the asset card and the profile page for people who cannot edit the asset).
+An unsaved profile shows the defaults; "Not set" marks an empty optional field.
+{% endcomment %}
+<dl class="m-0 grid gap-x-6 gap-y-3" style="grid-template-columns: max-content 1fr;" data-pro-regulatory-fields>
+    <dt class="font-semibold">{% trans "Supports a Critical or Important Function" %}</dt>
+    <dd class="m-0" data-field="supports_critical_or_important_function">{% if profile.supports_critical_or_important_function %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</dd>
+    <dt class="font-semibold">{% trans "CRA Product Class" %}</dt>
+    <dd class="m-0" data-field="cra_product_class">{% if profile.in_cra_scope %}<span class="dd-tag dd-tag--warn">{{ profile.get_cra_product_class_display }}</span>{% else %}<span class="dd-tag dd-tag--neutral">{{ profile.get_cra_product_class_display }}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Support Period End" %}</dt>
+    <dd class="m-0 tabular-nums" data-field="support_period_end">{% if profile.support_period_end %}{{ profile.support_period_end|date:"Y-m-d" }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Security Contact" %}</dt>
+    <dd class="m-0 break-all" data-field="security_contact">{% if profile.security_contact %}{{ profile.security_contact }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Disclosure Policy URL" %}</dt>
+    <dd class="m-0 break-all" data-field="cvd_policy_url">{% if profile.cvd_policy_url %}<a href="{{ profile.cvd_policy_url }}" target="_blank" rel="noopener noreferrer">{{ profile.cvd_policy_url }} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "SLA Locked" %}</dt>
+    <dd class="m-0" data-field="sla_locked">{% if profile.sla_locked %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</dd>
+    {% if show_notes %}
+    <dt class="font-semibold">{% trans "Notes" %}</dt>
+    <dd class="m-0 whitespace-pre-line" data-field="notes">{% if profile.notes %}{{ profile.notes }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    {% endif %}
+</dl>

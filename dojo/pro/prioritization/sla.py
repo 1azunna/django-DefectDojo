@@ -434,12 +434,18 @@ def default_sla_configuration_id() -> int:
 
 
 def products_to_move(mapping, product_ids=None):
-    """Assets in the mapping's band that are on the default SLA configuration (and not already on the mapped one)."""
+    """
+    Assets in the mapping's band that are on the default SLA configuration (and not already on the mapped one). While
+    regulatory profiles are enabled, an asset whose profile is SLA Locked is never moved.
+    """
     from dojo.models import Product  # noqa: PLC0415 -- app registry
+    from dojo.pro.compliance import regulatory  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
     products = (live(Product.objects.all()).filter(business_criticality=mapping.business_criticality,
                                        sla_configuration_id=default_sla_configuration_id())
                 .exclude(sla_configuration_id=mapping.sla_configuration_id))
+    if regulatory.profiles_enabled():
+        products = products.exclude(id__in=regulatory.sla_locked_product_ids())
     if product_ids is not None:
         products = products.filter(id__in=list(product_ids))
     return products

@@ -4,7 +4,8 @@ from django.utils.translation import gettext_lazy as _
 from dojo.models import Regulation, Test_Type
 from dojo.pro.compliance import queries
 from dojo.pro.compliance.constants import ATTESTATION_FORMATS, SCOPE_SELECTOR, SELECTORS
-from dojo.pro.compliance.models import ScanCadencePolicy
+from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile, ScanCadencePolicy
+from dojo.pro.compliance.regulatory import EDITABLE_FIELDS
 
 
 class ScanCadencePolicyForm(forms.ModelForm):
@@ -26,9 +27,14 @@ class ScanCadencePolicyForm(forms.ModelForm):
         self.fields["regulation"].queryset = Regulation.objects.order_by("name")
         self.fields["required_test_types"].queryset = Test_Type.objects.order_by("name")
         self.fields["required_test_types"].help_text = _("Any selected type qualifies. Leave empty to accept every type.")
-        self.fields["critical_functions_only"].help_text = _(
-            "Narrows the scope to assets that support a critical or important function. This instance has no "
-            "regulatory profile, so High and Very High business criticality is used instead.")
+        if queries.profiles_enabled():
+            self.fields["critical_functions_only"].help_text = _(
+                "Narrows the scope to assets whose Regulatory Profile says they support a critical or important "
+                "function.")
+        else:
+            self.fields["critical_functions_only"].help_text = _(
+                "Narrows the scope to assets that support a critical or important function. Regulatory profiles are "
+                "not enabled, so High and Very High business criticality is used instead.")
         self.fields["interval_days"].widget.attrs.update({"min": 1, "class": "dd-input w-full"})
         self.fields["grace_days"].widget.attrs.update({"min": 0, "class": "dd-input w-full"})
         self.fields["name"].widget.attrs.update({"class": "dd-input w-full"})
@@ -54,3 +60,24 @@ class AttestationForm(forms.Form):
     def __init__(self, *args, user, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["policy"].queryset = queries.visible_policies(user)
+
+
+class RegulatoryProfileForm(forms.ModelForm):
+
+    """The asset's Regulatory Profile. The asset itself comes from the URL, never from the posted data."""
+
+    class Meta:
+        model = RegulatoryProfile
+        fields = EDITABLE_FIELDS
+        widgets = {
+            "support_period_end": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"),
+            "security_contact": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "cvd_policy_url": forms.URLInput(attrs={"class": "dd-input w-full", "placeholder": "https://"}),
+            "notes": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+        }
+
+
+class ComplianceSettingsForm(forms.ModelForm):
+    class Meta:
+        model = ComplianceSettings
+        fields = ("regulatory_profiles_enabled",)

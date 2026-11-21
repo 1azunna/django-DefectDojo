@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from dojo.pro.compliance.models import ScanCadencePolicy, ScanCadenceStatus
+from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile, ScanCadencePolicy, ScanCadenceStatus
 
 
 @admin.register(ScanCadencePolicy)
@@ -23,3 +23,17 @@ class ScanCadenceStatusAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(RegulatoryProfile)
+class RegulatoryProfileAdmin(admin.ModelAdmin):
+    list_display = ("id", "product", "cra_product_class", "supports_critical_or_important_function", "support_period_end",
+                    "sla_locked", "updated_at")
+    list_filter = ("cra_product_class", "supports_critical_or_important_function", "sla_locked")
+    raw_id_fields = ("product", "updated_by")
+
+
+@admin.register(ComplianceSettings)
+class ComplianceSettingsAdmin(admin.ModelAdmin):
+    list_display = ("id", "regulatory_profiles_enabled", "updated_at", "updated_by")
+    raw_id_fields = ("updated_by",)
