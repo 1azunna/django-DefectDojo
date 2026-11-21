@@ -805,15 +805,27 @@ button and the middleware drops any leftover state and does nothing else.
   as the superuser) and logout aside; (2) a safe request runs in its own savepoint under a connection execute wrapper
   that refuses every data-changing statement (INSERT, UPDATE, DELETE, MERGE, TRUNCATE, DDL, COPY, a data-modifying
   WITH), the savepoint keeping the caller's transaction usable, and a streamed body stays under the guard while it is
-  read; (3) Celery publishing is refused (`app.send_task` is wrapped by `view_as.install()` from `RbacConfig.enable()`;
+  read. The statement lexer (`write_statement`, review fix) skips leading whitespace, comments and parentheses, reads
+  the text with comments removed and as sent (a write in either counts), and searches any statement not led by a
+  known read (WITH, EXPLAIN, an unknown or missing word) for a nested INSERT, UPDATE .. SET, DELETE or MERGE, so a
+  parenthesised or nested data-modifying WITH is refused (fail closed). A handler that turns a refused write into its
+  own error, whose error page then fails in the broken transaction, still gets the refusal page; (3) Celery publishing is refused (`app.send_task` is wrapped by `view_as.install()` from `RbacConfig.enable()`;
   Celery's own signals swallow exceptions, so `before_task_publish` cannot refuse), and a task a block-execution target
   would run inline is under the write guard; (4) the user's own credential pages (API key, change password, MFA pages,
   My MCP Clients and OAuth consent, calendar feed add/rotate/revoke) are refused even to read. The audit row is the
   only write. API and token requests without the superuser's session cookie are not affected at all.
 - **GET handlers with side effects**: a GET of every URL pattern as a Writer with real ids found OSS `ad_hoc_finding`
-  (creates an "Ad Hoc Engagement"); by code reading `pic_token` (a FileAccessToken per image on finding and report
-  pages), `download_finding_pic` (deletes its token) and `api_v2_key` (Token get-or-create). Each is refused (a 403 page
-  with Stop); none is changed, they are OSS.
+  (creates an "Ad Hoc Engagement"), refused (a 403 page with Stop). `api_v2_key` (Token get-or-create) is a credential
+  page, refused outright. Finding images (review fix): OSS `pic_token` writes a FileAccessToken per image, and only the
+  reports use it (`dojo/snippets/file_images.html`, included with "include finding images" by the product type,
+  product, engagement, test, endpoint and product endpoint reports); the finding, test and engagement pages link files
+  through `access_file`, which writes nothing, and the finding list shows no images. `view_as.install()` registers a
+  Pro `pic_token` in place of OSS's (`uninstall()` restores it; both reset the cached templates): outside View As it is
+  OSS's tag unchanged; while viewing as someone it links the image through `access_file` for the first owner (finding,
+  test, engagement) the target may view, writes nothing, and gives no link when there is none (`access_file` checks
+  the target's permission again when the image is fetched, and serves the original size, the only size OSS asks for).
+  So a report with images renders for the target. `download_finding_pic` (deletes its token) stays refused (a 403
+  page with Stop, the token kept). No OSS file is changed.
 - **Banner and audit**: the shell banner registry shows who is being viewed and when it ends, with Stop added by
   shell.js from the shell config's `viewAs` entry; every impersonated response is no-store. Diagnostics events (source
   System) `view_as_start`, `view_as_stop` with reason (stopped, logged_out, expired, ended), `view_as_refused` (method,
