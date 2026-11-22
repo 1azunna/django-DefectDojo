@@ -1691,6 +1691,18 @@ references. No SPRS submission, OSCAL assessment results or REST API. Nothing cl
 assessment, an SPRS score or 800-53 compliance: DefectDojo shows the evidence its records hold against the requirement
 IDs, for the assessor.
 
+**Built** (2026-11-22, PROGRESS "Federal Compliance part B: CMMC Level 2 (NIST SP 800-171 Rev. 2) and NIST SP 800-53
+coverage"): as above, in `dojo/pro/compliance/cmmc_catalog.py` (110 requirements, 6 with rules: 3.11.2, 3.11.3,
+3.12.2, 3.12.3, 3.14.1, 3.14.3; version `2026.1`; the 32 CFR 170.24 point table; the 11 coverage controls),
+`cmmc.py` (extra facts, score, coverage), `eu.py` (the `cmmc` group, rules `poam_plans` and `conmon_snapshot`,
+`Catalog.score` frozen into evidence and packs, the workbook's Score sheet), `eu_catalogs.py` (`Catalog.score`),
+`certification.py` (Shared Evidence reads CMMC while Federal Compliance is on), `fedramp.py` (`SCAN_CONTROLS`, the
+Controls column and its Notes row) and `ui/cmmc_views.py`; migration `pro_compliance.0010_cmmc_catalog` (catalog
+choices only). The Score sheet lists each result by its key (`met`, `not_met`, `not_applicable`, `not_assessed`).
+Owner questions: whether partial credit for 3.5.3 and 3.13.11 should be recordable (it needs a field the shared
+override does not have); whether Coverage should also count findings per 800-53 control from scanner control
+references as Pro does; whether hand-entered findings should take a Controls value.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
