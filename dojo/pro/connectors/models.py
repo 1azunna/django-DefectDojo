@@ -12,7 +12,8 @@ An upstream connector reuses the OSS integration models instead of duplicating t
                        into, so every sync after the first reimports into the same test.
 ``UpstreamOperation``  one discovery or sync run (queued, running, finished) with its errors.
 ``UpstreamOperationImport`` one record's import within a sync, linked to the OSS ``Test_Import`` it produced.
-``McpServiceSettings`` singleton: whether the read-only MCP endpoint answers.
+``McpServiceSettings`` singleton: whether the MCP endpoint answers, and which MCP toolsets (and their write tools)
+                       it offers.
 
 Downstream ticketing (generic, so every ticketing integrator of ``downstream_registry`` reuses it):
 
@@ -286,6 +287,14 @@ class UpstreamOperationImport(models.Model):
 class McpServiceSettings(models.Model):
     enabled = models.BooleanField(default=False, verbose_name=_("MCP Status"),
                                   help_text=_("When disabled, the MCP endpoint answers 404."))
+    # The MCP toolsets (dojo.pro.connectors.mcp_toolsets), each off by default; a write switch counts only while its
+    # toolset is on
+    hierarchy_tools = models.BooleanField(default=False, verbose_name=_("Asset Hierarchy tools"))
+    hierarchy_write_tools = models.BooleanField(default=False, verbose_name=_("Asset Hierarchy write tools"))
+    reporting_tools = models.BooleanField(default=False, verbose_name=_("Reporting tools"))
+    reporting_write_tools = models.BooleanField(default=False, verbose_name=_("Reporting write tools"))
+    dashboards_tools = models.BooleanField(default=False, verbose_name=_("Dashboards tools"))
+    dashboards_write_tools = models.BooleanField(default=False, verbose_name=_("Dashboards write tools"))
     updated = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")

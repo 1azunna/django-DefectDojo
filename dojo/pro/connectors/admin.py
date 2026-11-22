@@ -55,7 +55,7 @@ class UpstreamOperationAdmin(admin.ModelAdmin):
 
 @admin.register(McpServiceSettings)
 class McpServiceSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "enabled", "updated", "updated_by")
+    list_display = ("id", "enabled", "hierarchy_tools", "reporting_tools", "dashboards_tools", "updated", "updated_by")
     raw_id_fields = ("updated_by",)
 
 

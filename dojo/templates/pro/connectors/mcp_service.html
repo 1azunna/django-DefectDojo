@@ -27,6 +27,35 @@
     </div>
 </section>
 
+<section class="dd-card" aria-labelledby="pro-mcp-toolsets-title" id="pro-mcp-toolsets">
+    <div class="dd-card__header"><div><h2 class="dd-card__title" id="pro-mcp-toolsets-title">{% trans "Toolsets" %}</h2>
+        <p class="dd-card__subtitle">{% trans "Extra tools an assistant can use, each off until a superuser turns it on. Write tools change data through the same checks as the pages, need their own switch, and work only with a REST API token: MCP OAuth clients get read access only." %}</p></div></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Toolset" %}</th><th scope="col">{% trans "Tools" %}</th><th scope="col">{% trans "Write Tools" %}</th></tr></thead>
+                <tbody>{% for toolset in toolsets %}<tr id="pro-mcp-toolset-{{ toolset.key }}">
+                    <td><span class="font-semibold">{{ toolset.label }}</span><br><span class="text-sm text-text-muted font-mono break-words">{{ toolset.read_names|join:", " }}</span></td>
+                    <td>{% if can_toggle %}<form method="post" class="m-0">{% csrf_token %}<input type="hidden" name="toolset" value="{{ toolset.key }}"><input type="hidden" name="switch" value="tools">
+                        <div class="dd-segmented" role="group" aria-label="{% blocktrans with toolset=toolset.label %}{{ toolset }} tools{% endblocktrans %}">
+                            <button type="submit" name="value" value="false" class="dd-segmented__item{% if not toolset.tools %} is-active{% endif %}" aria-pressed="{% if toolset.tools %}false{% else %}true{% endif %}">{% trans "Off" %}</button>
+                            <button type="submit" name="value" value="true" class="dd-segmented__item{% if toolset.tools %} is-active{% endif %}" aria-pressed="{% if toolset.tools %}true{% else %}false{% endif %}">{% if toolset.tools %}<i class="fa-solid fa-check" style="color: var(--dd-ok);" aria-hidden="true"></i>{% endif %} {% trans "On" %}</button>
+                        </div></form>
+                        {% else %}{% if toolset.tools %}<span class="dd-tag dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--neutral">{% trans "Off" %}</span>{% endif %}{% endif %}</td>
+                    <td>{% if can_toggle %}<form method="post" class="m-0">{% csrf_token %}<input type="hidden" name="toolset" value="{{ toolset.key }}"><input type="hidden" name="switch" value="write_tools">
+                        <div class="dd-segmented" role="group" aria-label="{% blocktrans with toolset=toolset.label %}{{ toolset }} write tools{% endblocktrans %}">
+                            <button type="submit" name="value" value="false" class="dd-segmented__item{% if not toolset.write_tools %} is-active{% endif %}" aria-pressed="{% if toolset.write_tools %}false{% else %}true{% endif %}">{% trans "Off" %}</button>
+                            <button type="submit" name="value" value="true" class="dd-segmented__item{% if toolset.write_tools %} is-active{% endif %}" aria-pressed="{% if toolset.write_tools %}true{% else %}false{% endif %}">{% if toolset.write_tools %}<i class="fa-solid fa-check" style="color: var(--dd-warn);" aria-hidden="true"></i>{% endif %} {% trans "On" %}</button>
+                        </div></form>
+                        {% else %}{% if toolset.write_tools %}<span class="dd-tag dd-tag--warn">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--neutral">{% trans "Off" %}</span>{% endif %}{% endif %}
+                        <span class="block text-sm text-text-muted font-mono break-words mt-1">{{ toolset.write_names|join:", " }}</span>
+                        {% if toolset.write_tools and not toolset.tools %}<span class="block text-sm text-text-muted mt-1">{% trans "Applies once the toolset is on." %}</span>{% endif %}</td>
+                </tr>{% endfor %}</tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
 <section class="dd-card" aria-labelledby="pro-mcp-connect-title">
     <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-connect-title">{% trans "Connecting to the DefectDojo MCP Service" %}</h2></div>
     <div class="dd-card__body flex flex-col gap-3">
@@ -113,12 +142,13 @@ Authorization: 0123456789abcdef0123456789abcdef01234567</pre>
 
 <section class="dd-card" aria-labelledby="pro-mcp-tools-title">
     <div class="dd-card__header"><h2 class="dd-card__title" id="pro-mcp-tools-title">{% trans "Available Tools" %}</h2>
-        <p class="dd-card__subtitle">{% trans "Every tool is read-only and answers with what the token's user is authorized to see." %}</p></div>
+        <p class="dd-card__subtitle">{% trans "Every tool answers with what the token's user is authorized to see. Toolset tools are offered while their toolset is on." %}</p></div>
     <div class="dd-card__body">
         <div class="dd-table-wrap">
             <table class="dd-table">
-                <thead><tr><th scope="col">{% trans "Tool" %}</th><th scope="col">{% trans "Description" %}</th></tr></thead>
-                <tbody>{% for tool in tools %}<tr><td class="font-mono whitespace-nowrap">{{ tool.name }}</td><td>{{ tool.description }}</td></tr>{% endfor %}</tbody>
+                <thead><tr><th scope="col">{% trans "Tool" %}</th><th scope="col">{% trans "Toolset" %}</th><th scope="col">{% trans "Access" %}</th><th scope="col">{% trans "Description" %}</th></tr></thead>
+                <tbody>{% for tool in tools %}<tr><td class="font-mono whitespace-nowrap">{{ tool.name }}</td><td>{% trans "Core" %}</td><td><span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Read" %}</span></td><td>{{ tool.description }}</td></tr>{% endfor %}
+                {% for tool in toolset_tools %}<tr><td class="font-mono whitespace-nowrap">{{ tool.name }}</td><td>{{ tool.toolset }}</td><td>{% if tool.write %}<span class="dd-tag dd-tag--warn dd-tag--sm">{% trans "Write" %}</span>{% else %}<span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Read" %}</span>{% endif %}</td><td>{{ tool.description }}</td></tr>{% endfor %}</tbody>
             </table>
         </div>
     </div>

@@ -3,8 +3,11 @@ from datetime import timedelta
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-# The one scope an MCP OAuth token carries: every MCP tool is read-only
+# The one scope an MCP OAuth token carries (every core tool and every toolset read tool needs only this)
 MCP_SCOPE = "mcp:read"
+# Needed by the MCP toolsets' write tools. A REST API token holds it (it already writes through the REST API); this
+# server never issues it to an MCP OAuth client, so an OAuth token never reaches a write tool.
+MCP_WRITE_SCOPE = "mcp:write"
 
 # Dynamic Client Registration (RFC 7591): open, so it is bounded. A client nobody has authorized within
 # UNUSED_CLIENT_TTL is removed (refused at once, deleted at the next registration).

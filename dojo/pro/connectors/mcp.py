@@ -1,5 +1,5 @@
 """
-DefectDojo MCP service: a read-only Model Context Protocol server over Streamable HTTP (JSON responses).
+DefectDojo MCP service: a Model Context Protocol server over Streamable HTTP (JSON responses).
 
 Security model
 --------------
@@ -11,8 +11,12 @@ Security model
   an MCP OAuth access token ("Bearer <token>", issued by dojo.pro.mcp_oauth for this resource only), and the
   user's REST API token in any of the forms Pro accepts: "Token <key>", "Bearer <key>", "Bearer Token <key>"
   or the bare key. A 401 carries the RFC 9728 challenge that leads a client to the OAuth metadata.
-* Every tool is read-only and scoped by ``get_authorized_*`` for the token's user, so an assistant sees
+* Every core tool is read-only and scoped by ``get_authorized_*`` for the token's user, so an assistant sees
   exactly what the user sees in the UI.
+* The MCP toolsets (``mcp_toolsets.py``: Asset Hierarchy, Reporting, Dashboards) are each off until a superuser turns
+  them on from the MCP Service page. Their read tools reuse the services the UI reads through. Their write tools also
+  need the toolset's write switch and the ``mcp:write`` scope (a REST API token has it, an MCP OAuth token never does),
+  call the UI's own services and permission checks, and are audited as diagnostics events.
 * An Origin header, when a browser sends one, must be this site (DNS rebinding protection).
 
 Protocol
@@ -24,6 +28,7 @@ server-initiated stream, so GET answers 405 as the Streamable HTTP transport all
 from __future__ import annotations
 
 import datetime
+import functools
 import json
 import logging
 from dataclasses import dataclass
@@ -39,6 +44,7 @@ from django.http import Http404
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.translation import gettext_lazy
 from rest_framework import exceptions
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
@@ -52,6 +58,7 @@ from dojo.pro.archived import live
 from dojo.pro.connectors.models import McpServiceSettings
 from dojo.pro.explorer.rootcauses import root_causes
 from dojo.pro.mcp_oauth.authentication import InsufficientScope, McpOAuthAuthentication
+from dojo.pro.mcp_oauth.constants import MCP_SCOPE, MCP_WRITE_SCOPE
 from dojo.pro.mcp_oauth.metadata import www_authenticate
 from dojo.pro.prioritization.services import risk_scoring_available
 from dojo.pro.remediation.constants import ActionStatus, ActionType
@@ -457,10 +464,15 @@ class Tool:
     description: str
     input_schema: dict
     handler: Any
+    toolset: str = ""  # "" for a core tool; else a key of TOOLSETS
+    write: bool = False
 
     def describe(self) -> dict:
+        annotations = {"readOnlyHint": not self.write, "openWorldHint": False}
+        if self.write:
+            annotations.update({"destructiveHint": False, "idempotentHint": False})
         return {"name": self.name, "title": self.title, "description": self.description,
-                "inputSchema": self.input_schema, "annotations": {"readOnlyHint": True, "openWorldHint": False}}
+                "inputSchema": self.input_schema, "annotations": annotations}
 
 
 _PAGING = {
@@ -569,6 +581,9 @@ def _check_type(path: str, value, schema: dict) -> None:
         if not any(_is_json_type(value, name) for name in names):
             msg = f"{path} must be {' or '.join(_TYPE_WORDS[name] for name in names)}"
             raise ToolError(msg)
+    if isinstance(value, str) and "maxLength" in schema and len(value) > schema["maxLength"]:
+        msg = f"{path} must be at most {schema['maxLength']} characters"
+        raise ToolError(msg)
     if _is_json_type(value, "integer") and not _within(value, schema.get("minimum"), schema.get("maximum")):
         low, high = schema.get("minimum"), schema.get("maximum")
         bounds = (f"between {low} and {high}" if low is not None and high is not None
@@ -583,8 +598,9 @@ def _check_type(path: str, value, schema: dict) -> None:
 def validate_arguments(schema: dict, arguments: dict) -> None:
     """
     Check arguments against a tool's inputSchema: required names, JSON types (array items included), the minimum and
-    maximum of integers (so no out-of-range id or offset reaches the database) and, when the schema sets
-    additionalProperties to false, unknown names. Enums stay with the handlers, which normalise them (severity case).
+    maximum of integers (so no out-of-range id or offset reaches the database), the maxLength of strings and, when the
+    schema sets additionalProperties to false, unknown names. Enums stay with the handlers, which normalise them
+    (severity case).
     """
     properties = schema.get("properties", {})
     for name in schema.get("required", ()):
@@ -636,18 +652,108 @@ def site_url_builder():
     return build_url
 
 
-def run_tool(user, name, arguments, *, build_url) -> dict:
-    """
-    Run one tool as ``user`` and return its data. Raises ToolError for an unknown tool or bad arguments.
+# --------------------------------------------------------------------------------------------------
+# Toolsets: which toolset tools a caller may list and run
+# --------------------------------------------------------------------------------------------------
 
-    The in-process entry point (the Sensei agent, the shell): the handler sees exactly what ``user`` may view.
+TOOLSETS = {"hierarchy": gettext_lazy("Asset Hierarchy"), "reporting": gettext_lazy("Reporting"),
+            "dashboards": gettext_lazy("Dashboards")}
+
+
+def toolset_tools() -> tuple[Tool, ...]:
+    from dojo.pro.connectors.mcp_toolsets import TOOLSET_TOOLS  # noqa: PLC0415 -- lazy import, the toolsets import this module
+    return TOOLSET_TOOLS
+
+
+@functools.cache
+def _toolset_tools_by_name() -> dict:
+    return {tool.name: tool for tool in toolset_tools()}
+
+
+def find_tool(name) -> Tool | None:
+    return TOOLS_BY_NAME.get(name) or _toolset_tools_by_name().get(name)
+
+
+@dataclass(frozen=True)
+class Access:
+
+    """The toolsets turned on, those whose write tools are on, and the caller's scopes (read once per request)."""
+
+    toolsets: frozenset = frozenset()
+    write_toolsets: frozenset = frozenset()
+    scopes: frozenset = frozenset({MCP_SCOPE})
+
+    def refusal(self, tool: Tool) -> str | None:
+        """Why the caller may not list or run ``tool``; None when they may (every core tool)."""
+        if not tool.toolset:
+            return None
+        label = TOOLSETS[tool.toolset]
+        if tool.toolset not in self.toolsets:
+            return f"The {label} toolset is turned off on the MCP Service page."
+        if tool.write and tool.toolset not in self.write_toolsets:
+            return f"The {label} write tools are turned off on the MCP Service page."
+        if tool.write and MCP_WRITE_SCOPE not in self.scopes:
+            return (f"{tool.name} changes data and needs a token with the {MCP_WRITE_SCOPE} scope. MCP OAuth tokens carry "
+                    f"{MCP_SCOPE} only: use your REST API token.")
+        return None
+
+    def tools(self) -> list[Tool]:
+        return [*TOOLS, *(tool for tool in toolset_tools() if self.refusal(tool) is None)]
+
+
+def tool_access(scopes=(MCP_SCOPE,)) -> Access:
+    """The Access of a caller holding ``scopes``, from the switches on the MCP Service page."""
+    row = McpServiceSettings.load()
+    enabled = frozenset(key for key in TOOLSETS if getattr(row, f"{key}_tools"))
+    return Access(toolsets=enabled, write_toolsets=frozenset(key for key in enabled if getattr(row, f"{key}_write_tools")),
+                  scopes=frozenset(scopes))
+
+
+def _audit_write(user, tool: Tool, arguments, *, ok: bool, outcome: str) -> None:
+    """A diagnostics event for one write tool call, done or refused (record_event never raises)."""
+    from dojo.pro.diagnostics.constants import Source, Status, Trigger  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+    record_event(source=Source.SYSTEM, provider="MCP", operation=f"mcp {tool.name}",
+                 status=Status.SUCCESS if ok else Status.FAILED, trigger=Trigger.API, actor=user,
+                 summary=f"MCP {tool.name} {'done' if ok else 'refused'} for {getattr(user, 'username', '')}",
+                 detail={"tool": tool.name, "toolset": tool.toolset, "arguments": arguments},
+                 detail_message=outcome)
+
+
+def run_tool(user, name, arguments, *, build_url, access: Access | None = None) -> dict:
     """
-    tool = TOOLS_BY_NAME.get(name)
+    Run one tool as ``user`` and return its data. Raises ToolError for an unknown tool, bad arguments, or a toolset
+    tool ``access`` refuses.
+
+    The in-process entry point (the Sensei agent, the shell): the handler sees exactly what ``user`` may view. Without
+    ``access`` the stored switches apply with the mcp:read scope only, so an in-process caller never runs a write tool.
+    """
+    tool = find_tool(name)
     if tool is None:
         msg = f"Unknown tool: {name}"
         raise ToolError(msg)
+    if access is None:
+        access = tool_access()
     if arguments is None:
         arguments = {}
+    if not tool.write:
+        return _run(user, tool, arguments, build_url, access)
+    try:
+        data = _run(user, tool, arguments, build_url, access)
+    except ToolError as exc:
+        _audit_write(user, tool, arguments, ok=False, outcome=str(exc))
+        raise
+    except Exception as exc:
+        _audit_write(user, tool, arguments, ok=False, outcome=f"Internal error ({type(exc).__name__})")
+        raise
+    _audit_write(user, tool, arguments, ok=True, outcome=json.dumps(data, default=str)[:TEXT_LIMIT])
+    return data
+
+
+def _run(user, tool: Tool, arguments, build_url, access: Access) -> dict:
+    if (reason := access.refusal(tool)) is not None:
+        raise ToolError(reason)
     if not isinstance(arguments, dict):
         msg = "arguments must be an object"
         raise ToolError(msg)
@@ -656,9 +762,9 @@ def run_tool(user, name, arguments, *, build_url) -> dict:
         return tool.handler(user, arguments, build_url)
 
 
-def _call_tool(user, params: dict, build_url) -> dict:
+def _call_tool(user, params: dict, build_url, access: Access) -> dict:
     name = params.get("name")
-    if name not in TOOLS_BY_NAME:
+    if find_tool(name) is None:
         msg = f"Unknown tool: {name}"
         raise ValueError(msg)
     arguments = params.get("arguments") or {}
@@ -666,15 +772,18 @@ def _call_tool(user, params: dict, build_url) -> dict:
         msg = "arguments must be an object"
         raise TypeError(msg)
     try:
-        data = run_tool(user, name, arguments, build_url=build_url)
+        data = run_tool(user, name, arguments, build_url=build_url, access=access)
     except ToolError as exc:
         return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     return {"content": [{"type": "text", "text": json.dumps(data, default=str)}], "structuredContent": data,
             "isError": False}
 
 
-def handle_message(user, message, build_url) -> dict | None:
-    """Answer one JSON-RPC message; None for a notification (or a response sent by the client)."""
+def handle_message(user, message, build_url, access: Access | None = None) -> dict | None:
+    """
+    Answer one JSON-RPC message; None for a notification (or a response sent by the client). ``access``: what the
+    caller may use of the toolsets (by default the stored switches with the mcp:read scope).
+    """
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _error(None, INVALID_REQUEST, "Invalid JSON-RPC 2.0 message")
     method = message.get("method")
@@ -693,9 +802,10 @@ def handle_message(user, message, build_url) -> dict | None:
         if method == "ping":
             return _result(message_id, {})
         if method == "tools/list":
-            return _result(message_id, {"tools": [tool.describe() for tool in TOOLS]})
+            access = access or tool_access()
+            return _result(message_id, {"tools": [tool.describe() for tool in access.tools()]})
         if method == "tools/call":
-            return _result(message_id, _call_tool(user, params, build_url))
+            return _result(message_id, _call_tool(user, params, build_url, access or tool_access()))
     except (TypeError, ValueError) as exc:
         return _error(message_id, INVALID_PARAMS, str(exc))
     except Exception:
@@ -755,6 +865,13 @@ class McpEndpoint(APIView):
             response["WWW-Authenticate"] = www_authenticate("insufficient_scope")
         return response
 
+    @staticmethod
+    def scopes(request):
+        """An MCP OAuth token's own scopes; the REST API token is the user's full API access (it writes there too)."""
+        if isinstance(request.successful_authenticator, McpOAuthAuthentication):
+            return request.auth.scope.split()
+        return (MCP_SCOPE, MCP_WRITE_SCOPE)
+
     def get(self, request, *args, **kwargs):
         # No server-initiated stream is offered (Streamable HTTP lets a server answer 405 here)
         return Response(status=405, headers={"Allow": "POST"})
@@ -771,14 +888,16 @@ class McpEndpoint(APIView):
         def build_url(path):
             return request.build_absolute_uri(path)
 
+        access = tool_access(self.scopes(request))
         if isinstance(payload, list):
             if not payload:
                 return Response(_error(None, INVALID_REQUEST, "Empty batch"), status=400)
-            responses = [r for r in (handle_message(request.user, m, build_url) for m in payload) if r is not None]
+            responses = [r for r in (handle_message(request.user, m, build_url, access) for m in payload)
+                         if r is not None]
             if not responses:
                 return Response(status=202)
             return Response(responses)
-        response = handle_message(request.user, payload, build_url)
+        response = handle_message(request.user, payload, build_url, access)
         if response is None:
             return Response(status=202)
         return Response(response, status=400 if response.get("error", {}).get("code") in

@@ -16,7 +16,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -45,7 +45,7 @@ from dojo.pro.connectors.constants import (
     RecordState,
     RemapMode,
 )
-from dojo.pro.connectors.mcp import TOOLS, mcp_enabled
+from dojo.pro.connectors.mcp import TOOLS, TOOLSETS, mcp_enabled, toolset_tools
 from dojo.pro.connectors.models import DownstreamSettings, McpServiceSettings, UpstreamConnector, UpstreamRecord
 from dojo.pro.connectors.queries import connector_operations, connector_records, connector_tiles
 from dojo.pro.connectors.registry import catalog, get_spec
@@ -530,6 +530,36 @@ def add_findings_options(request):
 # MCP service
 # --------------------------------------------------------------------------------------------------
 
+MCP_TOOLSET_SWITCHES = ("tools", "write_tools")
+
+
+def _mcp_toolset_switch(request, settings_row):
+    """One toolset switch (``toolset`` + ``switch`` + ``value``); never touches the service's own ``enabled``."""
+    toolset, switch = request.POST.get("toolset"), request.POST.get("switch")
+    if toolset not in TOOLSETS or switch not in MCP_TOOLSET_SWITCHES:
+        return HttpResponseBadRequest(_("Unknown toolset switch."))
+    value = request.POST.get("value") == "true"
+    setattr(settings_row, f"{toolset}_{switch}", value)
+    settings_row.updated_by = request.user
+    settings_row.save()
+    label = TOOLSETS[toolset]
+    if switch == "tools":
+        message = _("%(toolset)s tools enabled") if value else _("%(toolset)s tools disabled")
+    else:
+        message = _("%(toolset)s write tools enabled") if value else _("%(toolset)s write tools disabled")
+    messages.success(request, message % {"toolset": label})
+    return redirect("pro_mcp_service")
+
+
+def _mcp_toolsets(settings_row):
+    tools = toolset_tools()
+    return [{"key": key, "label": label, "tools": getattr(settings_row, f"{key}_tools"),
+             "write_tools": getattr(settings_row, f"{key}_write_tools"),
+             "read_names": [t.name for t in tools if t.toolset == key and not t.write],
+             "write_names": [t.name for t in tools if t.toolset == key and t.write]}
+            for key, label in TOOLSETS.items()]
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def mcp_service(request):
@@ -537,6 +567,8 @@ def mcp_service(request):
         if not request.user.is_superuser:
             raise PermissionDenied
         settings_row = McpServiceSettings.objects.order_by("id").first() or McpServiceSettings()
+        if "toolset" in request.POST:
+            return _mcp_toolset_switch(request, settings_row)
         settings_row.enabled = request.POST.get("enabled") == "true"
         settings_row.updated_by = request.user
         settings_row.save()
@@ -552,6 +584,9 @@ def mcp_service(request):
         "api_key_url": reverse("api_v2_key"),
         "tokens_enabled": bool(getattr(settings, "API_TOKENS_ENABLED", True)),
         "tools": TOOLS,
+        "toolsets": _mcp_toolsets(McpServiceSettings.load()),
+        "toolset_tools": [{"name": t.name, "description": t.description, "toolset": TOOLSETS[t.toolset],
+                           "write": t.write} for t in toolset_tools()],
         "can_toggle": request.user.is_superuser,
         **mcp_oauth_context(request.user),
     })
