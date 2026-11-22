@@ -52,6 +52,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Appearance: instance colours, Legacy preset, Legibility | P3 | M | none | yes: the Legacy preset's palette, and whether to support Pro's Neutral Tint |
 | Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
 | Framework Presets (`/settings/framework-presets`) | P6 | M | Scan Cadence, Risk-based SLA | decided (Q3, Q18): preset content from the public framework text in the fork's own wording; superuser-only, no flag |
+| EU Evidence Packs: CRA and DORA | P6 | L | Regulatory Profile, CRA Article 14 Reports | decided (Q3, Q18): catalogs from the public regulation text in the fork's own wording; superuser-only, no flag |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
 | Customizable Page Layouts (all six object pages) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first (part 2), the other five in part 3 |
 
@@ -1121,6 +1122,108 @@ instance is PCI DSS compliant, that a scan passed unless a person recorded it, o
 delete actions ask in a confirm dialog. The API adds read-only `pci_scope_confirmed_at`, `pci_scope_confirmed_by`,
 `pci_scope_confirmed_by_username`, `effective_public_facing_web_app` and `effective_assessment_anchor` while PCI DSS is
 on; scope is confirmed on the profile page only.
+
+## EU Evidence Packs: CRA and DORA (P6 6.5)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22; signed in as the demo admin with the session
+the 6.4 capture saved, then every non-GET request was aborted at the network layer (one UI-preference `PATCH
+/api/vue/user_state/mine/` was aborted), and no form was submitted. Pro's public docs do not describe these pages).
+- Feature Flags page: **EU Evidence Packs** (BETA), "assess product evidence against authored CRA and DORA obligation
+  catalogs, preserve assessor overrides, and generate dated evidence packs". Separate from the Regulatory Profile and
+  PCI DSS flags.
+- No rail item. The page is a tab of the asset's compliance view: `/ui/compliance/<asset>/regulatory/<assessment>`
+  ("EU Regulatory Assessment"; the tab is labelled "EU Evidence", beside Profile, POA&M Items, Snapshots, CMMC,
+  Coverage and Shared Evidence).
+- Banner: evidence states support an assessor and do not determine legal applicability or compliance.
+- "Start Assessment" dialog: Catalog, Period Start, Period End, Release Assessed, Notes. An asset can hold several
+  assessments, one picked from a select. Buttons: Recompute Evidence, Edit Release.
+- Catalogs (`GET /api/vue/control_catalogs/`): "EU CRA Vulnerability Handling" (version `2024/2847`) and "EU DORA ICT
+  Vulnerability Management" (version `2024/1774`, the RTS on the ICT risk management framework), each with an EUR-Lex
+  source URL and an OSCAL catalog UUID; the same registry holds the ISO 27001, SOC 2, NIS2, PCI DSS, FDA 524B and NIST
+  catalogs of other features.
+- Assessment (`GET /api/vue/regulatory_assessments/`): catalog, period, status (`draft`), notes, release, and a summary
+  with total and counts per state: Satisfied, Partially Satisfied, Not Satisfied, Not Applicable, Unknown, plus the
+  legal notice.
+- Results (`GET /api/vue/obligation_results/?assessment=`): one row per control, grouped by family with a count. The CRA
+  catalog has 32 controls in five families (Article 13 due diligence 1, Annex I Part I 14, Article 14 reporting 7,
+  support period 2, Annex I Part II 8). Each row: label, title, citation, status, evidence mode (`manual`, `hybrid`,
+  `automated`), `automated_status`, computed facts (JSON), assessor narrative, attachments, and a manual override
+  (`manual_override`, `override_reason`, by, at). The Evidence dialog shows the control text, citation, Computed Facts,
+  Evidence State, Assessor Narrative and Supporting Files with Submit.
+- Evidence Packs card: "Generate Evidence Pack" freezes the review into an Excel workbook and OSCAL 1.0.4 assessment
+  results. A snapshot (`GET /api/vue/evidence_pack_snapshots/`) has a status, completed time, metrics (the counts) and
+  artifacts (`oscal_ar_json` schema-validated, `eu_evidence_xlsx`), each with SHA-256 and size.
+- On the demo every automated status was empty (`automated_status: null`, facts `{}`), so Pro's automatic mapping was
+  not seen. Pro's control wording was read for orientation only and is not reused.
+
+**Sources (checked 2026-11-22 on EUR-Lex; cited by article, summaries in our own words, never quoted).**
+- Regulation (EU) 2024/2847 (Cyber Resilience Act), OJ L, 20.11.2024, https://eur-lex.europa.eu/eli/reg/2024/2847/oj :
+  Annex I Part I points (1) and (2)(a)-(m); Annex I Part II points (1)-(8); Article 13(2), (5), (6), (8), (9);
+  Article 14(1)-(4) and (8). Article 71(2): Article 14 applies from 11 September 2026, the rest from 11 December 2027.
+- Regulation (EU) 2022/2554 (DORA), OJ L 333, 27.12.2022, https://eur-lex.europa.eu/eli/reg/2022/2554/oj : Articles 5,
+  6(1), 8(1), 8(2), 9(4)(f), 10(1), 11(1), 12(1), 13(1), 14(1), 17(1), 18(1), 19(1), 24(1), 24(5), 24(6), 26(1), 28(1),
+  28(3), 30(2).
+- Commission Delegated Regulation (EU) 2024/1774 (RTS on the ICT risk management framework), OJ L, 25.6.2024,
+  https://eur-lex.europa.eu/eli/reg_del/2024/1774/oj : Article 10(1), 10(2)(b) (automated scanning, at least weekly for
+  assets supporting critical or important functions), 10(2)(d) (third-party and open-source libraries), 10(2)(e)
+  (responsible disclosure), 10(2)(f) (patch prioritisation), 10(2)(g) (remediation monitored), 10(4)(d) (patch
+  deadlines).
+Later amendments and corrigenda were not checked.
+
+**Build.**
+1. Switch (Q18, no flag): `ComplianceSettings.eu_evidence_packs_enabled` ("Enable EU Evidence Packs"), off by default,
+   a third card on the superuser-only `settings/regulatory-profiles` page. Pro keeps a separate flag, so this is a
+   separate switch rather than the Regulatory Profiles one; but every catalog reads the profile (CRA scope, critical
+   or important function, support period, contact, disclosure policy) and the CRA Article 14 reports, which exist
+   only while Regulatory Profiles is on, so the switch takes effect only while Regulatory Profiles is on too, and the
+   form refuses to turn it on alone. While it is not in effect the nav item is hidden, every page is a 404, and
+   nothing else changes; overrides and packs are kept.
+2. Catalog registry in code (`dojo/pro/compliance/eu_catalogs.py`), versioned (`catalog_version`), authored from the
+   regulation text in our own words: control id, family, article/annex reference, summary, and either an automatic
+   evidence rule or none (manual).
+   - CRA (`cra`, 30 controls): Annex I Part I (1) and (2)(a)-(m); Annex I Part II (1)-(8); Article 13(2), (5), (6),
+     (8), (9); Article 14 vulnerability reports (14(1)-(2)), severe incident reports (14(3)-(4)), informing users
+     (14(8)).
+   - DORA (`dora`, 26 controls): Articles 5, 6(1), 8(1), 8(2), 9(4)(f), 10(1), 11(1), 12(1), 13(1), 14(1); RTS
+     2024/1774 Article 10(1), 10(2)(b), (d), (e), (f), (g), 10(4)(d); Articles 17(1), 18(1), 19(1); 24(1), 24(5),
+     24(6), 26(1); 28(1), 28(3), 30(2).
+   - Applicability from the Regulatory Profile: CRA for assets whose CRA Product Class is not Not Applicable; DORA
+     for assets that support a critical or important function.
+3. Automatic status per control: **Evidence Present**, **Gap**, **Not Applicable** or **Manual** (no rule). Each rule
+   reads only what the viewer may see (`get_authorized_findings`, `get_authorized_tests`, Scan Cadence status rows of
+   visible policies, the asset's profile, CRA reports, SLA configuration), as a fixed number of queries per asset:
+   - Scan evidence: live Tests exist (and how many components the findings name).
+   - Known exploited open: active findings marked known exploited (KEV); a gap without any scan.
+   - Remediation within SLA: active findings past their SLA expiration date (risk-accepted findings counted apart).
+   - Regular testing: the Scan Cadence statuses covering the asset (overdue or never scanned is a gap; no policy is a
+     gap).
+   - Weekly scan / yearly test: the latest live Test started within 7 days / 12 months.
+   - Disclosure policy URL, security contact, support period end, recorded on the profile.
+   - Patch policy: the asset's SLA configuration enforces critical and high.
+   - Asset identified: the asset has a business criticality.
+   - Article 14 reports: a report with an overdue or late stage, or an open known-exploited finding the CRA page
+     still suggests, is a gap; reports all on time is evidence present; none is not applicable.
+4. Assessor overrides (`EuEvidenceOverride`, pghistory-tracked, one per asset, catalog and control): status (Evidence
+   Present, Gap, Not Applicable), required justification, optional reference, catalog version, by and when. People with
+   edit permission on the asset (`user_has_permission(Product_Edit)`, RBAC on or off) set and clear them (POST). The
+   page shows the override beside the automatic status, never instead of it.
+5. Dated packs (`EuEvidencePack`, pghistory insert/delete): "Generate Pack" (POST, asset edit permission) freezes the
+   catalog and its version, the asset, the facts, every control's automatic status and summary, its override and the
+   resulting assessor status, the counts, who and when, as JSON. A pack is never changed after it is saved; deleting
+   one needs asset edit permission and a confirm dialog. The pack page is printable HTML; the workbook (xlsx via
+   openpyxl with `store_cells_as_text`, as the PCI workbook) has Summary, Controls and Facts sheets built from the
+   frozen JSON. Both are GET, write nothing, and open only for people who can view the asset now.
+6. Pages: `regulatory/eu-evidence` (the visible assets a catalog applies to, with their latest pack; paged),
+   `regulatory/eu-evidence/<asset>/<catalog>` (evidence, overrides, packs), override form, pack page, workbook.
+7. Nav: `eu_evidence_packs` ("EU Evidence Packs", `fa-box-archive`) in ACT after CRA Article 14 Reports, shown while
+   the switch is in effect.
+
+**Deviations from Pro.** No rail item in Pro (an asset compliance tab); the fork adds one ACT item and an asset list,
+because it has no asset compliance view. One live view per asset and catalog instead of named assessments with a
+period and release; a pack carries its date instead. States are Evidence Present / Gap / Not Applicable / Manual,
+not Pro's five; no narrative, attachments, OSCAL output or SHA-256 artifacts. The catalogs are our own (ids, families,
+summaries and which controls get a rule), not Pro's. Nothing claims compliance or conformity: the wording says the
+pack collects evidence for an assessor.
 
 ## Form Configuration (`/settings/form-configuration`)
 
