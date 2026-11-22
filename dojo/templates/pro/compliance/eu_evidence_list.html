@@ -1,0 +1,52 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+EU Evidence Packs (Pro's asset compliance tab "EU Evidence"): the assets the viewer may see that a CRA or DORA catalog
+applies to (dojo.pro.compliance.eu.asset_rows), with their latest pack. Each links to its evidence page.
+{% endcomment %}
+{% block pro_page_key %}eu-evidence{% endblock %}
+{% block pro_icon %}fa-solid fa-box-archive{% endblock %}
+{% block pro_title %}{% trans "EU Evidence Packs" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Evidence recorded in DefectDojo against the Cyber Resilience Act and DORA catalogs, assessor overrides and dated packs, for an assessor to review. It is not an assessment." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-eu-assets-title" data-pro-eu-assets>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-eu-assets-title">{{ labels.ASSET_PLURAL_LABEL }}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ page.paginator.count }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "The Cyber Resilience Act catalog applies to assets whose Regulatory Profile has a CRA Product Class other than Not Applicable; the DORA catalog to assets that support a critical or important function." %}</p>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{{ labels.ORG_LABEL }}</th>
+                    <th scope="col">{% trans "Catalogs" %}</th>
+                    <th scope="col">{% trans "Latest Pack (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr data-product-id="{{ row.product.id }}">
+                        <td><a href="{% url 'pro_eu_evidence_asset_default' row.product.id %}">{{ row.product.name }}</a></td>
+                        <td>{{ row.product.prod_type.name }}</td>
+                        <td class="whitespace-nowrap">{% for catalog in row.catalogs %}<a class="dd-tag dd-tag--info mr-1" href="{% url 'pro_eu_evidence_asset' row.product.id catalog.key %}" data-catalog="{{ catalog.key }}">{{ catalog.key|upper }}</a>{% endfor %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if row.latest_pack %}{{ row.latest_pack|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None yet" %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if page.has_other_pages %}
+        <nav class="flex items-center gap-2 text-sm" aria-label="{% trans 'Pagination' %}">
+            {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.previous_page_number }}">{% trans "Previous" %}</a>{% endif %}
+            <span class="text-text-muted">{% blocktrans with number=page.number total=page.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+            {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.next_page_number }}">{% trans "Next" %}</a>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="dd-empty"><i class="fa-solid fa-box-archive dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No asset you can see is in CRA scope or supports a critical or important function. Set it on the asset's Regulatory Profile." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

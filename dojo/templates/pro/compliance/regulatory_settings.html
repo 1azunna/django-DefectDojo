@@ -3,7 +3,7 @@
 {% block pro_page_key %}regulatory-settings{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profiles" %}{% endblock %}
-{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records that use them. Only superusers can turn them on or off." %}{% endblock %}
+{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records and evidence packs that use them. Only superusers can turn them on or off." %}{% endblock %}
 {% block pro_content %}
 <form method="post" class="flex flex-col gap-4" novalidate>
 {% csrf_token %}
@@ -39,6 +39,24 @@
             </div>
         {% endwith %}
         <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning PCI DSS off hides Targeted Risk Analyses, PCI Scan Evidence and the profile's PCI DSS fields, and keeps what was recorded." %}</p></div>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-eu-settings-title" data-pro-eu-settings>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-eu-settings-title">{% trans "EU Evidence Packs" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.eu_evidence_packs_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-eu-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-eu-settings-help">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning EU Evidence Packs off, or Regulatory Profiles off, hides the evidence pages and keeps every override and pack." %}</p></div>
     </div>
 </section>
 {% if saved and saved.updated_by %}

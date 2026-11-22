@@ -93,7 +93,7 @@ class NavContext:
 
     @cached_property
     def compliance_settings(self):
-        """The compliance switches (Regulatory Profiles, PCI DSS), read once for every item they gate."""
+        """The compliance switches (Regulatory Profiles, PCI DSS, EU Evidence Packs), read once for every item they gate."""
         from dojo.pro.compliance.models import ComplianceSettings  # noqa: PLC0415 -- lazy import, avoids circular dependency
         return ComplianceSettings.load()
 

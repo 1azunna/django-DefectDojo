@@ -215,3 +215,45 @@ EVIDENCE_STATUS_TAG = {
     EvidenceStatus.NOT_YET: "dd-tag--neutral",
     EvidenceStatus.NOT_APPLICABLE: "dd-tag--neutral",
 }
+
+
+class EuCatalog(models.TextChoices):
+
+    """The EU obligation catalogs of EU Evidence Packs (dojo.pro.compliance.eu_catalogs)."""
+
+    CRA = "cra", _("Cyber Resilience Act")
+    DORA = "dora", _("Digital Operational Resilience Act")
+
+
+class EuStatus(models.TextChoices):
+
+    """A control's automatic status: what DefectDojo's records show. Manual: no record in DefectDojo can show it."""
+
+    EVIDENCE_PRESENT = "evidence_present", _("Evidence Present")
+    GAP = "gap", _("Gap")
+    NOT_APPLICABLE = "not_applicable", _("Not Applicable")
+    MANUAL = "manual", _("Manual")
+
+
+class EuOverrideStatus(models.TextChoices):
+
+    """What an assessor recorded for a control, beside its automatic status."""
+
+    EVIDENCE_PRESENT = "evidence_present", _("Evidence Present")
+    GAP = "gap", _("Gap")
+    NOT_APPLICABLE = "not_applicable", _("Not Applicable")
+
+
+EU_STATUS_TAG = {
+    EuStatus.EVIDENCE_PRESENT: "dd-tag--ok",
+    EuStatus.GAP: "dd-tag--danger",
+    EuStatus.NOT_APPLICABLE: "dd-tag--neutral",
+    EuStatus.MANUAL: "dd-tag--info",
+}
+EU_CONTROL_ID_LENGTH = 32
+EU_REFERENCE_LENGTH = 300
+EU_WEEKLY_SCAN_DAYS = 7  # RTS 2024/1774 Article 10(2)(b): weekly for assets supporting critical or important functions
+EU_YEARLY_TEST_MONTHS = 12  # DORA Article 24(6): at least yearly
+MAX_EU_REPORTS = 500  # CRA reports of one asset read for the Article 14 rules
+MAX_EU_PACKS_LISTED = 20  # packs listed per asset and catalog, newest first
+EU_ASSETS_PER_PAGE = 50

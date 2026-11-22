@@ -116,6 +116,13 @@ def _pci_dss(ctx: NavContext) -> bool:
     return ctx.authenticated and ctx.compliance_settings.pci_dss_enabled
 
 
+def _eu_evidence_packs(ctx: NavContext) -> bool:
+    # The EU Evidence Packs views' own check: they 404 unless both it and Regulatory Profiles are on
+    # (dojo.pro.compliance.eu.packs_enabled).
+    from dojo.pro.compliance.eu import packs_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and packs_enabled(ctx.compliance_settings)
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -289,6 +296,11 @@ def _act() -> NavSection:
         NavItem("cra_reports", _("CRA Article 14 Reports"), "fa-file-shield", ("pro_cra_reports",),
                 active_for=("pro_cra_report", "pro_cra_report_add", "pro_cra_report_edit"), visible=_regulatory_profiles,
                 keywords=("cra", "cyber resilience act", "article 14", "enisa", "csirt", "early warning")),
+        # Evidence and packs are scoped to the viewer's assets; the pages are a 404 while the switch is not in effect.
+        NavItem("eu_evidence_packs", _("EU Evidence Packs"), "fa-box-archive", ("pro_eu_evidence",),
+                active_for=("pro_eu_evidence_asset", "pro_eu_evidence_override", "pro_eu_evidence_pack"),
+                visible=_eu_evidence_packs,
+                keywords=("cra", "dora", "evidence pack", "assessor", "eu", "cyber resilience act")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

@@ -4,9 +4,11 @@ Regulation, Product and Test_Type rows, and statuses are what the evaluator last
 policy. A Regulatory Profile is a one-to-one side row of an asset; ComplianceSettings holds the superuser switch that
 turns profiles on. A CRA report records what people did about one Article 14 obligation of an asset and when; it never
 says that anything was sent to an authority on its own. A Targeted Risk Analysis and a PCI ASV scan record are what
-people entered for PCI DSS; neither says that anything is compliant.
+people entered for PCI DSS; neither says that anything is compliant. An EU evidence override is what an assessor
+recorded for one control of a CRA or DORA catalog, and an EU evidence pack is a dated, frozen copy of that evidence.
 """
 import pghistory
+from django.core.exceptions import ValidationError
 from django.core.validators import (
     EmailValidator,
     MaxValueValidator,
@@ -23,6 +25,8 @@ from dojo.pro.compliance.constants import (
     CVD_POLICY_URL_LENGTH,
     DEFAULT_GRACE_DAYS,
     DEFAULT_INTERVAL_DAYS,
+    EU_CONTROL_ID_LENGTH,
+    EU_REFERENCE_LENGTH,
     MAX_DAYS,
     NAME_LENGTH,
     PCI_IN_SCOPE,
@@ -37,6 +41,8 @@ from dojo.pro.compliance.constants import (
     CraProductClass,
     CraReportKind,
     CraStage,
+    EuCatalog,
+    EuOverrideStatus,
     PciComponentKind,
     PciScope,
     PresetChangeAction,
@@ -152,6 +158,11 @@ class ComplianceSettings(models.Model):
         help_text=_("Show Targeted Risk Analyses and PCI Scan Evidence under Act, and the PCI DSS scope fields of each "
                     "asset's Regulatory Profile. The pages record evidence for an assessor; they do not assess "
                     "compliance."))
+    eu_evidence_packs_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable EU Evidence Packs"),
+        help_text=_("Show EU Evidence Packs under Act: each CRA-scope or DORA-relevant asset's evidence against the "
+                    "CRA and DORA catalogs, assessor overrides and dated packs. Needs Regulatory Profiles. A pack "
+                    "collects evidence for an assessor; it does not assess compliance."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -478,3 +489,80 @@ class PciAsvScan(models.Model):
 
     def __str__(self):
         return f"{self.vendor} {self.completed_on}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class EuEvidenceOverride(models.Model):
+
+    """
+    What an assessor recorded for one control of an EU catalog on one asset, with the required justification. It is
+    shown beside the control's automatic status and never replaces it; ``catalog_version`` is the catalog it was
+    recorded against.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_eu_overrides")
+    catalog = models.CharField(_("Catalog"), max_length=16, choices=EuCatalog.choices)
+    control_id = models.CharField(_("Control"), max_length=EU_CONTROL_ID_LENGTH)
+    catalog_version = models.CharField(_("Catalog Version"), max_length=32)
+    status = models.CharField(_("Assessor Status"), max_length=20, choices=EuOverrideStatus.choices)
+    justification = models.TextField(_("Justification"),
+                                     help_text=_("Why the evidence shows this status. Required, and kept in the pack."))
+    reference = models.CharField(_("Reference"), max_length=EU_REFERENCE_LENGTH, blank=True, default="",
+                                 help_text=_("Where the supporting evidence is kept, such as a document ID or a URL. "
+                                             "DefectDojo does not open it."))
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("EU Evidence Override")
+        verbose_name_plural = _("EU Evidence Overrides")
+        constraints = [models.UniqueConstraint(fields=("product", "catalog", "control_id"),
+                                               name="pro_eu_override_unique")]
+
+    def __str__(self):
+        return f"{self.catalog} {self.control_id} on {self.product_id}: {self.status}"
+
+    def clean(self):
+        if not (self.justification or "").strip():
+            raise ValidationError({"justification": _("A justification is required.")})
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class EuEvidencePack(models.Model):
+
+    """
+    A dated, frozen copy of one asset's evidence against one EU catalog: every control's automatic status and its
+    override at ``generated_at``, as JSON. A pack is never changed after it is saved (``save`` refuses); it can only be
+    deleted.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_eu_packs")
+    catalog = models.CharField(_("Catalog"), max_length=16, choices=EuCatalog.choices)
+    catalog_version = models.CharField(_("Catalog Version"), max_length=32)
+    generated_at = models.DateTimeField(_("Generated At"))
+    generated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    data = models.JSONField()
+
+    class Meta:
+        verbose_name = _("EU Evidence Pack")
+        verbose_name_plural = _("EU Evidence Packs")
+        ordering = ("-generated_at", "-id")
+        indexes = [models.Index(fields=("product", "catalog", "generated_at"), name="pro_eu_pack_prod_idx")]
+
+    def __str__(self):
+        return f"{self.catalog} pack of {self.product_id} at {self.generated_at:%Y-%m-%d %H:%M}"
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            msg = "An EU evidence pack is immutable once saved."
+            raise ValidationError(msg)
+        super().save(*args, **kwargs)

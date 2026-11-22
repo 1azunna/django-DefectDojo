@@ -5,6 +5,8 @@ from dojo.pro.compliance.models import (
     CraDeadlineAlert,
     CraReport,
     CraSuggestionDismissal,
+    EuEvidenceOverride,
+    EuEvidencePack,
     FrameworkPresetApplication,
     FrameworkPresetChange,
     PciAsvScan,
@@ -47,7 +49,8 @@ class RegulatoryProfileAdmin(admin.ModelAdmin):
 
 @admin.register(ComplianceSettings)
 class ComplianceSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "regulatory_profiles_enabled", "pci_dss_enabled", "updated_at", "updated_by")
+    list_display = ("id", "regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled", "updated_at",
+                    "updated_by")
     raw_id_fields = ("updated_by",)
 
 
@@ -111,3 +114,26 @@ class PciAsvScanAdmin(admin.ModelAdmin):
     list_display = ("id", "product", "completed_on", "vendor", "passing")
     list_filter = ("passing",)
     raw_id_fields = ("product", "created_by", "updated_by")
+
+
+@admin.register(EuEvidenceOverride)
+class EuEvidenceOverrideAdmin(admin.ModelAdmin):
+    list_display = ("id", "product", "catalog", "control_id", "status", "updated_by", "updated")
+    list_filter = ("catalog", "status")
+    raw_id_fields = ("product", "created_by", "updated_by")
+
+
+@admin.register(EuEvidencePack)
+class EuEvidencePackAdmin(admin.ModelAdmin):
+
+    """Read-only: a pack is frozen when the EU Evidence Packs page generates it."""
+
+    list_display = ("id", "product", "catalog", "catalog_version", "generated_at", "generated_by")
+    list_filter = ("catalog",)
+    readonly_fields = [f.name for f in EuEvidencePack._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

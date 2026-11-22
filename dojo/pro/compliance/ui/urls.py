@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.compliance.ui import cra_views, pci_views, preset_views, regulatory_views, views
+from dojo.pro.compliance.ui import cra_views, eu_views, pci_views, preset_views, regulatory_views, views
 
 urlpatterns = [
     path("scan-cadence", views.scan_cadence, name="pro_scan_cadence"),
@@ -37,6 +37,22 @@ urlpatterns = [
     path("pci/scan-evidence/<int:product_id>/asv-scans/new", pci_views.pci_asv_scan_add, name="pro_pci_asv_scan_add"),
     path("pci/asv-scans/<int:scan_id>/edit", pci_views.pci_asv_scan_edit, name="pro_pci_asv_scan_edit"),
     path("pci/asv-scans/<int:scan_id>/delete", pci_views.pci_asv_scan_delete, name="pro_pci_asv_scan_delete"),
+    path("regulatory/eu-evidence", eu_views.eu_evidence, name="pro_eu_evidence"),
+    path("regulatory/eu-evidence/packs/<int:pack_id>", eu_views.eu_evidence_pack, name="pro_eu_evidence_pack"),
+    path("regulatory/eu-evidence/packs/<int:pack_id>/workbook", eu_views.eu_evidence_pack_workbook,
+         name="pro_eu_evidence_pack_workbook"),
+    path("regulatory/eu-evidence/packs/<int:pack_id>/delete", eu_views.eu_evidence_pack_delete,
+         name="pro_eu_evidence_pack_delete"),
+    path("regulatory/eu-evidence/<int:product_id>", eu_views.eu_evidence_asset_default,
+         name="pro_eu_evidence_asset_default"),
+    path("regulatory/eu-evidence/<int:product_id>/<slug:catalog>", eu_views.eu_evidence_asset,
+         name="pro_eu_evidence_asset"),
+    path("regulatory/eu-evidence/<int:product_id>/<slug:catalog>/generate", eu_views.eu_evidence_pack_generate,
+         name="pro_eu_evidence_pack_generate"),
+    path("regulatory/eu-evidence/<int:product_id>/<slug:catalog>/controls/<str:control_id>/override",
+         eu_views.eu_evidence_override, name="pro_eu_evidence_override"),
+    path("regulatory/eu-evidence/<int:product_id>/<slug:catalog>/controls/<str:control_id>/override/clear",
+         eu_views.eu_evidence_override_clear, name="pro_eu_evidence_override_clear"),
     path("settings/regulatory-profiles", regulatory_views.regulatory_settings, name="pro_regulatory_settings"),
     path("settings/framework-presets", preset_views.framework_presets, name="pro_framework_presets"),
     path("settings/framework-presets/applications/<int:pk>", preset_views.framework_preset_application,

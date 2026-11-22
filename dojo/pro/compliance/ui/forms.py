@@ -11,6 +11,7 @@ from dojo.pro.compliance.constants import ATTESTATION_FORMATS, MAX_FORM_OPTIONS,
 from dojo.pro.compliance.models import (
     ComplianceSettings,
     CraReport,
+    EuEvidenceOverride,
     PciAsvScan,
     RegulatoryProfile,
     ScanCadencePolicy,
@@ -108,7 +109,34 @@ class RegulatoryProfileForm(forms.ModelForm):
 class ComplianceSettingsForm(forms.ModelForm):
     class Meta:
         model = ComplianceSettings
-        fields = ("regulatory_profiles_enabled", "pci_dss_enabled")
+        fields = ("regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled")
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get("eu_evidence_packs_enabled") and not cleaned.get("regulatory_profiles_enabled"):
+            self.add_error("eu_evidence_packs_enabled",
+                           _("EU Evidence Packs reads the Regulatory Profile: turn on Regulatory Profiles too."))
+        return cleaned
+
+
+class EuEvidenceOverrideForm(forms.ModelForm):
+
+    """An assessor's status for one control: a justification is required, a reference is optional."""
+
+    class Meta:
+        model = EuEvidenceOverride
+        fields = ("status", "justification", "reference")
+        widgets = {
+            "status": forms.Select(attrs={"class": "dd-select w-full", "data-dd-search": "false"}),
+            "justification": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 5}),
+            "reference": forms.TextInput(attrs={"class": "dd-input w-full"}),
+        }
+
+    def clean_justification(self):
+        value = (self.cleaned_data.get("justification") or "").strip()
+        if not value:
+            raise forms.ValidationError(_("A justification is required."))
+        return value
 
 
 class UtcDateTimeInput(forms.DateTimeInput):
