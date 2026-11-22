@@ -1588,6 +1588,15 @@ validation step. OSCAL 1.1.3 with DefectDojo props instead of a pinned 1.0.4 wit
 widget. Nothing claims FedRAMP authorization, an ATO, compliance or readiness: DefectDojo prepares POA&M and ConMon
 material from its records for the provider's own submission.
 
+**Built** (2026-11-22, PROGRESS "Federal Compliance part A: FedRAMP POA&M, ConMon workbook, OSCAL POA&M"): as above, in
+`dojo/pro/compliance/fedramp.py` (switch, profile, item rules, overdue filter, deviations, inventory, snapshot data,
+workbook, OSCAL), `ui/fedramp_views.py`, `ui/forms.py` (`FedrampProfileForm`, `PoamItemDetailForm`,
+`PoamSnapshotForm`) and the `fedramp_*.html` templates; migration `pro_compliance.0009_federal_compliance`. Generated
+OSCAL documents validated with 0 errors against NIST's `oscal_poam_schema.json` v1.1.3 in a one-off check (the schema is
+not committed). Owner questions: whether FedRAMP's 2026 VDR timeframes should replace the 30/90/180-day clock for
+providers that adopted them; whether agency approval of deviations (Yes) and an Adjusted Risk Rating should be
+recordable; whether items should be aggregated per weakness as in Pro.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
