@@ -1,7 +1,11 @@
 {% load i18n %}
-{% comment %}One asset's Federal Compliance tabs; ``tab`` is "items", "snapshots" or "profile". CMMC and Coverage are part B (not yet available).{% endcomment %}
-<nav class="dd-tabs" role="tablist" aria-label="{% trans 'Federal Compliance' %}" data-pro-fedramp-tabs>
-    {% if tracked|default:True %}
+{% comment %}
+One asset's Federal Compliance tabs; ``tab`` is "items", "snapshots" or "profile". POA&M Items and Snapshots exist only
+for a tracked asset (the profile page passes ``tracked``; the other pages are only reachable for one). CMMC and Coverage
+are part B (not yet available). ``relative`` keeps the screen-reader text inside the scrolling bar.
+{% endcomment %}
+<nav class="dd-tabs relative" role="tablist" aria-label="{% trans 'Federal Compliance' %}" data-pro-fedramp-tabs>
+    {% if tab != 'profile' or tracked %}
     <a class="dd-tab{% if tab == 'items' %} is-active{% endif %}" role="tab" aria-selected="{% if tab == 'items' %}true{% else %}false{% endif %}" href="{% url 'pro_fedramp_items' product.id %}">{% trans "POA&M Items" %}</a>
     <a class="dd-tab{% if tab == 'snapshots' %} is-active{% endif %}" role="tab" aria-selected="{% if tab == 'snapshots' %}true{% else %}false{% endif %}" href="{% url 'pro_fedramp_snapshots' product.id %}">{% trans "Snapshots" %}</a>
     {% endif %}
