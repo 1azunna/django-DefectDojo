@@ -3,10 +3,17 @@ Compliance side tables. Nothing here changes an OSS table: Scan Cadence policies
 Regulation, Product and Test_Type rows, and statuses are what the evaluator last computed for each in-scope asset of a
 policy. A Regulatory Profile is a one-to-one side row of an asset; ComplianceSettings holds the superuser switch that
 turns profiles on. A CRA report records what people did about one Article 14 obligation of an asset and when; it never
-says that anything was sent to an authority on its own.
+says that anything was sent to an authority on its own. A Targeted Risk Analysis and a PCI ASV scan record are what
+people entered for PCI DSS; neither says that anything is compliant.
 """
 import pghistory
-from django.core.validators import EmailValidator, MaxValueValidator, MinValueValidator, URLValidator
+from django.core.validators import (
+    EmailValidator,
+    MaxValueValidator,
+    MinValueValidator,
+    RegexValidator,
+    URLValidator,
+)
 from django.db import models
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
@@ -18,6 +25,10 @@ from dojo.pro.compliance.constants import (
     DEFAULT_INTERVAL_DAYS,
     MAX_DAYS,
     NAME_LENGTH,
+    PCI_IN_SCOPE,
+    PCI_REQUIREMENT_DEFAULT,
+    PCI_REQUIREMENT_LENGTH,
+    PCI_TEXT_LENGTH,
     SCOPE_SELECTOR,
     SECURITY_CONTACT_LENGTH,
     SELECTORS,
@@ -26,6 +37,8 @@ from dojo.pro.compliance.constants import (
     CraProductClass,
     CraReportKind,
     CraStage,
+    PciComponentKind,
+    PciScope,
     PresetChangeAction,
     PresetChangeKind,
     PresetStatus,
@@ -134,6 +147,11 @@ class ComplianceSettings(models.Model):
         help_text=_("Show the Regulatory Profile card on each asset, let people with edit permission on the asset fill "
                     "it in, serve /api/v2/regulatory_profiles/, and let Scan Cadence policies limited to critical or "
                     "important functions read the profile instead of business criticality."))
+    pci_dss_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable PCI DSS"),
+        help_text=_("Show Targeted Risk Analyses and PCI Scan Evidence under Act, and the PCI DSS scope fields of each "
+                    "asset's Regulatory Profile. The pages record evidence for an assessor; they do not assess "
+                    "compliance."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -160,8 +178,8 @@ class RegulatoryProfile(models.Model):
 
     """
     Pro's per-asset Regulatory Profile: the facts regulation asks a manufacturer or financial entity to record about a
-    product. Each field is the entity's own determination; DefectDojo records it and never decides it. The PCI DSS and
-    FDA 524B fields of Pro's profile belong to later compliance-pack items and are not here.
+    product. Each field is the entity's own determination; DefectDojo records it and never decides it. The PCI DSS
+    fields are shown while PCI DSS is enabled; the FDA 524B fields of Pro's profile belong to a later item.
     """
 
     product = models.OneToOneField("dojo.Product", on_delete=models.CASCADE, related_name="pro_regulatory_profile")
@@ -193,6 +211,25 @@ class RegulatoryProfile(models.Model):
         help_text=_("Keep the asset's SLA configuration: Criticality to SLA mappings do not move it while regulatory "
                     "profiles are enabled."))
     notes = models.TextField(_("Notes"), blank=True, default="")
+    pci_scope = models.CharField(
+        _("PCI DSS Scope"), max_length=20, choices=PciScope.choices, default=PciScope.NOT_ASSESSED,
+        help_text=_("Where the asset sits in your PCI DSS scope (Requirement 12.5.2). In the cardholder data "
+                    "environment and connected-to or security-impacting put it in scope and on PCI Scan Evidence."))
+    pci_component_kind = models.CharField(
+        _("PCI DSS Component Kind"), max_length=20, choices=PciComponentKind.choices,
+        default=PciComponentKind.UNSPECIFIED,
+        help_text=_("What kind of system component the asset is, for your inventory of in-scope components."))
+    pci_public_facing_web_app = models.BooleanField(
+        _("Public-Facing Web Application"), null=True, blank=True,
+        help_text=_("Whether the asset is a public-facing web application (Requirement 6.4.2). Unknown follows the "
+                    "asset's Internet Accessible setting."))
+    pci_assessment_anchor = models.DateField(
+        _("Assessment Year Starts"), null=True, blank=True,
+        help_text=_("The first day of your PCI DSS assessment year; the quarters of PCI Scan Evidence run from it. "
+                    "Empty means January 1."))
+    pci_scope_confirmed_at = models.DateTimeField(_("Scope Confirmed At"), null=True, blank=True)
+    pci_scope_confirmed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                               related_name="+", verbose_name=_("Scope Confirmed By"))
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
@@ -208,6 +245,17 @@ class RegulatoryProfile(models.Model):
     @property
     def in_cra_scope(self):
         return self.cra_product_class != CraProductClass.NOT_APPLICABLE
+
+    @property
+    def in_pci_scope(self):
+        return self.pci_scope in PCI_IN_SCOPE
+
+    @property
+    def effective_public_facing_web_app(self):
+        """The recorded answer, or the asset's OSS Internet Accessible setting while it is Unknown."""
+        if self.pci_public_facing_web_app is not None:
+            return self.pci_public_facing_web_app
+        return bool(self.product.internet_accessible)
 
 
 @pghistory.track(
@@ -342,3 +390,91 @@ class FrameworkPresetChange(models.Model):
 
     def __str__(self):
         return f"{self.application_id}: {self.action} {self.kind} {self.object_id}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class TargetedRiskAnalysis(models.Model):
+
+    """
+    A PCI DSS targeted risk analysis (Requirement 12.3.1) supporting a frequency or timeframe the entity chose, such as
+    the patch windows of Requirement 6.3.3. Instance-wide, as in Pro. The status and the review due date are computed
+    from ``approved_at`` (dojo.pro.compliance.pci); editing the analysis after an approval makes it a draft again.
+    """
+
+    requirement = models.CharField(
+        _("PCI DSS Requirement"), max_length=PCI_REQUIREMENT_LENGTH, default=PCI_REQUIREMENT_DEFAULT,
+        validators=[RegexValidator(r"^\d{1,2}(\.\d{1,2}){0,4}$", _("Enter a requirement number such as 6.3.3."))],
+        help_text=_("The requirement whose frequency or timeframe this analysis supports, such as 6.3.3."))
+    title = models.CharField(_("Title"), max_length=PCI_TEXT_LENGTH)
+    assets_and_threats = models.TextField(
+        _("Assets and Threats"), help_text=_("The assets being protected and the threats the requirement protects "
+                                             "them against."))
+    likelihood_and_impact = models.TextField(
+        _("Likelihood and Impact"), help_text=_("What makes those threats more or less likely to be realized, and what "
+                                                "drives their impact."))
+    decision = models.TextField(
+        _("Decision"), help_text=_("How often the activity is performed, or how quickly, and why that frequency keeps "
+                                   "the likelihood of the threats low."))
+    owner = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                              verbose_name=_("Owner"))
+    approved_at = models.DateTimeField(_("Approved At"), null=True, blank=True)
+    approved_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+", verbose_name=_("Approved By"))
+    retired = models.BooleanField(_("Retired"), default=False,
+                                  help_text=_("No longer in use; kept for the record."))
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("Targeted Risk Analysis")
+        verbose_name_plural = _("Targeted Risk Analyses")
+        ordering = ("requirement", "title", "id")
+
+    def __str__(self):
+        return f"{self.requirement} {self.title}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class PciAsvScan(models.Model):
+
+    """
+    An external vulnerability scan by an Approved Scanning Vendor (Requirement 11.3.2), as a person recorded it. Whether
+    it passed is what that person entered from the vendor's report; DefectDojo does not read or verify the report.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_pci_asv_scans")
+    completed_on = models.DateField(_("Scan Completed On"))
+    vendor = models.CharField(_("Approved Scanning Vendor"), max_length=PCI_TEXT_LENGTH)
+    passing = models.BooleanField(_("Passing Scan"), default=False,
+                                  help_text=_("The vendor's report says this scan passed."))
+    reference = models.CharField(
+        _("Report Reference"), max_length=PCI_TEXT_LENGTH, blank=True, default="",
+        help_text=_("The vendor's report ID, or where the report is kept. DefectDojo does not open it."))
+    notes = models.TextField(_("Notes"), blank=True, default="")
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("PCI ASV Scan")
+        verbose_name_plural = _("PCI ASV Scans")
+        ordering = ("-completed_on", "-id")
+        indexes = [models.Index(fields=("product", "completed_on"), name="pro_pci_asv_prod_idx")]
+
+    def __str__(self):
+        return f"{self.vendor} {self.completed_on}"

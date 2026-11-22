@@ -52,9 +52,12 @@ class ShellNavHiddenMeansDeniedTests(DojoTestCase):
 
     def setUp(self):
         System_Settings.objects.update(**dict.fromkeys(FEATURE_FLAGS, True))
-        # The Regulatory Profiles switch gates CRA Article 14 Reports the way a feature flag would; the off state
-        # (hidden and a 404) is unittests.pro.test_compliance_cra.CraPagesTest.test_off_hides_the_nav_and_every_page_is_404.
-        ComplianceSettings.objects.update_or_create(pk=1, defaults={"regulatory_profiles_enabled": True})
+        # The Regulatory Profiles switch gates CRA Article 14 Reports, and the PCI DSS switch Targeted Risk Analyses
+        # and PCI Scan Evidence, the way a feature flag would; the off states (hidden and a 404) are
+        # unittests.pro.test_compliance_cra.CraPagesTest.test_off_hides_the_nav_and_every_page_is_404 and
+        # unittests.pro.test_compliance_pci.PciSwitchTest.test_off_is_inert.
+        ComplianceSettings.objects.update_or_create(pk=1, defaults={"regulatory_profiles_enabled": True,
+                                                                    "pci_dss_enabled": True})
 
     def _hidden_reversible(self, user):
         shown = {node["key"] for _section, node in services.iter_leaves(services.build_nav(user=user))}

@@ -6,10 +6,17 @@ from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.models import Dojo_User, Regulation, Test_Type
-from dojo.pro.compliance import cra, queries
+from dojo.pro.compliance import cra, pci, queries
 from dojo.pro.compliance.constants import ATTESTATION_FORMATS, MAX_FORM_OPTIONS, SCOPE_SELECTOR, SELECTORS
-from dojo.pro.compliance.models import ComplianceSettings, CraReport, RegulatoryProfile, ScanCadencePolicy
-from dojo.pro.compliance.regulatory import EDITABLE_FIELDS
+from dojo.pro.compliance.models import (
+    ComplianceSettings,
+    CraReport,
+    PciAsvScan,
+    RegulatoryProfile,
+    ScanCadencePolicy,
+    TargetedRiskAnalysis,
+)
+from dojo.pro.compliance.regulatory import EDITABLE_FIELDS, PCI_FIELDS
 from dojo.user.queries import get_authorized_users_for_product_and_product_type
 
 
@@ -69,23 +76,39 @@ class AttestationForm(forms.Form):
 
 class RegulatoryProfileForm(forms.ModelForm):
 
-    """The asset's Regulatory Profile. The asset itself comes from the URL, never from the posted data."""
+    """
+    The asset's Regulatory Profile. The asset itself comes from the URL, never from the posted data. ``fields`` is
+    ``regulatory.editable_fields()``: the fields of each switch that is on; the others are neither shown nor saved.
+    """
+
+    pci_public_facing_web_app = forms.NullBooleanField(
+        label=RegulatoryProfile._meta.get_field("pci_public_facing_web_app").verbose_name, required=False,
+        help_text=RegulatoryProfile._meta.get_field("pci_public_facing_web_app").help_text,
+        widget=forms.NullBooleanSelect(attrs={"class": "dd-select w-full", "data-dd-search": "false"}))
 
     class Meta:
         model = RegulatoryProfile
-        fields = EDITABLE_FIELDS
+        fields = (*EDITABLE_FIELDS, *PCI_FIELDS)
         widgets = {
             "support_period_end": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"),
             "security_contact": forms.TextInput(attrs={"class": "dd-input w-full"}),
             "cvd_policy_url": forms.URLInput(attrs={"class": "dd-input w-full", "placeholder": "https://"}),
             "notes": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+            "pci_assessment_anchor": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"},
+                                                     format="%Y-%m-%d"),
         }
+
+    def __init__(self, *args, fields, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in list(self.fields):
+            if name not in fields:
+                del self.fields[name]
 
 
 class ComplianceSettingsForm(forms.ModelForm):
     class Meta:
         model = ComplianceSettings
-        fields = ("regulatory_profiles_enabled",)
+        fields = ("regulatory_profiles_enabled", "pci_dss_enabled")
 
 
 class UtcDateTimeInput(forms.DateTimeInput):
@@ -183,3 +206,53 @@ class CraMarkForm(forms.Form):
     """Mark ... Submitted: when the person submitted that report (now when left empty)."""
 
     submitted_at = UtcDateTimeField(label=_("Submitted At (UTC)"), required=False)
+
+
+class TargetedRiskAnalysisForm(forms.ModelForm):
+
+    """A targeted risk analysis (Requirement 12.3.1). The owner is any active user; approval is a separate action."""
+
+    class Meta:
+        model = TargetedRiskAnalysis
+        fields = pci.TRA_FIELDS
+        widgets = {
+            "requirement": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "title": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "assets_and_threats": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+            "likelihood_and_impact": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+            "decision": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["owner"].queryset = Dojo_User.objects.filter(is_active=True).order_by("username")
+
+    def owner_options(self):
+        """Up to MAX_FORM_OPTIONS active users, plus the current owner."""
+        queryset = self.fields["owner"].queryset
+        options = list(queryset[:MAX_FORM_OPTIONS])
+        selected = str(self["owner"].value() or "")
+        if selected.isdigit() and int(selected) not in {user.id for user in options}:
+            options += list(queryset.filter(id=int(selected)))
+        return options
+
+
+class PciAsvScanForm(forms.ModelForm):
+
+    """An ASV scan record (Requirement 11.3.2): what the vendor's report says, entered by a person."""
+
+    class Meta:
+        model = PciAsvScan
+        fields = pci.ASV_FIELDS
+        widgets = {
+            "completed_on": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"),
+            "vendor": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "reference": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "notes": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 3}),
+        }
+
+    def clean_completed_on(self):
+        value = self.cleaned_data["completed_on"]
+        if value > pci.local_today():
+            raise forms.ValidationError(_("A scan cannot be completed in the future."))
+        return value

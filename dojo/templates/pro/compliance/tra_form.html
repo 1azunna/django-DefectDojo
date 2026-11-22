@@ -1,0 +1,61 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}New / Edit targeted risk analysis (Requirement 12.3.1). The owner list is capped (MAX_FORM_OPTIONS).{% endcomment %}
+{% block pro_page_key %}targeted-risk-analysis-form{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-balanced{% endblock %}
+{% block pro_title %}{% if tra %}{% trans "Edit Analysis" %}{% else %}{% trans "New Analysis" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% trans "Record the assets and threats, what drives their likelihood and impact, and the frequency you decided on with its justification." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-tra-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% if tra and tra.approved_at %}<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "This analysis is approved. Changing the requirement, title or any of its elements makes it a draft that needs a new approval." %}</p></div>{% endif %}
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-[12rem_minmax(0,1fr)]">
+                {% for field in form %}{% if field.name == "requirement" or field.name == "title" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+            </div>
+            {% for field in form %}{% if field.name == "assets_and_threats" or field.name == "likelihood_and_impact" or field.name == "decision" %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endif %}{% endfor %}
+            {% with field=form.owner %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full">
+                    <option value="">---------</option>
+                    {% for user in form.owner_options %}<option value="{{ user.id }}"{% if user.id|stringformat:"s" == field.value|stringformat:"s" %} selected{% endif %}>{{ user.get_full_name|default:user.username }}</option>{% endfor %}
+                </select>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}
+            {% with field=form.retired %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
+                    <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %} aria-describedby="{{ field.id_for_label }}-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+            </div>
+            {% endwith %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% if tra %}{% url 'pro_targeted_risk_analysis' tra.id %}{% else %}{% url 'pro_targeted_risk_analyses' %}{% endif %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

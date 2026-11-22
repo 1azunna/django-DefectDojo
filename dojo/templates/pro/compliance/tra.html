@@ -1,0 +1,63 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz display_tags %}
+{% comment %}
+One targeted risk analysis: the four elements of Requirement 12.3.1, its status and review clock. Managers edit it,
+approve it (or record its periodic review, which restarts the 12-month clock) and delete it.
+{% endcomment %}
+{% block pro_page_key %}targeted-risk-analysis{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-balanced{% endblock %}
+{% block pro_title %}{{ tra.title }}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with requirement=tra.requirement %}Targeted risk analysis for PCI DSS Requirement {{ requirement }}.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_targeted_risk_analyses' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Analyses" %}</a>
+    {% if can_manage %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_targeted_risk_analysis_edit' tra.id %}" data-pro-tra-edit><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Edit" %}</a>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-tra-status-title" data-pro-tra-status="{{ row.status }}">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-tra-status-title">{% trans "Status" %}</h2>
+        <span class="dd-tag {{ row.tag }}">{{ row.status_label }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <dl class="m-0 grid gap-x-6 gap-y-3" style="grid-template-columns: max-content minmax(0, 1fr);">
+            <dt class="font-semibold">{% trans "Owner" %}</dt><dd class="m-0">{% if tra.owner %}{{ tra.owner.get_full_name|default:tra.owner.username }}{% else %}<span class="text-text-muted">{% trans "None" %}</span>{% endif %}</dd>
+            <dt class="font-semibold">{% trans "Approved" %}</dt><dd class="m-0 tabular-nums">{% if tra.approved_at %}{% blocktrans with when=tra.approved_at|utc|date:"Y-m-d H:i" user=tra.approved_by.username|default:"-" %}{{ when }} UTC by {{ user }}{% endblocktrans %}{% else %}<span class="text-text-muted">{% trans "Not approved: a draft." %}</span>{% endif %}</dd>
+            <dt class="font-semibold">{% trans "Review Due" %}</dt><dd class="m-0 tabular-nums" data-col="review_due">{% if row.review_due %}{{ row.review_due|date:"Y-m-d" }}{% else %}<span class="text-text-muted">{% trans "12 months after approval" %}</span>{% endif %}</dd>
+        </dl>
+        {% if can_manage and row.status != "retired" %}
+        <form method="post" action="{% url 'pro_targeted_risk_analysis_approve' tra.id %}" class="m-0" data-pro-tra-approve>
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--primary dd-btn--sm"><i class="fa-solid fa-check" aria-hidden="true"></i> {% if tra.approved_at %}{% trans "Record Review" %}{% else %}{% trans "Approve" %}{% endif %}</button>
+        </form>
+        <p class="text-sm text-text-muted m-0">{% trans "Approve once the analysis is complete, and record each review that finds it still valid; either restarts the 12-month clock. Editing what the analysis says makes it a draft again." %}</p>
+        {% endif %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-tra-body-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-tra-body-title">{% trans "Analysis" %}</h2></div>
+    <div class="dd-card__body">
+        <dl class="m-0 grid gap-x-6 gap-y-3" style="grid-template-columns: max-content minmax(0, 1fr);">
+            <dt class="font-semibold">{% trans "PCI DSS Requirement" %}</dt><dd class="m-0 tabular-nums">{{ tra.requirement }}</dd>
+            <dt class="font-semibold">{% trans "Assets and Threats" %}</dt><dd class="m-0 whitespace-pre-line">{{ tra.assets_and_threats }}</dd>
+            <dt class="font-semibold">{% trans "Likelihood and Impact" %}</dt><dd class="m-0 whitespace-pre-line">{{ tra.likelihood_and_impact }}</dd>
+            <dt class="font-semibold">{% trans "Decision" %}</dt><dd class="m-0 whitespace-pre-line">{{ tra.decision }}</dd>
+        </dl>
+    </div>
+</section>
+
+{% if can_manage %}
+<form method="post" action="{% url 'pro_targeted_risk_analysis_delete' tra.id %}" class="m-0" data-pro-confirm-dialog="{% trans 'Delete this targeted risk analysis? Its history stays in the Audit Log.' %}">
+    {% csrf_token %}
+    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);" data-pro-tra-delete><i class="fa-solid fa-trash-can" aria-hidden="true"></i> {% trans "Delete Analysis" %}</button>
+</form>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Delete Analysis" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Delete" %}</button></div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

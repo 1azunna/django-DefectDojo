@@ -1,9 +1,9 @@
 {% extends "pro/base_pro.html" %}
-{% load i18n %}
+{% load i18n tz %}
 {% block pro_page_key %}regulatory-profile{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profile" %}{% endblock %}
-{% block pro_subtitle %}{% trans "What the manufacturer or operator has determined about this asset under the CRA and DORA. DefectDojo records these facts; it does not decide them." %}{% endblock %}
+{% block pro_subtitle %}{% if show_regulatory and show_pci %}{% trans "What the manufacturer or operator has determined about this asset under the CRA, DORA and PCI DSS. DefectDojo records these facts; it does not decide them." %}{% elif show_pci %}{% trans "What the entity has determined about this asset's PCI DSS scope. DefectDojo records these facts; it does not decide them." %}{% else %}{% trans "What the manufacturer or operator has determined about this asset under the CRA and DORA. DefectDojo records these facts; it does not decide them." %}{% endif %}{% endblock %}
 {% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% blocktrans with name=product.name %}Back to {{ name }}{% endblocktrans %}</a>{% endblock %}
 {% block pro_content %}
 <section class="dd-card" aria-labelledby="pro-regulatory-profile-title" data-pro-regulatory-profile data-editable="{{ editable|yesno:'true,false' }}">
@@ -18,6 +18,7 @@
             {% if form.non_field_errors %}
                 <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
             {% endif %}
+            {% if show_regulatory %}
             {% with field=form.supports_critical_or_important_function %}
             <div class="flex flex-col gap-1">
                 <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
@@ -63,11 +64,45 @@
                 {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
             </div>
             {% endwith %}
+            {% endif %}
+            {% if show_pci %}
+            <fieldset class="flex flex-col gap-4 m-0 p-0 border-0" data-pro-pci-fields>
+                <legend class="dd-card__title mb-2">{% trans "PCI DSS" %}</legend>
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {% for field in form %}{% if field.name == "pci_scope" or field.name == "pci_component_kind" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" data-dd-search="false" aria-describedby="{{ field.id_for_label }}-help">
+                        {% for value, label in field.field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+                {% for field in form %}{% if field.name == "pci_public_facing_web_app" or field.name == "pci_assessment_anchor" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+                </div>
+                <p class="text-sm text-text-muted m-0">{% trans "Changing the scope or the component kind clears the scope confirmation below." %}</p>
+            </fieldset>
+            {% endif %}
             <div class="flex flex-wrap gap-2">
                 <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
                 <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}">{% trans "Cancel" %}</a>
             </div>
         </form>
+        {% if show_pci %}
+        <div class="flex flex-wrap items-center gap-3 mt-4 pt-4" style="border-top: 1px solid var(--dd-line);" data-pro-pci-confirm>
+            {% include "pro/compliance/_pci_scope_confirmation.html" %}
+            <form method="post" action="{% url 'pro_regulatory_profile_confirm_scope' product.id %}" class="m-0">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm" data-pro-pci-confirm-scope><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "Confirm Scope" %}</button></form>
+            <p class="text-sm text-text-muted m-0 basis-full">{% trans "Confirm the saved scope once you have reviewed it, at least once every 12 months and after a significant change (Requirement 12.5.2)." %}</p>
+        </div>
+        {% endif %}
         {% else %}
             {% if not profile.pk %}<p class="text-sm text-text-muted mt-0 mb-3">{% trans "No profile recorded yet; the defaults are shown." %}</p>{% endif %}
             {% include "pro/compliance/_regulatory_profile_fields.html" with show_notes=True %}

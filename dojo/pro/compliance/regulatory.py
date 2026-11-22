@@ -8,25 +8,53 @@ the API answers 403 and Scan Cadence keeps its business-criticality fallback.
 A profile is read wherever its asset can be viewed (``get_authorized_products(Product_View)``) and written where the
 asset can be edited (``user_has_permission(Product_Edit)``), so OSS mode and RBAC mode both decide. An asset without a
 profile reads as the defaults; a GET never creates one.
+
+The PCI DSS fields follow their own switch (``ComplianceSettings.pci_dss_enabled``): the profile is available while
+either switch is on, and shows and accepts only the fields of the switches that are on (``editable_fields``).
 """
+from dateutil.relativedelta import relativedelta
 from django.db import transaction
 from django.http import Http404
+from django.utils import timezone
 
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.compliance import queries
+from dojo.pro.compliance.constants import PCI_IN_SCOPE, PCI_SCOPE_CONFIRM_MONTHS
 from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile
 from dojo.pro.compliance.queries import profiles_enabled  # noqa: F401 -- the switch, read here by the profile's callers
 
 EDITABLE_FIELDS = ("supports_critical_or_important_function", "cra_product_class", "support_period_end",
                    "security_contact", "cvd_policy_url", "sla_locked", "notes")
+PCI_FIELDS = ("pci_scope", "pci_component_kind", "pci_public_facing_web_app", "pci_assessment_anchor")
+# A change to these means the scope must be confirmed again (Requirement 12.5.2).
+PCI_SCOPE_FIELDS = ("pci_scope", "pci_component_kind")
+
+
+def available(settings=None) -> bool:
+    """The profile page, card and API exist while Regulatory Profiles or PCI DSS is on."""
+    settings = settings or ComplianceSettings.load()
+    return settings.regulatory_profiles_enabled or settings.pci_dss_enabled
+
+
+def editable_fields(settings=None) -> tuple:
+    """The profile fields shown and accepted now: those of each switch that is on."""
+    settings = settings or ComplianceSettings.load()
+    return ((EDITABLE_FIELDS if settings.regulatory_profiles_enabled else ())
+            + (PCI_FIELDS if settings.pci_dss_enabled else ()))
 
 
 def set_profiles_enabled(enabled, user):
     """Save the switch on the settings singleton (pk=1). Superusers only: the caller checks, pghistory audits."""
+    return save_settings(user, regulatory_profiles_enabled=enabled)
+
+
+def save_settings(user, **switches):
+    """Save switches (``regulatory_profiles_enabled``, ``pci_dss_enabled``) on the singleton. Superusers only."""
     with transaction.atomic():
         row = ComplianceSettings.objects.select_for_update().filter(pk=1).first() or ComplianceSettings(pk=1)
-        row.regulatory_profiles_enabled = bool(enabled)
+        for name, value in switches.items():
+            setattr(row, name, bool(value))
         row.updated_by = user
         row.save()
     return row
@@ -54,17 +82,50 @@ def profile_of(product):
 
 
 def save_profile(product, values, user):
-    """Create or update the asset's profile from ``values`` (validated EDITABLE_FIELDS). The caller checks edit."""
+    """
+    Create or update the asset's profile from ``values`` (validated EDITABLE_FIELDS and PCI_FIELDS; the callers pass
+    only ``editable_fields()``). The caller checks edit. A changed PCI scope or component kind clears the scope
+    confirmation.
+    """
     with transaction.atomic():
         profile = (RegulatoryProfile.objects.select_for_update().filter(product=product).first()
                    or RegulatoryProfile(product=product))
-        for name in EDITABLE_FIELDS:
+        before = {name: getattr(profile, name) for name in PCI_SCOPE_FIELDS}
+        for name in (*EDITABLE_FIELDS, *PCI_FIELDS):
             if name in values:
                 setattr(profile, name, values[name])
+        if any(getattr(profile, name) != value for name, value in before.items()):
+            profile.pci_scope_confirmed_at = None
+            profile.pci_scope_confirmed_by = None
         profile.updated_by = user
         profile.full_clean()
         profile.save()
     return profile
+
+
+def confirm_scope(product, user, now=None):
+    """Record that ``user`` confirmed the asset's PCI DSS scope now (Requirement 12.5.2). The caller checks edit."""
+    with transaction.atomic():
+        profile = (RegulatoryProfile.objects.select_for_update().filter(product=product).first()
+                   or RegulatoryProfile(product=product))
+        profile.pci_scope_confirmed_at = now or timezone.now()
+        profile.pci_scope_confirmed_by = user
+        profile.updated_by = user
+        profile.full_clean()
+        profile.save()
+    return profile
+
+
+def scope_confirmation_due(profile):
+    """When the scope must be confirmed again: 12 calendar months after the last confirmation (None if never)."""
+    if profile.pci_scope_confirmed_at is None:
+        return None
+    return profile.pci_scope_confirmed_at + relativedelta(months=PCI_SCOPE_CONFIRM_MONTHS)
+
+
+def pci_scope_product_ids():
+    """Assets whose profile puts them in PCI DSS scope (an id subquery)."""
+    return RegulatoryProfile.objects.filter(pci_scope__in=PCI_IN_SCOPE).order_by().values("product_id")
 
 
 def critical_function_product_ids():

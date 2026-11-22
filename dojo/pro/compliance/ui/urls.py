@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.compliance.ui import cra_views, preset_views, regulatory_views, views
+from dojo.pro.compliance.ui import cra_views, pci_views, preset_views, regulatory_views, views
 
 urlpatterns = [
     path("scan-cadence", views.scan_cadence, name="pro_scan_cadence"),
@@ -9,6 +9,8 @@ urlpatterns = [
     path("scan-cadence/policies/<int:pk>/delete", views.policy_delete, name="pro_scan_cadence_policy_delete"),
     path("scan-cadence/attestation", views.attestation, name="pro_scan_cadence_attestation"),
     path("regulatory/profile/<int:product_id>", regulatory_views.regulatory_profile, name="pro_regulatory_profile"),
+    path("regulatory/profile/<int:product_id>/confirm-scope", regulatory_views.regulatory_profile_confirm_scope,
+         name="pro_regulatory_profile_confirm_scope"),
     path("regulatory/reports", cra_views.cra_reports, name="pro_cra_reports"),
     path("regulatory/reports/new", cra_views.cra_report_add, name="pro_cra_report_add"),
     path("regulatory/reports/<int:report_id>", cra_views.cra_report, name="pro_cra_report"),
@@ -19,6 +21,22 @@ urlpatterns = [
          name="pro_cra_suggestion_start"),
     path("regulatory/reports/suggestions/<int:finding_id>/dismiss", cra_views.cra_suggestion_dismiss,
          name="pro_cra_suggestion_dismiss"),
+    path("regulatory/targeted-risk-analyses", pci_views.targeted_risk_analyses, name="pro_targeted_risk_analyses"),
+    path("regulatory/targeted-risk-analyses/new", pci_views.targeted_risk_analysis_add,
+         name="pro_targeted_risk_analysis_add"),
+    path("regulatory/targeted-risk-analyses/<int:tra_id>", pci_views.targeted_risk_analysis,
+         name="pro_targeted_risk_analysis"),
+    path("regulatory/targeted-risk-analyses/<int:tra_id>/edit", pci_views.targeted_risk_analysis_edit,
+         name="pro_targeted_risk_analysis_edit"),
+    path("regulatory/targeted-risk-analyses/<int:tra_id>/approve", pci_views.targeted_risk_analysis_approve,
+         name="pro_targeted_risk_analysis_approve"),
+    path("regulatory/targeted-risk-analyses/<int:tra_id>/delete", pci_views.targeted_risk_analysis_delete,
+         name="pro_targeted_risk_analysis_delete"),
+    path("pci/scan-evidence", pci_views.pci_scan_evidence, name="pro_pci_scan_evidence"),
+    path("pci/scan-evidence/workbook", pci_views.pci_scan_evidence_workbook, name="pro_pci_scan_evidence_workbook"),
+    path("pci/scan-evidence/<int:product_id>/asv-scans/new", pci_views.pci_asv_scan_add, name="pro_pci_asv_scan_add"),
+    path("pci/asv-scans/<int:scan_id>/edit", pci_views.pci_asv_scan_edit, name="pro_pci_asv_scan_edit"),
+    path("pci/asv-scans/<int:scan_id>/delete", pci_views.pci_asv_scan_delete, name="pro_pci_asv_scan_delete"),
     path("settings/regulatory-profiles", regulatory_views.regulatory_settings, name="pro_regulatory_settings"),
     path("settings/framework-presets", preset_views.framework_presets, name="pro_framework_presets"),
     path("settings/framework-presets/applications/<int:pk>", preset_views.framework_preset_application,

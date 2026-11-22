@@ -145,3 +145,73 @@ class PresetChangeAction(models.TextChoices):
 
 PRESET_HISTORY_ROWS = 50  # applications listed on the Framework Presets page, newest first
 MAX_PRESET_TARGET_OPTIONS = 500  # SLA configurations offered as a preset target
+
+
+class PciScope(models.TextChoices):
+
+    """Where the asset sits in the entity's PCI DSS scope (Requirement 12.5.2); the first two put it in scope."""
+
+    NOT_ASSESSED = "not_assessed", _("Not Assessed")
+    CDE = "cde", _("In the Cardholder Data Environment")
+    CONNECTED = "connected", _("Connected-to or Security-Impacting")
+    OUT_OF_SCOPE = "out_of_scope", _("Out of Scope")
+
+
+PCI_IN_SCOPE = (PciScope.CDE, PciScope.CONNECTED)
+
+
+class PciComponentKind(models.TextChoices):
+    UNSPECIFIED = "unspecified", _("Unspecified")
+    APPLICATION = "application", _("Application")
+    SERVER = "server", _("Server")
+    NETWORK_DEVICE = "network_device", _("Network Device")
+    CLOUD_SERVICE = "cloud_service", _("Cloud Service")
+    WORKSTATION = "workstation", _("Workstation")
+    OTHER = "other", _("Other")
+
+
+PCI_SCOPE_CONFIRM_MONTHS = 12  # Requirement 12.5.2: scope confirmed at least once every 12 months
+PCI_TRA_REVIEW_MONTHS = 12  # Requirement 12.3.1: each analysis reviewed at least once every 12 months
+PCI_CRITICAL_PATCH_MONTHS = 1  # Requirement 6.3.3: critical vulnerabilities resolved within one month
+PCI_QUARTER_MONTHS = 3  # Requirements 11.3.1 and 11.3.2: at least once every three months
+PCI_YEARS_OFFERED = 5  # the current assessment year and the four before it, as Pro's year select
+PCI_HIGH_SEVERITIES = ("Critical", "High")
+PCI_REQUIREMENT_DEFAULT = "6.3.3"
+PCI_REQUIREMENT_LENGTH = 20
+PCI_TEXT_LENGTH = 300
+MAX_PCI_ROWS = 5000  # rows per workbook sheet and per page list; the page says when more exist
+MAX_PCI_PAGE_ROWS = 200
+
+
+class TraStatus(models.TextChoices):
+    DRAFT = "draft", _("Draft")
+    APPROVED = "approved", _("Approved")
+    REVIEW_OVERDUE = "review_overdue", _("Review Overdue")
+    RETIRED = "retired", _("Retired")
+
+
+TRA_STATUS_TAG = {
+    TraStatus.DRAFT: "dd-tag--neutral",
+    TraStatus.APPROVED: "dd-tag--ok",
+    TraStatus.REVIEW_OVERDUE: "dd-tag--danger",
+    TraStatus.RETIRED: "dd-tag--neutral",
+}
+
+
+class EvidenceStatus(models.TextChoices):
+    SATISFIED = "satisfied", _("Satisfied")
+    NOT_SATISFIED = "not_satisfied", _("Not Satisfied")
+    ATTENTION = "attention", _("Needs Attention")
+    IN_PROGRESS = "in_progress", _("In Progress")
+    NOT_YET = "not_yet", _("Not Yet")
+    NOT_APPLICABLE = "not_applicable", _("Not Applicable")
+
+
+EVIDENCE_STATUS_TAG = {
+    EvidenceStatus.SATISFIED: "dd-tag--ok",
+    EvidenceStatus.NOT_SATISFIED: "dd-tag--danger",
+    EvidenceStatus.ATTENTION: "dd-tag--warn",
+    EvidenceStatus.IN_PROGRESS: "dd-tag--info",
+    EvidenceStatus.NOT_YET: "dd-tag--neutral",
+    EvidenceStatus.NOT_APPLICABLE: "dd-tag--neutral",
+}

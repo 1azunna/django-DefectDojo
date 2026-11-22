@@ -1,0 +1,144 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static tz display_tags %}
+{% comment %}
+PCI Scan Evidence (Pro's /ui/pci/scan-evidence): for one in-scope asset the viewer may see and one assessment year,
+what the recorded evidence shows per quarter (dojo.pro.compliance.pci.quarterly_evidence), the ASV scans people
+recorded, and the open critical findings with their one-month clock. It records evidence for an assessor and never
+says that anything is compliant.
+{% endcomment %}
+{% block pro_page_key %}pci-scan-evidence{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{% trans "PCI Scan Evidence" %}{% endblock %}
+{% block pro_subtitle %}{% trans "What the evidence recorded in DefectDojo shows for PCI DSS Requirements 11.3.1, 11.3.2 and 6.3.3, quarter by quarter, for an assessor to review. It is not an assessment." %}{% endblock %}
+{% block pro_actions %}
+    {% if product %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_pci_scan_evidence_workbook' %}?asset={{ product.id }}&amp;year={{ year }}" data-pro-pci-workbook><i class="fa-solid fa-file-excel" aria-hidden="true"></i> {% trans "Export Workbook" %}</a>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Asset and assessment year' %}">
+    <div class="dd-card__body">
+        <form method="get" class="flex flex-wrap items-end gap-3 m-0" data-pro-pci-select>
+            <div class="flex flex-col gap-1 min-w-[16rem]">
+                <label class="font-semibold m-0" for="pro-pci-asset">{{ labels.ASSET_LABEL }}</label>
+                <select id="pro-pci-asset" name="asset" class="dd-select w-full">
+                    <option value="">{% trans "Choose an in-scope asset" %}</option>
+                    {% for option in options %}<option value="{{ option.id }}"{% if product and option.id == product.id %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="pro-pci-year">{% trans "Assessment Year" %}</label>
+                <select id="pro-pci-year" name="year" class="dd-select" data-dd-search="false">
+                    {% for option in years %}<option value="{{ option }}"{% if option == year %} selected{% endif %}>{{ option }}{% if forloop.first %} ({% trans "current" %}){% endif %}</option>{% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="dd-btn dd-btn--primary">{% trans "Show Evidence" %}</button>
+        </form>
+        {% if not options %}<p class="text-sm text-text-muted mt-3 mb-0">{% trans "No asset you can see is in PCI DSS scope. Set PCI DSS Scope on an asset's Regulatory Profile to In the Cardholder Data Environment or Connected-to or Security-Impacting." %}</p>{% endif %}
+    </div>
+</section>
+
+{% if product %}
+<section class="dd-card" aria-labelledby="pro-pci-quarterly-title" data-pro-pci-quarterly>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-pci-quarterly-title">{% trans "Quarterly Evidence" %}</h2>
+        <span class="text-sm text-text-muted">{% blocktrans with year=evidence.year anchor=evidence.anchor|date:"Y-m-d" %}Assessment year {{ year }}, starting {{ anchor }}{% endblocktrans %}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm m-0">{% blocktrans with name=product.name scope=profile.get_pci_scope_display %}{{ name }}: {{ scope }}.{% endblocktrans %} {% include "pro/compliance/_pci_scope_confirmation.html" with scope_confirmation_due=confirmation_due %} <a href="{% url 'pro_regulatory_profile' product.id %}">{% trans "Regulatory Profile" %}</a></p>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col" class="min-w-[14rem]">{% trans "Check" %}</th>
+                    {% for q in evidence.quarters %}<th scope="col" class="min-w-[11rem]" data-quarter="{{ q.index }}" data-state="{{ q.state }}">{{ q.label }} <span class="block font-normal normal-case tabular-nums">{{ q.start|date:"Y-m-d" }} – {{ q.end|date:"Y-m-d" }}</span>{% if q.state == "current" %}<span class="block font-normal normal-case">{% blocktrans count days=q.days_remaining %}Current, {{ days }} day left{% plural %}Current, {{ days }} days left{% endblocktrans %}</span>{% endif %}</th>{% endfor %}
+                </tr></thead>
+                <tbody>
+                {% for check in evidence.checks %}
+                    <tr data-check="{{ check.key }}">
+                        <th scope="row" class="font-semibold align-top">{{ check.label }}<span class="block text-xs font-normal text-text-muted">{% blocktrans with requirement=check.requirement %}Requirement {{ requirement }}{% endblocktrans %}</span></th>
+                        {% for cell in check.cells %}<td class="align-top" data-status="{{ cell.status }}"><span class="dd-tag {{ cell.tag }}">{{ cell.label }}</span><span class="block text-xs text-text-muted mt-1">{{ cell.summary }}</span></td>{% endfor %}
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="text-sm text-text-muted m-0">{% trans "Internal scans are imports and reimports of scan results into this asset's tests; imports cannot be told apart as internal or external. High and critical are DefectDojo severities, standing in for your own risk ranking. A risk acceptance does not resolve a finding. The one-month window for critical findings starts when DefectDojo first found the finding. Only records you can see are counted. Not covered here: authenticated scanning (11.3.1.2), scans after significant changes (11.3.1.3, 11.3.2.1) and penetration testing (11.4)." %}</p>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-pci-asv-title" data-pro-pci-asv>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-pci-asv-title">{% trans "ASV Scans" %}</h2>
+        {% if can_edit %}<a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_pci_asv_scan_add' product.id %}" data-pro-pci-asv-new><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Record ASV Scan" %}</a>{% endif %}
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "External scans by an Approved Scanning Vendor (Requirement 11.3.2), as people recorded them from the vendor's report. DefectDojo does not read or verify the report." %}</p>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Completed On" %}</th>
+                    <th scope="col">{% trans "Approved Scanning Vendor" %}</th>
+                    <th scope="col">{% trans "Passing" %}</th>
+                    <th scope="col">{% trans "Report Reference" %}</th>
+                    <th scope="col">{% trans "Recorded By" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                {% for scan in asv_scans %}
+                    <tr data-asv-id="{{ scan.id }}">
+                        <td class="tabular-nums whitespace-nowrap">{{ scan.completed_on|date:"Y-m-d" }}</td>
+                        <td>{{ scan.vendor }}</td>
+                        <td>{% if scan.passing %}<span class="dd-tag dd-tag--ok">{% trans "Yes" %}</span>{% else %}<span class="dd-tag dd-tag--danger">{% trans "No" %}</span>{% endif %}</td>
+                        <td class="break-all">{% if scan.reference %}{{ scan.reference }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</td>
+                        <td class="whitespace-nowrap">{{ scan.created_by.username|default:"-" }}</td>
+                        <td class="whitespace-nowrap text-right">{% if can_edit %}
+                            <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_pci_asv_scan_edit' scan.id %}">{% trans "Edit" %}</a>
+                            <form method="post" action="{% url 'pro_pci_asv_scan_delete' scan.id %}" class="inline m-0" data-pro-confirm-dialog="{% trans 'Delete this ASV scan record? Its history stays in the Audit Log.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);" data-pro-pci-asv-delete>{% trans "Delete" %}</button></form>
+                        {% endif %}</td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="6"><p class="text-sm text-text-muted m-0">{% trans "No ASV scan recorded in this assessment year." %}</p></td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-pci-clock-title" data-pro-pci-clock>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-pci-clock-title">{% trans "Critical Patch Clock" %}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ clock_total }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "Open critical findings on this asset, each due one month after DefectDojo first found it (Requirement 6.3.3)." %}</p>
+        {% if clock_rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Found" %}</th><th scope="col">{% trans "Due" %}</th><th scope="col">{% trans "Clock" %}</th></tr></thead>
+                <tbody>
+                {% for row in clock_rows %}
+                    <tr data-finding-id="{{ row.finding.id }}">
+                        <td class="max-w-[28rem]"><a class="block truncate" href="{% url 'view_finding' row.finding.id %}" title="{{ row.finding.title }}">{{ row.finding.title }}</a></td>
+                        <td class="tabular-nums whitespace-nowrap">{{ row.finding.date|date:"Y-m-d" }}</td>
+                        <td class="tabular-nums whitespace-nowrap">{{ row.due|date:"Y-m-d" }}</td>
+                        <td class="whitespace-nowrap">{% if row.days_left < 0 %}<span class="dd-tag dd-tag--danger">{% blocktrans with days=row.days_overdue %}{{ days }} days overdue{% endblocktrans %}</span>{% else %}<span class="dd-tag dd-tag--info">{% blocktrans with days=row.days_left %}{{ days }} days left{% endblocktrans %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if clock_total > clock_rows|length %}<p class="text-sm text-text-muted m-0">{% blocktrans with shown=clock_rows|length total=clock_total %}Showing the {{ shown }} soonest due of {{ total }}.{% endblocktrans %}</p>{% endif %}
+        {% else %}<p class="text-sm text-text-muted m-0">{% trans "No open critical finding you can see." %}</p>{% endif %}
+    </div>
+</section>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Delete ASV Scan" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Delete" %}</button></div>
+</dialog>
+{% else %}
+<div class="dd-empty"><i class="fa-solid fa-shield-halved dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "Choose an asset to see its quarterly scan evidence." %}</p></div>
+{% endif %}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

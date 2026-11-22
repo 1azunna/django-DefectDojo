@@ -7,9 +7,11 @@ from dojo.pro.compliance.models import (
     CraSuggestionDismissal,
     FrameworkPresetApplication,
     FrameworkPresetChange,
+    PciAsvScan,
     RegulatoryProfile,
     ScanCadencePolicy,
     ScanCadenceStatus,
+    TargetedRiskAnalysis,
 )
 
 
@@ -40,12 +42,12 @@ class RegulatoryProfileAdmin(admin.ModelAdmin):
     list_display = ("id", "product", "cra_product_class", "supports_critical_or_important_function", "support_period_end",
                     "sla_locked", "updated_at")
     list_filter = ("cra_product_class", "supports_critical_or_important_function", "sla_locked")
-    raw_id_fields = ("product", "updated_by")
+    raw_id_fields = ("product", "updated_by", "pci_scope_confirmed_by")
 
 
 @admin.register(ComplianceSettings)
 class ComplianceSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "regulatory_profiles_enabled", "updated_at", "updated_by")
+    list_display = ("id", "regulatory_profiles_enabled", "pci_dss_enabled", "updated_at", "updated_by")
     raw_id_fields = ("updated_by",)
 
 
@@ -95,3 +97,17 @@ class FrameworkPresetChangeAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(TargetedRiskAnalysis)
+class TargetedRiskAnalysisAdmin(admin.ModelAdmin):
+    list_display = ("id", "requirement", "title", "owner", "approved_at", "retired")
+    list_filter = ("retired",)
+    raw_id_fields = ("owner", "approved_by", "created_by", "updated_by")
+
+
+@admin.register(PciAsvScan)
+class PciAsvScanAdmin(admin.ModelAdmin):
+    list_display = ("id", "product", "completed_on", "vendor", "passing")
+    list_filter = ("passing",)
+    raw_id_fields = ("product", "created_by", "updated_by")

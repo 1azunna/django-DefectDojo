@@ -4,6 +4,7 @@ An unsaved profile shows the defaults; "Not set" marks an empty optional field. 
 label, for the narrow asset-page column.
 {% endcomment %}
 <dl class="m-0 grid {% if stacked %}gap-y-1{% else %}gap-x-6 gap-y-3{% endif %}" style="grid-template-columns: {% if stacked %}minmax(0, 1fr){% else %}max-content minmax(0, 1fr){% endif %};" data-pro-regulatory-fields>
+    {% if show_regulatory %}
     <dt class="font-semibold">{% trans "Supports a Critical or Important Function" %}</dt>
     <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="supports_critical_or_important_function">{% if profile.supports_critical_or_important_function %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</dd>
     <dt class="font-semibold">{% trans "CRA Product Class" %}</dt>
@@ -16,7 +17,20 @@ label, for the narrow asset-page column.
     <dd class="m-0{% if stacked %} pb-2{% endif %} break-all" data-field="cvd_policy_url">{% if profile.cvd_policy_url %}<a href="{{ profile.cvd_policy_url }}" target="_blank" rel="noopener noreferrer">{{ profile.cvd_policy_url }} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
     <dt class="font-semibold">{% trans "SLA Locked" %}</dt>
     <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="sla_locked">{% if profile.sla_locked %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}</dd>
-    {% if show_notes %}
+    {% endif %}
+    {% if show_pci %}
+    <dt class="font-semibold">{% trans "PCI DSS Scope" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="pci_scope">{% if profile.in_pci_scope %}<span class="dd-tag dd-tag--warn">{{ profile.get_pci_scope_display }}</span>{% else %}<span class="dd-tag dd-tag--neutral">{{ profile.get_pci_scope_display }}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "PCI DSS Component Kind" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="pci_component_kind">{{ profile.get_pci_component_kind_display }}</dd>
+    <dt class="font-semibold">{% trans "Public-Facing Web Application" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="pci_public_facing_web_app">{% if profile.effective_public_facing_web_app %}{% trans "Yes" %}{% else %}{% trans "No" %}{% endif %}{% if profile.pci_public_facing_web_app is None %} <span class="text-text-muted">({% trans "from Internet Accessible" %})</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Assessment Year Starts" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %} tabular-nums" data-field="pci_assessment_anchor">{% if profile.pci_assessment_anchor %}{{ profile.pci_assessment_anchor|date:"m-d" }}{% else %}<span class="text-text-muted">{% trans "January 1" %}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Scope Confirmation" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="pci_scope_confirmed_at">{% include "pro/compliance/_pci_scope_confirmation.html" %}</dd>
+    {% endif %}
+    {% if show_notes and show_regulatory %}
     <dt class="font-semibold">{% trans "Notes" %}</dt>
     <dd class="m-0{% if stacked %} pb-2{% endif %} whitespace-pre-line" data-field="notes">{% if profile.notes %}{{ profile.notes }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
     {% endif %}

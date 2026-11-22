@@ -112,6 +112,12 @@ def _regulatory_profiles(ctx: NavContext) -> bool:
     return ctx.authenticated and profiles_enabled()
 
 
+def _pci_dss(ctx: NavContext) -> bool:
+    # The PCI DSS views' own check: they 404 while PCI DSS is off (dojo.pro.compliance.ui.pci_views).
+    from dojo.pro.compliance.queries import pci_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and pci_enabled()
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -271,6 +277,16 @@ def _act() -> NavSection:
         # The list is scoped to the viewer's risk acceptances, so every signed-in user may open it.
         NavItem("risk_acceptances", _("Risk Acceptances"), "fa-circle-check", ("pro_risk_acceptances",),
                 active_for=("view_risk_acceptance",)),
+        # Analyses are instance-wide records every signed-in user may read; the evidence is scoped to the viewer's
+        # assets. Both are a 404 while PCI DSS is off.
+        NavItem("targeted_risk_analyses", _("Targeted Risk Analyses"), "fa-scale-balanced",
+                ("pro_targeted_risk_analyses",),
+                active_for=("pro_targeted_risk_analysis", "pro_targeted_risk_analysis_add",
+                            "pro_targeted_risk_analysis_edit"), visible=_pci_dss,
+                keywords=("pci", "pci dss", "tra", "12.3.1", "risk analysis")),
+        NavItem("pci_scan_evidence", _("PCI Scan Evidence"), "fa-shield-halved", ("pro_pci_scan_evidence",),
+                active_for=("pro_pci_asv_scan_add", "pro_pci_asv_scan_edit"), visible=_pci_dss,
+                keywords=("pci", "pci dss", "asv", "quarterly scans", "11.3")),
         # Reports are scoped to the viewer's assets; the pages are a 404 while regulatory profiles are off.
         NavItem("cra_reports", _("CRA Article 14 Reports"), "fa-file-shield", ("pro_cra_reports",),
                 active_for=("pro_cra_report", "pro_cra_report_add", "pro_cra_report_edit"), visible=_regulatory_profiles,

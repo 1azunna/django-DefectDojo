@@ -3,7 +3,7 @@
 {% block pro_page_key %}regulatory-settings{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profiles" %}{% endblock %}
-{% block pro_subtitle %}{% trans "Per-asset CRA and DORA facts. Only superusers can turn them on or off." %}{% endblock %}
+{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records that use them. Only superusers can turn them on or off." %}{% endblock %}
 {% block pro_content %}
 <form method="post" class="flex flex-col gap-4" novalidate>
 {% csrf_token %}
@@ -22,6 +22,23 @@
             </div>
         {% endwith %}
         <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning profiles off hides them but keeps what was recorded. Scan Cadence policies limited to critical or important functions then fall back to High and Very High business criticality, and SLA Locked stops protecting assets from Criticality to SLA moves." %}</p></div>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-pci-settings-title" data-pro-pci-settings>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-pci-settings-title">{% trans "PCI DSS" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.pci_dss_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-pci-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-pci-settings-help">{{ field.help_text }}</p>
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning PCI DSS off hides Targeted Risk Analyses, PCI Scan Evidence and the profile's PCI DSS fields, and keeps what was recorded." %}</p></div>
     </div>
 </section>
 {% if saved and saved.updated_by %}

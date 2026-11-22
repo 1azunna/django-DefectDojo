@@ -1,0 +1,49 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}Record / Edit an ASV scan of an in-scope asset (Requirement 11.3.2); asset edit permission.{% endcomment %}
+{% block pro_page_key %}pci-asv-scan-form{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{% if scan %}{% trans "Edit ASV Scan" %}{% else %}{% trans "Record ASV Scan" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=product.name %}An external scan of {{ name }} by an Approved Scanning Vendor, as the vendor's report states it.{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-pci-asv-form>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {% for field in form %}{% if field.name == "completed_on" or field.name == "vendor" or field.name == "reference" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            {% endif %}{% endfor %}
+            </div>
+            {% with field=form.passing %}
+            <div class="flex flex-col gap-1">
+                <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
+                    <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %} aria-describedby="{{ field.id_for_label }}-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+            </div>
+            {% endwith %}
+            {% with field=form.notes %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                {{ field }}
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            {% endwith %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{{ back }}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

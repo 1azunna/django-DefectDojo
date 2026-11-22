@@ -45,6 +45,11 @@ def profiles_enabled() -> bool:
     return ComplianceSettings.load().regulatory_profiles_enabled
 
 
+def pci_enabled() -> bool:
+    """Whether a superuser has turned PCI DSS on (Pro's PCI DSS flag)."""
+    return ComplianceSettings.load().pci_dss_enabled
+
+
 def viewable_products(user):
     if not _signed_in(user):
         return Product.objects.none()
