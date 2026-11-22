@@ -35,6 +35,7 @@ from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_hierarchy import HierarchyWorld
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
+from unittests.pro.test_read_only_mcp import set_read_only_mode
 from unittests.pro.test_reporting_fixtures import TempMediaMixin
 
 CORE = {"list_organizations", "list_assets", "search_findings", "get_finding", "count_active_findings",
@@ -649,6 +650,95 @@ class McpDashboardToolsTest(PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMix
         many = measure()
         self.assertEqual((1, 11), (few[1], many[1]))
         self.assertEqual(few[0], many[0])
+
+
+class McpToolsetsReadOnlyModeTest(ToolsetClientMixin, ProWorldMixin, DojoTestCase):
+
+    """The /mcp endpoint is exempt from the read-only middleware: its write tools refuse themselves while the mode is on."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+        cls.make_finding(cls.test_a, "Critical", title="A visible")
+        cls.admin_token = Token.objects.create(user=cls.admin)
+        cls.template = ReportTemplate.objects.create(name="Read-only global")
+        ReportTemplateBlock.objects.create(template=cls.template, order=0, block=ReportBlock.objects.create(
+            name="Cover", block_type="stock", config={"stock_type": "cover_page", "title": "All"}))
+        cls.layout = DashboardLayout.objects.create(owner=cls.admin, name="Admin own",
+                                                    widgets=[McpDashboardToolsTest.WIDGET])
+        cls.writes = (("set_asset_parent", {"asset_id": cls.asset_a.id, "parent_id": cls.asset_b.id}),
+                      ("generate_report", {"template_id": cls.template.id, "file_format": "csv"}),
+                      ("create_dashboard", {"name": "Read-only new"}),
+                      ("copy_dashboard", {"dashboard_id": cls.layout.id}),
+                      ("rename_dashboard", {"dashboard_id": cls.layout.id, "name": "Read-only renamed"}))
+
+    def setUp(self):
+        super().setUp()
+        switches(**ALL_ON)
+        set_read_only_mode(enabled=True)
+        self.addCleanup(set_read_only_mode, enabled=False)
+
+    @staticmethod
+    def state():
+        return (set(AssetLink.objects.values_list("source_id", "target_id", "relationship")),
+                set(GeneratedReport.objects.values_list("id", flat=True)),
+                set(DashboardLayout.objects.values_list("id", "name")))
+
+    @staticmethod
+    def written_tables(ctx):
+        """The tables an INSERT, UPDATE or DELETE touched among the captured queries."""
+        tables = set()
+        for query in ctx.captured_queries:
+            words = query["sql"].replace('"', "").split()
+            verb = words[0].upper()
+            if verb in {"INSERT", "DELETE"}:
+                tables.add(words[2])
+            elif verb == "UPDATE":
+                tables.add(words[1])
+        return tables
+
+    @staticmethod
+    def refusal(name):
+        return (f"Read-only mode is on: {name} changes data and is refused until a superuser turns read-only mode off "
+                "in System Settings.")
+
+    def test_write_tools_are_hidden_and_refused_with_no_change_or_dispatch(self):
+        reads = set().union(*(r for r, _w in TOOLSETS.values()))
+        self.assertEqual(CORE | reads, self.listed(token=self.admin_token))
+        before = self.state()
+        with patch("dojo.celery_dispatch.dojo_dispatch_task") as dispatch, \
+                self.captureOnCommitCallbacks(execute=True) as callbacks, \
+                CaptureQueriesContext(connection) as ctx:
+            for name, arguments in self.writes:
+                with self.subTest(tool=name):
+                    self.assertEqual(self.refusal(name), self.refused(name, arguments, token=self.admin_token))
+                    # An in-process caller holding a hand-built write Access is refused too
+                    self.assertEqual(self.refusal(name), self.run_as_refused(self.admin, name, arguments))
+        dispatch.assert_not_called()
+        self.assertEqual([], callbacks)
+        self.assertEqual(before, self.state())
+        self.assertEqual({DiagnosticEvent._meta.db_table}, self.written_tables(ctx))
+        for name, _arguments in self.writes:
+            self.assertEqual([(self.admin.id, "failed", "MCP")] * 2, self.audit(name))
+        event = DiagnosticEvent.objects.filter(operation="mcp create_dashboard").first()
+        self.assertEqual(self.refusal("create_dashboard"), event.detail_message)
+
+        set_read_only_mode(enabled=False)
+        self.assertEqual(CORE | reads | set().union(*(w for _r, w in TOOLSETS.values())),
+                         self.listed(token=self.admin_token))
+
+    def test_reads_still_answer_and_write_nothing(self):
+        with CaptureQueriesContext(connection) as ctx:
+            self.assertEqual(1, self.data("search_findings", token=self.admin_token)["count"])
+            self.assertIn(self.layout.id, {row["id"] for row in self.data("list_dashboards", {"kind": "own"},
+                                                                          token=self.admin_token)["results"]})
+            self.assertEqual(1, self.data("get_widget_data", {"dashboard_id": self.layout.id, "widget_id": "w-count"},
+                                          token=self.admin_token)["count"])
+            self.assertIn("Read-only global", {row["name"] for row in self.data(
+                "list_report_templates", {"name_contains": "read-only"}, token=self.admin_token)["results"]})
+            self.assertEqual(self.asset_a.id, self.data("get_asset_tree", {"asset_ids": [self.asset_a.id]},
+                                                        token=self.admin_token)["trees"][0]["root"]["id"])
+        self.assertEqual(set(), self.written_tables(ctx))
 
 
 @override_settings(PRO_RBAC_ENABLED=True)

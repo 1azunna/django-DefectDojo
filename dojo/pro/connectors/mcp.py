@@ -16,7 +16,9 @@ Security model
 * The MCP toolsets (``mcp_toolsets.py``: Asset Hierarchy, Reporting, Dashboards) are each off until a superuser turns
   them on from the MCP Service page. Their read tools reuse the services the UI reads through. Their write tools also
   need the toolset's write switch and the ``mcp:write`` scope (a REST API token has it, an MCP OAuth token never does),
-  call the UI's own services and permission checks, and are audited as diagnostics events.
+  call the UI's own services and permission checks, and are audited as diagnostics events. The endpoint is exempt from
+  the read-only middleware (its reads must answer), so while read-only mode is on the write tools are not listed and a
+  call is refused (and audited) before it runs.
 * An Origin header, when a browser sends one, must be this site (DNS rebinding protection).
 
 Protocol
@@ -61,6 +63,7 @@ from dojo.pro.mcp_oauth.authentication import InsufficientScope, McpOAuthAuthent
 from dojo.pro.mcp_oauth.constants import MCP_SCOPE, MCP_WRITE_SCOPE
 from dojo.pro.mcp_oauth.metadata import www_authenticate
 from dojo.pro.prioritization.services import risk_scoring_available
+from dojo.pro.read_only import read_only_mode_on
 from dojo.pro.remediation.constants import ActionStatus, ActionType
 from dojo.pro.remediation.queries import authorized_actions
 from dojo.pro.remediation.services import OPEN_FINDING_Q
@@ -677,11 +680,15 @@ def find_tool(name) -> Tool | None:
 @dataclass(frozen=True)
 class Access:
 
-    """The toolsets turned on, those whose write tools are on, and the caller's scopes (read once per request)."""
+    """
+    The toolsets turned on, those whose write tools are on, the caller's scopes and whether read-only mode is on (read
+    once per request).
+    """
 
     toolsets: frozenset = frozenset()
     write_toolsets: frozenset = frozenset()
     scopes: frozenset = frozenset({MCP_SCOPE})
+    read_only: bool = False
 
     def refusal(self, tool: Tool) -> str | None:
         """Why the caller may not list or run ``tool``; None when they may (every core tool)."""
@@ -692,6 +699,8 @@ class Access:
             return f"The {label} toolset is turned off on the MCP Service page."
         if tool.write and tool.toolset not in self.write_toolsets:
             return f"The {label} write tools are turned off on the MCP Service page."
+        if tool.write and self.read_only:
+            return read_only_refusal(tool)
         if tool.write and MCP_WRITE_SCOPE not in self.scopes:
             return (f"{tool.name} changes data and needs a token with the {MCP_WRITE_SCOPE} scope. MCP OAuth tokens carry "
                     f"{MCP_SCOPE} only: use your REST API token.")
@@ -706,7 +715,12 @@ def tool_access(scopes=(MCP_SCOPE,)) -> Access:
     row = McpServiceSettings.load()
     enabled = frozenset(key for key in TOOLSETS if getattr(row, f"{key}_tools"))
     return Access(toolsets=enabled, write_toolsets=frozenset(key for key in enabled if getattr(row, f"{key}_write_tools")),
-                  scopes=frozenset(scopes))
+                  scopes=frozenset(scopes), read_only=read_only_mode_on())
+
+
+def read_only_refusal(tool: Tool) -> str:
+    return (f"Read-only mode is on: {tool.name} changes data and is refused until a superuser turns read-only mode off "
+            "in System Settings.")
 
 
 def _audit_write(user, tool: Tool, arguments, *, ok: bool, outcome: str) -> None:
@@ -754,6 +768,8 @@ def run_tool(user, name, arguments, *, build_url, access: Access | None = None) 
 def _run(user, tool: Tool, arguments, build_url, access: Access) -> dict:
     if (reason := access.refusal(tool)) is not None:
         raise ToolError(reason)
+    if tool.write and read_only_mode_on():  # read fresh: an Access may be built by hand or before the mode changed
+        raise ToolError(read_only_refusal(tool))
     if not isinstance(arguments, dict):
         msg = "arguments must be an object"
         raise ToolError(msg)

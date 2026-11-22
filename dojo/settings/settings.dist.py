@@ -659,7 +659,7 @@ READ_ONLY_MODE_EXEMPT_URLS = (
     rf"^{URL_PREFIX}api/v2/api-token-auth/",
     rf"^{URL_PREFIX}system_settings$",
     rf"^{URL_PREFIX}api/v2/system_settings/",
-    rf"^{URL_PREFIX}(?:api/v2/)?mcp/?$",  # Pro: MCP endpoint (its tools are read-only)
+    rf"^{URL_PREFIX}(?:api/v2/)?mcp/?$",  # Pro: MCP endpoint (its write tools refuse themselves in read-only mode)
     rf"^{URL_PREFIX}oauth/(?:token|revoke|register)/?$",  # Pro: MCP OAuth token, revocation and client registration
     rf"^{URL_PREFIX}login/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO sign-in start
     rf"^{URL_PREFIX}complete/[^/]+/?$",  # Pro: SSO callback under URL_PREFIX
