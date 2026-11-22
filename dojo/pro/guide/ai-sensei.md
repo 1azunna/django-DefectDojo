@@ -807,6 +807,9 @@ permissions. Tool calls are not audited (no per-call row is written for the core
      OAuth client never sees or runs a write tool. Granting `mcp:write` through consent is not built.
    - a refused call is a tool error (`isError`) naming the reason; a hidden tool is never listed.
    - `run_tool` (the in-process entry point, Sensei) uses the stored switches with `mcp:read` only: it never writes.
+   - read-only mode (System Settings): the endpoint is exempt from the read-only middleware so its reads keep
+     answering, so the write tools enforce the mode themselves: while it is on they are not listed, and a call is
+     refused with a read-only message and audited before its handler runs (no row written, no report queued).
 3. Read tools (each through the module's own query/service functions, as the UI calls them):
    - Asset Hierarchy (`hierarchy`), every read under `queries.statement_timeout()` (a timeout is a tool error):
      `get_asset_tree` (`queries.load_tree`; `asset_ids` 1-10, `depth` 1-5, `per_level` 1-25),
