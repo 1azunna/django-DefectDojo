@@ -53,6 +53,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Compliance records: CRA Article 14 Reports, Targeted Risk Analyses, PCI Scan Evidence | P3 | L | Scan Cadence (shares the new `compliance` app) | yes: whether to start a regulatory pack, and which record first |
 | Framework Presets (`/settings/framework-presets`) | P6 | M | Scan Cadence, Risk-based SLA | decided (Q3, Q18): preset content from the public framework text in the fork's own wording; superuser-only, no flag |
 | EU Evidence Packs: CRA and DORA | P6 | L | Regulatory Profile, CRA Article 14 Reports | decided (Q3, Q18): catalogs from the public regulation text in the fork's own wording; superuser-only, no flag |
+| FDA Cyber Device Pack: FD&C Act section 524B | P6 | L | Regulatory Profile, EU Evidence Packs engine | decided (Q3, Q18): catalog from the public statute and FDA guidance in the fork's own wording; superuser-only, no flag; Package Analysis (7.8) not built, so the inventory comes from findings and Dependency records |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
 | Customizable Page Layouts (all six object pages) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first (part 2), the other five in part 3 |
 
@@ -1330,6 +1331,113 @@ A.5.21, A.5.24, A.5.26, A.5.30, A.5.35, A.5.36, A.8.8, A.8.9, A.8.15, A.8.16, A.
 SOC 2: CC2.3, CC3.2, CC3.4, CC4.1, CC4.2, CC6.8, CC7.1-CC7.5, CC8.1, CC9.2. A combined summary lists each distinct
 sentence once. Not built: Pro's named assessments, narrative and attachments, OSCAL output, PCI DSS and FDA columns in
 Shared Evidence, a REST API.
+
+## FDA Cyber Device Pack: FD&C Act section 524B (P6 6.7)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22; signed in as the demo admin with the session
+the 6.6 capture saved, every non-GET request aborted at the network layer (none was attempted), no form submitted, no
+dialog confirmed; `/tmp/gemini-r4/p6-7/demo/`. The demo admin's UI language is Chinese, so English strings come from
+the API and the locale bundle's English message ids. Pro's public docs do not describe the pack).
+- Feature Flags page: **FDA Cyber Device Pack** (BETA): evaluate cyber devices against a catalog written for FD&C Act
+  section 524B and produce an evidence pack with a component inventory, lifecycle metrics and an exported bill of
+  materials. Separate from the Regulatory Profile, EU Evidence Packs and Certification Catalogs flags.
+- Regulatory Profile (`GET /api/vue/regulatory_profiles/`) carries the FDA fields `is_cyber_device` (boolean),
+  `device_identifier` (text), `submission_stage` (choice, default `not_applicable`), `patch_cycle_days` (integer or
+  null) and `patch_cycle_rationale` (text). All three demo profiles have `is_cyber_device: false`.
+- Catalog (`GET /api/vue/control_catalogs/9/`, `security_controls/?catalog=9`): "FDA Section 524B Cyber Device",
+  version `524B`, source the FDA guidance page, a disclaimer (an assessment aid, not a decision on applicability or
+  compliance), a wording note (titles and statements paraphrased, statute and guidance text not reproduced), and a
+  remark that it follows the final guidance issued February 2026. 13 controls in four families keyed by statute
+  subsection: postmarket monitoring (b)(1) 3, updates and patches (b)(2) 3, software bill of materials (b)(3) 4,
+  processes and lifecycle (b)(4) 3; each control carries an evidence kind (manual or automated) and a weight.
+- No rail item. The catalog is one of the seven in the asset compliance view's "Start Assessment" dialog
+  (`/ui/compliance/<asset>/profile`), beside CRA, DORA, ISO 27001, NIS2, PCI DSS and SOC 2. No FDA assessment exists on
+  the demo, so an FDA assessment page and pack were not seen; packs elsewhere hold an OSCAL assessment-results JSON and
+  a workbook (`evidence_pack_snapshots`).
+- Shared Evidence (`GET /api/vue/shared_evidence/?product=23`) maps FDA controls to three checks: remediation clock
+  (QS-3), supply chain components (SB-1, SB-3) and coordinated disclosure (PM-2).
+- Components and SBOMs belong to Pro's PSIRT Advisory Engine (`/api/vue/psirt/components/` answers 403 "not included in
+  your license" on the demo) and its SBOM import; the All Components page (`/ui/component/all`) lists finding
+  components with their versions and finding counts. Locale strings show an "Export SBOM and VEX" action offering
+  CycloneDX, SPDX (SBOM only) and OpenVEX (VEX only), and per-dependency Support Level and End of Support.
+- Pro's catalog wording, control ids and check descriptions were read for orientation only and are not reused.
+
+**Sources (checked 2026-11-22; summarised in our own words, never quoted).**
+- FD&C Act section 524B, "Ensuring cybersecurity of devices", 21 U.S.C. 360n-2 (added by Pub. L. 117-328, div. FF,
+  title III, sec. 3305(a), 29 December 2022), read at https://www.law.cornell.edu/uscode/text/21/360n-2 (the page
+  gives no currency date; the uscode.house.gov prelim URL answered 404): (a) the premarket submissions it applies to;
+  (b)(1) a plan to monitor, identify and address postmarket vulnerabilities and exploits in a reasonable time,
+  including coordinated vulnerability disclosure; (b)(2) processes and procedures for reasonable assurance that the
+  device and related systems are cybersecure, with updates and patches (A) on a reasonably justified regular cycle for
+  known unacceptable vulnerabilities and (B) as soon as possible out of cycle for critical vulnerabilities that could
+  cause uncontrolled risks; (b)(3) a software bill of materials including commercial, open-source and off-the-shelf
+  components; (b)(4) other requirements set by regulation; (c) the three-part definition of a cyber device.
+- FDA, "Cybersecurity in Medical Devices: Quality Management System Considerations and Content of Premarket
+  Submissions", final guidance issued 3 February 2026 (docket FDA-2021-D-1158; supersedes the edition issued
+  27 June 2025),
+  https://www.fda.gov/regulatory-information/search-fda-guidance-documents/cybersecurity-medical-devices-quality-management-system-considerations-and-content-premarket
+  (PDF `/media/119933/download`): section V.A.4(b) (machine-readable SBOM with the NTIA minimum elements; per
+  component, the level of support and the end-of-support date; known vulnerabilities, including CISA KEV entries),
+  V.A.6 (measures and metrics: share of vulnerabilities patched, time from identification to patch, time from patch to
+  fielded devices), V.C (cybersecurity testing), VI (labeling, end of support) and VII.C.1-3 (documentation for
+  section 524B(b)(1)-(3)).
+- NTIA, "Framing Software Component Transparency: Establishing a Common Software Bill of Materials (SBOM)", October 2021,
+  as the guidance cites it for the minimum elements (supplier, component name, version, other unique identifiers,
+  dependency relationship, author of the SBOM data, timestamp). Read through the guidance's summary only.
+- CycloneDX 1.6 JSON (https://cyclonedx.org/docs/1.6/json/) for the export's shape.
+
+**Build.**
+1. Switch (Q18, no flag): `ComplianceSettings.fda_cyber_device_pack_enabled` ("Enable FDA Cyber Device Pack"), off by
+   default, a fifth card on the superuser-only `settings/regulatory-profiles` page. In effect only while Regulatory
+   Profiles is on too, and the form refuses it alone (as EU Evidence Packs and Certification Catalogs do): the pack
+   reads the profile's cyber device fields, disclosure policy, security contact and support period. While it is not in
+   effect the nav item is hidden, every FDA page and the SBOM export are a 404, the FDA profile fields are neither
+   shown nor accepted (page, card, API), and overrides, packs and saved profile values are kept.
+2. Regulatory Profile fields (migration `pro_compliance.0008`), edited by people who may edit the asset:
+   `is_cyber_device` ("Cyber Device", the manufacturer's own determination under section 524B(c)), `device_identifier`
+   (a UDI device identifier or model number, up to 100 characters), `submission_stage` (Not Applicable, Preparing a
+   Premarket Submission, Premarket Submission Sent, On the Market), `patch_cycle_days` (the routine update interval,
+   1-3650) and `patch_cycle_rationale` (why that interval fits the device). DefectDojo records them and decides none.
+3. Catalog `fda524b` in code (`dojo/pro/compliance/fda_catalog.py`, group `fda`, version `2026.1`): our own ids and
+   summaries, each citing the statute subsection or the guidance section it paraphrases, in families (b)(1)
+   postmarket vulnerabilities, (b)(2) processes, updates and patches, (b)(3) software bill of materials, (b)(4) and
+   the guidance's premarket documentation. Automatic rules reuse the shared engine's facts (open KEV, SLA breaches,
+   Scan Cadence, latest test, disclosure policy and security contact, support period, SLA policy) and add FDA facts:
+   the routine patch cycle, critical findings past their SLA date, the component inventory (present, supplier and
+   version recorded, support level and end of support recorded, components with active findings) and lifecycle
+   metrics from findings (share mitigated, mean days from finding date to mitigation). Delivery to fielded devices,
+   threat models, architecture views and labeling stay Manual: DefectDojo has no such records.
+4. Applicability: the catalog applies to an asset whose profile marks it a cyber device; the asset list shows the
+   viewable live cyber devices.
+5. Component inventory per cyber-device asset, from what the viewer may see: the component name and version of the
+   viewer's live findings on the asset (`get_authorized_findings`), and the Attack Surface Dependency records of the
+   asset's Organization tied to the asset or to one of those findings (supplier, support level, end of support,
+   pURL). One row per package URL: a finding's component is `pkg:generic/<name>@<version>` unless exactly one tied or
+   asset-tied record of the same name and version names a typed pURL, which then absorbs it. Each row shows its
+   source, its active and known-exploited finding counts, and is flagged when an active finding names it. Bounded
+   (`MAX_INVENTORY_COMPONENTS`, then "truncated"); a fixed number of queries whatever its size.
+6. SBOM export: CycloneDX 1.6 JSON built with the standard `json` module on demand (a GET that writes nothing):
+   `metadata` (timestamp, DefectDojo as the tool, the asset as a `device` component with its device identifier),
+   one `library` component per inventory row with a unique `bom-ref` (its pURL), name, version, pURL, supplier when
+   recorded, and `defectdojo:*` properties for source, support level, end of support and finding counts; a
+   `dependencies` entry from the device to every component. Same records and time give the same bytes (sorted
+   components, `serialNumber` a UUID derived from the content). Components the viewer cannot see are never included.
+7. Evidence, overrides and packs: the 6.5 engine (`eu.evidence`, `EuEvidenceOverride`, `EuEvidencePack`, the
+   workbook with `store_cells_as_text`); the frozen pack's Facts hold the profile's FDA fields and the inventory
+   counts. Shared Evidence lists the FDA controls beside the others while the pack is in effect and the asset is a
+   cyber device. CRA, DORA, ISO, SOC 2 and NIS2 statuses are unchanged.
+8. Pages: `regulatory/fda` (the viewable cyber devices, paged, latest pack), `regulatory/fda/<asset>` (evidence,
+   overrides, packs, inventory summary), `regulatory/fda/<asset>/inventory` (the inventory table),
+   `regulatory/fda/<asset>/sbom.json`, override form, pack page and workbook. Nav: `fda_cyber_device_pack`
+   ("FDA Cyber Device Pack") in ACT after Certification Catalogs, shown while the switch is in effect.
+
+**Deviations from Pro.** A rail item and an asset list instead of an assessment in the asset compliance view. Our own
+catalog, ids and summaries; Evidence Present / Gap / Not Applicable / Manual, no weights, narrative, attachments or
+OSCAL. The inventory is built from findings and Dependency records because Package Analysis (7.8) and Pro's PSIRT
+inventory and SBOM import are not built: components a scanner never reported, and dependency relationships between
+components, are not known, and the time for an update to reach fielded devices is shown as not recorded. CycloneDX
+only (no SPDX, VEX or VDR). Nothing claims FDA clearance, approval, compliance or submission readiness: the pack
+collects evidence DefectDojo records, for the manufacturer's submission team or an assessor.
 
 ## Form Configuration (`/settings/form-configuration`)
 
