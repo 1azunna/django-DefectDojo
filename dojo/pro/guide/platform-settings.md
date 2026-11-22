@@ -1439,6 +1439,15 @@ components, are not known, and the time for an update to reach fielded devices i
 only (no SPDX, VEX or VDR). Nothing claims FDA clearance, approval, compliance or submission readiness: the pack
 collects evidence DefectDojo records, for the manufacturer's submission team or an assessor.
 
+**Built** (2026-11-22, PROGRESS "FDA Cyber Device Pack (FD&C Act section 524B)"): as above, in
+`dojo/pro/compliance/fda.py` (switch, applicability, inventory, extra facts, CycloneDX export), `fda_catalog.py` (18
+controls, 12 with rules, version `2026.1`: 524B-B1-PLAN, -B1-CVD, -B1-KEV, 524B-B2, -B2A, -B2B, -B2-SUPPORT,
+-B2-FIELD, 524B-B3, -B3-ELEMENTS, -B3-SUPPORT, -B3-VULNS, 524B-B4, GD-RISK, GD-ARCH, GD-TEST, GD-METRICS, GD-LABEL),
+`eu.py` (seven new rules, the `fda` group, `Catalog.extra_facts`), `certification.py` (Shared Evidence reads FDA for
+cyber devices) and `ui/fda_views.py`; migration `pro_compliance.0008_fda_cyber_device_pack`. A finding component
+joins a record only on an exact name and version match (`PyYAML` and `pyyaml` stay two rows). Pre-existing, not
+changed: the Regulatory Profile page's "Back to <asset>" button overflows a 390 px screen for a long asset name.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
