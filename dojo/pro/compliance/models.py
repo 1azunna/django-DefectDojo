@@ -531,7 +531,8 @@ class EuEvidenceOverride(models.Model):
         return f"{self.catalog} {self.control_id} on {self.product_id}: {self.status}"
 
     def clean(self):
-        if not (self.justification or "").strip():
+        # An empty justification is refused by the field itself (blank=False); this refuses one of only spaces.
+        if self.justification and not self.justification.strip():
             raise ValidationError({"justification": _("A justification is required.")})
 
 

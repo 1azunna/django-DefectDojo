@@ -27,11 +27,11 @@ live records. It collects evidence for an assessor and never says that an obliga
     <div class="dd-card__body">
         <div class="dd-table-wrap">
             <table class="dd-table">
-                <thead><tr><th scope="col" class="min-w-[16rem]">{% trans "Control" %}</th><th scope="col" class="min-w-[14rem]">{% trans "Automatic Status" %}</th><th scope="col" class="min-w-[14rem]">{% trans "Assessor Status" %}</th></tr></thead>
+                <thead><tr><th scope="col">{% trans "Control" %}</th><th scope="col">{% trans "Automatic Status" %}</th><th scope="col">{% trans "Assessor Status" %}</th></tr></thead>
                 <tbody>
                 {% for row in rows %}
                     <tr data-control="{{ row.id }}">
-                        <th scope="row" class="align-top font-normal"><span class="font-semibold">{{ row.id }}</span> <span class="block text-xs text-text-muted">{{ row.reference }}</span><span class="block text-sm mt-1">{{ row.summary }}</span></th>
+                        <td class="align-top"><span class="font-semibold">{{ row.id }}</span> <span class="block text-xs text-text-muted">{{ row.reference }}</span><span class="block text-sm mt-1">{{ row.summary }}</span></td>
                         <td class="align-top" data-automatic="{{ row.automatic.status }}"><span class="dd-tag {{ row.automatic_tag }}">{{ row.automatic.label }}</span><span class="block text-xs text-text-muted mt-1">{{ row.automatic.summary }}</span></td>
                         <td class="align-top">{% if row.override %}<span class="dd-tag {{ row.override_tag }}">{{ row.override.label }}</span><span class="block text-xs mt-1 whitespace-pre-line">{{ row.override.justification }}</span>{% if row.override.reference %}<span class="block text-xs text-text-muted mt-1 break-all">{% trans "Reference:" %} {{ row.override.reference }}</span>{% endif %}<span class="block text-xs text-text-muted mt-1">{% blocktrans with by=row.override.by at=row.override.at %}By {{ by }}, {{ at }}{% endblocktrans %}</span>{% else %}<span class="text-sm text-text-muted">{% trans "None" %}</span>{% endif %}</td>
                     </tr>

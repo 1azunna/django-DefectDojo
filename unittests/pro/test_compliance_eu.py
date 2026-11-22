@@ -293,11 +293,13 @@ class OverrideTest(EuWorld, DojoTestCase):
         self.client.force_login(self.member)
         response = self.client.post(url, {"status": EuOverrideStatus.EVIDENCE_PRESENT, "justification": "   "})
         self.assertEqual(200, response.status_code)
-        self.assertIn("justification", response.context["form"].errors)
+        self.assertEqual(1, len(response.context["form"].errors["justification"]))  # said once, not twice
         self.assertFalse(EuEvidenceOverride.objects.exists())
-        with self.assertRaises(ValidationError):
-            eu.save_override(self.asset_a, eu_catalogs.CRA, eu_catalogs.CRA.control("CRA-II-5"),
-                             {"status": EuOverrideStatus.GAP, "justification": ""}, self.member)
+        for blank in ("", "   "):
+            with self.subTest(justification=blank), self.assertRaises(ValidationError):
+                eu.save_override(self.asset_a, eu_catalogs.CRA, eu_catalogs.CRA.control("CRA-II-5"),
+                                 {"status": EuOverrideStatus.GAP, "justification": blank}, self.member)
+        self.assertFalse(EuEvidenceOverride.objects.exists())
         self.assertRedirects(self.client.post(url, {"status": EuOverrideStatus.EVIDENCE_PRESENT,
                                                     "justification": "Policy published on the intranet.",
                                                     "reference": "DOC-42"}),
