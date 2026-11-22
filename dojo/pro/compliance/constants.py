@@ -234,8 +234,25 @@ class CertCatalog(models.TextChoices):
     NIS2 = "nis2", _("NIS2 Directive")
 
 
-# Every catalog an evidence override or pack can name: the EU ones (6.5), then the certification ones (6.6).
-EVIDENCE_CATALOG_CHOICES = [*EuCatalog.choices, *CertCatalog.choices]
+class FdaCatalog(models.TextChoices):
+
+    """The FDA catalog of the FDA Cyber Device Pack (dojo.pro.compliance.fda_catalog)."""
+
+    FDA524B = "fda524b", _("FDA Section 524B Cyber Device")
+
+
+# Every catalog an evidence override or pack can name: the EU ones (6.5), the certification ones (6.6), then FDA (6.7).
+EVIDENCE_CATALOG_CHOICES = [*EuCatalog.choices, *CertCatalog.choices, *FdaCatalog.choices]
+
+
+class SubmissionStage(models.TextChoices):
+
+    """Where a cyber device stands with its FDA premarket submission, as the manufacturer records it."""
+
+    NOT_APPLICABLE = "not_applicable", _("Not Applicable")
+    PREPARING = "preparing", _("Preparing a Premarket Submission")
+    SUBMITTED = "submitted", _("Premarket Submission Sent")
+    ON_MARKET = "on_market", _("On the Market")
 
 
 class EuStatus(models.TextChoices):
@@ -271,3 +288,6 @@ MAX_EU_REPORTS = 500  # CRA reports of one asset read for the Article 14 rules
 MAX_EU_PACKS_LISTED = 20  # packs listed per asset and catalog, newest first
 EU_ASSETS_PER_PAGE = 50
 CERT_SUMMARY_MAX_LENGTH = 160  # a certification control summary is a short description in our own words, never the text
+DEVICE_IDENTIFIER_LENGTH = 100
+PATCH_CYCLE_MAX_DAYS = 3650
+MAX_INVENTORY_COMPONENTS = 2000  # inventory rows read per cyber device; the page and the SBOM say when it is truncated

@@ -30,6 +30,18 @@ label, for the narrow asset-page column.
     <dt class="font-semibold">{% trans "Scope Confirmation" %}</dt>
     <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="pci_scope_confirmed_at">{% include "pro/compliance/_pci_scope_confirmation.html" %}</dd>
     {% endif %}
+    {% if show_fda %}
+    <dt class="font-semibold">{% trans "Cyber Device" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="is_cyber_device">{% if profile.is_cyber_device %}<span class="dd-tag dd-tag--warn">{% trans "Yes" %}</span>{% else %}{% trans "No" %}{% endif %}</dd>
+    {% if profile.is_cyber_device %}
+    <dt class="font-semibold">{% trans "Device Identifier" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %} break-all" data-field="device_identifier">{% if profile.device_identifier %}{{ profile.device_identifier }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    <dt class="font-semibold">{% trans "Submission Stage" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %}" data-field="submission_stage">{{ profile.get_submission_stage_display }}</dd>
+    <dt class="font-semibold">{% trans "Routine Update Interval" %}</dt>
+    <dd class="m-0{% if stacked %} pb-2{% endif %} tabular-nums" data-field="patch_cycle_days">{% if profile.patch_cycle_days %}{% blocktrans count days=profile.patch_cycle_days %}{{ days }} day{% plural %}{{ days }} days{% endblocktrans %}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>
+    {% endif %}
+    {% endif %}
     {% if show_notes and show_regulatory %}
     <dt class="font-semibold">{% trans "Notes" %}</dt>
     <dd class="m-0{% if stacked %} pb-2{% endif %} whitespace-pre-line" data-field="notes">{% if profile.notes %}{{ profile.notes }}{% else %}<span class="text-text-muted">{% trans "Not set" %}</span>{% endif %}</dd>

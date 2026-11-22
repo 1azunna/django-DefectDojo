@@ -1,0 +1,53 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+One cyber device's component inventory (dojo.pro.compliance.fda.inventory): one row per package URL, from the
+components the viewer's findings name and the dependency records tied to the device, with supplier, support and finding
+counts. A component named by an active finding is flagged. The export is the same rows as CycloneDX JSON.
+{% endcomment %}
+{% block pro_page_key %}fda-inventory{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}Component Inventory: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans count n=counts.components with vulnerable=counts.with_active_findings %}{{ n }} component, {{ vulnerable }} named by an active finding{% plural %}{{ n }} components, {{ vulnerable }} named by an active finding{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_fda_asset' product.id catalog.key %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Evidence" %}</a>
+    <a class="dd-btn dd-btn--primary" href="{% url 'pro_fda_sbom' product.id %}" data-pro-fda-sbom><i class="fa-solid fa-file-code" aria-hidden="true"></i> {% trans "Export CycloneDX" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Built from the components your visible findings name and the Attack Surface dependency records tied to this device or its findings. Package Analysis is not available, so components no scanner reported, and which component depends on which, are not known. Set a component's supplier and support on its dependency record." %}</p></div>
+{% if truncated %}<div class="dd-alert dd-alert--warn" data-pro-fda-truncated><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% blocktrans %}More components exist than the {{ limit }} read; the list and the export stop there.{% endblocktrans %}</p></div>{% endif %}
+<section class="dd-card" aria-labelledby="pro-fda-components-title" data-pro-fda-components>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fda-components-title">{% trans "Components" %}</h2><span class="dd-tag dd-tag--neutral tabular-nums">{{ counts.components }}</span></div>
+    <div class="dd-card__body">
+        {% if components %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Component" %}</th>
+                    <th scope="col">{% trans "Version" %}</th>
+                    <th scope="col">{% trans "Supplier" %}</th>
+                    <th scope="col">{% trans "Support" %}</th>
+                    <th scope="col">{% trans "Active Findings" %}</th>
+                    <th scope="col">{% trans "Source" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in components %}
+                    <tr data-purl="{{ row.purl }}"{% if row.known_vulnerable %} data-known-vulnerable{% endif %}>
+                        <td class="align-top"><span class="font-semibold break-all">{% if row.group %}{{ row.group }}/{% endif %}{{ row.name }}</span><span class="block text-xs text-text-muted break-all">{{ row.purl }}</span></td>
+                        <td class="align-top break-all">{{ row.version|default:"-" }}</td>
+                        <td class="align-top break-all">{% if row.supplier %}{{ row.supplier }}{% else %}<span class="text-text-muted">{% trans "Not recorded" %}</span>{% endif %}</td>
+                        <td class="align-top">{% if row.support_level %}{{ row.support_level_label }}{% else %}<span class="text-text-muted">{% trans "Not recorded" %}</span>{% endif %}{% if row.end_of_support %}<span class="block text-xs text-text-muted tabular-nums">{% blocktrans with date=row.end_of_support %}Ends {{ date }}{% endblocktrans %}</span>{% endif %}</td>
+                        <td class="align-top tabular-nums">{% if row.known_vulnerable %}<span class="dd-tag dd-tag--danger">{{ row.active_findings }}</span>{% if row.known_exploited %} <span class="dd-tag dd-tag--danger">KEV {{ row.known_exploited }}</span>{% endif %}{% else %}0{% endif %}</td>
+                        <td class="align-top text-sm">{% for source in row.sources %}{% if source == "findings" %}{% trans "Findings" %}{% else %}{% trans "Dependency record" %}{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="dd-empty"><i class="fa-solid fa-cubes dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No component recorded for this device." %}</p><p class="dd-empty__text">{% trans "Import a scan whose findings name components, or tie dependency records to the device." %}</p></div>
+        {% endif %}
+        <p class="text-sm text-text-muted mt-3 mb-0">{% trans "Only records you can see are listed." %}</p>
+    </div>
+</section>
+{% endblock %}

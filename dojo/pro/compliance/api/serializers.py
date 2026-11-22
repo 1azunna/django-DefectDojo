@@ -4,7 +4,7 @@ from rest_framework import serializers
 from dojo.models import Product
 from dojo.pro.compliance import pci, queries, regulatory
 from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile
-from dojo.pro.compliance.regulatory import EDITABLE_FIELDS, PCI_FIELDS
+from dojo.pro.compliance.regulatory import EDITABLE_FIELDS, FDA_FIELDS, PCI_FIELDS
 
 PCI_READ_ONLY = ("pci_scope_confirmed_at", "pci_scope_confirmed_by", "pci_scope_confirmed_by_username",
                  "effective_public_facing_web_app", "effective_assessment_anchor")
@@ -13,9 +13,9 @@ PCI_READ_ONLY = ("pci_scope_confirmed_at", "pci_scope_confirmed_by", "pci_scope_
 class RegulatoryProfileSerializer(serializers.ModelSerializer):
 
     """
-    Pro's ``RegulatoryProfile`` without its FDA 524B fields (a later compliance-pack item). The CRA/DORA fields are
-    present while Regulatory Profiles is on and the PCI DSS fields while PCI DSS is on; the others are neither shown nor
-    accepted. ``product`` is offered only among the assets the caller can view, and is fixed once the profile exists.
+    Pro's ``RegulatoryProfile``. The CRA/DORA fields are present while Regulatory Profiles is on, the PCI DSS fields
+    while PCI DSS is on and the FDA section 524B fields while the FDA Cyber Device Pack is in effect; the others are
+    neither shown nor accepted. ``product`` is offered only among the assets the caller can view, and is fixed once the profile exists.
     Scope confirmation is recorded on the profile page (Confirm Scope), not through the API.
     """
 
@@ -29,8 +29,8 @@ class RegulatoryProfileSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = RegulatoryProfile
-        fields = ("id", "product", "product_name", *EDITABLE_FIELDS, *PCI_FIELDS, *PCI_READ_ONLY, "created_at",
-                  "updated_at")
+        fields = ("id", "product", "product_name", *EDITABLE_FIELDS, *PCI_FIELDS, *PCI_READ_ONLY, *FDA_FIELDS,
+                  "created_at", "updated_at")
         read_only_fields = ("id", "created_at", "updated_at", "pci_scope_confirmed_at", "pci_scope_confirmed_by")
 
     def __init__(self, *args, **kwargs):
@@ -40,7 +40,7 @@ class RegulatoryProfileSerializer(serializers.ModelSerializer):
             self.fields["product"].queryset = queries.viewable_products(request.user)
         settings = self.context.get("compliance_settings") or ComplianceSettings.load()
         shown = set(regulatory.editable_fields(settings)) | (set(PCI_READ_ONLY) if settings.pci_dss_enabled else set())
-        for name in (*EDITABLE_FIELDS, *PCI_FIELDS, *PCI_READ_ONLY):
+        for name in (*EDITABLE_FIELDS, *PCI_FIELDS, *PCI_READ_ONLY, *FDA_FIELDS):
             if name not in shown:
                 self.fields.pop(name, None)
 

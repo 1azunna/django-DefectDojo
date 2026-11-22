@@ -91,6 +91,47 @@
                 <p class="text-sm text-text-muted m-0">{% trans "Changing the scope or the component kind clears the scope confirmation below." %}</p>
             </fieldset>
             {% endif %}
+            {% if show_fda %}
+            <fieldset class="flex flex-col gap-4 m-0 p-0 border-0" data-pro-fda-fields>
+                <legend class="dd-card__title mb-2">{% trans "FDA Section 524B" %}</legend>
+                {% with field=form.is_cyber_device %}
+                <div class="flex flex-col gap-1">
+                    <label class="inline-flex items-center gap-2 m-0" for="{{ field.id_for_label }}">
+                        <input type="checkbox" class="dd-checkbox" id="{{ field.id_for_label }}" name="{{ field.html_name }}"{% if field.value %} checked{% endif %} aria-describedby="{{ field.id_for_label }}-help">
+                        <span class="font-semibold">{{ field.label }}</span>
+                    </label>
+                    <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+                </div>
+                {% endwith %}
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {% for field in form %}{% if field.name == "device_identifier" or field.name == "patch_cycle_days" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% elif field.name == "submission_stage" %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" data-dd-search="false" aria-describedby="{{ field.id_for_label }}-help">
+                        {% for value, label in field.field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    <p class="text-sm text-text-muted m-0" id="{{ field.id_for_label }}-help">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endif %}{% endfor %}
+                </div>
+                {% with field=form.patch_cycle_rationale %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                    {{ field }}
+                    <p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                {% endwith %}
+            </fieldset>
+            {% endif %}
             <div class="flex flex-wrap gap-2">
                 <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
                 <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}">{% trans "Cancel" %}</a>

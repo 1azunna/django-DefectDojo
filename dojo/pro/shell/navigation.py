@@ -130,6 +130,13 @@ def _certification_catalogs(ctx: NavContext) -> bool:
     return ctx.authenticated and catalogs_enabled(ctx.compliance_settings)
 
 
+def _fda_cyber_device_pack(ctx: NavContext) -> bool:
+    # The FDA Cyber Device Pack views' own check: they 404 unless both it and Regulatory Profiles are on
+    # (dojo.pro.compliance.fda.fda_enabled).
+    from dojo.pro.compliance.fda import fda_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and fda_enabled(ctx.compliance_settings)
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -314,6 +321,11 @@ def _act() -> NavSection:
                             "pro_cert_pack"),
                 visible=_certification_catalogs,
                 keywords=("iso 27001", "annex a", "soc 2", "nis2", "shared evidence", "assessor", "auditor")),
+        # The viewer's cyber devices; the pages are a 404 while the switch is not in effect.
+        NavItem("fda_cyber_device_pack", _("FDA Cyber Device Pack"), "fa-heart-pulse", ("pro_fda_devices",),
+                active_for=("pro_fda_asset", "pro_fda_inventory", "pro_fda_override", "pro_fda_pack"),
+                visible=_fda_cyber_device_pack,
+                keywords=("fda", "524b", "cyber device", "medical device", "sbom", "cyclonedx", "premarket")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

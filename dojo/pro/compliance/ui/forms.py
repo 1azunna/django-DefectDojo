@@ -17,7 +17,7 @@ from dojo.pro.compliance.models import (
     ScanCadencePolicy,
     TargetedRiskAnalysis,
 )
-from dojo.pro.compliance.regulatory import EDITABLE_FIELDS, PCI_FIELDS
+from dojo.pro.compliance.regulatory import EDITABLE_FIELDS, FDA_FIELDS, PCI_FIELDS
 from dojo.user.queries import get_authorized_users_for_product_and_product_type
 
 
@@ -89,7 +89,7 @@ class RegulatoryProfileForm(forms.ModelForm):
 
     class Meta:
         model = RegulatoryProfile
-        fields = (*EDITABLE_FIELDS, *PCI_FIELDS)
+        fields = (*EDITABLE_FIELDS, *PCI_FIELDS, *FDA_FIELDS)
         widgets = {
             "support_period_end": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"}, format="%Y-%m-%d"),
             "security_contact": forms.TextInput(attrs={"class": "dd-input w-full"}),
@@ -97,6 +97,9 @@ class RegulatoryProfileForm(forms.ModelForm):
             "notes": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 4}),
             "pci_assessment_anchor": forms.DateInput(attrs={"type": "date", "class": "dd-input w-full"},
                                                      format="%Y-%m-%d"),
+            "device_identifier": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "patch_cycle_days": forms.NumberInput(attrs={"class": "dd-input w-full", "min": 1}),
+            "patch_cycle_rationale": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 3}),
         }
 
     def __init__(self, *args, fields, **kwargs):
@@ -110,7 +113,7 @@ class ComplianceSettingsForm(forms.ModelForm):
     class Meta:
         model = ComplianceSettings
         fields = ("regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled",
-                  "certification_catalogs_enabled")
+                  "certification_catalogs_enabled", "fda_cyber_device_pack_enabled")
 
     def clean(self):
         cleaned = super().clean()
@@ -120,6 +123,9 @@ class ComplianceSettingsForm(forms.ModelForm):
         if cleaned.get("certification_catalogs_enabled") and not cleaned.get("regulatory_profiles_enabled"):
             self.add_error("certification_catalogs_enabled",
                            _("Certification Catalogs reads the Regulatory Profile: turn on Regulatory Profiles too."))
+        if cleaned.get("fda_cyber_device_pack_enabled") and not cleaned.get("regulatory_profiles_enabled"):
+            self.add_error("fda_cyber_device_pack_enabled",
+                           _("FDA Cyber Device Pack reads the Regulatory Profile: turn on Regulatory Profiles too."))
         return cleaned
 
 

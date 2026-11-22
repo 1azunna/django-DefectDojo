@@ -1,0 +1,111 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+One cyber device's evidence against the FDA section 524B catalog (dojo.pro.compliance.eu.evidence, FDA Cyber Device
+Pack): each control's automatic status, the assessor's override beside it, the component inventory's counts and the
+device's dated packs. It collects evidence for the submission team and never says that a requirement is met.
+{% endcomment %}
+{% block pro_page_key %}fda-asset{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}FDA Cyber Device Evidence: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ evidence.catalog_name }} &middot; {{ evidence.regulation }} &middot; {% blocktrans with version=evidence.catalog_version %}catalog version {{ version }}{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_regulatory_profile' product.id %}"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {% trans "Regulatory Profile" %}</a>
+    {% if can_edit %}<form method="post" action="{% url 'pro_fda_pack_generate' product.id catalog.key %}" class="m-0">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--primary" data-pro-fda-generate><i class="fa-solid fa-file-export" aria-hidden="true"></i> {% trans "Generate Pack" %}</button></form>{% endif %}
+{% endblock %}
+
+{% block pro_content %}
+<div class="dd-alert dd-alert--info" data-pro-fda-notice><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ evidence.notice }}</p></div>
+
+<section class="dd-card" aria-labelledby="pro-fda-summary-title" data-pro-fda-summary>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fda-summary-title">{% trans "Summary" %}</h2>
+        <span class="text-sm text-text-muted">{% blocktrans count n=evidence.counts.overridden %}{{ n }} control with an assessor status{% plural %}{{ n }} controls with an assessor status{% endblocktrans %}</span></div>
+    <div class="dd-card__body flex flex-wrap gap-2">
+        {% for row in evidence.count_rows %}<span class="dd-tag {{ row.tag }}" data-status="{{ row.status }}">{{ row.label }}: <span class="tabular-nums">{{ row.automatic }}</span>{% if row.assessor != row.automatic %} &rarr; <span class="tabular-nums">{{ row.assessor }}</span>{% endif %}</span>{% endfor %}
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-fda-inventory-title" data-pro-fda-inventory-summary>
+    <div class="dd-card__header flex-wrap gap-2"><h2 class="dd-card__title" id="pro-fda-inventory-title">{% trans "Component Inventory" %}</h2>
+        <div class="flex flex-wrap gap-2">
+            <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_fda_inventory' product.id %}"><i class="fa-solid fa-cubes" aria-hidden="true"></i> {% trans "View Inventory" %}</a>
+            <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{% url 'pro_fda_sbom' product.id %}" data-pro-fda-sbom><i class="fa-solid fa-file-code" aria-hidden="true"></i> {% trans "Export CycloneDX" %}</a>
+        </div></div>
+    <div class="dd-card__body flex flex-col gap-2">
+        <div class="flex flex-wrap gap-2">
+            <span class="dd-tag dd-tag--neutral" data-count="components">{% trans "Components" %}: <span class="tabular-nums">{{ inventory.components }}</span></span>
+            <span class="dd-tag {% if inventory.with_active_findings %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}" data-count="with_active_findings">{% trans "With Active Findings" %}: <span class="tabular-nums">{{ inventory.with_active_findings }}</span></span>
+            <span class="dd-tag dd-tag--neutral" data-count="with_supplier">{% trans "With Supplier" %}: <span class="tabular-nums">{{ inventory.with_supplier }}</span></span>
+            <span class="dd-tag dd-tag--neutral" data-count="with_support_level">{% trans "With Support Level" %}: <span class="tabular-nums">{{ inventory.with_support_level }}</span></span>
+        </div>
+        <p class="text-sm text-text-muted m-0">{% trans "Built from the components your visible findings name and the dependency records tied to this device. Package Analysis is not available, so components no scanner reported are not listed." %}{% if inventory.truncated %} {% trans "The inventory is truncated." %}{% endif %}</p>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-fda-packs-title" data-pro-fda-packs>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fda-packs-title">{% trans "Evidence Packs" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "A pack freezes this page as it is now, with every override and the catalog version, so an assessor sees the evidence as it stood that day. A pack never changes after it is generated." %}</p>
+        {% if packs %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr><th scope="col">{% trans "Generated At (UTC)" %}</th><th scope="col">{% trans "Generated By" %}</th><th scope="col">{% trans "Catalog Version" %}</th><th scope="col" class="relative"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                <tbody>
+                {% for pack in packs %}
+                    <tr data-pack-id="{{ pack.id }}">
+                        <td class="tabular-nums whitespace-nowrap"><a href="{% url 'pro_fda_pack' pack.id %}">{{ pack.generated_at|date:"Y-m-d H:i" }}</a></td>
+                        <td>{{ pack.generated_by.username|default:"-" }}</td>
+                        <td class="tabular-nums">{{ pack.catalog_version }}</td>
+                        <td class="whitespace-nowrap text-right">
+                            <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_fda_pack_workbook' pack.id %}"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> {% trans "Workbook" %}</a>
+                            {% if can_edit %}<form method="post" action="{% url 'pro_fda_pack_delete' pack.id %}" class="inline m-0" data-pro-confirm-dialog="{% trans 'Delete this evidence pack? Its history stays in the Audit Log.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);" data-pro-fda-pack-delete>{% trans "Delete" %}</button></form>{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}<p class="text-sm text-text-muted m-0">{% trans "No pack generated yet." %}</p>{% endif %}
+    </div>
+</section>
+
+{% for family, rows in evidence.families %}
+<section class="dd-card" aria-label="{{ family }}" data-pro-fda-family>
+    <div class="dd-card__header"><h2 class="dd-card__title">{{ family }}</h2><span class="dd-tag dd-tag--neutral tabular-nums">{{ rows|length }}</span></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Control" %}</th>
+                    <th scope="col">{% trans "Automatic Status" %}</th>
+                    <th scope="col">{% trans "Assessor Status" %}</th>
+                    <th scope="col" class="relative"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr data-control="{{ row.id }}" id="control-{{ row.id }}">
+                        <td class="align-top"><span class="font-semibold">{{ row.id }}</span> <span class="block text-xs text-text-muted">{{ row.reference }}</span><span class="block text-sm mt-1">{{ row.summary }}</span></td>
+                        <td class="align-top" data-automatic="{{ row.automatic.status }}"><span class="dd-tag {{ row.automatic_tag }}">{{ row.automatic.label }}</span><span class="block text-xs text-text-muted mt-1">{{ row.automatic.summary }}</span></td>
+                        <td class="align-top" data-override="{{ row.override.status|default:'' }}">{% if row.override %}<span class="dd-tag {{ row.override_tag }}">{{ row.override.label }}</span><span class="block text-xs mt-1 whitespace-pre-line">{{ row.override.justification }}</span>{% if row.override.reference %}<span class="block text-xs text-text-muted mt-1 break-all">{% trans "Reference:" %} {{ row.override.reference }}</span>{% endif %}<span class="block text-xs text-text-muted mt-1">{% blocktrans with by=row.override.by at=row.override.at %}By {{ by }}, {{ at }}{% endblocktrans %}{% if row.override.catalog_version != evidence.catalog_version %} &middot; {% blocktrans with version=row.override.catalog_version %}recorded against catalog version {{ version }}{% endblocktrans %}{% endif %}</span>{% else %}<span class="text-sm text-text-muted">{% trans "None" %}</span>{% endif %}</td>
+                        <td class="align-top whitespace-nowrap text-right">{% if can_edit %}
+                            <a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_fda_override' product.id catalog.key row.id %}" data-pro-fda-override>{% if row.override %}{% trans "Edit Override" %}{% else %}{% trans "Override" %}{% endif %}</a>
+                            {% if row.override %}<form method="post" action="{% url 'pro_fda_override_clear' product.id catalog.key row.id %}" class="inline m-0" data-pro-confirm-dialog="{% trans 'Clear this assessor status? Its history stays in the Audit Log.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--text dd-btn--sm" style="color: var(--dd-danger);">{% trans "Clear" %}</button></form>{% endif %}
+                        {% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endfor %}
+<p class="text-sm text-text-muted m-0">{% blocktrans with url=evidence.source_url %}Each summary is DefectDojo's own short description of the statute subsection or guidance section it cites, not their text; the guidance is at {{ url }}. Only records you can see are counted.{% endblocktrans %}</p>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Please Confirm" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Confirm" %}</button></div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

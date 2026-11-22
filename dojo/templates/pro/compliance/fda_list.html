@@ -1,0 +1,54 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+FDA Cyber Device Pack: the cyber devices the viewer may see (dojo.pro.compliance.fda.asset_rows), with their device
+identifier, submission stage and latest FDA pack. Each links to its section 524B evidence and its component inventory.
+{% endcomment %}
+{% block pro_page_key %}fda-devices{% endblock %}
+{% block pro_icon %}fa-solid fa-heart-pulse{% endblock %}
+{% block pro_title %}{% trans "FDA Cyber Device Pack" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Evidence recorded in DefectDojo for each cyber device against a catalog written for FD&C Act section 524B, its component inventory and bill of materials export, assessor overrides and dated packs, for the manufacturer's submission team or an assessor." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-fda-assets-title" data-pro-fda-assets>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-fda-assets-title">{% trans "Cyber Devices" %}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ page.paginator.count }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% blocktrans with asset=labels.ASSET_LABEL %}An {{ asset }} appears here once its Regulatory Profile marks it a cyber device, the manufacturer's own determination.{% endblocktrans %}</p>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{{ labels.ORG_LABEL }}</th>
+                    <th scope="col">{% trans "Device Identifier" %}</th>
+                    <th scope="col">{% trans "Submission Stage" %}</th>
+                    <th scope="col">{% trans "Latest Pack (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for product in rows %}
+                    <tr data-product-id="{{ product.id }}">
+                        <td><a href="{% url 'pro_fda_asset' product.id catalog.key %}">{{ product.name }}</a> <a class="dd-tag dd-tag--info ml-1" href="{% url 'pro_fda_inventory' product.id %}">{% trans "Inventory" %}</a></td>
+                        <td>{{ product.prod_type.name }}</td>
+                        <td class="break-all">{{ product.pro_regulatory_profile.device_identifier|default:"-" }}</td>
+                        <td>{{ product.pro_regulatory_profile.get_submission_stage_display }}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if product.latest_pack %}{{ product.latest_pack|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None yet" %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if page.has_other_pages %}
+        <nav class="flex items-center gap-2 text-sm" aria-label="{% trans 'Pagination' %}">
+            {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.previous_page_number }}">{% trans "Previous" %}</a>{% endif %}
+            <span class="text-text-muted">{% blocktrans with number=page.number total=page.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+            {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.next_page_number }}">{% trans "Next" %}</a>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="dd-empty"><i class="fa-solid fa-heart-pulse dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No cyber device you can see yet." %}</p><p class="dd-empty__text">{% trans "Mark an asset a cyber device on its Regulatory Profile." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

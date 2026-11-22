@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
-from dojo.pro.compliance import cert_catalogs, eu, eu_catalogs, queries, regulatory
+from dojo.pro.compliance import cert_catalogs, eu, eu_catalogs, fda_catalog, queries, regulatory
 from dojo.pro.compliance.constants import EU_STATUS_TAG, CertCatalog, EuOverrideStatus, EuStatus
 from dojo.pro.compliance.models import ComplianceSettings, EuEvidenceOverride, EuEvidencePack
 
@@ -44,6 +44,13 @@ RULE_TITLES = {
     "yearly_test": gettext_lazy("Tested in the last 12 months"),
     "criticality_recorded": gettext_lazy("Business criticality recorded"),
     "documented_exceptions": gettext_lazy("Risk acceptances on record"),
+    "patch_cycle": gettext_lazy("Routine update interval and its rationale recorded"),
+    "critical_out_of_cycle": gettext_lazy("Critical findings fixed within SLA"),
+    "component_inventory": gettext_lazy("Component inventory recorded"),
+    "sbom_elements": gettext_lazy("Supplier and version recorded for every component"),
+    "component_support": gettext_lazy("Support level recorded for every component"),
+    "component_vulnerabilities": gettext_lazy("Findings listed per component"),
+    "lifecycle_metrics": gettext_lazy("Remediation metrics from findings"),
 }
 
 
@@ -77,11 +84,13 @@ def asset_rows(user):
 def shared_catalogs(profile, settings=None):
     """
     The catalogs Shared Evidence reads for the asset of ``profile``: CRA and DORA while EU Evidence Packs is in effect
-    and the profile puts the asset in their scope, then ISO 27001, SOC 2 and NIS2.
+    and the profile puts the asset in their scope, then ISO 27001, SOC 2 and NIS2, then FDA section 524B while the FDA
+    Cyber Device Pack is in effect and the profile marks the asset a cyber device.
     """
     settings = settings or ComplianceSettings.load()
     eu_keys = eu.catalogs_for(profile) if eu.packs_enabled(settings) else []
-    return [eu_catalogs.get(key) for key in eu_keys] + catalogs()
+    fda = [fda_catalog.FDA524B] if regulatory.fda_fields_enabled(settings) and profile.is_cyber_device else []
+    return [eu_catalogs.get(key) for key in eu_keys] + catalogs() + fda
 
 
 def shared_evidence(user, product, now=None):
@@ -95,6 +104,9 @@ def shared_evidence(user, product, now=None):
     profile = regulatory.profile_of(product)
     read = shared_catalogs(profile)
     f = eu.facts(user, product, profile, now)
+    for catalog in read:
+        if catalog.extra_facts:
+            f = {**f, **catalog.extra_facts(user, product, profile, now)}
     overrides = {(row.catalog, row.control_id): row
                  for row in EuEvidenceOverride.objects.filter(product=product, catalog__in=[c.key for c in read])}
     evaluated = {}

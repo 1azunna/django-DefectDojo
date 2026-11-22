@@ -77,6 +77,24 @@
         <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning Certification Catalogs off, or Regulatory Profiles off, hides its pages and keeps every override and pack. Its catalogs carry control identifiers and DefectDojo's own summaries, never the standards' text." %}</p></div>
     </div>
 </section>
+<section class="dd-card" aria-labelledby="pro-fda-settings-title" data-pro-fda-settings>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-fda-settings-title">{% trans "FDA Cyber Device Pack" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.fda_cyber_device_pack_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-fda-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-fda-settings-help">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning the FDA Cyber Device Pack off, or Regulatory Profiles off, hides its pages, the bill of materials export and the profile's FDA fields, and keeps every saved value, override and pack." %}</p></div>
+    </div>
+</section>
 {% if saved and saved.updated_by %}
     <p class="text-sm text-text-muted m-0">{% blocktrans with user=saved.updated_by.username when=saved.updated_at|date:"DATETIME_FORMAT" %}Last changed by {{ user }} on {{ when }}; every change is recorded in the Audit Log.{% endblocktrans %}</p>
 {% endif %}

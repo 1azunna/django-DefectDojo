@@ -13,8 +13,10 @@ fixed number of queries whatever the number of findings, tests, reports or overr
 by people who may edit the asset. Nothing here assesses compliance: a status says what DefectDojo's records show for
 one control, for an assessor to judge.
 
-The same engine evaluates the certification catalogs of Certification Catalogs (dojo.pro.compliance.certification):
-a catalog's ``group`` picks its notice, its workbook title and its pack file name, and the EU pages read only EU packs.
+The same engine evaluates the certification catalogs of Certification Catalogs (dojo.pro.compliance.certification)
+and the FDA section 524B catalog of the FDA Cyber Device Pack (dojo.pro.compliance.fda): a catalog's ``group`` picks
+its notice, its workbook title and its pack file name, each feature's pages read only its own packs, and a catalog's
+``extra_facts`` adds the facts only its rules read.
 """
 import io
 from datetime import UTC
@@ -46,6 +48,7 @@ from dojo.pro.compliance.constants import (
     EuCatalog,
     EuOverrideStatus,
     EuStatus,
+    FdaCatalog,
 )
 from dojo.pro.compliance.models import (
     ComplianceSettings,
@@ -61,10 +64,15 @@ NOTICE = _("This pack collects evidence recorded in DefectDojo for an assessor. 
 CERT_NOTICE = _("This pack collects evidence recorded in DefectDojo against the catalog's control identifiers, for an "
                 "assessor. Statuses say what the records show; they do not decide whether a control operates as "
                 "intended, which is for the auditor to judge.")
-NOTICES = {"eu": NOTICE, "cert": CERT_NOTICE}
-PACK_TITLES = {"eu": gettext_lazy("EU Evidence Pack"), "cert": gettext_lazy("Control Evidence Pack")}
-PACK_FILE_PREFIXES = {"eu": "eu-evidence", "cert": "control-evidence"}
+FDA_NOTICE = _("This pack collects evidence recorded in DefectDojo for the manufacturer's submission team or an assessor. "
+               "Statuses say what the records show; they do not decide whether the device is a cyber device, whether a "
+               "premarket submission is complete, or whether FD&C Act section 524B is met.")
+NOTICES = {"eu": NOTICE, "cert": CERT_NOTICE, "fda": FDA_NOTICE}
+PACK_TITLES = {"eu": gettext_lazy("EU Evidence Pack"), "cert": gettext_lazy("Control Evidence Pack"),
+               "fda": gettext_lazy("FDA Cyber Device Evidence Pack")}
+PACK_FILE_PREFIXES = {"eu": "eu-evidence", "cert": "control-evidence", "fda": "fda-evidence"}
 EU_KEYS = tuple(EuCatalog.values)
+FDA_KEYS = tuple(FdaCatalog.values)
 OVERRIDE_FIELDS = ("status", "justification", "reference")
 CADENCE_FACTS = {"met": CadenceStatus.COMPLIANT, "due": CadenceStatus.DUE, "overdue": CadenceStatus.OVERDUE,
                  "never_scanned": CadenceStatus.NEVER_SCANNED}
@@ -320,6 +328,95 @@ def _yearly_test(f):
     return _gap(_("No test in the last 12 months; the latest was %(days)s day(s) ago.") % {"days": f["last_test_days"]})
 
 
+# FDA Cyber Device Pack rules: they read the facts of dojo.pro.compliance.fda.extra_facts, which only the FDA catalog
+# adds, so no other catalog names them.
+
+def _patch_cycle(f):
+    if not f["patch_cycle_days"]:
+        return _gap(_("No routine update interval on the Regulatory Profile."))
+    if not f["patch_cycle_rationale"]:
+        return _gap(_("Routine update interval of %(days)s day(s) recorded, with no rationale.")
+                    % {"days": f["patch_cycle_days"]})
+    return _present(_("Routine update interval of %(days)s day(s) recorded, with its rationale.")
+                    % {"days": f["patch_cycle_days"]})
+
+
+def _critical_out_of_cycle(f):
+    if not f["tests"]:
+        return _no_scan()
+    if f["critical_sla_breached"]:
+        return _gap(_("%(count)s of %(active)s active critical finding(s) are past their SLA date.")
+                    % {"count": f["critical_sla_breached"], "active": f["critical_active"]})
+    return _present(_("None of %(active)s active critical finding(s) is past its SLA date.")
+                    % {"active": f["critical_active"]})
+
+
+def _no_components():
+    return _gap(_("No component is recorded for this device: no visible finding names one and no dependency record "
+                  "is tied to it."))
+
+
+def _truncated(inventory):
+    return (_(" Only the first %(count)s components are read.") % {"count": inventory["components"]}
+            if inventory["truncated"] else "")
+
+
+def _component_inventory(f):
+    inventory = f["inventory"]
+    if not inventory["components"]:
+        return _no_components()
+    return _present(_("%(count)s component(s) recorded: %(findings)s named by findings, %(records)s from dependency "
+                      "records.") % {"count": inventory["components"], "findings": inventory["from_findings"],
+                                     "records": inventory["from_records"]} + _truncated(inventory))
+
+
+def _sbom_elements(f):
+    inventory = f["inventory"]
+    if not inventory["components"]:
+        return _no_components()
+    no_supplier = inventory["components"] - inventory["with_supplier"]
+    no_version = inventory["components"] - inventory["with_version"]
+    if no_supplier or no_version:
+        return _gap(_("Of %(count)s component(s), %(supplier)s have no supplier and %(version)s have no version.")
+                    % {"count": inventory["components"], "supplier": no_supplier, "version": no_version})
+    return _present(_("Every one of %(count)s component(s) has a supplier, a version and a package URL.")
+                    % {"count": inventory["components"]})
+
+
+def _component_support(f):
+    inventory = f["inventory"]
+    if not inventory["components"]:
+        return _no_components()
+    no_level = inventory["components"] - inventory["with_support_level"]
+    summary = _(" %(count)s record an end-of-support date.") % {"count": inventory["with_end_of_support"]}
+    if no_level:
+        return _gap(_("%(missing)s of %(count)s component(s) have no support level recorded.")
+                    % {"missing": no_level, "count": inventory["components"]} + summary)
+    return _present(_("Every one of %(count)s component(s) has a support level recorded.")
+                    % {"count": inventory["components"]} + summary)
+
+
+def _component_vulnerabilities(f):
+    inventory = f["inventory"]
+    if not inventory["components"]:
+        return _no_components()
+    return _present(_("%(vulnerable)s of %(count)s component(s) are named by an active finding, %(kev)s by a "
+                      "known-exploited one; the inventory and its export list them per component.")
+                    % {"vulnerable": inventory["with_active_findings"], "count": inventory["components"],
+                       "kev": inventory["with_known_exploited"]})
+
+
+def _lifecycle_metrics(f):
+    if not f["tests"]:
+        return _no_scan()
+    metrics = f["lifecycle"]
+    days = (_(" A mitigated finding took %(days)s day(s) on average from its date to mitigation.")
+            % {"days": metrics["mean_days_to_mitigate"]} if metrics["mean_days_to_mitigate"] is not None else "")
+    return _present(_("%(mitigated)s of %(total)s finding(s) are mitigated.") % {"mitigated": metrics["mitigated"],
+                                                                                 "total": metrics["findings"]}
+                    + days + _(" The time for an update to reach devices in the field is not recorded in DefectDojo."))
+
+
 RULES = {
     "known_exploited_open": _known_exploited_open,
     "scanned": _scanned,
@@ -337,6 +434,13 @@ RULES = {
     "yearly_test": _yearly_test,
     "criticality_recorded": _criticality_recorded,
     "documented_exceptions": _documented_exceptions,
+    "patch_cycle": _patch_cycle,
+    "critical_out_of_cycle": _critical_out_of_cycle,
+    "component_inventory": _component_inventory,
+    "sbom_elements": _sbom_elements,
+    "component_support": _component_support,
+    "component_vulnerabilities": _component_vulnerabilities,
+    "lifecycle_metrics": _lifecycle_metrics,
 }
 
 
@@ -385,6 +489,8 @@ def evidence(user, product, catalog, now=None):
     now = now or timezone.now()
     profile = regulatory.profile_of(product)
     f = facts(user, product, profile, now)
+    if catalog.extra_facts:
+        f = {**f, **catalog.extra_facts(user, product, profile, now)}
     overrides = {row.control_id: row for row in EuEvidenceOverride.objects.filter(product=product, catalog=catalog.key)
                  .select_related("created_by", "updated_by")}
     controls = []
@@ -470,7 +576,9 @@ def visible_pack_or_none(user, pack_id, keys=EU_KEYS):
 
 
 def group_of(catalog_key):
-    return "eu" if catalog_key in EU_KEYS else "cert"
+    if catalog_key in EU_KEYS:
+        return "eu"
+    return "fda" if catalog_key in FDA_KEYS else "cert"
 
 
 def pack_filename(pack):

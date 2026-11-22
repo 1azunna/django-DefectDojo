@@ -25,4 +25,5 @@ def regulatory_profile_card(context, product):
     profile = regulatory.profile_of(product)
     return {"show": True, "product": product, "profile": profile, "can_edit": regulatory.can_edit(user, product),
             "show_regulatory": settings.regulatory_profiles_enabled, "show_pci": settings.pci_dss_enabled,
+            "show_fda": regulatory.fda_fields_enabled(settings),
             "scope_confirmation_due": regulatory.scope_confirmation_due(profile)}

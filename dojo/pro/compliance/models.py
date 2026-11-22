@@ -25,11 +25,13 @@ from dojo.pro.compliance.constants import (
     CVD_POLICY_URL_LENGTH,
     DEFAULT_GRACE_DAYS,
     DEFAULT_INTERVAL_DAYS,
+    DEVICE_IDENTIFIER_LENGTH,
     EU_CONTROL_ID_LENGTH,
     EU_REFERENCE_LENGTH,
     EVIDENCE_CATALOG_CHOICES,
     MAX_DAYS,
     NAME_LENGTH,
+    PATCH_CYCLE_MAX_DAYS,
     PCI_IN_SCOPE,
     PCI_REQUIREMENT_DEFAULT,
     PCI_REQUIREMENT_LENGTH,
@@ -49,6 +51,7 @@ from dojo.pro.compliance.constants import (
     PresetChangeKind,
     PresetStatus,
     Scope,
+    SubmissionStage,
 )
 from dojo.product.models import Product
 
@@ -169,6 +172,13 @@ class ComplianceSettings(models.Model):
                     "SOC 2 and NIS2 catalogs by control identifier, the Shared Evidence view, assessor overrides and "
                     "dated packs. Needs Regulatory Profiles. It shows evidence for an assessor; it does not assess "
                     "or attest anything."))
+    fda_cyber_device_pack_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable FDA Cyber Device Pack"),
+        help_text=_("Show FDA Cyber Device Pack under Act and the FDA fields of each asset's Regulatory Profile: each "
+                    "cyber device's evidence against a catalog written for FD&C Act section 524B, its component "
+                    "inventory and CycloneDX export, assessor overrides and dated packs. Needs Regulatory Profiles. "
+                    "It collects evidence for the manufacturer's submission team; it does not decide clearance, "
+                    "approval or compliance."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -196,7 +206,7 @@ class RegulatoryProfile(models.Model):
     """
     Pro's per-asset Regulatory Profile: the facts regulation asks a manufacturer or financial entity to record about a
     product. Each field is the entity's own determination; DefectDojo records it and never decides it. The PCI DSS
-    fields are shown while PCI DSS is enabled; the FDA 524B fields of Pro's profile belong to a later item.
+    fields are shown while PCI DSS is enabled, the FDA section 524B fields while the FDA Cyber Device Pack is in effect.
     """
 
     product = models.OneToOneField("dojo.Product", on_delete=models.CASCADE, related_name="pro_regulatory_profile")
@@ -244,6 +254,25 @@ class RegulatoryProfile(models.Model):
         _("Assessment Year Starts"), null=True, blank=True,
         help_text=_("The first day of your PCI DSS assessment year; the quarters of PCI Scan Evidence run from it. "
                     "Empty means January 1."))
+    is_cyber_device = models.BooleanField(
+        _("Cyber Device"), default=False,
+        help_text=_("The manufacturer has determined that the asset is a cyber device under FD&C Act section 524B(c): "
+                    "it includes sponsor-validated software, can connect to the internet, and has characteristics "
+                    "that could be vulnerable to cybersecurity threats. It puts the asset in the FDA Cyber Device "
+                    "Pack."))
+    device_identifier = models.CharField(
+        _("Device Identifier"), max_length=DEVICE_IDENTIFIER_LENGTH, blank=True, default="",
+        help_text=_("The device identifier of the device's UDI, or the manufacturer's model or catalog number."))
+    submission_stage = models.CharField(
+        _("Submission Stage"), max_length=20, choices=SubmissionStage.choices, default=SubmissionStage.NOT_APPLICABLE,
+        help_text=_("Where the device stands with its premarket submission, as the manufacturer records it."))
+    patch_cycle_days = models.PositiveIntegerField(
+        _("Routine Update Interval (Days)"), null=True, blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(PATCH_CYCLE_MAX_DAYS)],
+        help_text=_("How often routine security updates are released for the device (section 524B(b)(2)(A))."))
+    patch_cycle_rationale = models.TextField(
+        _("Update Interval Rationale"), blank=True, default="",
+        help_text=_("Why that interval fits the device and its risk."))
     pci_scope_confirmed_at = models.DateTimeField(_("Scope Confirmed At"), null=True, blank=True)
     pci_scope_confirmed_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                                related_name="+", verbose_name=_("Scope Confirmed By"))

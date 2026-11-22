@@ -44,6 +44,7 @@ def regulatory_profile(request, product_id):
     return render(request, "pro/compliance/regulatory_profile.html", {
         "product": product, "profile": profile, "form": form, "editable": editable,
         "show_regulatory": settings.regulatory_profiles_enabled, "show_pci": settings.pci_dss_enabled,
+        "show_fda": regulatory.fda_fields_enabled(settings),
         "scope_confirmation_due": regulatory.scope_confirmation_due(profile),
     })
 
@@ -73,7 +74,8 @@ def regulatory_settings(request):
         regulatory.save_settings(request.user, regulatory_profiles_enabled=form.cleaned_data["regulatory_profiles_enabled"],
                                  pci_dss_enabled=form.cleaned_data["pci_dss_enabled"],
                                  eu_evidence_packs_enabled=form.cleaned_data["eu_evidence_packs_enabled"],
-                                 certification_catalogs_enabled=form.cleaned_data["certification_catalogs_enabled"])
+                                 certification_catalogs_enabled=form.cleaned_data["certification_catalogs_enabled"],
+                                 fda_cyber_device_pack_enabled=form.cleaned_data["fda_cyber_device_pack_enabled"])
         messages.success(request, _("Regulatory Profile settings saved."))
         return redirect("pro_regulatory_settings")
     return render(request, "pro/compliance/regulatory_settings.html", {
