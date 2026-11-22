@@ -3,7 +3,7 @@
 {% block pro_page_key %}regulatory-settings{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profiles" %}{% endblock %}
-{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records, evidence packs and control catalogs that use them. Only superusers can turn them on or off." %}{% endblock %}
+{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records, evidence packs and control catalogs that use them, and Federal Compliance. Only superusers can turn them on or off." %}{% endblock %}
 {% block pro_content %}
 <form method="post" class="flex flex-col gap-4" novalidate>
 {% csrf_token %}
@@ -93,6 +93,24 @@
             </div>
         {% endwith %}
         <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning the FDA Cyber Device Pack off, or Regulatory Profiles off, hides its pages, the bill of materials export and the profile's FDA fields, and keeps every saved value, override and pack." %}</p></div>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-federal-settings-title" data-pro-federal-settings>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-federal-settings-title">{% trans "Federal Compliance" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.federal_compliance_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-federal-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-federal-settings-help">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Federal Compliance does not need Regulatory Profiles. Turning it off hides its pages and exports and keeps every FedRAMP profile, item detail and snapshot." %}</p></div>
     </div>
 </section>
 {% if saved and saved.updated_by %}

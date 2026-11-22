@@ -62,7 +62,8 @@ def set_profiles_enabled(enabled, user):
 def save_settings(user, **switches):
     """
     Save switches (``regulatory_profiles_enabled``, ``pci_dss_enabled``, ``eu_evidence_packs_enabled``,
-    ``certification_catalogs_enabled``, ``fda_cyber_device_pack_enabled``). Superusers only.
+    ``certification_catalogs_enabled``, ``fda_cyber_device_pack_enabled``, ``federal_compliance_enabled``). Superusers
+    only.
     """
     with transaction.atomic():
         row = ComplianceSettings.objects.select_for_update().filter(pk=1).first() or ComplianceSettings(pk=1)

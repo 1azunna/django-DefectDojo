@@ -291,3 +291,38 @@ CERT_SUMMARY_MAX_LENGTH = 160  # a certification control summary is a short desc
 DEVICE_IDENTIFIER_LENGTH = 100
 PATCH_CYCLE_MAX_DAYS = 3650
 MAX_INVENTORY_COMPONENTS = 2000  # inventory rows read per cyber device; the page and the SBOM say when it is truncated
+
+# Federal Compliance (PRO-FEATURE-MAP 6.8 part A): FedRAMP POA&M items, the monthly ConMon workbook and OSCAL POA&M.
+
+
+class FedrampImpactLevel(models.TextChoices):
+    LI_SAAS = "li_saas", _("LI-SaaS")
+    LOW = "low", _("Low")
+    MODERATE = "moderate", _("Moderate")
+    HIGH = "high", _("High")
+
+
+class ScanItemPolicy(models.TextChoices):
+
+    """Pro's Scan Item Policy: which open items the deliverables (snapshot workbook and OSCAL) carry."""
+
+    ALL_OPEN = "all_open", _("Include All Open Items")
+    PAST_DUE_ONLY = "past_due_only", _("Past-Due Items Only (ConMon Minimum)")
+
+
+# DefectDojo severity -> FedRAMP risk rating. The POA&M template's rating list is Low, Moderate and High, and FedRAMP
+# remediates Critical with High; Info is not a POA&M item.
+FEDRAMP_RISK_BY_SEVERITY = {"Critical": "High", "High": "High", "Medium": "Moderate", "Low": "Low"}
+# The template's Scheduled Completion Date: Original Detection Date plus these calendar days.
+FEDRAMP_REMEDIATION_DAYS = {"High": 30, "Moderate": 90, "Low": 180}
+POAM_PREFIX_LENGTH = 10
+POAM_DEFAULT_PREFIX = "V"
+FEDRAMP_TEXT_LENGTH = 300
+OSCAL_HREF_LENGTH = 500
+MAX_POAM_ITEMS = 5000  # items per workbook tab and per OSCAL document; the deliverable says when more exist
+MAX_POAM_ASSET_IDS = 20  # asset identifiers listed per item
+MAX_FEDRAMP_INVENTORY_ROWS = 2000
+POAM_ITEMS_PER_PAGE = 25
+MAX_POAM_SNAPSHOTS_LISTED = 24
+MAX_FEDRAMP_SEARCH_RESULTS = 20
+EXCEL_CELL_LIMIT = 32000  # Excel refuses a cell over 32,767 characters

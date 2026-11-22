@@ -1,0 +1,11 @@
+{% load i18n %}
+{% comment %}One asset's Federal Compliance tabs; ``tab`` is "items", "snapshots" or "profile". CMMC and Coverage are part B (not yet available).{% endcomment %}
+<nav class="dd-tabs" role="tablist" aria-label="{% trans 'Federal Compliance' %}" data-pro-fedramp-tabs>
+    {% if tracked|default:True %}
+    <a class="dd-tab{% if tab == 'items' %} is-active{% endif %}" role="tab" aria-selected="{% if tab == 'items' %}true{% else %}false{% endif %}" href="{% url 'pro_fedramp_items' product.id %}">{% trans "POA&M Items" %}</a>
+    <a class="dd-tab{% if tab == 'snapshots' %} is-active{% endif %}" role="tab" aria-selected="{% if tab == 'snapshots' %}true{% else %}false{% endif %}" href="{% url 'pro_fedramp_snapshots' product.id %}">{% trans "Snapshots" %}</a>
+    {% endif %}
+    <a class="dd-tab{% if tab == 'profile' %} is-active{% endif %}" role="tab" aria-selected="{% if tab == 'profile' %}true{% else %}false{% endif %}" href="{% url 'pro_fedramp_profile' product.id %}">{% trans "Profile" %}</a>
+    <span class="dd-tab opacity-40" role="tab" aria-disabled="true" aria-selected="false" title="{% trans 'Not yet available' %}" data-pro-fedramp-unavailable="cmmc">{% trans "CMMC" %} <span class="sr-only">({% trans "not yet available" %})</span></span>
+    <span class="dd-tab opacity-40" role="tab" aria-disabled="true" aria-selected="false" title="{% trans 'Not yet available' %}" data-pro-fedramp-unavailable="coverage">{% trans "Coverage" %} <span class="sr-only">({% trans "not yet available" %})</span></span>
+</nav>

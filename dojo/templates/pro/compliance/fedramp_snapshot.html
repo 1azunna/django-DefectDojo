@@ -1,0 +1,50 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}A frozen POA&M snapshot (dojo.pro.compliance.models.PoamSnapshot): its header, counts and items as generated.{% endcomment %}
+{% block pro_page_key %}fedramp-snapshot{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name period=data.period %}POA&M Snapshot {{ period }}: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with at=data.generated_at by=data.generated_by %}Generated {{ at }} by {{ by }}{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_fedramp_snapshots' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Snapshots" %}</a>
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_fedramp_snapshot_workbook' snapshot.id %}" data-pro-fedramp-workbook><i class="fa-solid fa-file-excel" aria-hidden="true"></i> {% trans "Excel" %}</a>
+    {% if data.open or data.closed %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_fedramp_snapshot_oscal' snapshot.id %}"><i class="fa-solid fa-file-code" aria-hidden="true"></i> {% trans "OSCAL" %}</a>{% endif %}
+    {% if can_edit %}<form method="post" action="{% url 'pro_fedramp_snapshot_delete' snapshot.id %}" class="m-0" data-pro-confirm-dialog="{% trans 'Delete this snapshot? Its history stays in the Audit Log.' %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger" data-pro-fedramp-snapshot-delete>{% trans "Delete" %}</button></form>{% endif %}
+{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ data.notice }}</p></div>
+<section class="dd-card" aria-labelledby="pro-fedramp-snapshot-summary" data-pro-fedramp-snapshot>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-snapshot-summary">{% trans "Summary" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="flex flex-wrap gap-2">
+            <span class="dd-tag dd-tag--neutral" data-metric="open">{% trans "Open Items" %}: <span class="tabular-nums">{{ data.metrics.open }}</span></span>
+            <span class="dd-tag {% if data.metrics.late %}dd-tag--danger{% else %}dd-tag--neutral{% endif %}" data-metric="late">{% trans "Late Items" %}: <span class="tabular-nums">{{ data.metrics.late }}</span></span>
+            <span class="dd-tag dd-tag--neutral" data-metric="completed">{% trans "Completed in Period" %}: <span class="tabular-nums">{{ data.metrics.completed }}</span></span>
+            <span class="dd-tag dd-tag--neutral">{% trans "Inventory Rows" %}: <span class="tabular-nums">{{ data.inventory.rows|length }}</span></span>
+        </div>
+        <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 m-0 text-sm">
+            <div><dt class="text-text-muted">{% trans "Cloud Service Provider" %}</dt><dd class="m-0">{{ data.profile.csp_name|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Cloud Service Offering" %}</dt><dd class="m-0">{{ data.profile.system_name|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Impact Level" %}</dt><dd class="m-0">{{ data.profile.impact_level|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Template" %}</dt><dd class="m-0">{{ data.template_version }}</dd></div>
+        </dl>
+        <p class="text-sm text-text-muted m-0">{% blocktrans with columns=blank_columns|join:", " %}Left blank because DefectDojo holds no such data: {{ columns }}.{% endblocktrans %}{% if data.open_truncated or data.closed_truncated or data.inventory.truncated %} {% trans "Some lists are truncated; see the workbook's Notes tab." %}{% endif %}</p>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-fedramp-snapshot-open">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-snapshot-open">{% trans "Open POA&M Items" %}</h2><span class="dd-tag dd-tag--neutral tabular-nums">{{ data.open|length }}</span></div>
+    <div class="dd-card__body">{% include "pro/compliance/_fedramp_snapshot_rows.html" with rows=data.open %}</div>
+</section>
+<section class="dd-card" aria-labelledby="pro-fedramp-snapshot-closed">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-snapshot-closed">{% trans "Closed POA&M Items" %}</h2><span class="dd-tag dd-tag--neutral tabular-nums">{{ data.closed|length }}</span></div>
+    <div class="dd-card__body">{% include "pro/compliance/_fedramp_snapshot_rows.html" with rows=data.closed %}</div>
+</section>
+<dialog class="dd-dialog m-auto" id="pro-confirm" aria-labelledby="pro-confirm-title" data-pro-confirm-box>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-confirm-title">{% trans "Please Confirm" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-dialog-close aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+    <div class="dd-dialog__body"><p class="m-0" data-pro-confirm-message></p></div>
+    <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-dialog-close>{% trans "Cancel" %}</button><button type="button" class="dd-btn dd-btn--danger" data-pro-confirm-ok>{% trans "Confirm" %}</button></div>
+</dialog>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

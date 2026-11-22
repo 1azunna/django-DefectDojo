@@ -130,6 +130,12 @@ def _certification_catalogs(ctx: NavContext) -> bool:
     return ctx.authenticated and catalogs_enabled(ctx.compliance_settings)
 
 
+def _federal_compliance(ctx: NavContext) -> bool:
+    # The Federal Compliance views' own check: they 404 while it is off (dojo.pro.compliance.fedramp.federal_enabled).
+    from dojo.pro.compliance.fedramp import federal_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and federal_enabled(ctx.compliance_settings)
+
+
 def _fda_cyber_device_pack(ctx: NavContext) -> bool:
     # The FDA Cyber Device Pack views' own check: they 404 unless both it and Regulatory Profiles are on
     # (dojo.pro.compliance.fda.fda_enabled).
@@ -326,6 +332,12 @@ def _act() -> NavSection:
                 active_for=("pro_fda_asset", "pro_fda_inventory", "pro_fda_override", "pro_fda_pack"),
                 visible=_fda_cyber_device_pack,
                 keywords=("fda", "524b", "cyber device", "medical device", "sbom", "cyclonedx", "premarket")),
+        # The viewer's tracked assets; the pages are a 404 while the switch is off.
+        NavItem("federal_compliance", _("Federal Compliance"), "fa-flag-usa", ("pro_fedramp_assets",),
+                active_for=("pro_fedramp_items", "pro_fedramp_item", "pro_fedramp_profile", "pro_fedramp_snapshots",
+                            "pro_fedramp_snapshot"),
+                visible=_federal_compliance,
+                keywords=("fedramp", "poa&m", "poam", "conmon", "continuous monitoring", "oscal", "ato")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

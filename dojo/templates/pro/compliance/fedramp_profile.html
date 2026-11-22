@@ -1,0 +1,46 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}An asset's FedRAMP profile (Pro's Compliance Profile): read by viewers, edited with asset edit permission.{% endcomment %}
+{% block pro_page_key %}fedramp-profile{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}FedRAMP Profile: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "The asset is one system boundary. These names and identifiers are copied into the POA&M workbook and the OSCAL export." %}{% endblock %}
+{% block pro_content %}
+{% include "pro/compliance/_fedramp_tabs.html" %}
+<section class="dd-card" aria-labelledby="pro-fedramp-profile-title" data-pro-fedramp-profile>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-profile-title">{% trans "FedRAMP Profile" %}</h2>
+        {% if tracked %}<span class="dd-tag dd-tag--ok">{% trans "Tracked" %}</span>{% else %}<span class="dd-tag dd-tag--neutral">{% trans "Not tracked" %}</span>{% endif %}</div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if form %}
+        <form method="post" class="grid grid-cols-1 md:grid-cols-2 gap-4" novalidate data-pro-fedramp-profile-form>
+            {% csrf_token %}
+            {% for field in form %}
+                <div class="flex flex-col gap-1{% if field.name == 'enabled' or field.name == 'oscal_ssp_href' %} md:col-span-2{% endif %}">
+                    {% if field.field.widget.input_type == 'checkbox' %}
+                        <label class="flex items-center gap-2 m-0" for="{{ field.id_for_label }}">{{ field }} <span class="font-semibold">{{ field.label }}</span></label>
+                    {% else %}
+                        <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span aria-hidden="true">*</span>{% endif %}</label>
+                        {{ field }}
+                    {% endif %}
+                    {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            {% endfor %}
+            {% for error in form.non_field_errors %}<small class="dd-field-error md:col-span-2">{{ error }}</small>{% endfor %}
+            <div class="flex flex-wrap gap-2 md:col-span-2"><button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button></div>
+        </form>
+        {% else %}
+        <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 m-0 text-sm">
+            <div><dt class="text-text-muted">{% trans "POA&M ID Prefix" %}</dt><dd class="m-0">{{ profile.poam_prefix }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Impact Level" %}</dt><dd class="m-0">{{ profile.get_impact_level_display|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Cloud Service Provider" %}</dt><dd class="m-0">{{ profile.csp_name|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Cloud Service Offering" %}</dt><dd class="m-0">{{ profile.system_name|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "FedRAMP System Identifier" %}</dt><dd class="m-0">{{ profile.system_id|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Default Point of Contact" %}</dt><dd class="m-0">{{ profile.default_poc|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Scan Item Policy" %}</dt><dd class="m-0">{{ profile.get_scan_item_policy_display }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "OSCAL SSP Reference" %}</dt><dd class="m-0 break-all">{{ profile.oscal_ssp_href|default:"-" }}</dd></div>
+        </dl>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

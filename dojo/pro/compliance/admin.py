@@ -7,9 +7,12 @@ from dojo.pro.compliance.models import (
     CraSuggestionDismissal,
     EuEvidenceOverride,
     EuEvidencePack,
+    FedrampProfile,
     FrameworkPresetApplication,
     FrameworkPresetChange,
     PciAsvScan,
+    PoamItemDetail,
+    PoamSnapshot,
     RegulatoryProfile,
     ScanCadencePolicy,
     ScanCadenceStatus,
@@ -131,6 +134,34 @@ class EuEvidencePackAdmin(admin.ModelAdmin):
     list_display = ("id", "product", "catalog", "catalog_version", "generated_at", "generated_by")
     list_filter = ("catalog",)
     readonly_fields = [f.name for f in EuEvidencePack._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(FedrampProfile)
+class FedrampProfileAdmin(admin.ModelAdmin):
+    list_display = ("id", "product", "enabled", "poam_prefix", "impact_level", "updated_by", "updated_at")
+    list_filter = ("enabled", "impact_level")
+    raw_id_fields = ("product", "updated_by")
+
+
+@admin.register(PoamItemDetail)
+class PoamItemDetailAdmin(admin.ModelAdmin):
+    list_display = ("id", "finding", "vendor_dependency", "updated_by", "updated")
+    raw_id_fields = ("finding", "updated_by")
+
+
+@admin.register(PoamSnapshot)
+class PoamSnapshotAdmin(admin.ModelAdmin):
+
+    """Read-only: a snapshot is frozen when the Federal Compliance page generates it."""
+
+    list_display = ("id", "product", "period", "generated_at", "generated_by")
+    readonly_fields = [f.name for f in PoamSnapshot._meta.fields]
 
     def has_add_permission(self, request):
         return False

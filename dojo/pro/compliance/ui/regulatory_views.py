@@ -75,7 +75,8 @@ def regulatory_settings(request):
                                  pci_dss_enabled=form.cleaned_data["pci_dss_enabled"],
                                  eu_evidence_packs_enabled=form.cleaned_data["eu_evidence_packs_enabled"],
                                  certification_catalogs_enabled=form.cleaned_data["certification_catalogs_enabled"],
-                                 fda_cyber_device_pack_enabled=form.cleaned_data["fda_cyber_device_pack_enabled"])
+                                 fda_cyber_device_pack_enabled=form.cleaned_data["fda_cyber_device_pack_enabled"],
+                                 federal_compliance_enabled=form.cleaned_data["federal_compliance_enabled"])
         messages.success(request, _("Regulatory Profile settings saved."))
         return redirect("pro_regulatory_settings")
     return render(request, "pro/compliance/regulatory_settings.html", {

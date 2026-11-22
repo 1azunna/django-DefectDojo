@@ -1,0 +1,76 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Federal Compliance: the tracked assets the viewer may see (dojo.pro.compliance.fedramp.asset_rows) with their open
+and overdue POA&M items and latest snapshot, and a bounded search to open an untracked asset's FedRAMP profile.
+{% endcomment %}
+{% block pro_page_key %}fedramp-assets{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% trans "Federal Compliance" %}{% endblock %}
+{% block pro_subtitle %}{% trans "FedRAMP POA&M items from each tracked asset's findings, the monthly ConMon workbook as dated snapshots, and an OSCAL POA&M export, prepared from DefectDojo's records for the provider's own submission." %}{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info" data-pro-fedramp-notice><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ notice }}</p></div>
+<section class="dd-card" aria-labelledby="pro-fedramp-assets-title" data-pro-fedramp-assets>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-fedramp-assets-title">{% trans "Tracked Systems" %}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ page.paginator.count }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% blocktrans with asset=labels.ASSET_LABEL %}Each {{ asset }} is one system boundary. It appears here once Track POA&M is on in its FedRAMP profile.{% endblocktrans %}</p>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{% trans "Cloud Service Offering" %}</th>
+                    <th scope="col">{% trans "Impact Level" %}</th>
+                    <th scope="col" class="text-right">{% trans "Open" %}</th>
+                    <th scope="col" class="text-right">{% trans "Overdue" %}</th>
+                    <th scope="col">{% trans "Latest Snapshot (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for product in rows %}
+                    <tr data-product-id="{{ product.id }}">
+                        <td><a href="{% url 'pro_fedramp_items' product.id %}">{{ product.name }}</a> <span class="block text-xs text-text-muted">{{ product.prod_type.name }}</span></td>
+                        <td>{{ product.pro_fedramp_profile.system_name|default:"-" }}</td>
+                        <td>{{ product.pro_fedramp_profile.get_impact_level_display|default:"-" }}</td>
+                        <td class="text-right tabular-nums" data-count="open">{{ product.poam.open }}</td>
+                        <td class="text-right tabular-nums" data-count="overdue">{% if product.poam.overdue %}<span class="dd-tag dd-tag--danger">{{ product.poam.overdue }}</span>{% else %}0{% endif %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if product.latest_snapshot %}{{ product.latest_snapshot|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None yet" %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if page.has_other_pages %}
+        <nav class="flex items-center gap-2 text-sm" aria-label="{% trans 'Pagination' %}">
+            {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.previous_page_number }}">{% trans "Previous" %}</a>{% endif %}
+            <span class="text-text-muted">{% blocktrans with number=page.number total=page.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+            {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.next_page_number }}">{% trans "Next" %}</a>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="dd-empty"><i class="fa-solid fa-flag-usa dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No tracked system you can see yet." %}</p><p class="dd-empty__text">{% trans "Find an asset below and turn on Track POA&M in its FedRAMP profile." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-fedramp-add-title" data-pro-fedramp-search>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-add-title">{% blocktrans with asset=labels.ASSET_LABEL %}Track an {{ asset }}{% endblocktrans %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <form method="get" class="flex flex-wrap items-end gap-2 m-0">
+            <div class="flex flex-col gap-1 grow">
+                <label class="font-semibold m-0" for="pro-fedramp-q">{% blocktrans with asset=labels.ASSET_LABEL %}{{ asset }} name{% endblocktrans %}</label>
+                <input type="search" id="pro-fedramp-q" name="q" value="{{ search }}" class="dd-input w-full" maxlength="100">
+            </div>
+            <button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Search" %}</button>
+        </form>
+        {% if search %}
+            {% if matches %}
+            <ul class="m-0 pl-0 list-none flex flex-col gap-1">
+                {% for product in matches %}<li data-match-id="{{ product.id }}"><a href="{% url 'pro_fedramp_profile' product.id %}">{{ product.name }}</a> <span class="text-xs text-text-muted">{{ product.prod_type.name }}</span></li>{% endfor %}
+            </ul>
+            {% else %}<p class="text-sm text-text-muted m-0">{% trans "No untracked asset you can see matches." %}</p>{% endif %}
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

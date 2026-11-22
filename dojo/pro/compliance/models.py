@@ -6,6 +6,8 @@ turns profiles on. A CRA report records what people did about one Article 14 obl
 says that anything was sent to an authority on its own. A Targeted Risk Analysis and a PCI ASV scan record are what
 people entered for PCI DSS; neither says that anything is compliant. An EU evidence override is what an assessor
 recorded for one control of a CRA or DORA catalog, and an EU evidence pack is a dated, frozen copy of that evidence.
+A FedRAMP profile, POA&M item details and POA&M snapshots are what people recorded for Federal Compliance and a frozen
+copy of the POA&M; none says that anything is authorized or compliant.
 """
 import pghistory
 from django.core.exceptions import ValidationError
@@ -29,13 +31,17 @@ from dojo.pro.compliance.constants import (
     EU_CONTROL_ID_LENGTH,
     EU_REFERENCE_LENGTH,
     EVIDENCE_CATALOG_CHOICES,
+    FEDRAMP_TEXT_LENGTH,
     MAX_DAYS,
     NAME_LENGTH,
+    OSCAL_HREF_LENGTH,
     PATCH_CYCLE_MAX_DAYS,
     PCI_IN_SCOPE,
     PCI_REQUIREMENT_DEFAULT,
     PCI_REQUIREMENT_LENGTH,
     PCI_TEXT_LENGTH,
+    POAM_DEFAULT_PREFIX,
+    POAM_PREFIX_LENGTH,
     SCOPE_SELECTOR,
     SECURITY_CONTACT_LENGTH,
     SELECTORS,
@@ -45,11 +51,13 @@ from dojo.pro.compliance.constants import (
     CraReportKind,
     CraStage,
     EuOverrideStatus,
+    FedrampImpactLevel,
     PciComponentKind,
     PciScope,
     PresetChangeAction,
     PresetChangeKind,
     PresetStatus,
+    ScanItemPolicy,
     Scope,
     SubmissionStage,
 )
@@ -179,6 +187,12 @@ class ComplianceSettings(models.Model):
                     "inventory and CycloneDX export, assessor overrides and dated packs. Needs Regulatory Profiles. "
                     "It collects evidence for the manufacturer's submission team; it does not decide clearance, "
                     "approval or compliance."))
+    federal_compliance_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable Federal Compliance"),
+        help_text=_("Show Federal Compliance under Act: each tracked asset's FedRAMP POA&M items from its findings, "
+                    "item details, the monthly ConMon workbook as dated snapshots and an OSCAL POA&M export. It "
+                    "prepares material from DefectDojo's records for the provider's own submission; it does not "
+                    "decide authorization or compliance."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -600,5 +614,124 @@ class EuEvidencePack(models.Model):
     def save(self, *args, **kwargs):
         if not self._state.adding:
             msg = "An EU evidence pack is immutable once saved."
+            raise ValidationError(msg)
+        super().save(*args, **kwargs)
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class FedrampProfile(models.Model):
+
+    """
+    Pro's per-asset Compliance Profile for FedRAMP: the asset is one system boundary, and Track POA&M lists it under
+    Federal Compliance. The names and identifiers are the provider's own, copied into the deliverables.
+    """
+
+    product = models.OneToOneField("dojo.Product", on_delete=models.CASCADE, related_name="pro_fedramp_profile")
+    enabled = models.BooleanField(_("Track POA&M"), default=False,
+                                  help_text=_("List this asset under Federal Compliance and derive POA&M items from "
+                                              "its findings."))
+    poam_prefix = models.CharField(
+        _("POA&M ID Prefix"), max_length=POAM_PREFIX_LENGTH, default=POAM_DEFAULT_PREFIX,
+        validators=[RegexValidator(r"^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                                   _("Use letters, digits, hyphens and underscores, starting with a letter or digit."))],
+        help_text=_("Each item's POA&M ID is this prefix, a hyphen and the finding's ID."))
+    impact_level = models.CharField(_("Impact Level"), max_length=10, choices=FedrampImpactLevel.choices, blank=True,
+                                    default="")
+    csp_name = models.CharField(_("Cloud Service Provider"), max_length=FEDRAMP_TEXT_LENGTH, blank=True, default="")
+    system_name = models.CharField(_("Cloud Service Offering"), max_length=FEDRAMP_TEXT_LENGTH, blank=True,
+                                   default="", help_text=_("The system or offering name, as in the SSP."))
+    system_id = models.CharField(_("FedRAMP System Identifier"), max_length=100, blank=True, default="")
+    default_poc = models.CharField(_("Default Point of Contact"), max_length=FEDRAMP_TEXT_LENGTH, blank=True,
+                                   default="", help_text=_("Used for items with no point of contact of their own."))
+    scan_item_policy = models.CharField(_("Scan Item Policy"), max_length=16, choices=ScanItemPolicy.choices,
+                                        default=ScanItemPolicy.ALL_OPEN,
+                                        help_text=_("Which open items the snapshot workbook and the OSCAL export "
+                                                    "carry. The POA&M Items page always lists every item."))
+    oscal_ssp_href = models.CharField(_("OSCAL SSP Reference"), max_length=OSCAL_HREF_LENGTH, blank=True, default="",
+                                      help_text=_("Where the OSCAL system security plan is kept, written into the "
+                                                  "export's import-ssp. DefectDojo does not open it."))
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("FedRAMP Profile")
+        verbose_name_plural = _("FedRAMP Profiles")
+
+    def __str__(self):
+        return f"FedRAMP profile of {self.product_id}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class PoamItemDetail(models.Model):
+
+    """What people entered for one finding's POA&M item: who resolves it, the plan and milestones, vendor dependency."""
+
+    finding = models.OneToOneField("dojo.Finding", on_delete=models.CASCADE, related_name="pro_poam_detail")
+    point_of_contact = models.CharField(_("Point of Contact"), max_length=FEDRAMP_TEXT_LENGTH, blank=True, default="")
+    resources_required = models.TextField(_("Resources Required"), blank=True, default="")
+    remediation_plan = models.TextField(_("Remediation Plan"), blank=True, default="",
+                                        help_text=_("The plan to resolve the weakness, with its planned milestones "
+                                                    "and dates."))
+    vendor_dependency = models.BooleanField(_("Vendor Dependency"), default=False,
+                                            help_text=_("Remediation depends on a downstream vendor."))
+    last_vendor_checkin = models.DateField(_("Last Vendor Check-in Date"), null=True, blank=True)
+    vendor_product_name = models.CharField(_("Vendor Dependent Product Name"), max_length=FEDRAMP_TEXT_LENGTH,
+                                           blank=True, default="")
+    comments = models.TextField(_("Comments"), blank=True, default="")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("POA&M Item Detail")
+        verbose_name_plural = _("POA&M Item Details")
+
+    def __str__(self):
+        return f"POA&M details of finding {self.finding_id}"
+
+    def clean(self):
+        # The template: the vendor's product is required with a vendor dependency and left blank without one.
+        if self.vendor_dependency and not self.vendor_product_name.strip():
+            raise ValidationError({"vendor_product_name": _("Name the vendor's product for a vendor dependency.")})
+        if not self.vendor_dependency and (self.vendor_product_name.strip() or self.last_vendor_checkin):
+            raise ValidationError({"vendor_dependency": _("Vendor fields need a vendor dependency.")})
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class PoamSnapshot(models.Model):
+
+    """
+    A dated, frozen copy of one asset's POA&M for a ConMon month: the profile header, the Open and Closed items, an
+    inventory and the counts, as JSON. Never changed after it is saved (``save`` refuses); it can only be deleted.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_poam_snapshots")
+    period = models.DateField(_("Period"), help_text=_("The first day of the ConMon month."))
+    generated_at = models.DateTimeField(_("Generated At"))
+    generated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    data = models.JSONField()
+
+    class Meta:
+        verbose_name = _("POA&M Snapshot")
+        verbose_name_plural = _("POA&M Snapshots")
+        ordering = ("-generated_at", "-id")
+        indexes = [models.Index(fields=("product", "generated_at"), name="pro_poam_snap_prod_idx")]
+
+    def __str__(self):
+        return f"POA&M snapshot of {self.product_id} for {self.period:%Y-%m}"
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            msg = "A POA&M snapshot is immutable once saved."
             raise ValidationError(msg)
         super().save(*args, **kwargs)

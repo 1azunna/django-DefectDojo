@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from django import forms
 from django.utils import timezone
@@ -12,7 +12,9 @@ from dojo.pro.compliance.models import (
     ComplianceSettings,
     CraReport,
     EuEvidenceOverride,
+    FedrampProfile,
     PciAsvScan,
+    PoamItemDetail,
     RegulatoryProfile,
     ScanCadencePolicy,
     TargetedRiskAnalysis,
@@ -113,7 +115,7 @@ class ComplianceSettingsForm(forms.ModelForm):
     class Meta:
         model = ComplianceSettings
         fields = ("regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled",
-                  "certification_catalogs_enabled", "fda_cyber_device_pack_enabled")
+                  "certification_catalogs_enabled", "fda_cyber_device_pack_enabled", "federal_compliance_enabled")
 
     def clean(self):
         cleaned = super().clean()
@@ -127,6 +129,71 @@ class ComplianceSettingsForm(forms.ModelForm):
             self.add_error("fda_cyber_device_pack_enabled",
                            _("FDA Cyber Device Pack reads the Regulatory Profile: turn on Regulatory Profiles too."))
         return cleaned
+
+
+class FedrampProfileForm(forms.ModelForm):
+
+    """An asset's FedRAMP profile (Pro's Compliance Profile): asset edit permission."""
+
+    class Meta:
+        model = FedrampProfile
+        fields = ("enabled", "poam_prefix", "impact_level", "csp_name", "system_name", "system_id", "default_poc",
+                  "scan_item_policy", "oscal_ssp_href")
+        widgets = {
+            "enabled": forms.CheckboxInput(attrs={"class": "dd-checkbox"}),
+            "poam_prefix": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "impact_level": forms.Select(attrs={"class": "dd-select w-full", "data-dd-search": "false"}),
+            "csp_name": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "system_name": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "system_id": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "default_poc": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "scan_item_policy": forms.Select(attrs={"class": "dd-select w-full", "data-dd-search": "false"}),
+            "oscal_ssp_href": forms.TextInput(attrs={"class": "dd-input w-full"}),
+        }
+
+    def clean_oscal_ssp_href(self):
+        value = (self.cleaned_data.get("oscal_ssp_href") or "").strip()
+        if value and any(char.isspace() for char in value):
+            raise forms.ValidationError(_("A reference has no spaces."))
+        return value
+
+
+class PoamItemDetailForm(forms.ModelForm):
+
+    """What people enter for one POA&M item; the vendor's product is required with a vendor dependency."""
+
+    class Meta:
+        model = PoamItemDetail
+        fields = ("point_of_contact", "resources_required", "remediation_plan", "vendor_dependency",
+                  "last_vendor_checkin", "vendor_product_name", "comments")
+        widgets = {
+            "point_of_contact": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "resources_required": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 3}),
+            "remediation_plan": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 5}),
+            "vendor_dependency": forms.CheckboxInput(attrs={"class": "dd-checkbox"}),
+            "last_vendor_checkin": forms.DateInput(attrs={"class": "dd-input w-full", "type": "date"},
+                                                   format="%Y-%m-%d"),
+            "vendor_product_name": forms.TextInput(attrs={"class": "dd-input w-full"}),
+            "comments": forms.Textarea(attrs={"class": "dd-input w-full", "rows": 3}),
+        }
+
+
+class PoamSnapshotForm(forms.Form):
+
+    """The ConMon month a snapshot is generated for (YYYY-MM)."""
+
+    period = forms.CharField(label=_("Period"), max_length=7,
+                             widget=forms.TextInput(attrs={"class": "dd-input", "type": "month"}))
+
+    def clean_period(self):
+        value = self.cleaned_data["period"].strip()
+        try:
+            period = datetime.strptime(value, "%Y-%m").date()
+        except ValueError as error:
+            raise forms.ValidationError(_("Enter a month as YYYY-MM.")) from error
+        if period > timezone.localdate().replace(day=1) or period < date(2000, 1, 1):
+            raise forms.ValidationError(_("Choose this month or an earlier one."))
+        return period
 
 
 class EuEvidenceOverrideForm(forms.ModelForm):

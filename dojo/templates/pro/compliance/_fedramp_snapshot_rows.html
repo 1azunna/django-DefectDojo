@@ -1,0 +1,20 @@
+{% load i18n %}{% comment %}A snapshot's frozen items (plain values from dojo.pro.compliance.fedramp.items).{% endcomment %}
+{% if rows %}
+<div class="dd-table-wrap">
+    <table class="dd-table">
+        <thead><tr><th scope="col">{% trans "POA&M ID" %}</th><th scope="col">{% trans "Weakness" %}</th><th scope="col">{% trans "Risk" %}</th><th scope="col">{% trans "Detected" %}</th><th scope="col">{% trans "Scheduled Completion" %}</th><th scope="col">{% trans "Status Date" %}</th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+            <tr data-finding-id="{{ row.finding_id }}">
+                <td class="whitespace-nowrap">{{ row.poam_id }}</td>
+                <td class="break-words">{{ row.weakness_name }}{% if row.overdue %} <span class="dd-tag dd-tag--danger">{% trans "Overdue" %}</span>{% endif %}</td>
+                <td>{{ row.original_risk }}</td>
+                <td class="tabular-nums whitespace-nowrap">{{ row.detected }}</td>
+                <td class="tabular-nums whitespace-nowrap">{{ row.scheduled }}</td>
+                <td class="tabular-nums whitespace-nowrap">{{ row.status_date }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}<p class="text-sm text-text-muted m-0">{% trans "None." %}</p>{% endif %}

@@ -1,0 +1,66 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}One POA&M item: the values DefectDojo derives from the finding, and the details editors record (asset edit permission).{% endcomment %}
+{% block pro_page_key %}fedramp-item{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% blocktrans with id=item.poam_id %}POA&M Item {{ id }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ product.name }} &middot; {{ item.weakness_name }}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'view_finding' finding.id %}"><i class="fa-solid fa-bug" aria-hidden="true"></i> {% trans "Finding" %}</a>
+{% endblock %}
+{% block pro_content %}
+{% include "pro/compliance/_fedramp_tabs.html" %}
+<section class="dd-card" aria-labelledby="pro-fedramp-item-facts" data-pro-fedramp-item>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-item-facts">{% trans "From the Finding" %}</h2></div>
+    <div class="dd-card__body">
+        <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 m-0 text-sm">
+            <div><dt class="text-text-muted">{% trans "Status" %}</dt><dd class="m-0" data-item-status="{{ item.status }}">{% if item.status == 'closed' %}{% trans "Closed" %} ({{ item.closed }}){% else %}{% trans "Open" %}{% if item.overdue %} &middot; <span class="dd-tag dd-tag--danger">{% trans "Overdue" %}</span>{% endif %}{% endif %}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Original Risk Rating" %}</dt><dd class="m-0">{{ item.original_risk }} <span class="text-text-muted">({{ item.severity }})</span></dd></div>
+            <div><dt class="text-text-muted">{% trans "Original Detection Date" %}</dt><dd class="m-0 tabular-nums">{{ item.detected }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Scheduled Completion Date" %}</dt><dd class="m-0 tabular-nums">{{ item.scheduled }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Weakness Detector Source" %}</dt><dd class="m-0">{{ item.detector_source }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Weakness Source Identifier" %}</dt><dd class="m-0 break-all">{{ item.source_identifier|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Asset Identifier" %}</dt><dd class="m-0 break-all">{% for value in item.asset_identifiers %}<span class="block">{{ value }}</span>{% endfor %}</dd></div>
+            <div><dt class="text-text-muted">{% trans "CVE" %}</dt><dd class="m-0">{{ item.cves|join:", "|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "False Positive" %}</dt><dd class="m-0">{{ item.false_positive }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Operational Requirement" %}</dt><dd class="m-0">{{ item.operational_requirement }}</dd></div>
+            {% if item.deviation_rationale %}<div class="md:col-span-2"><dt class="text-text-muted">{% trans "Deviation Rationale" %}</dt><dd class="m-0 whitespace-pre-line">{{ item.deviation_rationale }}</dd></div>{% endif %}
+        </dl>
+        <p class="text-sm text-text-muted mt-3 mb-0">{% trans "Deviation requests come from the finding's false positive and risk acceptance records and read Pending: DefectDojo does not record the agency's approval." %}</p>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-fedramp-item-details">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-fedramp-item-details">{% trans "Item Details" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% if form %}
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-fedramp-item-form>
+            {% csrf_token %}
+            {% for field in form %}
+                <div class="flex flex-col gap-1">
+                    {% if field.field.widget.input_type == 'checkbox' %}
+                        <label class="flex items-center gap-2 m-0" for="{{ field.id_for_label }}">{{ field }} <span class="font-semibold">{{ field.label }}</span></label>
+                    {% else %}
+                        <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        {{ field }}
+                    {% endif %}
+                    {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            {% endfor %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_fedramp_items' product.id %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+        {% else %}
+        <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 m-0 text-sm">
+            <div><dt class="text-text-muted">{% trans "Point of Contact" %}</dt><dd class="m-0">{{ item.point_of_contact|default:"-" }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Vendor Dependency" %}</dt><dd class="m-0">{% if item.vendor_dependency %}{% trans "Yes" %} &middot; {{ item.vendor_product_name }}{% if item.last_vendor_checkin %} &middot; {{ item.last_vendor_checkin }}{% endif %}{% else %}{% trans "No" %}{% endif %}</dd></div>
+            <div class="md:col-span-2"><dt class="text-text-muted">{% trans "Remediation Plan" %}</dt><dd class="m-0 whitespace-pre-line">{{ item.remediation_plan|default:"-" }}</dd></div>
+            <div class="md:col-span-2"><dt class="text-text-muted">{% trans "Resources Required" %}</dt><dd class="m-0 whitespace-pre-line">{{ item.resources_required|default:"-" }}</dd></div>
+            <div class="md:col-span-2"><dt class="text-text-muted">{% trans "Comments" %}</dt><dd class="m-0 whitespace-pre-line">{{ item.comments|default:"-" }}</dd></div>
+        </dl>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

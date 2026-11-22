@@ -53,18 +53,20 @@ class ShellNavHiddenMeansDeniedTests(DojoTestCase):
     def setUp(self):
         System_Settings.objects.update(**dict.fromkeys(FEATURE_FLAGS, True))
         # The Regulatory Profiles switch gates CRA Article 14 Reports, the PCI DSS switch Targeted Risk Analyses
-        # and PCI Scan Evidence, and the EU Evidence Packs, Certification Catalogs and FDA Cyber Device Pack switches
-        # their pages, the way a feature flag would; the off states (hidden and a 404) are
+        # and PCI Scan Evidence, and the EU Evidence Packs, Certification Catalogs, FDA Cyber Device Pack and Federal
+        # Compliance switches their pages, the way a feature flag would; the off states (hidden and a 404) are
         # unittests.pro.test_compliance_cra.CraPagesTest.test_off_hides_the_nav_and_every_page_is_404,
         # unittests.pro.test_compliance_pci.PciSwitchTest.test_off_is_inert,
         # unittests.pro.test_compliance_eu.EuSwitchTest.test_off_is_inert,
-        # unittests.pro.test_compliance_certification.CertSwitchTest.test_off_is_inert and
-        # unittests.pro.test_compliance_fda.FdaSwitchTest.test_off_is_inert.
+        # unittests.pro.test_compliance_certification.CertSwitchTest.test_off_is_inert,
+        # unittests.pro.test_compliance_fda.FdaSwitchTest.test_off_is_inert and
+        # unittests.pro.test_compliance_fedramp.FedrampSwitchTest.test_off_is_inert.
         ComplianceSettings.objects.update_or_create(pk=1, defaults={"regulatory_profiles_enabled": True,
                                                                     "pci_dss_enabled": True,
                                                                     "eu_evidence_packs_enabled": True,
                                                                     "certification_catalogs_enabled": True,
-                                                                    "fda_cyber_device_pack_enabled": True})
+                                                                    "fda_cyber_device_pack_enabled": True,
+                                                                    "federal_compliance_enabled": True})
 
     def _hidden_reversible(self, user):
         shown = {node["key"] for _section, node in services.iter_leaves(services.build_nav(user=user))}
