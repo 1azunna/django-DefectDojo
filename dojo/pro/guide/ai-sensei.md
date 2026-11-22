@@ -28,6 +28,7 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 | Sensei fix agent for dependency upgrades | P1 | L | AI Model Settings, MCP tools, repository connections | no |
 | MCP endpoint at /mcp and page parity | P2 | S | none | yes: approve one `LOGIN_EXEMPT_URLS` line in `dojo/settings/settings.dist.py` |
 | MCP toolsets: Asset Hierarchy, Reporting, Dashboards (PRO-FEATURE-MAP.md P7 7.1) | P7 | M | MCP tools | answered: Q21 (reads first, writes behind a per-toolset switch), Q18 (superuser switches, no feature flags) |
+| AI Guardrails and Prompt Activity (PRO-FEATURE-MAP.md P7 7.2) | P7 | L | none | answered: Q1 (hash, matched policy, decision, secret-redacted excerpt of at most 500 characters; 30-day purge; user API token), Q18 (superuser settings, no feature flags), Q2 (Agent Shield section waits for 7.3) |
 | Sensei code fixes and Fix With Sensei entry points | P2 | M | Sensei fix agent | no |
 | Sensei Advisor | P2 | L | AI Model Settings | no |
 | Threat Modeling | P2 | L | AI Model Settings | no |
@@ -864,6 +865,110 @@ a write tool), and whether read tool calls should be audited too (no MCP tool re
 - The page's existing POST reads `enabled` from the body: a toolset POST must not reach that branch.
 - `list_hierarchy_suggestions` presents each row for the viewer (`View.present`), as the API list does, so its cost
   grows with the page: its `limit` is capped at 25.
+
+## AI Guardrails and Prompt Activity (P7 7.2)
+
+**Pro reference.** PRO-FEATURE-MAP.md §1.3 rows "Prompt Activity" (`/ui/ai-guardrails/activity`) and "AI Guardrails"
+(`/ui/settings/ai-guardrails`), and P7 row 7.2. Read-only capture of the 3.5.200 demo (2026-11-23, every non-GET
+aborted, none sent): Prompt Activity is a daily chart (Allowed, Flagged, Asked, Redacted, Blocked) over a table with
+Time, Status, User, Agent, Flagged For, Event, Tool, Excerpt, Host, Policy and Collector (`GET
+/api/vue/ai_guardrails/events/`, empty on the demo). AI Guardrails has three tabs: Policies (Name, Mode
+monitor/enforce, Rules, Collectors, Updated; New Policy, Create Starter Policy), Collectors (Name, Policy, Agents,
+Status, Token, Last Seen) and Settings (Event Retention Days, 90 on the demo). A policy holds rules (`GET
+/api/vue/ai_guardrails/rules/catalogue/`): kinds Built-in detectors, Custom pattern, Tool or MCP server, File path,
+Command list and Package install; targets Prompts, Shell commands, Other tool input, File contents and tool output;
+actions Block, Redact, Ask the developer, Log only. Without the `agentShield` flag Pro lists Prompt Activity under
+Explore › Attack Surface after AI Inventory and AI Guardrails under Settings › Configuration, both superuser-only
+(the demo's `appNav` and `settingsNav` bundles).
+
+Owner answers: Q1 (store a hash, the matched policy, the decision and a secret-redacted excerpt of at most 500
+characters, never the full prompt; purge after 30 days by beat; the hook authenticates with the user's API token on
+`/api/v2/...`, so no login exemption), Q18 (no feature flags; any on/off is a superuser setting on the AI Guardrails
+page) and Q2 (the AGENT SHIELD section is 7.3: until then the two pages sit where Pro puts them without the flag).
+
+**Claude Code hook contract.** Source: https://code.claude.com/docs/en/hooks, read 2026-11-23. An `http` hook POSTs
+the event's JSON input with `Content-Type: application/json`; header values may name environment variables listed in
+`allowedEnvVars`; the response body uses the command-hook JSON output. A non-2xx answer, a timeout or a body that is
+not a JSON object is a non-blocking error: the action goes ahead unless the hook sets `onFailure: "block"`.
+- Input: every event carries `session_id`, `hook_event_name`, `cwd` and more; `UserPromptSubmit` adds `prompt`;
+  `PreToolUse` adds `tool_name`, `tool_input` (object) and `tool_use_id`; `PostToolUse` adds `tool_input` and
+  `tool_response`.
+- Output, block: `UserPromptSubmit` and `PostToolUse` answer `{"decision": "block", "reason": ...}`; `PreToolUse`
+  answers `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+  "permissionDecisionReason": ...}}`.
+- Output, warn: the universal `systemMessage` ("warning message shown to the user") with no decision, so the normal
+  flow continues. Output, allow: `{}`.
+
+**Build.** A new app `dojo/pro/ai_guardrails/` (label `pro_ai_guardrails`, one `# Pro:` INSTALLED_APPS line before
+`dojo.pro.rbac`, listed in `dojo/pro/urls.py` `PRO_APPS`).
+1. Models (side tables only):
+   - `GuardrailPolicy` (Pro's rule): `name`, `enabled`, `order` (lower runs first, then id), `kind` (`pattern`
+     custom regex, `secrets` built-in secret detectors, `commands` shell command blocklist), `pattern`, `detectors`
+     (detector keys), `commands` (blocklist entries, `*` wildcards), `targets` (`prompt`, `command` for the Bash
+     tool's command, `tool_input` for any other tool's input, `tool_output`; a `commands` policy checks `command`
+     only), `action` (`block`, `warn`, `log`), `message` (shown on block or warn), `users` (empty = every user),
+     `created_by`, timestamps. At most 50 policies.
+   - `PromptEvent` (the ledger): `occurred_at`, `user`, `agent` (`claude_code`), `event` (`UserPromptSubmit`,
+     `PreToolUse`, `PostToolUse`), `target`, `tool_name`, `session_id`, `decision` (`block`, `warn`, `log`),
+     `policy` (SET_NULL) and `policy_name` (kept after the policy is deleted), `content_hash`, `excerpt` (at most 500
+     characters). No other content is stored.
+   - `GuardrailSettings` (singleton): `record_excerpts` (default on). Retention is fixed at 30 days (Q1) and shown,
+     not edited.
+2. Hook endpoint `POST /api/v2/ai_guardrails/claude_code/hook/` (`pro_ai_guardrails_claude_code_hook`), mounted with
+   `path()` in `ui/urls.py` as the MCP endpoint is (never on the v2 router, whose CRUD test would refuse it), no schema.
+   - Authentication: a user API token (`Authorization: Token <key>`, OSS `ExpiringTokenAuthentication`, only while
+     `DD_API_TOKENS_ENABLED`) or a service user token. No session authentication, so no CSRF and no cookie use; no
+     token or a bad one answers 401. The path is already under the `api/v2/` login exemption.
+   - Request limits: body at most 1 MiB (413), a JSON object (400), `hook_event_name` one of the three events (400),
+     `prompt` a string for `UserPromptSubmit`, `tool_name` a string of at most 200 characters and `tool_input` an
+     object for the tool events, `session_id` a string of at most 200 characters when present. Other keys are
+     ignored, because Claude Code adds input fields between versions. An error names the field, never its value.
+   - Evaluation runs in the request (no Celery): the enabled policies that apply to the token's user, in order, one
+     query. Text checked: the prompt; the Bash tool's `command`; any other tool's input or the tool response as
+     compact JSON. Built-in detectors and command lists read the first 32,768 characters; custom patterns the first
+     5,000 (`dojo.pro.rules.conditions.check_regex`'s subject limit). The first `block` match stops evaluation and
+     decides; otherwise `warn` beats `log`, and the earliest matching policy of the winning action is recorded.
+   - Patterns are compiled once per pattern string (cached) and pass `check_regex` (at most 200 characters, no
+     nested or alternating repeats, no backreferences, at most one open-ended repeat unless anchored). The built-in
+     detectors use bounded repeats only. A cost test bounds the worst case.
+   - Answer: the Claude Code output above. A matched event writes one `PromptEvent`; an event with no match writes
+     nothing. Read-only mode: the decision is still returned (the path is added to `READ_ONLY_MODE_EXEMPT_URLS`
+     with a `# Pro:` comment, otherwise the OSS middleware answers 423, which Claude Code treats as a non-blocking
+     error and so lets everything through) and no row is written.
+3. Stored content:
+   - `content_hash` is HMAC-SHA256 of the full checked text keyed from `SECRET_KEY` (`salted_hmac`, salt
+     `dojo.pro.ai_guardrails.content`). Repeats of the same text share a hash; an unsalted SHA-256 of a short prompt
+     could be guessed by hashing candidates, which the key prevents for anyone holding only the database.
+   - `excerpt`: every built-in detector's matches are replaced by `[REDACTED]` in the full text first, then the
+     result is cut to 500 characters, so a secret that spans the cut is never stored in part. Empty while
+     `record_excerpts` is off.
+   - Nothing logs the checked text, the excerpt or the hash.
+4. Purge: `dojo.pro.ai_guardrails.tasks.purge_prompt_events` (`ProTask`), beat entry
+   `pro-ai-guardrails-purge-daily` in the Pro `CELERY_BEAT_SCHEDULE.update` block, deletes events older than 30 days
+   in batches of 5,000; running it again deletes nothing more.
+5. Pages, superuser-only (Pro's check; Q18), the same with RBAC on or off:
+   - Prompt Activity `ai-guardrails/activity` (`pro_ai_guardrails_activity`): the ledger, newest first, 25 per page,
+     filters Decision, Event, User and Policy, a per-decision count for the retention window. Rail: Explore ›
+     Attack Surface after AI Inventory (`attack_surface.prompt_activity`).
+   - AI Guardrails `settings/ai-guardrails` (`pro_ai_guardrails`) with tabs Policies, Setup and Settings. Policies
+     lists, adds (`pro_ai_guardrails_policy_add`), edits (`pro_ai_guardrails_policy_edit`) and deletes
+     (`pro_ai_guardrails_policy_delete`, POST) policies; the form compiles and safety-checks a pattern and refuses
+     unknown detectors and empty command lists. Setup shows the hook URL and a `.claude/settings.json` block whose
+     header reads the token from `$DEFECTDOJO_API_TOKEN` (`allowedEnvVars`), so no token is printed. Settings holds
+     Record Excerpts and the fixed 30-day retention. Rail: Settings › Configuration (`configuration.ai_guardrails`).
+
+**Not built (Pro has them).** Monitor/enforce mode per policy, collectors and their own tokens, the Redact and Ask
+actions (Redact rewrites tool output through `updatedToolOutput`), Tool or MCP server, File path and Package install
+rules, agents other than Claude Code, group scope, the daily chart, Starter Policy, editable retention, and recording
+events that match no policy (Pro's Allowed). Each needs its own design; nothing here blocks them.
+
+**Done when.**
+- `unittests/pro/test_ai_guardrails.py`: authentication (no token, bad token, service token), body cap, schema
+  errors, the output per event and action, ordering, user scope, redaction (including a secret spanning the cut),
+  the full text absent from the database and from captured logs, pattern safety and a timing bound, read-only
+  mode, the purge (boundary, idempotent, the beat entry, skipped in read-only mode), page permissions with RBAC off
+  and on, policy form validation, and bounded query counts for the hook and the activity page.
+- ruff, check and makemigrations are clean; the full `unittests.pro` run passes.
 
 ## Sensei code fixes and Fix With Sensei entry points
 
