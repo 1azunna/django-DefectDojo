@@ -91,6 +91,12 @@ class NavContext:
     def setting(self, name: str):
         return getattr(self.system_settings, name, None) if self.system_settings is not None else None
 
+    @cached_property
+    def compliance_settings(self):
+        """The compliance switches (Regulatory Profiles, PCI DSS), read once for every item they gate."""
+        from dojo.pro.compliance.models import ComplianceSettings  # noqa: PLC0415 -- lazy import, avoids circular dependency
+        return ComplianceSettings.load()
+
     def config(self, permission: str) -> bool:
         if permission not in self._config_cache:
             from dojo.authorization.authorization import user_has_configuration_permission  # noqa: PLC0415 -- lazy import, avoids circular dependency

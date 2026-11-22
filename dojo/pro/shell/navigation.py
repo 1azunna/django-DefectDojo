@@ -108,14 +108,12 @@ def _rbac_mode(ctx: NavContext) -> bool:
 
 def _regulatory_profiles(ctx: NavContext) -> bool:
     # The CRA report views' own check: they 404 while regulatory profiles are off (dojo.pro.compliance.ui.cra_views).
-    from dojo.pro.compliance.queries import profiles_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
-    return ctx.authenticated and profiles_enabled()
+    return ctx.authenticated and ctx.compliance_settings.regulatory_profiles_enabled
 
 
 def _pci_dss(ctx: NavContext) -> bool:
     # The PCI DSS views' own check: they 404 while PCI DSS is off (dojo.pro.compliance.ui.pci_views).
-    from dojo.pro.compliance.queries import pci_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
-    return ctx.authenticated and pci_enabled()
+    return ctx.authenticated and ctx.compliance_settings.pci_dss_enabled
 
 
 def _setting(name: str) -> Predicate:
