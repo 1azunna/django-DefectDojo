@@ -1233,6 +1233,93 @@ Cadence facts are frozen as `met`, `due`, `overdue` and `never_scanned`, so a pa
 Pack and override deletes ask in a confirm dialog. Not built: Pro's named assessments with a period and release,
 narrative and attachments per control, OSCAL output, SHA-256 artifacts, a REST API.
 
+## Certification Control Catalogs: ISO 27001, SOC 2, NIS2 (P6 6.6)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22; signed in as the demo admin with the session
+the 6.5 capture saved, every non-GET request aborted at the network layer (none was attempted), no form submitted;
+`/tmp/gemini-r4/p6-6/demo/`. Pro's public docs do not describe these pages).
+- Feature Flags page: **Certification Control Catalogs** (NEW, BETA), "assess a product against ISO/IEC 27001:2022
+  Annex A, the SOC 2 Trust Services Criteria and the NIS2 technical requirements, and see one body of evidence answer
+  all three in the cross-framework view". Separate from the Regulatory Profile and EU Evidence Packs flags.
+- Catalogs (`GET /api/vue/control_catalogs/`, `GET /api/vue/security_controls/?catalog=`), each with a "wording"
+  property saying titles and statements are original paraphrase and the standard's text is not reproduced, and a
+  disclaimer that DefectDojo is not a certification body and an assessment is evidence for an auditor:
+  - "ISO/IEC 27001:2022 Annex A" (version `2022`, "vulnerability management slice", not the whole of Annex A): 13
+    controls, A.5.7, A.5.20, A.5.21, A.5.30, A.8.8, A.8.9, A.8.19, A.8.25, A.8.26, A.8.28, A.8.29, A.8.31, A.8.32, in
+    two families (Organizational, Technological).
+  - "SOC 2 Trust Services Criteria" (version `2017 (2022 points of focus)`): 9 controls, CC3.2, CC4.1, CC7.1-CC7.5,
+    CC8.1, CC9.2, in five families.
+  - "NIS2 Technical and Methodological Requirements" (version `2024/2690`): 6 controls, Implementing Regulation (EU)
+    2024/2690 Annex points 5.1, 6.5, 6.6, 6.10, 7.1 and Directive Article 21(2)(e).
+- No rail item. The catalogs sit in the same registry as 6.5's, and an assessment (`GET
+  /api/vue/regulatory_assessments/`) names its catalog; the demo's two assessments are both CRA, so an ISO, SOC 2 or
+  NIS2 assessment was not seen.
+- **Shared Evidence** tab, `/ui/compliance/<asset>/shared-evidence` (`GET /api/vue/shared_evidence/?product=`):
+  "9 checks answering 44 controls across 7 frameworks", a framework filter, and a table Evidence | Status | Controls
+  Answered. Each row is one check (key, title, description, one status) and lists the controls it answers as
+  "<label> · <catalog>", across ISO, SOC 2, NIS2, CRA, DORA, PCI DSS and FDA 524B. Checks seen: vulnerability
+  sources, configuration baseline, exposure ranking, remediation clock, documented exceptions, testing cadence,
+  supply chain components, detection monitoring, coordinated disclosure. Statuses on the demo were Not Assessed or
+  Unknown, so Pro's automatic evaluation was not seen.
+- Pro's catalog wording and check descriptions were read for orientation only and are not reused.
+
+**Sources (checked 2026-11-22; identifiers only for the two copyrighted standards, summaries in our own words).**
+- ISO/IEC 27001:2022, Annex A, https://www.iso.org/standard/27001 (copyrighted; only the control identifiers are
+  used, no control title or text is reproduced).
+- AICPA 2017 Trust Services Criteria (with revised points of focus, 2022), https://www.aicpa-cima.com/ (copyrighted;
+  only the criterion identifiers are used).
+- Directive (EU) 2022/2555 (NIS2), OJ L 333, 27.12.2022, https://eur-lex.europa.eu/eli/dir/2022/2555/oj : Article
+  20(1), Article 21(2)(a)-(j), Article 23(1) and 23(4). Public text; cited by article, never quoted.
+Later amendments, corrigenda and the Implementing Regulation (EU) 2024/2690 annex were not used.
+
+**Build.**
+1. Switch (Q18, no flag): `ComplianceSettings.certification_catalogs_enabled` ("Enable Certification Catalogs"), off
+   by default, a fourth card on the superuser-only `settings/regulatory-profiles` page. It takes effect only while
+   Regulatory Profiles is on too, and the form refuses it alone, as EU Evidence Packs does: the disclosure checks read
+   the profile's security contact and disclosure policy, and the shared-evidence view lists CRA and DORA controls
+   from the profile. While it is not in effect the nav item is hidden, every page is a 404, and overrides and packs
+   are kept.
+2. Catalog registry in code (`dojo/pro/compliance/cert_catalogs.py`), versioned (`2026.1`), each control an
+   identifier, a family, a reference and a short summary of at most 160 characters in our own words, with zero, one
+   or more automatic evidence rules:
+   - ISO/IEC 27001:2022 Annex A (`iso27001`): the organisational and technological controls that bear on asset
+     inventory, supplier and supply-chain security, incident handling, business continuity, independent review,
+     logging and monitoring, vulnerability, configuration and change management, and secure development.
+   - SOC 2 (`soc2`): the common criteria on communication, risk assessment, monitoring, system operations, change
+     management and risk mitigation.
+   - NIS2 (`nis2`): Article 20(1), the ten measures of Article 21(2)(a)-(j), Article 23(1) and 23(4).
+   - Every catalog applies to every asset the viewer may view (DefectDojo holds no record of whether an organisation
+     is certified, audited or an essential or important entity; the assessor picks the catalogs to read).
+   - Logging and monitoring of the asset itself (ISO A.8.15, A.8.16; SOC 2 CC7.2) stay Manual: DefectDojo has no such
+     records. Vulnerability monitoring (Scan Cadence, scans, KEV, SLA) is automatic.
+3. Shared engine: the 6.5 evidence engine (`dojo/pro/compliance/eu.py`: facts, rules, statuses, overrides, packs,
+   workbook) evaluates these catalogs too. A control may name several rules; its automatic status is Gap when any is
+   a Gap, Evidence Present when any is present and none is a Gap, Not Applicable otherwise, with the rules' summaries
+   joined. CRA and DORA controls keep one rule each, so their statuses and pack data are unchanged. New rules:
+   business criticality recorded, and risk acceptances recorded (documented exceptions).
+4. **Shared Evidence** page per asset: each rule is evaluated once, from one set of facts, and shown as one row with
+   its status and summary, and the controls it answers across the catalogs that apply to the asset: ISO, SOC 2 and
+   NIS2, plus CRA and DORA when EU Evidence Packs is in effect and the profile puts the asset in their scope. A
+   control's assessor override, if any, is shown beside it. A filter narrows the table to one catalog.
+5. Overrides and packs reuse `EuEvidenceOverride` and `EuEvidencePack` (catalog choices extended; migration
+   `pro_compliance.0007`): asset edit permission to override, generate and delete; a pack is immutable; the workbook
+   (Summary, Controls, Facts; `store_cells_as_text`) is built from the frozen JSON; GET pages write nothing. EU pages
+   open only EU packs and the certification pages only certification packs.
+6. Pages: `regulatory/certification` (the visible assets, paged, with their latest certification pack),
+   `regulatory/certification/<asset>` (Shared Evidence), `regulatory/certification/<asset>/<catalog>` (evidence,
+   overrides, packs), override form, pack page, workbook.
+7. Nav: `certification_catalogs` ("Certification Catalogs", `fa-list-check`) in ACT after EU Evidence Packs, shown
+   while the switch is in effect.
+
+**Deviations from Pro.** A rail item and an asset list instead of an asset compliance tab (no asset compliance view in
+the fork). Our own catalogs: different slices, identifiers in each standard's own numbering (A.8.8, CC7.1, Article
+21(2)(e)), our own summaries; NIS2 from the Directive's Articles 20, 21 and 23 rather than the 2024/2690 annex
+points. Shared Evidence rows are DefectDojo's evidence rules, not Pro's nine checks, and they cover ISO, SOC 2, NIS2,
+CRA and DORA (no PCI DSS or FDA columns: PCI evidence has its own page and 6.7 is not built). States are Evidence
+Present / Gap / Not Applicable / Manual; no narrative, attachments, OSCAL or SHA-256 artifacts. Nothing claims
+certification, compliance or audit readiness: the pages show evidence DefectDojo records against the catalogs'
+control identifiers, for an assessor.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
