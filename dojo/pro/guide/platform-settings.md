@@ -54,6 +54,7 @@ introduced by the step that names them ("add", "new", "create"). Everything cite
 | Framework Presets (`/settings/framework-presets`) | P6 | M | Scan Cadence, Risk-based SLA | decided (Q3, Q18): preset content from the public framework text in the fork's own wording; superuser-only, no flag |
 | EU Evidence Packs: CRA and DORA | P6 | L | Regulatory Profile, CRA Article 14 Reports | decided (Q3, Q18): catalogs from the public regulation text in the fork's own wording; superuser-only, no flag |
 | FDA Cyber Device Pack: FD&C Act section 524B | P6 | L | Regulatory Profile, EU Evidence Packs engine | decided (Q3, Q18): catalog from the public statute and FDA guidance in the fork's own wording; superuser-only, no flag; Package Analysis (7.8) not built, so the inventory comes from findings and Dependency records |
+| Federal Compliance: FedRAMP POA&M and ConMon | P6 | XL (part A) | Regulatory settings page, 6.5 packs pattern | decided (Q3, Q18): FedRAMP and NIST public templates and models; superuser-only, no flag; CMMC L2 and NIST SP 800-53 coverage are part B |
 | Form Configuration (`/settings/form-configuration`) | P3 | L | none | yes: accept wrapping OSS form classes from `AppConfig.ready()` plus one `Pro:` hook in `dojo/templates/dojo/form_fields.html` |
 | Customizable Page Layouts (all six object pages) | P3 | L | Layout Defaults | decided 2026-11-20 (PRO-FEATURE-MAP.md Owner answers): arrange existing cards; Finding first (part 2), the other five in part 3 |
 
@@ -1447,6 +1448,145 @@ controls, 12 with rules, version `2026.1`: 524B-B1-PLAN, -B1-CVD, -B1-KEV, 524B-
 cyber devices) and `ui/fda_views.py`; migration `pro_compliance.0008_fda_cyber_device_pack`. A finding component
 joins a record only on an exact name and version match (`PyYAML` and `pyyaml` stay two rows). Pre-existing, not
 changed: the Regulatory Profile page's "Back to <asset>" button overflows a 390 px screen for a long asset name.
+
+## Federal Compliance: FedRAMP POA&M and ConMon (P6 6.8 part A)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22; signed in as the demo admin with the public
+demo credentials, every non-GET request aborted at the network layer (none was attempted), no form submitted;
+`/tmp/gemini-r4/p6-8a/demo/`. Pro's public docs do not describe these pages).
+- Feature flag `compliance` (PRO-FEATURE-MAP §1: "FedRAMP POA&M and ConMon, CMMC L2, NIST 800-53 coverage"). No rail
+  item: the pages are tabs of the asset compliance view `/ui/compliance/<asset>/...`: Profile, POA&M Items, Snapshots,
+  CMMC, EU Evidence (with its own flag), Coverage, Shared Evidence.
+- Compliance Profile (`GET /api/vue/compliance_profiles/?product=<id>`), one per asset, so one asset is one system
+  boundary: Enabled ("Turn compliance tracking on for this asset"), Automatic Sync ("Keep POA&M items in sync with
+  findings"), POA&M ID Prefix (required, at most 10 characters, default `V`), Impact Level (LI-SaaS, Low, Moderate,
+  High), Cloud Service Provider, System / Offering Name, FedRAMP System Identifier, Default Point of Contact, Scan Item
+  Policy ("Include All Open Items" or "Past-Due Scan Items Only (ConMon Minimum)"), OSCAL SSP Reference, and an OSCAL
+  version pin (default `1.0.4`).
+- POA&M Items (`GET /api/vue/poam_items/?product=<id>`): table POA&M ID, Weakness, Risk, Status (Open, Closed),
+  Scheduled Completion, Point of Contact, Vendor Dependency; an "Edit POA&M Item" form with Scheduled Completion,
+  Point of Contact, Resources Required, Remediation Plan, Comments, Adjusted Risk Rating, Risk Adjustment, False
+  Positive, Operational Requirement, Deviation Rationale, Vendor Dependency, Vendor Product. Items carry
+  `display_id`, `sequence_number`, `weakness_name`, `detector_source`, `original_risk_rating`,
+  `original_detection_date`, `status_date`, `aggregation_key` (items are aggregated; hand-entered items have none),
+  `is_configuration_item` and `is_cm6_consolidated`. The demo asset has no items.
+- Snapshots (`GET /api/vue/poam_snapshots/`): Generate Snapshot (POST `poam_snapshots/generate`), a period (month),
+  status (Pending, Processing, Completed, Failed), Open Items, Late Items, Completed and artifacts `fedramp_xlsx`
+  ("FedRAMP POA&M workbook (xlsx)") and OSCAL JSON, each with a SHA-256. The one demo snapshot failed OSCAL schema
+  validation because `poam-items` was empty (`minItems: 1`).
+- Summary (`GET /api/vue/compliance_summary/`): open and overdue POA&M counts ("%(count)s POA&M items past their
+  scheduled completion"), latest and missing snapshot period, CMMC score, coverage.
+- CMMC (`/ui/compliance/<asset>/cmmc`): a CMMC Level 2 assessment of the 110 NIST SP 800-171 requirements with an SPRS
+  score; Coverage (`/coverage`): open findings against NIST SP 800-53 5.2.0 controls by family. Both are part B.
+- Pro's labels and field names were read for orientation only.
+
+**Sources (US Government public works; checked 2026-11-22).**
+- FedRAMP, "FedRAMP Plan of Action and Milestones (POA&M) Template" (SSP Appendix O), version 3.0 of 2025-11-17
+  (Record of Changes: 2.0 2023-08-30, 2.1 2024-03-29 added the Configuration Findings tab, 3.0 "Added Instructions
+  Tab, consolidated reporting fields, and simplified input requirements"),
+  https://www.fedramp.gov/resources/templates/FedRAMP-POAM-Template.xlsx. Tabs: Instructions, Open POA&M Items,
+  Closed POA&M Items, Configuration Findings, PL-2 Findings, Record of Changes. Open tab: a header block (Cloud
+  Service Provider, Cloud Service Offering, Impact Level, POA&M Date) and 27 columns B-AB: POAM ID, Controls,
+  Weakness Name, Weakness Description, Weakness Detector Source, Weakness Source Identifier, Asset Identifier, Point
+  of Contact, Resources Required, Remediation Plan, Original Detection Date, Scheduled Completion Date, Status Date,
+  Vendor Dependency, Last Vendor Check-in Date, Vendor Dependent Product Name, Original Risk Rating, Adjusted Risk
+  Rating, Risk Adjustment, False Positive, Operational Requirement, Deviation Rationale, Supporting Documents,
+  Comments, Binding Operational Directive 22-01 tracking, Binding Operational Directive 22-01 Due Date, CVE. The
+  Closed and Configuration Findings tabs have the same columns (A-AA; "Overall Remediation Plan"). Its Scheduled
+  Completion Date formula is the Original Detection Date plus 30 (High), 90 (Moderate) or 180 (Low) days, using the
+  Adjusted Risk Rating when a Risk Adjustment is "Yes"; its rating lists are Low, Moderate, High (adjusted also
+  N/A), and Risk Adjustment, False Positive and Operational Requirement take Yes, No or Pending (Yes means approved;
+  an approved false positive moves to the Closed tab). The workbook is read for its column set only and is not
+  shipped.
+- FedRAMP legacy POA&M playbook page, https://fedramp.gov/legacy/playbook/csp/authorization/poam/ (marked
+  reference-only on 2026-06-24 during the transition to FedRAMP's Consolidated Rules for 2026): Critical and High
+  risks within 30 days of discovery, Moderate within 90, Low within 180; deviation requests are risk adjustments,
+  false positives and operational requirements; vendor dependencies are not deviation requests.
+- FedRAMP, "Continuous Monitoring Playbook", version 1.0 of 2025-11-17
+  (https://www.fedramp.gov/resources/documents/Continuous_Monitoring_Playbook.pdf): late-remediation triggers count
+  POA&M items aged more than 30 days (High) and 90 days (Moderate); the monthly deliverables are the POA&M and the
+  Integrated Inventory Workbook; it lists the Continuous Monitoring Strategy Guide v3.2 (2018), Vulnerability
+  Scanning Requirements v3.0 (2024) and the Continuous Monitoring Performance Management Guide v3.0 (2023).
+- FedRAMP, "Integrated Inventory Workbook Template" (SSP Appendix M), version 3.1 of 2024-12-06,
+  https://www.fedramp.gov/resources/templates/SSP-Appendix-M-Integrated-Inventory-Workbook-Template.xlsx: Inventory
+  tab, 25 columns B-Z from UNIQUE ASSET IDENTIFIER to End-of-Life.
+- NIST OSCAL Plan of Action and Milestones model 1.1.3 (released 2025-11-26; latest OSCAL release 1.2.3 of
+  2026-08-07): `oscal_poam_schema.json` from the v1.1.3 GitHub release and
+  https://pages.nist.gov/OSCAL-Reference/models/v1.1.3/plan-of-action-and-milestones/json-reference/. Required: root
+  `uuid`, `metadata`, `poam-items` (at least one); metadata `title`, `last-modified`, `version`, `oscal-version`;
+  observation `uuid`, `description`, `methods`, `collected`; risk `uuid`, `title`, `description`, `statement`,
+  `status` (open, investigating, remediating, deviation-requested, deviation-approved, closed); poam-item `title`,
+  `description`; date-times carry a time zone; an OSCAL SSP is imported or a `system-id` given.
+- Not used: FedRAMP's 2026 Vulnerability Detection and Response rules (FRR-VDR; a December 2026 maintenance date per
+  the unreviewed FAQ at https://www.fedramp.gov/vdr-migration/faq/) replace the High/Moderate/Low clocks for
+  providers that adopt them. This slice follows the template's 30/90/180 days; the VDR timeframes are an owner
+  question. The CSP POA&M Template Completion Guide URL answered 404, and automate.fedramp.gov (FedRAMP's OSCAL
+  extension names) did not resolve.
+
+**Build.**
+1. Switch (Q18, no flag): `ComplianceSettings.federal_compliance_enabled` ("Enable Federal Compliance"), off by
+   default, a sixth card on the superuser-only `settings/regulatory-profiles` page. It does not need Regulatory
+   Profiles: Pro keeps the FedRAMP profile separate from the regulatory profile, and nothing here reads it. Off: the
+   nav item is hidden, every page and export is a 404, and nothing else changes (profiles, item details and
+   snapshots are kept).
+2. FedRAMP profile (new side table `FedrampProfile`, one-to-one with the asset; migration `pro_compliance.0009`),
+   edited with asset edit permission: Track POA&M (Pro's Enabled), POA&M ID Prefix (1-10 letters, digits, `-` or
+   `_`, default `V`), Impact Level (LI-SaaS, Low, Moderate, High), Cloud Service Provider, Cloud Service Offering,
+   FedRAMP System Identifier, Default Point of Contact, Scan Item Policy (all open items / past-due items only) and
+   OSCAL SSP Reference. One asset is one system boundary, as in Pro. No Automatic Sync or OSCAL version pin: items
+   are computed live from findings, and the export is OSCAL 1.1.3.
+3. POA&M items, computed on read from the viewer's live findings of a tracked asset
+   (`get_authorized_findings(Finding_View)`, not duplicates, severity Critical, High, Medium or Low): Closed when
+   mitigated (and not a false positive), Open when not closed and active, a false positive or risk accepted; other
+   inactive findings (out of scope, inactive without a reason) are not items. One item per finding, POA&M ID
+   `<prefix>-<finding id>` (stable; changing the prefix changes every ID). Columns: Weakness Name = title, Weakness
+   Description = description, Weakness Detector Source = test type, Weakness Source Identifier = the tool's
+   vulnerability id, Asset Identifier = the finding's locations (or endpoints without Locations), one per line, at
+   most 20, else the asset name; Point of Contact = the item's, else the profile default; Original Detection Date =
+   the finding date; Original Risk Rating from severity (Critical and High -> High, Medium -> Moderate, Low -> Low;
+   Info is not an item; a Critical item's Comments say so); Scheduled Completion Date = detection date + 30 / 90 /
+   180 days; Status Date = mitigation date when closed, else the latest of the item's edit, the finding's last status
+   update and the detection date; BOD 22-01 tracking = Yes when the finding is known exploited; CVE = its CVE ids.
+   Overdue (server-side, also as a query filter): open and today is after the scheduled date. Blank, because
+   DefectDojo holds no such data: Controls (part B), Adjusted Risk Rating, Supporting Documents, BOD 22-01 Due Date
+   (DefectDojo keeps only the date a CVE joined KEV).
+4. Deviation requests, read-only from OSS records: False Positive = Pending for a finding marked false positive;
+   Operational Requirement = Pending for a risk-accepted finding, with the acceptance's name and decision details as
+   the Deviation Rationale; Risk Adjustment = No. Pending because DefectDojo records the provider's own decision, not
+   the agency's approval, so the items stay on the Open tab (the template moves only approved false positives).
+5. Item details (new side table `PoamItemDetail`, one-to-one with the finding), edited with asset edit permission:
+   Point of Contact, Resources Required, Remediation Plan (with planned milestones), Vendor Dependency, Last Vendor
+   Check-in Date, Vendor Dependent Product Name (required with a vendor dependency, empty without) and Comments.
+6. ConMon snapshot (new side table `PoamSnapshot`, like 6.5 packs): Generate (POST, asset edit) freezes, for a chosen
+   month, the profile header, the Open items (all open, or only overdue ones under the past-due policy), the Closed
+   items, an inventory and the counts (open, late, completed in the month) as JSON. A snapshot is never changed
+   (`save` refuses) and can be deleted (POST). Its workbook is built on demand with the repo's openpyxl path and
+   `store_cells_as_text`: Open POA&M Items (header block, the 27 columns from B), Closed POA&M Items, Configuration
+   Findings (headers only: DefectDojo does not classify configuration findings), Inventory (Appendix M columns: unique
+   asset identifier, IP address and DNS name or URL from the asset's locations or endpoints, the rest blank) and
+   Notes (period, generated by and at, the notice, truncation and the columns left blank). At most 5,000 items per tab
+   and 2,000 inventory rows, then "truncated".
+7. OSCAL POA&M 1.1.3 JSON with the standard `json` module (no new dependency), for the live items and for each
+   snapshot (GET writes nothing): metadata (title, last-modified, version, oscal-version), `import-ssp` with the
+   profile's OSCAL SSP Reference or the placeholder `#system-security-plan` (with a remark), `system-id` when
+   recorded, one observation, risk and poam-item per item. UUIDs are uuid5 of the asset, kind and finding (the
+   document's of its content), so the same records and time give the same bytes. Risk status: closed, or
+   deviation-requested for a pending deviation, else open; deadline = scheduled date; a remediation for a recorded
+   plan; a risk-log entry for the closure. DefectDojo-specific values are props in the namespace
+   `https://www.defectdojo.org/ns/oscal` (POA&M ID, risk ratings, deviations, vendor dependency, asset identifiers).
+   With no item the export answers 409: OSCAL needs at least one poam-item.
+8. Pages under `regulatory/fedramp`: the tracked assets the viewer may view (open and overdue counts, latest
+   snapshot) with a bounded search to open an untracked asset's profile; per asset the POA&M Items tab (Open,
+   Overdue, Closed, paged), the item form, Snapshots, Profile and the OSCAL export; snapshot page, workbook, OSCAL and
+   delete. CMMC and Coverage show as not yet available (part B). Nav `federal_compliance` ("Federal Compliance") in
+   ACT after FDA Cyber Device Pack. Reads need asset view, writes asset edit; RBAC mode and OSS mode both decide.
+
+**Deviations from Pro.** A rail item and an asset list instead of tabs of the asset compliance view. One item per
+finding instead of Pro's aggregated items, and no hand-entered items. Deviations are read-only and Pending, not
+editable Yes/No/Pending; no Adjusted Risk Rating. Snapshots are built synchronously, with no status, SHA-256 or schema
+validation step. OSCAL 1.1.3 with DefectDojo props instead of a pinned 1.0.4 with FedRAMP extensions. No summary
+widget. Nothing claims FedRAMP authorization, an ATO, compliance or readiness: DefectDojo prepares POA&M and ConMon
+material from its records for the provider's own submission.
 
 ## Form Configuration (`/settings/form-configuration`)
 
