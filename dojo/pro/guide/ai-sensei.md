@@ -27,6 +27,7 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 | Sensei repository connections (Targets) | P1 | M | AI Model Settings | no |
 | Sensei fix agent for dependency upgrades | P1 | L | AI Model Settings, MCP tools, repository connections | no |
 | MCP endpoint at /mcp and page parity | P2 | S | none | yes: approve one `LOGIN_EXEMPT_URLS` line in `dojo/settings/settings.dist.py` |
+| MCP toolsets: Asset Hierarchy, Reporting, Dashboards (PRO-FEATURE-MAP.md P7 7.1) | P7 | M | MCP tools | answered: Q21 (reads first, writes behind a per-toolset switch), Q18 (superuser switches, no feature flags) |
 | Sensei code fixes and Fix With Sensei entry points | P2 | M | Sensei fix agent | no |
 | Sensei Advisor | P2 | L | AI Model Settings | no |
 | Threat Modeling | P2 | L | AI Model Settings | no |
@@ -774,6 +775,88 @@ Pro's second prompt with "2. Triage of Known Exploited Vulnerabilities". The tes
 - Anchor the exemption (`^...mcp/?$`) so that it exempts nothing else. The path is safe without login only because
   `McpEndpoint` accepts token authentication alone.
 - With `APPEND_SLASH`, a POST to a missing slash variant redirects, which is why both routes are added.
+
+## MCP toolsets: Asset Hierarchy, Reporting, Dashboards (P7 7.1)
+
+**Pro reference.** PRO-FEATURE-MAP.md P7 7.1: three toolsets, each switchable on the MCP Service page; read tools
+first, then write tools behind the same permission checks as the UI. Owner answers: Q21 (ship reads first; writes in
+a second step behind the UI's permission checks, with a per-toolset switch on the MCP Service page) and Q18 (the
+switches are superuser-only settings on that page, never feature flags). Pro's toolset tool names were not
+captured: the demo's MCP Service page (read-only capture, 2026-11-22, `GET /api/vue/artificial_intelligence_settings/`
+→ `mcp_enabled: false`) lists no tools, and its bundles name only the Sensei assistant's tools. The names below follow
+this server's own `verb_noun` convention.
+
+**Current state.** `dojo/pro/connectors/mcp.py` serves 11 read-only core tools (`TOOLS`, `TOOLS_BY_NAME`), every one
+scoped by `get_authorized_*` for the token's user. `McpServiceSettings` holds one switch (`enabled`). An MCP OAuth
+token carries only `mcp:read` (`dojo/pro/mcp_oauth/constants.py` `MCP_SCOPE`; registration and consent refuse any
+other scope); a REST API token carries no scope and already writes through the REST API with the user's
+permissions. Tool calls are not audited (no per-call row is written for the core tools).
+
+**Build.**
+1. Six switches on `McpServiceSettings` (migration in `pro_connectors`), all `False` by default:
+   `hierarchy_tools`, `hierarchy_write_tools`, `reporting_tools`, `reporting_write_tools`, `dashboards_tools`,
+   `dashboards_write_tools`. Off by default keeps `tools/list` at the 11 core tools until a superuser turns a toolset
+   on.
+2. A new module `dojo/pro/connectors/mcp_toolsets.py` holds the toolset tools (`TOOLSET_TOOLS`); `Tool` gains
+   `toolset` and `write`. `TOOLS` and `TOOLS_BY_NAME` keep only the core tools. Who may use a toolset tool is decided
+   by an `Access` (enabled toolsets, write-enabled toolsets, the caller's scopes) read once per HTTP request:
+   - a toolset tool is listed and callable only while its toolset is on;
+   - a write tool also needs its toolset's write switch and the `mcp:write` scope (new constant
+     `MCP_WRITE_SCOPE`). A REST API token is granted `mcp:read` and `mcp:write` (it already writes through the REST
+     API); an MCP OAuth token has exactly the scopes it was issued, and this edition issues only `mcp:read`, so an
+     OAuth client never sees or runs a write tool. Granting `mcp:write` through consent is not built.
+   - a refused call is a tool error (`isError`) naming the reason; a hidden tool is never listed.
+   - `run_tool` (the in-process entry point, Sensei) uses the stored switches with `mcp:read` only: it never writes.
+3. Read tools (each through the module's own query/service functions, as the UI calls them):
+   - Asset Hierarchy (`hierarchy`), every read under `queries.statement_timeout()` (a timeout is a tool error):
+     `get_asset_tree` (`queries.load_tree`; `asset_ids` 1-10, `depth` 1-5, `per_level` 1-25),
+     `get_asset_ancestors` (`queries.expand_up`, the path only; `levels` 1-10), `get_asset_descendants`
+     (`queries.expand_down`; `depth` 1-5, `limit` 1-100, `offset`), `get_asset_rollup` (`queries.node_stats`),
+     `list_hierarchy_suggestions` (`suggestions.can_use` / `listed` / `View` and the API's list serializer;
+     `status` open/applied/dismissed, `check`, `limit` 1-25). An asset the caller cannot view answers "does not exist
+     or is not visible to you".
+   - Reporting (`reporting`): `list_report_templates` (every template, as the Templates page lists them, with the
+     scope a generation needs), `list_report_schedules` (`schedules.visible_schedules`; recipients as a count only),
+     `list_generated_reports` and `get_generated_report` (`services.visible_reports`; the download URL is the UI's,
+     which re-checks the scope at download time).
+   - Dashboards (`dashboards`): `list_dashboards` and `get_dashboard` (`services.visible_layouts` /
+     `get_visible_layout`), `get_widget_data` (`widgets.widget_data`, the widget data endpoint's function, on a stored
+     widget of a visible layout).
+   - Lists page with `limit` (at most 100) and `offset`; every string argument has a `maxLength`.
+4. Write tools, each calling the UI's service and permission check unchanged:
+   - `set_asset_parent` (`services.set_parent`, after the same `viewable_products` lookup as the hierarchy page's
+     `change` view; Product_Edit on the asset, the new and the old parent is checked by the service). `parent_id`
+     null detaches the asset and keeps its subtree.
+   - `generate_report` (`services.resolve_scope` then `services.request_report`, as `template_generate`: the
+     scope object must be viewable and live; the report renders in Celery through `dojo_dispatch_task` on commit).
+   - `create_dashboard`, `copy_dashboard`, `rename_dashboard` (`services.create_layout`, `clone_layout`,
+     `rename_layout`; `rename_dashboard` needs `can_manage`; all three are refused while layout customization is
+     restricted for the user, `services.customization_locked`, as the dashboard views refuse them).
+   - Not built: creating an asset (the OSS asset form is a view with its form, not a service), removing an asset from
+     the hierarchy, applying a suggestion (a change plan), editing widgets or sharing a dashboard, and every report
+     template, block, theme or schedule change. Each can follow once it has a service the tool can call unchanged.
+5. Audit: every write tool call (done, refused or failed) records a diagnostics event
+   (`dojo.pro.diagnostics.services.record_event`: source System, provider "MCP", trigger API, operation
+   `mcp <tool>`, the actor, the tool name and arguments in `detail`). The changes themselves also leave the rows the
+   UI leaves (pghistory events on `AssetLink`, the `GeneratedReport` row). Read tools write nothing, like the core
+   tools.
+6. MCP Service page: a "Toolsets" card under MCP Status, one row per toolset with two `Off | On` segmented switches
+   (Tools, Write Tools) for superusers and read-only tags for everyone else; each POST names the toolset and the
+   switch, so it never touches `enabled`. "Available Tools" shows each tool's toolset and whether it reads or writes.
+
+**Done when.**
+- `unittests/pro/test_connectors_mcp_toolsets.py`: tool listing per switch state and per scope; every read tool
+  returns only authorized data with RBAC off and on (a hidden asset, dashboard, report or template scope never
+  appears, including by an id passed as an argument); argument types and bounds; each write tool refused when its
+  switch is off, the scope is missing or the UI permission is missing, and changing the database through the UI
+  service when allowed; report generation dispatched on commit through `dojo_dispatch_task`; audit events; bounded
+  query counts for the list tools.
+- The existing MCP tests pass unchanged; ruff, check and makemigrations are clean.
+
+**Watch for.**
+- The page's existing POST reads `enabled` from the body: a toolset POST must not reach that branch.
+- `list_hierarchy_suggestions` presents each row for the viewer (`View.present`), as the API list does, so its cost
+  grows with the page: its `limit` is capped at 25.
 
 ## Sensei code fixes and Fix With Sensei entry points
 
