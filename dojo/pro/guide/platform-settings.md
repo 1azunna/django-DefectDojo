@@ -1023,6 +1023,98 @@ apply transaction, as the Pro SLA page's own save does; the saves run last so th
 with the scheme's published timeframes. Never point an asset at a configuration, and never change a configuration that
 assets use without the confirm step.
 
+## PCI DSS: scope, Targeted Risk Analyses, PCI Scan Evidence (P6 6.4)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22; signed in as the demo admin, then every
+non-GET request was aborted at the network layer, and no form was submitted. Pro's public docs do not describe these
+pages).
+- Rail: ACT, after Risk Acceptances: **Targeted Risk Analyses** (`/ui/regulatory/targeted-risk-analyses`), **PCI Scan
+  Evidence** (`/ui/pci/scan-evidence`), then CRA Article 14 Reports. Pro shows both behind its PCI DSS flag.
+- Targeted Risk Analyses: one list for the instance (not per asset), columns Requirement, Title, Status, Review Due,
+  and "New Analysis". The dialog has PCI DSS Requirement (prefilled `6.3.3`), Title, Assets and Threats, Likelihood
+  and Impact, Decision. Data: `GET /api/vue/targeted_risk_analyses/` (empty on the demo, so the status values and the
+  review rule were not seen).
+- PCI Scan Evidence: an Asset picker (any asset) and an Assessment Year select (current year and the four before it),
+  then a Quarterly Evidence table (`GET /api/vue/pci_evidence/quarterly/?product=`): the assessment year and its anchor
+  ("anchored 2026-01-01"), four quarter columns with dates and the current quarter's days remaining, and one row per
+  check with Satisfied, Not Satisfied, Needs Attention or Not Applicable and a summary: Internal scan performed
+  (11.3.1), Scans authenticated (11.3.1.2), High and critical resolved (11.3.1.1), Rescan confirmed (11.3.1.1),
+  Passing ASV scan (11.3.2), Significant changes covered (11.3.1.3 and 11.3.2.1). An Annual Evidence card
+  (`/api/vue/pci_evidence/annual/`) covers penetration tests (11.4.2-11.4.5). Export Workbook button.
+- Regulatory Profile fields (from `GET /api/v2/regulatory_profiles/`; the asset's Edit Profile dialog on the demo shows
+  no PCI field): `pci_scope` (default `not_assessed`), `pci_component_kind` (default `unspecified`),
+  `pci_public_facing_web_app` (null), `pci_assessment_anchor` (null), `pci_scope_confirmed_at` and
+  `pci_scope_confirmed_by`, plus read-only `effective_public_facing_web_app` and `effective_assessment_anchor` (January
+  1 of the current year when the anchor is empty). Pro also has `pci_significant_changes` and
+  `pci_unauthenticated_exceptions` endpoints. The other choice values were not visible.
+
+**Sources (checked 2026-11-22; requirement IDs and short titles only, never quoted as a claim in the UI).** The PCI DSS
+v4.0.1 standard (PCI SSC, June 2024) sits behind a licence click-through in the PCI SSC Document Library, which this
+fork did not accept; the requirements below were read from the PCI SSC's own public pages and checked against a
+secondary quotation:
+- PCI SSC FAQ 1597 (May 2025): internal scans (11.3.1, 11.3.1.1) resolve critical and high-risk vulnerabilities and
+  address lower-ranked ones as the entity's targeted risk analysis defines; 6.3.3 resolves critical vulnerabilities
+  within one month of the patch's release.
+- PCI SSC FAQ 1152 (January 2024): internal and external scans at least once every three months, rescans until
+  addressed, and passing scans for each of the previous four quarters; a clean external scan has no vulnerability of
+  CVSS 4.0 or higher.
+- PCI SSC blog, 28 November 2023, Targeted Risk Analysis guidance: a TRA supports each requirement whose frequency the
+  entity chooses.
+- TrustedSec, "Must I TRA?", 13 August 2024, quoting 12.3.1: the TRA identifies the assets protected and the threats,
+  the factors that drive likelihood and impact, and the resulting frequency with its justification; each TRA is
+  reviewed at least once every 12 months and redone when the review says so.
+- 12.5.2 (scope documented and confirmed at least once every 12 months and on significant change) and 6.4.2
+  (public-facing web applications) are cited by ID and title only.
+
+**Build.**
+1. Switch (Q18, no flag): `ComplianceSettings.pci_dss_enabled` ("Enable PCI DSS"), off by default, on the existing
+   `settings/regulatory-profiles` page (superusers). While it is off: the two nav items are hidden, every PCI page is a
+   404, the profile shows and accepts no PCI field, and nothing else changes.
+2. Profile (migration `pro_compliance.0005_pci_dss`, same side table): `pci_scope` (Not Assessed, In the Cardholder
+   Data Environment, Connected-to or Security-Impacting, Out of Scope; the first two put the asset in PCI scope),
+   `pci_component_kind` (Unspecified, Application, Server, Network Device, Cloud Service, Workstation, Other),
+   `pci_public_facing_web_app` (Unknown / Yes / No; Unknown follows the asset's OSS "Internet Accessible"),
+   `pci_assessment_anchor` (first day of the assessment year; empty means January 1), `pci_scope_confirmed_at` and
+   `pci_scope_confirmed_by` (set by "Confirm Scope", POST, asset edit permission; cleared when the scope or component
+   kind changes; due again 12 months later, after 12.5.2). The profile page, asset card and
+   `/api/v2/regulatory_profiles/` are available while either switch is on; the CRA/DORA fields only while Regulatory
+   Profiles is on, the PCI fields only while PCI DSS is on.
+3. Targeted Risk Analyses (`TargetedRiskAnalysis`, pghistory-tracked, instance-wide as in Pro): requirement ID
+   (default `6.3.3`), title, assets and threats, likelihood and impact factors, decision (frequency and its
+   justification), owner, approved by/at, retired. Status, computed on the server: Draft (never approved, or edited
+   since the approval), Approved, Review Overdue (12 calendar months after the approval, at the same date; a month
+   without that day ends on its last day), Retired. Approve / Record Review (POST) re-approves after a review. Any
+   signed-in user reads them; superusers and holders of the global Product_Edit permission write and approve. Pages:
+   list, record, new, edit, delete (confirm dialog).
+4. PCI Scan Evidence (`pci/scan-evidence?asset=&year=`): assets the viewer can see whose profile puts them in scope.
+   Quarters are the four three-month windows from the anchor, bounded at midnight in `settings.TIME_ZONE`. Checks per
+   quarter, from OSS rows the viewer may see:
+   - Internal scan (11.3.1): imports and reimports (`Test_Import`) into the asset's live Tests in the quarter.
+   - High and critical open at quarter end (11.3.1, rescans until resolved): DefectDojo Critical and High findings
+     found by the quarter's last day and not mitigated before its end (false positives, out of scope and duplicates
+     excluded; a risk acceptance does not resolve one). Any left means a rescan is needed.
+   - Resolved without a later scan (11.3.1): Critical and High findings mitigated in the quarter with no import into
+     the asset on or after the day they were mitigated.
+   - Passing ASV scan (11.3.2): `PciAsvScan` records a person enters (completed on, Approved Scanning Vendor, passing
+     yes/no, report reference, notes; asset edit permission).
+   - Critical within one month (6.3.3): Critical findings found in the quarter, resolved within one calendar month of
+     being found, late, or still within their month.
+   A Critical Patch Clock card lists the asset's open Critical findings with due dates. Workbook (xlsx, openpyxl as
+   the Scan Cadence attestation): Summary, Quarterly, Internal Scans, Open High and Critical, ASV Scans, Critical
+   Clock; GET, built on demand, writes nothing, holds only rows the requester can see.
+5. Nav: `targeted_risk_analyses` (`fa-scale-balanced`) and `pci_scan_evidence` (`fa-shield-halved`) in ACT after
+   Risk Acceptances, before CRA Article 14 Reports, shown while PCI DSS is on.
+
+**Deviations from Pro.** Statuses are Satisfied, Not Satisfied, Needs Attention, In Progress (current quarter), Not
+Yet (future quarter) and Not Applicable. Not built: Scans authenticated (11.3.1.2; DefectDojo does not record whether
+a scan was authenticated), Significant changes (11.3.1.3, 11.3.2.1) and the Annual Evidence card (11.4.x), Pro's
+significant-change and unauthenticated-exception records, a REST API for analyses and ASV scans, and ASV report files
+(a reference field instead of an upload). The scan evidence lists in-scope assets only. The 6.3.3 clock starts when
+DefectDojo first found the finding, not when the vendor released the patch; severity stands in for the entity's own
+risk ranking (6.3.1). Internal and external scans cannot be told apart in imports, so every import counts as internal
+scan evidence. The pages and the workbook record evidence for an assessor; they never say that an asset or the
+instance is PCI DSS compliant, that a scan passed unless a person recorded it, or that an assessment passed.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
