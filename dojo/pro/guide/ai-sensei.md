@@ -853,6 +853,10 @@ permissions. Tool calls are not audited (no per-call row is written for the core
   query counts for the list tools.
 - The existing MCP tests pass unchanged; ruff, check and makemigrations are clean.
 
+**Status (2026-11-22).** Built as above (`d1b237430`, tests in `unittests/pro/test_connectors_mcp_toolsets.py`, see
+PROGRESS.md). Open for the owner: whether MCP OAuth consent should offer `mcp:write` (today only a REST API token reaches
+a write tool), and whether read tool calls should be audited too (no MCP tool read is audited today).
+
 **Watch for.**
 - The page's existing POST reads `enabled` from the body: a toolset POST must not reach that branch.
 - `list_hierarchy_suggestions` presents each row for the viewer (`View.present`), as the API list does, so its cost
