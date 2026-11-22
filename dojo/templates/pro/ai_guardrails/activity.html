@@ -1,0 +1,98 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}Prompt Activity: the hook events a policy matched, newest first, 25 per page (views.activity).{% endcomment %}
+{% block pro_page_key %}ai-guardrails-activity{% endblock %}
+{% block pro_icon %}fa-solid fa-comment-dots{% endblock %}
+{% block pro_title %}{% trans "Prompt Activity" %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with days=retention_days %}Prompts and tool calls an AI Guardrails policy matched in the last {{ days }} days. Only a keyed hash and an excerpt with secrets replaced are kept, never the full text.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_ai_guardrails' %}"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "AI Guardrails" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="{% trans 'Events by decision' %}">
+    {% for value, label in decisions %}
+        <div class="dd-card"><div class="dd-card__body flex flex-col gap-1">
+            <span class="text-sm text-text-muted">{{ label }}</span>
+            <span class="text-2xl font-semibold" data-pro-ag-count="{{ value }}">{% if value == "block" %}{{ counts.block }}{% elif value == "warn" %}{{ counts.warn }}{% else %}{{ counts.log }}{% endif %}</span>
+        </div></div>
+    {% endfor %}
+</section>
+<section class="dd-card mt-4" aria-labelledby="pro-ag-activity-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ag-activity-title">{% trans "Prompt Activity" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <form method="get" class="grid grid-cols-1 gap-3 md:grid-cols-5" role="search" aria-label="{% trans 'Filter prompt activity' %}">
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-medium" for="pro-ag-decision">{% trans "Decision" %}</label>
+                <select id="pro-ag-decision" name="decision" class="dd-select w-full" data-dd-search="false">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in decisions %}<option value="{{ value }}"{% if value == selected.decision %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-medium" for="pro-ag-event">{% trans "Event" %}</label>
+                <select id="pro-ag-event" name="event" class="dd-select w-full" data-dd-search="false">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for value, label in events %}<option value="{{ value }}"{% if value == selected.event %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-medium" for="pro-ag-user">{% trans "User" %}</label>
+                <select id="pro-ag-user" name="user" class="dd-select w-full" data-dd-search="true">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for user in users %}<option value="{{ user.id }}"{% if user.id == selected.user %} selected{% endif %}>{{ user.username }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="text-sm font-medium" for="pro-ag-policy">{% trans "Policy" %}</label>
+                <select id="pro-ag-policy" name="policy" class="dd-select w-full" data-dd-search="true">
+                    <option value="">{% trans "Any" %}</option>
+                    {% for policy in policies %}<option value="{{ policy.id }}"{% if policy.id == selected.policy %} selected{% endif %}>{{ policy.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex items-end gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Apply" %}</button>
+                <a class="dd-btn dd-btn--text" href="{% url 'pro_ai_guardrails_activity' %}">{% trans "Clear" %}</a>
+            </div>
+        </form>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Time" %}</th>
+                    <th scope="col">{% trans "Decision" %}</th>
+                    <th scope="col">{% trans "User" %}</th>
+                    <th scope="col">{% trans "Event" %}</th>
+                    <th scope="col">{% trans "Tool" %}</th>
+                    <th scope="col">{% trans "Excerpt" %}</th>
+                    <th scope="col">{% trans "Policy" %}</th>
+                </tr></thead>
+                <tbody>
+                    {% for row in page %}
+                        <tr>
+                            <td class="whitespace-nowrap">{{ row.occurred_at|date:"M d, Y H:i:s" }}</td>
+                            <td><span class="dd-tag dd-tag--sm{% if row.decision == 'block' %} dd-tag--danger{% elif row.decision == 'warn' %} dd-tag--warn{% endif %}">{{ row.get_decision_display }}</span></td>
+                            <td>{{ row.user.username|default:"—" }}</td>
+                            <td class="whitespace-nowrap">{{ row.get_event_display }}</td>
+                            <td>{{ row.tool_name|default:"—" }}</td>
+                            <td class="max-w-[32rem]">{% if row.excerpt %}<code class="font-mono text-xs break-words whitespace-pre-wrap">{{ row.excerpt }}</code>{% else %}<span class="text-text-muted">{% trans "Not recorded" %}</span>{% endif %}</td>
+                            <td>{{ row.policy_name }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="7">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-comment-dots dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No prompt activity found." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 text-sm text-text-muted">
+            <span>{% if page.paginator.count %}{% blocktrans with start=page.start_index end=page.end_index total=page.paginator.count %}Showing {{ start }} to {{ end }} of {{ total }}.{% endblocktrans %}{% else %}{% trans "Showing 0 to 0 of 0." %}{% endif %}</span>
+            <nav class="flex items-center gap-1" aria-label="{% trans 'Pagination' %}">
+                {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?{% if query %}{{ query }}&amp;{% endif %}page={{ page.previous_page_number }}" aria-label="{% trans 'Previous page' %}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+                <span>{% blocktrans with number=page.number pages=page.paginator.num_pages %}Page {{ number }} of {{ pages }}{% endblocktrans %}</span>
+                {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="?{% if query %}{{ query }}&amp;{% endif %}page={{ page.next_page_number }}" aria-label="{% trans 'Next page' %}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+            </nav>
+        </div>
+    </div>
+</section>
+{% endblock %}

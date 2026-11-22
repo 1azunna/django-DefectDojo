@@ -660,6 +660,7 @@ READ_ONLY_MODE_EXEMPT_URLS = (
     rf"^{URL_PREFIX}system_settings$",
     rf"^{URL_PREFIX}api/v2/system_settings/",
     rf"^{URL_PREFIX}(?:api/v2/)?mcp/?$",  # Pro: MCP endpoint (its write tools refuse themselves in read-only mode)
+    rf"^{URL_PREFIX}api/v2/ai_guardrails/claude_code/hook/$",  # Pro: AI Guardrails hook (decides, writes nothing in read-only mode)
     rf"^{URL_PREFIX}oauth/(?:token|revoke|register)/?$",  # Pro: MCP OAuth token, revocation and client registration
     rf"^{URL_PREFIX}login/(?:oidc|google-oauth2|azuread-tenant-oauth2|okta-oauth2|keycloak|auth0|gitlab|github-enterprise)/$",  # Pro: SSO sign-in start
     rf"^{URL_PREFIX}complete/[^/]+/?$",  # Pro: SSO callback under URL_PREFIX
@@ -1057,6 +1058,7 @@ INSTALLED_APPS = (
     "dojo.pro.ingestion",  # Pro: Ingestion Health (pro_ingestion side tables)
     "dojo.pro.workflow",  # Pro: Mitigation Policies (pro_workflow side tables)
     "dojo.pro.custom_fields",  # Pro: Custom Fields (pro_custom_fields side tables)
+    "dojo.pro.ai_guardrails",  # Pro: AI Guardrails (pro_ai_guardrails side tables)
     "dojo.pro.rbac",  # Pro: RBAC mode (adopted role tables, resolver, shadow); keep last of the dojo.pro apps
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
@@ -1362,6 +1364,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-sensei-github-app-poll": {  # Pro: Sensei GitHub App installations and repository access (no webhook, D2.1)
         "task": "dojo.pro.sensei.tasks.poll_github_app_installations",
         "schedule": crontab(hour=5, minute=30),
+    },
+    "pro-ai-guardrails-purge-daily": {  # Pro: AI Guardrails, Prompt Activity events older than 30 days (Q1)
+        "task": "dojo.pro.ai_guardrails.tasks.purge_prompt_events",
+        "schedule": crontab(hour=5, minute=45),
     },
     "pro-mcp-oauth-purge-clients": {
         "task": "dojo.pro.mcp_oauth.tasks.purge_expired_clients",

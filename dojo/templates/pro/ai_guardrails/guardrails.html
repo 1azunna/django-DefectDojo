@@ -1,0 +1,109 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}AI Guardrails: Policies, Setup (how to point Claude Code's http hook here) and Settings (views.guardrails).{% endcomment %}
+{% block pro_page_key %}ai-guardrails{% endblock %}
+{% block pro_icon %}fa-solid fa-user-shield{% endblock %}
+{% block pro_title %}{% trans "AI Guardrails" %}{% endblock %}
+{% block pro_subtitle %}{% trans "AI coding agent guardrails: the policies Claude Code's prompts and tool calls are checked against before they run. Only superusers can change them." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_ai_guardrails_activity' %}"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i> {% trans "Prompt Activity" %}</a>{% endblock %}
+{% block pro_content %}
+<nav class="dd-tabs mb-4" role="tablist" aria-label="{% trans 'AI Guardrails' %}">
+    {% for key, label in tabs %}<a class="dd-tab{% if key == tab %} is-active{% endif %}" role="tab" aria-selected="{% if key == tab %}true{% else %}false{% endif %}" href="{% url 'pro_ai_guardrails_tab' key %}">{{ label }}</a>{% endfor %}
+</nav>
+{% if tab == "policies" %}
+<section class="dd-card" aria-labelledby="pro-ag-policies-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ag-policies-title">{% trans "Policies" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="dd-toolbar flex flex-wrap items-center gap-2">
+            <a class="dd-btn dd-btn--primary" href="{% url 'pro_ai_guardrails_policy_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Policy" %}</a>
+        </div>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Order" %}</th>
+                    <th scope="col">{% trans "Name" %}</th>
+                    <th scope="col">{% trans "Enabled" %}</th>
+                    <th scope="col">{% trans "Looks For" %}</th>
+                    <th scope="col">{% trans "Definition" %}</th>
+                    <th scope="col">{% trans "Targets" %}</th>
+                    <th scope="col">{% trans "Users" %}</th>
+                    <th scope="col">{% trans "Action" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                    {% for policy in policies %}
+                        <tr>
+                            <td>{{ policy.order }}</td>
+                            <td><a href="{% url 'pro_ai_guardrails_policy_edit' policy.id %}">{{ policy.name }}</a></td>
+                            <td>{% if policy.enabled %}{% trans "Yes" %}{% else %}<span class="text-text-muted">{% trans "No" %}</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{{ policy.get_kind_display }}</td>
+                            <td class="max-w-[28rem]">
+                                {% if policy.kind == "pattern" %}<code class="font-mono text-xs break-all">{{ policy.pattern }}</code>
+                                {% elif policy.kind == "secrets" %}{% for key in policy.detectors %}{% for k, label in detector_labels.items %}{% if k == key %}{{ label }}{% endif %}{% endfor %}{% if not forloop.last %}, {% endif %}{% endfor %}
+                                {% else %}<code class="font-mono text-xs break-all">{{ policy.commands|join:" · " }}</code>{% endif %}
+                            </td>
+                            <td>{% if policy.kind == "commands" %}{% trans "Shell Commands" %}{% else %}{% for target in policy.targets %}{% for k, label in target_labels.items %}{% if k == target %}{{ label }}{% endif %}{% endfor %}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}</td>
+                            <td>{% for user in policy.users.all %}{{ user.username }}{% if not forloop.last %}, {% endif %}{% empty %}{% trans "Every user" %}{% endfor %}</td>
+                            <td><span class="dd-tag dd-tag--sm{% if policy.action == 'block' %} dd-tag--danger{% elif policy.action == 'warn' %} dd-tag--warn{% endif %}">{{ policy.get_action_display }}</span></td>
+                            <td class="whitespace-nowrap">
+                                <form method="post" action="{% url 'pro_ai_guardrails_policy_delete' policy.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this policy? Its events keep the policy name." %}');">
+                                    {% csrf_token %}
+                                    <button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-label="{% blocktrans with name=policy.name %}Delete {{ name }}{% endblocktrans %}"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+                                </form>
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr><td colspan="9">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-user-shield dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No policies yet. Every prompt and tool call is allowed and nothing is recorded." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% elif tab == "setup" %}
+<section class="dd-card" aria-labelledby="pro-ag-setup-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ag-setup-title">{% trans "Connect Claude Code" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0">{% blocktrans %}Claude Code sends each prompt and tool call to this hook URL before it runs, with the developer's own DefectDojo API token. Policies that apply to that user decide whether it goes ahead.{% endblocktrans %}</p>
+        <div class="flex flex-col gap-1">
+            <span class="text-sm font-medium">{% trans "Hook URL" %}</span>
+            <code class="font-mono text-sm break-all">{{ hook_url }}</code>
+        </div>
+        <ol class="m-0 pl-5 flex flex-col gap-2">
+            <li>{% blocktrans with variable=token_variable %}Each developer sets <code class="font-mono">{{ variable }}</code> to their own API token (API v2 Key under their profile). The token is read from the environment, so it never appears in a settings file.{% endblocktrans %}</li>
+            <li>{% trans "Add these hooks to .claude/settings.json in the repository, or to ~/.claude/settings.json for every project:" %}</li>
+        </ol>
+        <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border overflow-x-auto" id="pro-ag-hook-json">{{ hook_json }}</pre>
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% blocktrans %}If DefectDojo cannot be reached, Claude Code lets the prompt or tool call through. To refuse it instead, add "onFailure": "block" to each hook (Claude Code 2.1.295 or later).{% endblocktrans %} <a href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer">{% trans "Claude Code hooks reference" %}</a></p></div>
+    </div>
+</section>
+{% else %}
+<form method="post" class="flex flex-col gap-4" novalidate>
+{% csrf_token %}
+<section class="dd-card" aria-labelledby="pro-ag-settings-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ag-settings-title">{% trans "Settings" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.record_excerpts %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-ag-excerpts-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-ag-excerpts-help">{{ field.help_text }}</p>
+            </div>
+        {% endwith %}
+        <div class="flex flex-col gap-1">
+            <span class="font-semibold">{% trans "Event Retention" %}</span>
+            <p class="text-sm text-text-muted m-0">{% blocktrans with days=retention_days %}Prompt Activity events are deleted after {{ days }} days, every night.{% endblocktrans %}</p>
+        </div>
+    </div>
+</section>
+<div><button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button></div>
+</form>
+{% endif %}
+{% endblock %}

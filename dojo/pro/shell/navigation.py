@@ -367,6 +367,10 @@ def _explore() -> NavSection:
                     keywords=("container images", "docker", "oci", "registry", "trivy", "grype")),
             NavItem("attack_surface.ai_inventory", _("AI Inventory"), "fa-robot", ("pro_ai_inventory",),
                     visible=_locations, keywords=("ai", "aibom", "shadow ai", "llm", "ai packages", "mcp")),
+            # Pro's place for it without the Agent Shield flag (7.3 moves it); superusers only, as the view checks (7.2)
+            NavItem("attack_surface.prompt_activity", _("Prompt Activity"), "fa-comment-dots",
+                    ("pro_ai_guardrails_activity",), visible=_superuser,
+                    keywords=("ai guardrails", "claude code", "hook", "prompts", "agent shield")),
             NavItem("attack_surface.domains", _("Domains"), "fa-globe", ("pro_domains",), visible=_locations,
                     keywords=("dns", "hosts", "subdomains", "asset discovery", "easm")),
             NavItem("attack_surface.ip_addresses", _("IP Addresses"), "fa-network-wired", ("pro_ip_addresses",),
@@ -554,6 +558,13 @@ def _settings() -> NavSection:
                     keywords=("cra", "cyber resilience act", "dora", "critical or important function", "compliance"),
                     description=_("Turn on per-asset CRA and DORA facts: product class, critical function, support "
                                   "period and disclosure contacts.")),
+            # Pro's place for it without the Agent Shield flag (7.3 moves it); every page is superuser-only (7.2)
+            NavItem("configuration.ai_guardrails", _("AI Guardrails"), "fa-user-shield", ("pro_ai_guardrails",),
+                    visible=_superuser,
+                    active_for=("pro_ai_guardrails_tab", "pro_ai_guardrails_policy_add", "pro_ai_guardrails_policy_edit"),
+                    keywords=("claude code", "hook", "prompt policy", "agent shield", "secrets", "blocklist"),
+                    description=_("AI coding agent guardrails: the policies Claude Code's prompts and tool calls are "
+                                  "checked against.")),
             NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),
                     description=_("The kinds of note people can add, and which are mandatory.")),
             NavItem("configuration.test_types", _("Test Types"), "fa-flask-vial", ("test_type",),

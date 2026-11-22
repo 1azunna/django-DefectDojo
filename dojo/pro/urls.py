@@ -25,6 +25,7 @@ PRO_APPS = (
     "ingestion",
     "workflow",
     "custom_fields",
+    "ai_guardrails",
     "rbac",
 )
 

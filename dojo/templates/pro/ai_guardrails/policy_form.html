@@ -1,0 +1,91 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}New / Edit guardrail policy (views._policy_form_page). The form clears the fields of the other kinds.{% endcomment %}
+{% block pro_page_key %}ai-guardrails-policy-form{% endblock %}
+{% block pro_icon %}fa-solid fa-user-shield{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "A policy checks prompts and tool calls from Claude Code before they run. The first Block decides; otherwise a Warn beats a Log." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div class="flex flex-col gap-2 md:col-span-2">
+                    <label class="font-medium" for="{{ form.name.id_for_label }}">{{ form.name.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                    <input type="text" class="dd-input w-full" id="{{ form.name.id_for_label }}" name="{{ form.name.html_name }}" value="{{ form.name.value|default:'' }}" maxlength="200" required>
+                    {% for error in form.name.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.order.id_for_label }}">{{ form.order.label }}</label>
+                    <input type="number" min="0" class="dd-input w-full" id="{{ form.order.id_for_label }}" name="{{ form.order.html_name }}" value="{{ form.order.value|default_if_none:'' }}" aria-describedby="pro-ag-order-help">
+                    <small class="text-text-muted" id="pro-ag-order-help">{{ form.order.help_text }}</small>
+                    {% for error in form.order.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {% for field in form %}{% if field.name == "kind" or field.name == "action" %}
+                    <div class="flex flex-col gap-2">
+                        <label class="font-medium" for="{{ field.id_for_label }}">{{ field.label }}</label>
+                        <select id="{{ field.id_for_label }}" name="{{ field.html_name }}" class="dd-select w-full" data-dd-search="false">
+                            {% for value, label in field.field.choices %}<option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                        {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                    </div>
+                {% endif %}{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.pattern.id_for_label }}">{{ form.pattern.label }} <span class="text-sm text-text-muted">({% trans "Custom Pattern" %})</span></label>
+                <input type="text" class="dd-input w-full font-mono" id="{{ form.pattern.id_for_label }}" name="{{ form.pattern.html_name }}" value="{{ form.pattern.value|default:'' }}" maxlength="200" aria-describedby="pro-ag-pattern-help">
+                <small class="text-text-muted" id="pro-ag-pattern-help">{% trans "Matched case-insensitively on the first 5,000 characters. At most 200 characters, one open-ended repeat (*, + or {n,}) unless the pattern starts with ^, no nested repeats and no backreferences." %}</small>
+                {% for error in form.pattern.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <fieldset class="flex flex-col gap-2">
+                <legend class="font-medium">{{ form.detectors.label }} <span class="text-sm text-text-muted">({% trans "Built-in Secret Detectors" %})</span></legend>
+                <div class="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                    {% for option in form.detectors %}<label class="inline-flex items-center gap-2" for="{{ option.id_for_label }}"><input type="checkbox" class="dd-checkbox" id="{{ option.id_for_label }}" name="{{ option.data.name }}" value="{{ option.data.value }}"{% if option.data.selected %} checked{% endif %}> {{ option.choice_label }}</label>{% endfor %}
+                </div>
+                {% for error in form.detectors.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </fieldset>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.commands.id_for_label }}">{{ form.commands.label }} <span class="text-sm text-text-muted">({% trans "Command Blocklist" %})</span></label>
+                <textarea class="dd-input w-full font-mono" rows="5" id="{{ form.commands.id_for_label }}" name="{{ form.commands.html_name }}" aria-describedby="pro-ag-commands-help">{{ form.commands.value|default:'' }}</textarea>
+                <small class="text-text-muted" id="pro-ag-commands-help">{{ form.commands.help_text }} {% trans "Each command of a line (split at ;, &&, || and |) is matched against every entry." %}</small>
+                {% for error in form.commands.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <fieldset class="flex flex-col gap-2">
+                <legend class="font-medium">{{ form.targets.label }}</legend>
+                <div class="flex flex-wrap gap-4">
+                    {% for option in form.targets %}<label class="inline-flex items-center gap-2" for="{{ option.id_for_label }}"><input type="checkbox" class="dd-checkbox" id="{{ option.id_for_label }}" name="{{ option.data.name }}" value="{{ option.data.value }}"{% if option.data.selected %} checked{% endif %}> {{ option.choice_label }}</label>{% endfor %}
+                </div>
+                <small class="text-text-muted">{{ form.targets.help_text }}</small>
+                {% for error in form.targets.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </fieldset>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.message.id_for_label }}">{{ form.message.label }}</label>
+                <input type="text" class="dd-input w-full" id="{{ form.message.id_for_label }}" name="{{ form.message.html_name }}" value="{{ form.message.value|default:'' }}" maxlength="500" aria-describedby="pro-ag-message-help">
+                <small class="text-text-muted" id="pro-ag-message-help">{{ form.message.help_text }}</small>
+                {% for error in form.message.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.users.id_for_label }}">{{ form.users.label }}</label>
+                <select id="{{ form.users.id_for_label }}" name="{{ form.users.html_name }}" multiple class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Every user' %}" aria-describedby="pro-ag-users-help">
+                    {% for option in form.users %}<option value="{{ option.data.value }}"{% if option.data.selected %} selected{% endif %}>{{ option.choice_label }}</option>{% endfor %}
+                </select>
+                <small class="text-text-muted" id="pro-ag-users-help">{{ form.users.help_text }}</small>
+                {% for error in form.users.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <label class="inline-flex items-center gap-2" for="{{ form.enabled.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %}> {{ form.enabled.label }}
+            </label>
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--text" href="{% url 'pro_ai_guardrails' %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}
