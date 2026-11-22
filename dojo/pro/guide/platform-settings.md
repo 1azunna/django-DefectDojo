@@ -1597,6 +1597,100 @@ not committed). Owner questions: whether FedRAMP's 2026 VDR timeframes should re
 providers that adopted them; whether agency approval of deviations (Yes) and an Adjusted Risk Rating should be
 recordable; whether items should be aggregated per weakness as in Pro.
 
+### Part B: CMMC Level 2 (NIST SP 800-171 Rev. 2) and NIST SP 800-53 coverage (P6 6.8 part B)
+
+**Pro reference** (captured read-only on the 3.5.200 demo on 2026-11-22 with the session part A saved, every non-GET
+request aborted at the network layer (none was attempted), no form submitted; `/tmp/gemini-r4/p6-8b/demo/`).
+- CMMC tab (`/ui/compliance/<asset>/cmmc`, "CMMC Level 2 Assessment", a Recompute button): a beta notice that SPRS
+  scores and weights are advisory and pending validation against the DoD Assessment Methodology; an SPRS Score card
+  ("-203 of 110"), a status (In Progress), Conditional Eligible and POA&M Closeout Due; a paged table of the 110
+  requirements with Requirement, Title, Points, Result (Met, Not Met, N/A, Planned), Partial Credit and Evidence.
+  `GET /api/vue/cmmc_assessments/?product=<id>` holds `sprs_score`, `total_points` 110, `score_ratio`,
+  `conditional_eligible`, `ineligible_planned`, `result_counts` and `closeout_due_date`;
+  `cmmc_requirement_results` rows carry `control_label`, `sprs_weight`, `sprs_partial_weight` (3 for 3.13.11 only),
+  `has_posture_evidence`, `status` and `partial_credit`. The demo's weights are 44 at 5, 14 at 3, 51 at 1 and 3.12.4
+  at 0 (313 in all, so the floor is -203); every demo requirement is Not Met.
+- Coverage tab (`/coverage`, "Control Coverage"): "open-weakness posture against NIST SP 800-53 5.2.0", one card per
+  800-53 family with "0/147 controls affected" style counts (every control and enhancement), and a table Control,
+  Title, Family, Open, Total Mapped, Max Severity, empty on the demo: findings gain control mappings from
+  scanner-provided control references or manual mapping (`GET /api/vue/control_coverage/?product=<id>`).
+- Shared Evidence is its own tab in Pro (`/ui/compliance/<asset>/shared` answers 404 on the demo).
+- Pro's labels, weights table and texts were read for orientation only; the points below come from 32 CFR 170.24.
+
+**Sources (US Government public works; checked 2026-11-22).**
+- 32 CFR Part 170, CMMC Program (eCFR, as of 2025-11-01): section 170.2 incorporates NIST SP 800-171 Revision 2,
+  February 2020 (includes updates as of January 28, 2021) by reference, so CMMC Level 2 is assessed against Rev. 2,
+  not Rev. 3. Section 170.24 (scoring): Met, Not Met or N/A per requirement (N/A counts as Met); the maximum Level 2
+  score is the number of requirements (110) and each Not Met requirement subtracts its value, possibly below zero;
+  five points for the 42 requirements it lists by name plus IA.L2-3.5.3 and SC.L2-3.13.11 when not implemented at all,
+  three points for the 14 it lists, one point for the rest; partial credit (three points) only for 3.5.3 (MFA for
+  remote and privileged users only) and 3.13.11 (encryption not FIPS-validated); no up-to-date system security plan
+  (3.12.4) means the assessment cannot be completed. Section 170.21(a)(2) (POA&M): a Conditional Level 2 status needs
+  a score of at least 0.8 of the maximum, no POA&M requirement worth more than one point (except 3.13.11 at three
+  points), and none of 3.1.20, 3.1.22, 3.12.4, 3.10.3, 3.10.4 or 3.10.5 on the POA&M; closeout within 180 days.
+- NIST SP 800-171 Rev. 2, https://csrc.nist.gov/pubs/sp/800/171/r2/upd1/final: the requirement list
+  (`sp800-171r2-security-reqs.xlsx`: 110 requirements, families 3.1-3.14 with 22, 3, 9, 9, 11, 3, 6, 9, 2, 6, 3, 4, 16
+  and 7 requirements, each marked basic or derived) and Appendix D (mapping to SP 800-53 Rev. 4 controls, which keep
+  their identifiers in Rev. 5 for the controls used here: 3.4.1 CM-8, 3.11.1 RA-3, 3.11.2 and 3.11.3 RA-5, 3.12.1 CA-2,
+  3.12.2 CA-5, 3.12.3 CA-7, 3.14.1 SI-2, 3.14.3 SI-5).
+- NIST SP 800-53 Rev. 5, September 2020 (includes updates as of 10 December 2020), release 5.2.0 of 27 August 2025,
+  https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final: the control identifiers and names of the coverage view.
+- The FedRAMP POA&M Template v3.0 (part A's source) gives "RA-5, SC-13, IR-3" as its Controls example, and the
+  FedRAMP Continuous Monitoring Playbook v1.0 places the scanning requirements in RA-5.
+- Not used: the DoD NIST SP 800-171 Assessment Methodology v1.2.1 (2020), which 32 CFR 170.24 supersedes for CMMC;
+  NIST SP 800-171 Rev. 3 (May 2024), which 32 CFR 170 does not incorporate.
+
+**Build.**
+1. No new switch (Q18): CMMC and Coverage are part of Federal Compliance (`federal_compliance_enabled`) and need no
+   Regulatory Profile. They apply to every live asset the viewer may view, tracked or not (CMMC does not depend on
+   FedRAMP tracking); off, every new page and export is a 404.
+2. Catalog `cmmc_l2` in code (`dojo/pro/compliance/cmmc_catalog.py`, group `cmmc`, version `2026.1`): the 110
+   requirement IDs of SP 800-171 Rev. 2 in its 14 families, each with our own short summary, its basic/derived kind
+   and its 32 CFR 170.24 point value. Automatic rules only where DefectDojo holds records: 3.11.2 (Scan Cadence and
+   scans), 3.11.3 (SLA breaches, open known-exploited findings, risk acceptances on record), 3.12.2 (POA&M items:
+   tracking on, every open item has a remediation plan and none is overdue), 3.12.3 (Scan Cadence and a ConMon
+   snapshot generated in the last 31 days), 3.14.1 (SLA breaches and open known-exploited findings), 3.14.3 (open
+   known-exploited findings, the CISA KEV advisories). The other 104, the audit family 3.3 included (DefectDojo holds
+   no audit records of the asset's own systems), are Manual.
+3. Evidence, overrides and packs: the 6.5 engine (`eu.evidence`, `EuEvidenceOverride`, `EuEvidencePack`, the
+   workbook with `store_cells_as_text`); migration `pro_compliance.0010` adds the catalog to the catalog choices. Two
+   new rules, `poam_plans` and `conmon_snapshot`, read facts only this catalog adds (`cmmc.extra_facts`: tracking,
+   open, overdue and plan-less items as the viewer sees them, latest snapshot time). CRA, DORA, ISO, SOC 2, NIS2 and
+   FDA statuses are unchanged.
+4. Estimated score, computed from the evidence and frozen into each pack: per requirement, the assessor override if
+   one is set (Evidence Present = Met, Gap = Not Met, Not Applicable = N/A), else the automatic status (Evidence
+   Present = Met, Gap = Not Met); a Manual requirement without an override, or an automatic Not Applicable, is Not
+   Assessed. Only an assessor makes a requirement N/A. Estimate = 110 minus the points of every Not Met and every Not
+   Assessed requirement (Not Assessed is never counted as Met); the page also shows the score if every Not Assessed
+   requirement turned out Met, as the upper end of the range. No partial credit: 3.5.3 and 3.13.11 subtract their
+   full five points. When 3.12.4 is not Met, the page says an assessment cannot be completed without a system
+   security plan. The 32 CFR 170.21(a)(2) POA&M conditions are evaluated on the estimate and shown with the
+   requirements that block them. Wording: an estimate from DefectDojo evidence and assessor overrides, not an
+   official SPRS score, a submission, an assessment result or a certification.
+5. Coverage (`cmmc.coverage`): NIST SP 800-53 Rev. 5 controls a vulnerability management tool holds evidence for
+   (RA-3, RA-5, RA-7, SI-2, SI-5, CA-2, CA-5, CA-7, CA-8, CM-8, SA-11), each with the DefectDojo evidence rules that
+   answer it (evaluated once from one set of facts), the CMMC requirements NIST's Appendix D maps to it with their
+   assessor status, and the controls of the other catalogs in effect for the asset (CRA and DORA, ISO 27001, SOC 2 and
+   NIS2, FDA 524B) that read the same rules, with their assessor status. Controls with no rule say so. The rule
+   links are DefectDojo's own (shared evidence), not an official crosswalk; only the CMMC links come from NIST.
+6. POA&M Controls column (part A): "RA-5" for an item whose finding came from an imported scan report (its test has
+   a scan type), blank for a finding entered by hand, whose control DefectDojo cannot tell. Shown on the item page,
+   in the snapshot workbook (older snapshots keep it blank) and noted on the Notes tab; the OSCAL export is unchanged.
+7. Shared Evidence lists the CMMC requirements beside the others while Federal Compliance is on (and Certification
+   Catalogs is in effect for the page to exist).
+8. Pages: the CMMC and Coverage tabs of an asset (`regulatory/fedramp/<asset>/cmmc`, `.../coverage`), the override
+   form and clear, Generate Pack (POST), the pack page, its workbook (with a Score sheet) and delete; the tabs replace
+   part A's "not yet available" placeholders. Reads need asset view, writes asset edit; RBAC mode and OSS mode both
+   decide. Every read is a fixed number of queries.
+
+**Deviations from Pro.** Assessor overrides on the shared engine instead of a separate assessment with Planned
+results, assessment dates, closeout tracking and partial credit; the estimate deducts Not Assessed requirements
+instead of starting every requirement as Not Met. Coverage is a curated list of vulnerability management controls
+with evidence and catalog links, not counts of findings mapped to every 800-53 control through scanner control
+references. No SPRS submission, OSCAL assessment results or REST API. Nothing claims CMMC certification, a passing
+assessment, an SPRS score or 800-53 compliance: DefectDojo shows the evidence its records hold against the requirement
+IDs, for the assessor.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
