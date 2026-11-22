@@ -18,11 +18,11 @@ for an assessor and never says that a control operates as intended.
 {% block pro_content %}
 <div class="dd-alert dd-alert--info" data-pro-cert-notice><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ data.notice }}</p></div>
 <section class="dd-card" aria-labelledby="pro-cert-shared-title" data-pro-cert-shared>
-    <div class="dd-card__header">
+    <div class="dd-card__header flex-wrap gap-2">
         <h2 class="dd-card__title" id="pro-cert-shared-title">{% trans "Evidence and the Controls It Answers" %}</h2>
-        <form method="get" class="m-0 flex items-center gap-2" data-pro-cert-filter>
+        <form method="get" class="m-0 flex items-center gap-2 min-w-0 max-w-full" data-pro-cert-filter>
             <label class="text-sm m-0" for="pro-cert-catalog-filter">{% trans "Catalog" %}</label>
-            <select class="dd-select" id="pro-cert-catalog-filter" name="catalog" style="width: auto;" data-pro-autosubmit>
+            <select class="dd-select" id="pro-cert-catalog-filter" name="catalog" style="width: auto; max-width: 100%; min-width: 0;" data-pro-autosubmit>
                 <option value=""{% if not selected %} selected{% endif %}>{% trans "All Catalogs" %}</option>
                 {% for catalog in data.catalogs %}<option value="{{ catalog.key }}"{% if catalog.key == selected %} selected{% endif %}>{{ catalog.name }}</option>{% endfor %}
             </select>

@@ -216,7 +216,9 @@ class CertRulesTest(CertWorld, DojoTestCase):
         present, gap, na = ((EuStatus.EVIDENCE_PRESENT, "p"), (EuStatus.GAP, "g"), (EuStatus.NOT_APPLICABLE, "n"))
         self.assertEqual((EuStatus.GAP, "p g n"), eu.combine([present, gap, na]))
         self.assertEqual((EuStatus.EVIDENCE_PRESENT, "n p"), eu.combine([na, present]))
-        self.assertEqual((EuStatus.NOT_APPLICABLE, "n n"), eu.combine([na, na]))
+        # Rules that read the same missing record say so once.
+        self.assertEqual((EuStatus.NOT_APPLICABLE, "n"), eu.combine([na, na]))
+        self.assertEqual((EuStatus.GAP, "g p"), eu.combine([gap, present, gap]))
 
     def test_rules_from_records(self):
         got = statuses(self.evidence(self.member, self.asset_a, "iso27001"))

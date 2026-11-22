@@ -343,11 +343,12 @@ RULES = {
 def combine(results):
     """
     One (status, summary) from several rules' results: Gap when any is a gap, Evidence Present when any is present and
-    none is a gap, Not Applicable otherwise; the summaries joined in rule order.
+    none is a gap, Not Applicable otherwise; the distinct summaries joined in rule order (rules that read the same
+    missing record say so once).
     """
     found = {status for status, _summary in results}
     status = next((s for s in (EuStatus.GAP, EuStatus.EVIDENCE_PRESENT) if s in found), EuStatus.NOT_APPLICABLE)
-    return status, " ".join(str(summary) for _status, summary in results)
+    return status, " ".join(dict.fromkeys(str(summary) for _status, summary in results))
 
 
 def automatic(control, f, evaluated=None):
