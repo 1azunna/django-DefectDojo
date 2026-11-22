@@ -72,7 +72,8 @@ def regulatory_settings(request):
     if request.method == "POST" and form.is_valid():
         regulatory.save_settings(request.user, regulatory_profiles_enabled=form.cleaned_data["regulatory_profiles_enabled"],
                                  pci_dss_enabled=form.cleaned_data["pci_dss_enabled"],
-                                 eu_evidence_packs_enabled=form.cleaned_data["eu_evidence_packs_enabled"])
+                                 eu_evidence_packs_enabled=form.cleaned_data["eu_evidence_packs_enabled"],
+                                 certification_catalogs_enabled=form.cleaned_data["certification_catalogs_enabled"])
         messages.success(request, _("Regulatory Profile settings saved."))
         return redirect("pro_regulatory_settings")
     return render(request, "pro/compliance/regulatory_settings.html", {

@@ -1,0 +1,65 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+One asset's Shared Evidence (dojo.pro.compliance.certification.shared_evidence; Pro's "Shared Evidence" tab): each
+evidence rule evaluated once, with the control identifiers it answers in every catalog that applies. It shows evidence
+for an assessor and never says that a control operates as intended.
+{% endcomment %}
+{% block pro_page_key %}cert-shared-evidence{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}Shared Evidence: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans count n=data.rows|length with answered=data.answered catalogs=data.catalogs|length %}{{ n }} piece of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% plural %}{{ n }} pieces of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% endblocktrans %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_regulatory_profile' product.id %}"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {% trans "Regulatory Profile" %}</a>
+{% endblock %}
+{% block pro_toolbar %}
+{% include "pro/compliance/_cert_tabs.html" with active="shared" %}
+{% endblock %}
+{% block pro_content %}
+<div class="dd-alert dd-alert--info" data-pro-cert-notice><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ data.notice }}</p></div>
+<section class="dd-card" aria-labelledby="pro-cert-shared-title" data-pro-cert-shared>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cert-shared-title">{% trans "Evidence and the Controls It Answers" %}</h2>
+        <form method="get" class="m-0 flex items-center gap-2" data-pro-cert-filter>
+            <label class="text-sm m-0" for="pro-cert-catalog-filter">{% trans "Catalog" %}</label>
+            <select class="dd-select" id="pro-cert-catalog-filter" name="catalog" style="width: auto;" data-pro-autosubmit>
+                <option value=""{% if not selected %} selected{% endif %}>{% trans "All Catalogs" %}</option>
+                {% for catalog in data.catalogs %}<option value="{{ catalog.key }}"{% if catalog.key == selected %} selected{% endif %}>{{ catalog.name }}</option>{% endfor %}
+            </select>
+            <noscript><button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm">{% trans "Filter" %}</button></noscript>
+        </form>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Evidence" %}</th>
+                    <th scope="col">{% trans "Automatic Status" %}</th>
+                    <th scope="col">{% trans "Controls Answered" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr data-rule="{{ row.rule }}">
+                        <td class="align-top"><span class="font-semibold">{{ row.title }}</span></td>
+                        <td class="align-top" data-automatic="{{ row.status }}"><span class="dd-tag {{ row.tag }}">{{ row.label }}</span><span class="block text-xs text-text-muted mt-1">{{ row.summary }}</span></td>
+                        <td class="align-top">
+                            <ul class="m-0 p-0 list-none flex flex-col gap-1">
+                            {% for control in row.controls %}
+                                <li data-control="{{ control.catalog }}:{{ control.id }}">{% if control.group == "cert" %}<a href="{% url 'pro_cert_catalog_asset' product.id control.catalog %}#control-{{ control.id }}" class="font-semibold">{{ control.id }}</a>{% else %}<a href="{% url 'pro_eu_evidence_asset' product.id control.catalog %}" class="font-semibold">{{ control.id }}</a>{% endif %} <span class="text-sm text-text-muted">&middot; {{ control.catalog_name }}</span>{% if control.override %} <span class="dd-tag {{ control.override.tag }}" data-override="{{ control.override.status }}" title="{% trans 'Assessor status' %}">{{ control.override.label }}</span>{% endif %}</li>
+                            {% endfor %}
+                            </ul>
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}<p class="text-sm text-text-muted m-0">{% trans "No control of this catalog reads DefectDojo evidence." %}</p>{% endif %}
+        <p class="text-sm text-text-muted m-0">{% blocktrans count n=data.manual %}{{ n }} control has no DefectDojo evidence and is left to the assessor (Manual on its catalog's page).{% plural %}{{ n }} controls have no DefectDojo evidence and are left to the assessor (Manual on their catalog's page).{% endblocktrans %} {% trans "Only records you can see are counted." %}</p>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/explorer.js' %}?v={% static_v 'dojo/js/pro/explorer.js' %}"></script>
+{% endblock %}

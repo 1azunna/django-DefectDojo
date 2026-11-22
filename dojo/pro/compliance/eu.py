@@ -12,6 +12,9 @@ may see (``get_authorized_findings``, ``get_authorized_tests``, the Scan Cadence
 fixed number of queries whatever the number of findings, tests, reports or overrides. Overrides and packs are written
 by people who may edit the asset. Nothing here assesses compliance: a status says what DefectDojo's records show for
 one control, for an assessor to judge.
+
+The same engine evaluates the certification catalogs of Certification Catalogs (dojo.pro.compliance.certification):
+a catalog's ``group`` picks its notice, its workbook title and its pack file name, and the EU pages read only EU packs.
 """
 import io
 from datetime import UTC
@@ -24,6 +27,7 @@ from django.db.models import Count, Max, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
@@ -54,6 +58,13 @@ from dojo.test.queries import get_authorized_tests
 
 NOTICE = _("This pack collects evidence recorded in DefectDojo for an assessor. Statuses say what the records show; "
            "they do not decide whether the regulation applies or whether its obligations are met.")
+CERT_NOTICE = _("This pack collects evidence recorded in DefectDojo against the catalog's control identifiers, for an "
+                "assessor. Statuses say what the records show; they do not decide whether a control operates as "
+                "intended, which is for the auditor to judge.")
+NOTICES = {"eu": NOTICE, "cert": CERT_NOTICE}
+PACK_TITLES = {"eu": gettext_lazy("EU Evidence Pack"), "cert": gettext_lazy("Control Evidence Pack")}
+PACK_FILE_PREFIXES = {"eu": "eu-evidence", "cert": "control-evidence"}
+EU_KEYS = tuple(EuCatalog.values)
 OVERRIDE_FIELDS = ("status", "justification", "reference")
 CADENCE_FACTS = {"met": CadenceStatus.COMPLIANT, "due": CadenceStatus.DUE, "overdue": CadenceStatus.OVERDUE,
                  "never_scanned": CadenceStatus.NEVER_SCANNED}
@@ -91,7 +102,7 @@ def eligible_products(user):
 
 def asset_rows(user):
     """The eligible assets with their profile and latest pack time, by name (unsliced; the page slices it)."""
-    latest = (EuEvidencePack.objects.filter(product=OuterRef("pk")).order_by("-generated_at", "-id")
+    latest = (EuEvidencePack.objects.filter(product=OuterRef("pk"), catalog__in=EU_KEYS).order_by("-generated_at", "-id")
               .values("generated_at")[:1])
     return (eligible_products(user).select_related("pro_regulatory_profile", "prod_type")
             .annotate(latest_pack=Subquery(latest)).order_by("name", "id"))
@@ -271,6 +282,19 @@ def _asset_identified(f):
     return _gap(_("The asset has no business criticality."))
 
 
+def _criticality_recorded(f):
+    if f["business_criticality"]:
+        return _present(_("Business criticality recorded: %(value)s.") % {"value": f["business_criticality"]})
+    return _gap(_("The asset has no business criticality."))
+
+
+def _documented_exceptions(f):
+    if f["risk_accepted"]:
+        return _present(_("%(count)s finding(s) are risk accepted, so the exception is on record.")
+                        % {"count": f["risk_accepted"]})
+    return EuStatus.NOT_APPLICABLE, _("No finding is risk accepted.")
+
+
 def _patch_policy(f):
     if f["sla_enforces_critical_and_high"]:
         return _present(_("SLA configuration %(name)s enforces remediation days for critical and high findings.")
@@ -311,14 +335,32 @@ RULES = {
     "patch_policy": _patch_policy,
     "weekly_scan": _weekly_scan,
     "yearly_test": _yearly_test,
+    "criticality_recorded": _criticality_recorded,
+    "documented_exceptions": _documented_exceptions,
 }
 
 
-def automatic(control, f):
-    """(status, summary) of ``control`` from the facts; Manual when it has no rule."""
+def combine(results):
+    """
+    One (status, summary) from several rules' results: Gap when any is a gap, Evidence Present when any is present and
+    none is a gap, Not Applicable otherwise; the summaries joined in rule order.
+    """
+    found = {status for status, _summary in results}
+    status = next((s for s in (EuStatus.GAP, EuStatus.EVIDENCE_PRESENT) if s in found), EuStatus.NOT_APPLICABLE)
+    return status, " ".join(str(summary) for _status, summary in results)
+
+
+def automatic(control, f, evaluated=None):
+    """
+    (status, summary) of ``control`` from the facts; Manual when it has no rule. ``evaluated`` ({rule: result}) reuses
+    results already computed from the same facts. A control with one rule (every CRA and DORA control) gets that rule's
+    result unchanged.
+    """
     if control.manual:
         return EuStatus.MANUAL, _("No DefectDojo record shows this; an assessor reviews it.")
-    return RULES[control.rule](f)
+    evaluated = evaluated if evaluated is not None else {}
+    results = [evaluated[rule] if rule in evaluated else RULES[rule](f) for rule in control.rules]
+    return results[0] if len(results) == 1 else combine(results)
 
 
 # Evidence --------------------------------------------------------------------------------------------------------------
@@ -362,7 +404,7 @@ def evidence(user, product, catalog, now=None):
     return {"catalog": catalog.key, "catalog_name": str(catalog.name), "regulation": str(catalog.regulation),
             "catalog_version": catalog.version, "source_url": catalog.source_url,
             "asset": {"id": product.id, "name": product.name}, "facts": f, "controls": controls, "counts": counts,
-            "notice": str(NOTICE)}
+            "notice": str(NOTICES[catalog.group])}
 
 
 def with_tags(data):
@@ -419,15 +461,20 @@ def packs(product, catalog_key, limit=MAX_EU_PACKS_LISTED):
                 .defer("data").order_by("-generated_at", "-id")[:limit])
 
 
-def visible_pack_or_none(user, pack_id):
-    """The pack, if ``user`` may view its asset now."""
+def visible_pack_or_none(user, pack_id, keys=EU_KEYS):
+    """The pack, if it is of one of the catalogs ``keys`` (EU by default) and ``user`` may view its asset now."""
     return (EuEvidencePack.objects.select_related("product", "generated_by")
-            .filter(id=pack_id, product__in=queries.viewable_products(user).order_by().values("id")).first())
+            .filter(id=pack_id, catalog__in=keys,
+                    product__in=queries.viewable_products(user).order_by().values("id")).first())
+
+
+def group_of(catalog_key):
+    return "eu" if catalog_key in EU_KEYS else "cert"
 
 
 def pack_filename(pack):
     name = slugify(pack.product.name)[:60] or pack.product_id
-    return f"eu-evidence-{pack.catalog}-{name}-{pack.generated_at.astimezone(UTC):%Y%m%d-%H%M%S}.xlsx"
+    return f"{PACK_FILE_PREFIXES[group_of(pack.catalog)]}-{pack.catalog}-{name}-{pack.generated_at.astimezone(UTC):%Y%m%d-%H%M%S}.xlsx"
 
 
 def _flatten(values, prefix=""):
@@ -446,7 +493,7 @@ def workbook_sheets(pack):
     data = pack.data
     counts = data["counts"]
     summary = [
-        (_("EU Evidence Pack"),),
+        (PACK_TITLES[group_of(pack.catalog)],),
         (_("Catalog"), data["catalog_name"]),
         (_("Regulation"), data["regulation"]),
         (_("Catalog Version"), data["catalog_version"]),

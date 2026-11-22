@@ -49,8 +49,8 @@ class RegulatoryProfileAdmin(admin.ModelAdmin):
 
 @admin.register(ComplianceSettings)
 class ComplianceSettingsAdmin(admin.ModelAdmin):
-    list_display = ("id", "regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled", "updated_at",
-                    "updated_by")
+    list_display = ("id", "regulatory_profiles_enabled", "pci_dss_enabled", "eu_evidence_packs_enabled",
+                    "certification_catalogs_enabled", "updated_at", "updated_by")
     raw_id_fields = ("updated_by",)
 
 

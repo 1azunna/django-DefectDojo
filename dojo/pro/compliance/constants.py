@@ -225,6 +225,19 @@ class EuCatalog(models.TextChoices):
     DORA = "dora", _("Digital Operational Resilience Act")
 
 
+class CertCatalog(models.TextChoices):
+
+    """The certification control catalogs of Certification Catalogs (dojo.pro.compliance.cert_catalogs)."""
+
+    ISO27001 = "iso27001", _("ISO/IEC 27001:2022 Annex A")
+    SOC2 = "soc2", _("SOC 2 Trust Services Criteria")
+    NIS2 = "nis2", _("NIS2 Directive")
+
+
+# Every catalog an evidence override or pack can name: the EU ones (6.5), then the certification ones (6.6).
+EVIDENCE_CATALOG_CHOICES = [*EuCatalog.choices, *CertCatalog.choices]
+
+
 class EuStatus(models.TextChoices):
 
     """A control's automatic status: what DefectDojo's records show. Manual: no record in DefectDojo can show it."""
@@ -257,3 +270,4 @@ EU_YEARLY_TEST_MONTHS = 12  # DORA Article 24(6): at least yearly
 MAX_EU_REPORTS = 500  # CRA reports of one asset read for the Article 14 rules
 MAX_EU_PACKS_LISTED = 20  # packs listed per asset and catalog, newest first
 EU_ASSETS_PER_PAGE = 50
+CERT_SUMMARY_MAX_LENGTH = 160  # a certification control summary is a short description in our own words, never the text

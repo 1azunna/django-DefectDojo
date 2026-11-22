@@ -1,0 +1,6 @@
+{% load i18n %}
+{% comment %}Shared Evidence and the certification catalogs of one asset; ``active`` is "shared" or a catalog key.{% endcomment %}
+<nav class="dd-tabs" role="tablist" aria-label="{% trans 'Catalog' %}">
+    <a class="dd-tab{% if active == 'shared' %} is-active{% endif %}" role="tab" aria-selected="{% if active == 'shared' %}true{% else %}false{% endif %}" href="{% url 'pro_cert_shared_evidence' product.id %}">{% trans "Shared Evidence" %}</a>
+    {% for tab in tabs %}<a class="dd-tab{% if tab.key == active %} is-active{% endif %}" role="tab" aria-selected="{% if tab.key == active %}true{% else %}false{% endif %}" href="{% url 'pro_cert_catalog_asset' product.id tab.key %}">{{ tab.name }}</a>{% endfor %}
+</nav>

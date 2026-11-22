@@ -27,6 +27,7 @@ from dojo.pro.compliance.constants import (
     DEFAULT_INTERVAL_DAYS,
     EU_CONTROL_ID_LENGTH,
     EU_REFERENCE_LENGTH,
+    EVIDENCE_CATALOG_CHOICES,
     MAX_DAYS,
     NAME_LENGTH,
     PCI_IN_SCOPE,
@@ -41,7 +42,6 @@ from dojo.pro.compliance.constants import (
     CraProductClass,
     CraReportKind,
     CraStage,
-    EuCatalog,
     EuOverrideStatus,
     PciComponentKind,
     PciScope,
@@ -163,6 +163,12 @@ class ComplianceSettings(models.Model):
         help_text=_("Show EU Evidence Packs under Act: each CRA-scope or DORA-relevant asset's evidence against the "
                     "CRA and DORA catalogs, assessor overrides and dated packs. Needs Regulatory Profiles. A pack "
                     "collects evidence for an assessor; it does not assess compliance."))
+    certification_catalogs_enabled = models.BooleanField(
+        default=False, verbose_name=_("Enable Certification Catalogs"),
+        help_text=_("Show Certification Catalogs under Act: each asset's evidence against the ISO/IEC 27001 Annex A, "
+                    "SOC 2 and NIS2 catalogs by control identifier, the Shared Evidence view, assessor overrides and "
+                    "dated packs. Needs Regulatory Profiles. It shows evidence for an assessor; it does not assess "
+                    "or attest anything."))
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
@@ -499,13 +505,13 @@ class PciAsvScan(models.Model):
 class EuEvidenceOverride(models.Model):
 
     """
-    What an assessor recorded for one control of an EU catalog on one asset, with the required justification. It is
+    What an assessor recorded for one control of an EU or certification catalog on one asset, with the required justification. It is
     shown beside the control's automatic status and never replaces it; ``catalog_version`` is the catalog it was
     recorded against.
     """
 
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_eu_overrides")
-    catalog = models.CharField(_("Catalog"), max_length=16, choices=EuCatalog.choices)
+    catalog = models.CharField(_("Catalog"), max_length=16, choices=EVIDENCE_CATALOG_CHOICES)
     control_id = models.CharField(_("Control"), max_length=EU_CONTROL_ID_LENGTH)
     catalog_version = models.CharField(_("Catalog Version"), max_length=32)
     status = models.CharField(_("Assessor Status"), max_length=20, choices=EuOverrideStatus.choices)
@@ -540,13 +546,13 @@ class EuEvidenceOverride(models.Model):
 class EuEvidencePack(models.Model):
 
     """
-    A dated, frozen copy of one asset's evidence against one EU catalog: every control's automatic status and its
+    A dated, frozen copy of one asset's evidence against one EU or certification catalog: every control's automatic status and its
     override at ``generated_at``, as JSON. A pack is never changed after it is saved (``save`` refuses); it can only be
     deleted.
     """
 
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="pro_eu_packs")
-    catalog = models.CharField(_("Catalog"), max_length=16, choices=EuCatalog.choices)
+    catalog = models.CharField(_("Catalog"), max_length=16, choices=EVIDENCE_CATALOG_CHOICES)
     catalog_version = models.CharField(_("Catalog Version"), max_length=32)
     generated_at = models.DateTimeField(_("Generated At"))
     generated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,

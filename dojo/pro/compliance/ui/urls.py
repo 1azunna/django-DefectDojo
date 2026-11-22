@@ -1,6 +1,14 @@
 from django.urls import path
 
-from dojo.pro.compliance.ui import cra_views, eu_views, pci_views, preset_views, regulatory_views, views
+from dojo.pro.compliance.ui import (
+    cert_views,
+    cra_views,
+    eu_views,
+    pci_views,
+    preset_views,
+    regulatory_views,
+    views,
+)
 
 urlpatterns = [
     path("scan-cadence", views.scan_cadence, name="pro_scan_cadence"),
@@ -53,6 +61,20 @@ urlpatterns = [
          eu_views.eu_evidence_override, name="pro_eu_evidence_override"),
     path("regulatory/eu-evidence/<int:product_id>/<slug:catalog>/controls/<str:control_id>/override/clear",
          eu_views.eu_evidence_override_clear, name="pro_eu_evidence_override_clear"),
+    path("regulatory/certification", cert_views.cert_catalogs, name="pro_cert_catalogs"),
+    path("regulatory/certification/packs/<int:pack_id>", cert_views.cert_pack, name="pro_cert_pack"),
+    path("regulatory/certification/packs/<int:pack_id>/workbook", cert_views.cert_pack_workbook,
+         name="pro_cert_pack_workbook"),
+    path("regulatory/certification/packs/<int:pack_id>/delete", cert_views.cert_pack_delete, name="pro_cert_pack_delete"),
+    path("regulatory/certification/<int:product_id>", cert_views.cert_shared_evidence, name="pro_cert_shared_evidence"),
+    path("regulatory/certification/<int:product_id>/<slug:catalog>", cert_views.cert_catalog_asset,
+         name="pro_cert_catalog_asset"),
+    path("regulatory/certification/<int:product_id>/<slug:catalog>/generate", cert_views.cert_pack_generate,
+         name="pro_cert_pack_generate"),
+    path("regulatory/certification/<int:product_id>/<slug:catalog>/controls/<str:control_id>/override",
+         cert_views.cert_override, name="pro_cert_override"),
+    path("regulatory/certification/<int:product_id>/<slug:catalog>/controls/<str:control_id>/override/clear",
+         cert_views.cert_override_clear, name="pro_cert_override_clear"),
     path("settings/regulatory-profiles", regulatory_views.regulatory_settings, name="pro_regulatory_settings"),
     path("settings/framework-presets", preset_views.framework_presets, name="pro_framework_presets"),
     path("settings/framework-presets/applications/<int:pk>", preset_views.framework_preset_application,

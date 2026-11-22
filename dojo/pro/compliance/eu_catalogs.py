@@ -8,7 +8,8 @@ annex or point it paraphrases; read the regulation for the obligation itself. No
 Pro's catalogs.
 
 ``rule`` names the automatic evidence rule of a control (dojo.pro.compliance.eu.RULES); a control without one is
-manual: no record in DefectDojo can show it. Bump a catalog's ``version`` whenever a control is added, removed or
+manual: no record in DefectDojo can show it. ``also`` names further rules whose evidence the control reads too (the
+certification catalogs use it; every CRA and DORA control has one rule). Bump a catalog's ``version`` whenever a control is added, removed or
 reworded, so packs and overrides say which text they were recorded against.
 """
 from dataclasses import dataclass
@@ -25,10 +26,16 @@ class Control:
     reference: str
     summary: str
     rule: str = ""
+    also: tuple = ()
 
     @property
     def manual(self):
         return not self.rule
+
+    @property
+    def rules(self):
+        """Every automatic rule the control reads, ``rule`` first (none for a manual control)."""
+        return (self.rule, *self.also) if self.rule else ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +46,7 @@ class Catalog:
     version: str
     source_url: str
     controls: tuple
+    group: str = "eu"  # "eu" (EU Evidence Packs) or "cert" (Certification Catalogs): which feature shows it
 
     def control(self, control_id):
         return next((control for control in self.controls if control.id == control_id), None)

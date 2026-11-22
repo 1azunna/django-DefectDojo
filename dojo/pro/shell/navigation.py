@@ -123,6 +123,13 @@ def _eu_evidence_packs(ctx: NavContext) -> bool:
     return ctx.authenticated and packs_enabled(ctx.compliance_settings)
 
 
+def _certification_catalogs(ctx: NavContext) -> bool:
+    # The Certification Catalogs views' own check: they 404 unless both it and Regulatory Profiles are on
+    # (dojo.pro.compliance.certification.catalogs_enabled).
+    from dojo.pro.compliance.certification import catalogs_enabled  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    return ctx.authenticated and catalogs_enabled(ctx.compliance_settings)
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -301,6 +308,12 @@ def _act() -> NavSection:
                 active_for=("pro_eu_evidence_asset", "pro_eu_evidence_override", "pro_eu_evidence_pack"),
                 visible=_eu_evidence_packs,
                 keywords=("cra", "dora", "evidence pack", "assessor", "eu", "cyber resilience act")),
+        # Every asset the viewer may view; the pages are a 404 while the switch is not in effect.
+        NavItem("certification_catalogs", _("Certification Catalogs"), "fa-list-check", ("pro_cert_catalogs",),
+                active_for=("pro_cert_shared_evidence", "pro_cert_catalog_asset", "pro_cert_override",
+                            "pro_cert_pack"),
+                visible=_certification_catalogs,
+                keywords=("iso 27001", "annex a", "soc 2", "nis2", "shared evidence", "assessor", "auditor")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

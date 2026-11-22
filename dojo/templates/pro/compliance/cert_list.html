@@ -1,0 +1,53 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Certification Catalogs (Pro's asset compliance tab "Shared Evidence"): the assets the viewer may see
+(dojo.pro.compliance.certification.asset_rows), with their latest certification pack. Each links to its Shared Evidence
+and to each catalog.
+{% endcomment %}
+{% block pro_page_key %}cert-catalogs{% endblock %}
+{% block pro_icon %}fa-solid fa-list-check{% endblock %}
+{% block pro_title %}{% trans "Certification Catalogs" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Evidence recorded in DefectDojo against the control identifiers of ISO/IEC 27001 Annex A, SOC 2 and NIS2, assessor overrides and dated packs, for an assessor to review. It is not an audit." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-cert-assets-title" data-pro-cert-assets>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cert-assets-title">{{ labels.ASSET_PLURAL_LABEL }}</h2>
+        <span class="dd-tag dd-tag--neutral tabular-nums">{{ page.paginator.count }}</span>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="text-sm text-text-muted m-0">{% trans "Every catalog applies to every asset: DefectDojo does not record which standards an organisation follows. Shared Evidence shows each piece of evidence once, with the controls it answers in every catalog." %}</p>
+        {% if rows %}
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{{ labels.ASSET_LABEL }}</th>
+                    <th scope="col">{{ labels.ORG_LABEL }}</th>
+                    <th scope="col">{% trans "Catalogs" %}</th>
+                    <th scope="col">{% trans "Latest Pack (UTC)" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for product in rows %}
+                    <tr data-product-id="{{ product.id }}">
+                        <td><a href="{% url 'pro_cert_shared_evidence' product.id %}">{{ product.name }}</a></td>
+                        <td>{{ product.prod_type.name }}</td>
+                        <td class="whitespace-nowrap">{% for catalog in catalogs %}<a class="dd-tag dd-tag--info mr-1" href="{% url 'pro_cert_catalog_asset' product.id catalog.key %}" data-catalog="{{ catalog.key }}">{{ catalog.key|upper }}</a>{% endfor %}</td>
+                        <td class="tabular-nums whitespace-nowrap">{% if product.latest_pack %}{{ product.latest_pack|date:"Y-m-d H:i" }}{% else %}<span class="text-text-muted">{% trans "None yet" %}</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if page.has_other_pages %}
+        <nav class="flex items-center gap-2 text-sm" aria-label="{% trans 'Pagination' %}">
+            {% if page.has_previous %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.previous_page_number }}">{% trans "Previous" %}</a>{% endif %}
+            <span class="text-text-muted">{% blocktrans with number=page.number total=page.paginator.num_pages %}Page {{ number }} of {{ total }}{% endblocktrans %}</span>
+            {% if page.has_next %}<a class="dd-btn dd-btn--text dd-btn--sm" href="?page={{ page.next_page_number }}">{% trans "Next" %}</a>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="dd-empty"><i class="fa-solid fa-list-check dd-empty__icon" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No asset you can see yet." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

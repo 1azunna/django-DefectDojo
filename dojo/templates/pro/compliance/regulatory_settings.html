@@ -3,7 +3,7 @@
 {% block pro_page_key %}regulatory-settings{% endblock %}
 {% block pro_icon %}fa-solid fa-file-shield{% endblock %}
 {% block pro_title %}{% trans "Regulatory Profiles" %}{% endblock %}
-{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records and evidence packs that use them. Only superusers can turn them on or off." %}{% endblock %}
+{% block pro_subtitle %}{% trans "Per-asset CRA, DORA and PCI DSS facts and the records, evidence packs and control catalogs that use them. Only superusers can turn them on or off." %}{% endblock %}
 {% block pro_content %}
 <form method="post" class="flex flex-col gap-4" novalidate>
 {% csrf_token %}
@@ -57,6 +57,24 @@
             </div>
         {% endwith %}
         <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning EU Evidence Packs off, or Regulatory Profiles off, hides the evidence pages and keeps every override and pack." %}</p></div>
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-cert-settings-title" data-pro-cert-settings>
+    <div class="dd-card__header">
+        <h2 class="dd-card__title" id="pro-cert-settings-title">{% trans "Certification Catalogs" %}</h2>
+    </div>
+    <div class="dd-card__body flex flex-col gap-4">
+        {% with field=form.certification_catalogs_enabled %}
+            <div>
+                <label class="flex items-center gap-2" for="{{ field.id_for_label }}">
+                    <input type="checkbox" name="{{ field.name }}" id="{{ field.id_for_label }}" class="dd-checkbox"{% if field.value %} checked{% endif %} aria-describedby="pro-cert-settings-help">
+                    <span class="font-semibold">{{ field.label }}</span>
+                </label>
+                <p class="text-sm text-text-muted mt-1 mb-0" id="pro-cert-settings-help">{{ field.help_text }}</p>
+                {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+        {% endwith %}
+        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Turning Certification Catalogs off, or Regulatory Profiles off, hides its pages and keeps every override and pack. Its catalogs carry control identifiers and DefectDojo's own summaries, never the standards' text." %}</p></div>
     </div>
 </section>
 {% if saved and saved.updated_by %}
