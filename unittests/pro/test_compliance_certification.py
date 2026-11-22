@@ -331,6 +331,27 @@ class SharedEvidenceTest(CertWorld, DojoTestCase):
         self.assertEqual(["iso27001", "soc2", "nis2"],
                          [c["key"] for c in certification.shared_evidence(self.member, self.asset_c)["catalogs"]])
 
+    def test_page_counts_follow_the_catalog_filter(self):
+        switches(eu_on=True)
+        self.client.force_login(self.member)
+        url = reverse("pro_cert_shared_evidence", args=[self.asset_a.id])
+        data = certification.shared_evidence(self.member, self.asset_a)
+        self.assertEqual(5, len(data["catalogs"]))
+        everything = self.client.get(url)
+        self.assertContains(everything, f"{len(data['rows'])} pieces of evidence answering {data['answered']} controls "
+                                        f"across 5 catalogs")
+        self.assertContains(everything, f"{data['manual']} controls have no DefectDojo evidence")
+        # Filtered to SOC 2, the subtitle and the manual count are SOC 2's own, not the totals of all five catalogs.
+        soc2 = cert_catalogs.SOC2
+        rules = {rule for control in soc2.controls for rule in control.rules}
+        answered = sum(1 for control in soc2.controls if control.rules)
+        self.assertEqual((6, 6, 7), (len(rules), answered, len(soc2.controls) - answered))
+        filtered = self.client.get(url, {"catalog": "soc2"})
+        self.assertContains(filtered, f"{len(rules)} pieces of evidence answering {answered} {soc2.name} controls")
+        self.assertContains(filtered, f"{len(soc2.controls) - answered} controls have no DefectDojo evidence")
+        self.assertNotContains(filtered, f"answering {data['answered']} controls")
+        self.assertNotContains(filtered, f"{data['manual']} controls have no DefectDojo evidence")
+
 
 @override_settings(PRO_RBAC_ENABLED=True)
 class CertUnderRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):

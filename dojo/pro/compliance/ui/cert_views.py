@@ -76,15 +76,10 @@ def cert_catalogs(request):
 def cert_shared_evidence(request, product_id):
     product = regulatory.viewable_product_or_404(request.user, product_id)
     data = certification.shared_evidence(request.user, product, timezone.now())
-    selected = request.GET.get("catalog", "")
-    rows = data["rows"]
-    if selected in {catalog["key"] for catalog in data["catalogs"]}:
-        rows = [{**row, "controls": [c for c in row["controls"] if c["catalog"] == selected]} for row in rows]
-        rows = [row for row in rows if row["controls"]]
-    else:
-        selected = ""
+    shown = certification.shared_evidence_for(data, request.GET.get("catalog", ""))
     return render(request, "pro/compliance/cert_shared_evidence.html", {
-        "product": product, "data": data, "rows": rows, "selected": selected, "tabs": certification.catalogs(),
+        "product": product, "data": data, "shown": shown, "rows": shown["rows"], "selected": shown["selected"],
+        "tabs": certification.catalogs(),
     })
 
 

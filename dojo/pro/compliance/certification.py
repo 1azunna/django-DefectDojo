@@ -99,11 +99,11 @@ def shared_evidence(user, product, now=None):
                  for row in EuEvidenceOverride.objects.filter(product=product, catalog__in=[c.key for c in read])}
     evaluated = {}
     rows = {}
-    manual = 0
+    manual = dict.fromkeys((catalog.key for catalog in read), 0)
     for catalog in read:
         for control in catalog.controls:
             if control.manual:
-                manual += 1
+                manual[catalog.key] += 1
                 continue
             for rule in control.rules:
                 if rule not in evaluated:
@@ -122,4 +122,22 @@ def shared_evidence(user, product, now=None):
     ordered = [rows[rule] for rule in eu.RULES if rule in rows]
     answered = {(c["catalog"], c["id"]) for row in ordered for c in row["controls"]}
     return {"rows": ordered, "catalogs": [{"key": c.key, "name": str(c.name), "group": c.group} for c in read],
-            "facts": f, "answered": len(answered), "manual": manual, "notice": str(SHARED_NOTICE)}
+            "facts": f, "answered": len(answered), "manual": sum(manual.values()), "manual_by_catalog": manual,
+            "notice": str(SHARED_NOTICE)}
+
+
+def shared_evidence_for(data, catalog_key):
+    """
+    The Shared Evidence page's view of ``data`` (from shared_evidence): its rows and counts for one read catalog, or
+    for every catalog read when ``catalog_key`` is not one of them (``selected`` is then empty). Each count describes
+    the rows shown, so a filtered page never reports the totals of the catalogs it hides.
+    """
+    catalog = next((c for c in data["catalogs"] if c["key"] == catalog_key), None)
+    if catalog is None:
+        return {"selected": "", "catalog": None, "rows": data["rows"], "answered": data["answered"],
+                "manual": data["manual"], "catalogs": len(data["catalogs"])}
+    rows = [{**row, "controls": [c for c in row["controls"] if c["catalog"] == catalog_key]} for row in data["rows"]]
+    rows = [row for row in rows if row["controls"]]
+    answered = {c["id"] for row in rows for c in row["controls"]}
+    return {"selected": catalog_key, "catalog": catalog, "rows": rows, "answered": len(answered),
+            "manual": data["manual_by_catalog"][catalog_key], "catalogs": 1}

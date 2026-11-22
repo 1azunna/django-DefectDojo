@@ -8,7 +8,7 @@ for an assessor and never says that a control operates as intended.
 {% block pro_page_key %}cert-shared-evidence{% endblock %}
 {% block pro_icon %}fa-solid fa-list-check{% endblock %}
 {% block pro_title %}{% blocktrans with name=product.name %}Shared Evidence: {{ name }}{% endblocktrans %}{% endblock %}
-{% block pro_subtitle %}{% blocktrans count n=data.rows|length with answered=data.answered catalogs=data.catalogs|length %}{{ n }} piece of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% plural %}{{ n }} pieces of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% if shown.catalog %}{% blocktrans count n=shown.rows|length with answered=shown.answered catalog=shown.catalog.name %}{{ n }} piece of evidence answering {{ answered }} {{ catalog }} controls{% plural %}{{ n }} pieces of evidence answering {{ answered }} {{ catalog }} controls{% endblocktrans %}{% else %}{% blocktrans count n=shown.rows|length with answered=shown.answered catalogs=shown.catalogs %}{{ n }} piece of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% plural %}{{ n }} pieces of evidence answering {{ answered }} controls across {{ catalogs }} catalogs{% endblocktrans %}{% endif %}{% endblock %}
 {% block pro_actions %}
     <a class="dd-btn dd-btn--secondary" href="{% url 'pro_regulatory_profile' product.id %}"><i class="fa-solid fa-file-shield" aria-hidden="true"></i> {% trans "Regulatory Profile" %}</a>
 {% endblock %}
@@ -56,7 +56,7 @@ for an assessor and never says that a control operates as intended.
             </table>
         </div>
         {% else %}<p class="text-sm text-text-muted m-0">{% trans "No control of this catalog reads DefectDojo evidence." %}</p>{% endif %}
-        <p class="text-sm text-text-muted m-0">{% blocktrans count n=data.manual %}{{ n }} control has no DefectDojo evidence and is left to the assessor (Manual on its catalog's page).{% plural %}{{ n }} controls have no DefectDojo evidence and are left to the assessor (Manual on their catalog's page).{% endblocktrans %} {% trans "Only records you can see are counted." %}</p>
+        <p class="text-sm text-text-muted m-0">{% blocktrans count n=shown.manual %}{{ n }} control has no DefectDojo evidence and is left to the assessor (Manual on its catalog's page).{% plural %}{{ n }} controls have no DefectDojo evidence and are left to the assessor (Manual on their catalog's page).{% endblocktrans %} {% trans "Only records you can see are counted." %}</p>
     </div>
 </section>
 {% endblock %}
