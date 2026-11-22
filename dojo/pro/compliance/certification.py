@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
-from dojo.pro.compliance import cert_catalogs, eu, eu_catalogs, fda_catalog, queries, regulatory
+from dojo.pro.compliance import cert_catalogs, eu, eu_catalogs, fda_catalog, fedramp, queries, regulatory
 from dojo.pro.compliance.constants import EU_STATUS_TAG, CertCatalog, EuOverrideStatus, EuStatus
 from dojo.pro.compliance.models import ComplianceSettings, EuEvidenceOverride, EuEvidencePack
 
@@ -51,6 +51,8 @@ RULE_TITLES = {
     "component_support": gettext_lazy("Support level recorded for every component"),
     "component_vulnerabilities": gettext_lazy("Findings listed per component"),
     "lifecycle_metrics": gettext_lazy("Remediation metrics from findings"),
+    "poam_plans": gettext_lazy("POA&M items have plans and are on schedule"),
+    "conmon_snapshot": gettext_lazy("ConMon snapshot in the last 31 days"),
 }
 
 
@@ -85,12 +87,16 @@ def shared_catalogs(profile, settings=None):
     """
     The catalogs Shared Evidence reads for the asset of ``profile``: CRA and DORA while EU Evidence Packs is in effect
     and the profile puts the asset in their scope, then ISO 27001, SOC 2 and NIS2, then FDA section 524B while the FDA
-    Cyber Device Pack is in effect and the profile marks the asset a cyber device.
+    Cyber Device Pack is in effect and the profile marks the asset a cyber device, then CMMC Level 2 while Federal
+    Compliance is on.
     """
+    from dojo.pro.compliance import cmmc_catalog  # noqa: PLC0415 -- lazy import, cmmc_catalog imports cmmc, which imports this module
+
     settings = settings or ComplianceSettings.load()
     eu_keys = eu.catalogs_for(profile) if eu.packs_enabled(settings) else []
     fda = [fda_catalog.FDA524B] if regulatory.fda_fields_enabled(settings) and profile.is_cyber_device else []
-    return [eu_catalogs.get(key) for key in eu_keys] + catalogs() + fda
+    cmmc = [cmmc_catalog.CMMC_L2] if fedramp.federal_enabled(settings) else []
+    return [eu_catalogs.get(key) for key in eu_keys] + catalogs() + fda + cmmc
 
 
 def shared_evidence(user, product, now=None):

@@ -46,10 +46,15 @@ class Catalog:
     version: str
     source_url: str
     controls: tuple
-    group: str = "eu"  # "eu" (EU Evidence Packs), "cert" (Certification Catalogs) or "fda" (FDA Cyber Device Pack)
+    # "eu" (EU Evidence Packs), "cert" (Certification Catalogs), "fda" (FDA Cyber Device Pack) or "cmmc" (Federal
+    # Compliance part B)
+    group: str = "eu"
     # A function (user, product, profile, now) -> dict of further facts its rules read, merged over the shared facts
     # (the FDA catalog's profile fields, component inventory and lifecycle metrics); None for the other catalogs.
     extra_facts: object = None
+    # A function (evidence data) -> dict frozen into the evidence and its packs as ``score`` (the CMMC catalog's
+    # estimated score); None for the other catalogs.
+    score: object = None
 
     def control(self, control_id):
         return next((control for control in self.controls if control.id == control_id), None)

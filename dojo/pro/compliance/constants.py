@@ -242,7 +242,14 @@ class FdaCatalog(models.TextChoices):
 
 
 # Every catalog an evidence override or pack can name: the EU ones (6.5), the certification ones (6.6), then FDA (6.7).
-EVIDENCE_CATALOG_CHOICES = [*EuCatalog.choices, *CertCatalog.choices, *FdaCatalog.choices]
+class CmmcCatalog(models.TextChoices):
+
+    """The CMMC Level 2 catalog of Federal Compliance part B (dojo.pro.compliance.cmmc_catalog)."""
+
+    CMMC_L2 = "cmmc_l2", _("CMMC Level 2 (NIST SP 800-171 Rev. 2)")
+
+
+EVIDENCE_CATALOG_CHOICES = [*EuCatalog.choices, *CertCatalog.choices, *FdaCatalog.choices, *CmmcCatalog.choices]
 
 
 class SubmissionStage(models.TextChoices):
@@ -326,3 +333,8 @@ POAM_ITEMS_PER_PAGE = 25
 MAX_POAM_SNAPSHOTS_LISTED = 24
 MAX_FEDRAMP_SEARCH_RESULTS = 20
 EXCEL_CELL_LIMIT = 32000  # Excel refuses a cell over 32,767 characters
+
+# Federal Compliance part B (PRO-FEATURE-MAP 6.8): CMMC Level 2 and NIST SP 800-53 coverage.
+CMMC_MAXIMUM_SCORE = 110  # 32 CFR 170.24(c)(2): the number of CMMC Level 2 requirements
+CMMC_CONDITIONAL_RATIO = 0.8  # 32 CFR 170.21(a)(2)(i): the score share a Conditional Level 2 status needs
+CMMC_CONMON_DAYS = 31  # 3.12.3 reads a ConMon snapshot generated within this many days as ongoing monitoring

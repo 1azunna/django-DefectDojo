@@ -1,0 +1,31 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}An assessor's status for one CMMC Level 2 requirement on one asset; asset edit permission. N/A counts as Met in the estimate; only an assessor sets it.{% endcomment %}
+{% block pro_page_key %}cmmc-override{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% blocktrans with control=control.id %}Assessor Status: {{ control }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ product.name }} &middot; {{ catalog.name }} &middot; {{ control.reference }} &middot; {% blocktrans count n=points %}{{ n }} point{% plural %}{{ n }} points{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card">
+    <div class="dd-card__body flex flex-col gap-4">
+        <p class="m-0">{{ control.summary }}</p>
+        <p class="text-sm text-text-muted m-0">{% trans "The assessor status is shown beside the automatic status and kept in every pack generated while it is set; it never replaces the automatic status." %}</p>
+        <p class="text-sm text-text-muted m-0">{% trans "In the estimated score, Evidence Present counts as Met, Gap as Not Met and Not Applicable as N/A, which 32 CFR 170.24 counts as Met." %}</p>
+        <form method="post" class="flex flex-col gap-4" novalidate data-pro-cmmc-override-form>
+            {% csrf_token %}
+            {% for field in form %}
+                <div class="flex flex-col gap-1">
+                    <label class="font-semibold m-0" for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} <span aria-hidden="true">*</span>{% endif %}</label>
+                    {{ field }}
+                    {% if field.help_text %}<p class="text-sm text-text-muted m-0">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            {% endfor %}
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+                <a class="dd-btn dd-btn--secondary" href="{% url 'pro_cmmc_asset' product.id %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

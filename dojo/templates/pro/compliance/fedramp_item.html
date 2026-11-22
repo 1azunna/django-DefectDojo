@@ -18,6 +18,7 @@
             <div><dt class="text-text-muted">{% trans "Original Risk Rating" %}</dt><dd class="m-0">{{ item.original_risk }} <span class="text-text-muted">({{ item.severity }})</span></dd></div>
             <div><dt class="text-text-muted">{% trans "Original Detection Date" %}</dt><dd class="m-0 tabular-nums">{{ item.detected }}</dd></div>
             <div><dt class="text-text-muted">{% trans "Scheduled Completion Date" %}</dt><dd class="m-0 tabular-nums">{{ item.scheduled }}</dd></div>
+            <div><dt class="text-text-muted">{% trans "Controls" %}</dt><dd class="m-0" data-pro-fedramp-controls>{{ item.controls|join:", "|default:"-" }}</dd></div>
             <div><dt class="text-text-muted">{% trans "Weakness Detector Source" %}</dt><dd class="m-0">{{ item.detector_source }}</dd></div>
             <div><dt class="text-text-muted">{% trans "Weakness Source Identifier" %}</dt><dd class="m-0 break-all">{{ item.source_identifier|default:"-" }}</dd></div>
             <div><dt class="text-text-muted">{% trans "Asset Identifier" %}</dt><dd class="m-0 break-all">{% for value in item.asset_identifiers %}<span class="block">{{ value }}</span>{% endfor %}</dd></div>

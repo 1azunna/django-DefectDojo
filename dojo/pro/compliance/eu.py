@@ -13,10 +13,11 @@ fixed number of queries whatever the number of findings, tests, reports or overr
 by people who may edit the asset. Nothing here assesses compliance: a status says what DefectDojo's records show for
 one control, for an assessor to judge.
 
-The same engine evaluates the certification catalogs of Certification Catalogs (dojo.pro.compliance.certification)
-and the FDA section 524B catalog of the FDA Cyber Device Pack (dojo.pro.compliance.fda): a catalog's ``group`` picks
-its notice, its workbook title and its pack file name, each feature's pages read only its own packs, and a catalog's
-``extra_facts`` adds the facts only its rules read.
+The same engine evaluates the certification catalogs of Certification Catalogs (dojo.pro.compliance.certification),
+the FDA section 524B catalog of the FDA Cyber Device Pack (dojo.pro.compliance.fda) and the CMMC Level 2 catalog of
+Federal Compliance (dojo.pro.compliance.cmmc): a catalog's ``group`` picks its notice, its workbook title and its pack
+file name, each feature's pages read only its own packs, a catalog's ``extra_facts`` adds the facts only its rules
+read, and its ``score`` (CMMC only) is frozen into the evidence and its packs.
 """
 import io
 from datetime import UTC
@@ -36,12 +37,14 @@ from dojo.finding.queries import get_authorized_findings
 from dojo.pro.archived import live
 from dojo.pro.compliance import cra, eu_catalogs, queries, regulatory
 from dojo.pro.compliance.constants import (
+    CMMC_CONMON_DAYS,
     EU_STATUS_TAG,
     EU_WEEKLY_SCAN_DAYS,
     EU_YEARLY_TEST_MONTHS,
     MAX_EU_PACKS_LISTED,
     MAX_EU_REPORTS,
     CadenceStatus,
+    CmmcCatalog,
     CraProductClass,
     CraReportKind,
     CraStageStatus,
@@ -67,12 +70,16 @@ CERT_NOTICE = _("This pack collects evidence recorded in DefectDojo against the 
 FDA_NOTICE = _("This pack collects evidence recorded in DefectDojo for the manufacturer's submission team or an assessor. "
                "Statuses say what the records show; they do not decide whether the device is a cyber device, whether a "
                "premarket submission is complete, or whether FD&C Act section 524B is met.")
-NOTICES = {"eu": NOTICE, "cert": CERT_NOTICE, "fda": FDA_NOTICE}
+CMMC_NOTICE = _("This pack collects evidence recorded in DefectDojo against the NIST SP 800-171 Rev. 2 requirement "
+                 "identifiers that CMMC Level 2 assesses, for the assessor. Statuses say what the records show and the "
+                 "score is an estimate; neither decides a CMMC assessment, status or certification.")
+NOTICES = {"eu": NOTICE, "cert": CERT_NOTICE, "fda": FDA_NOTICE, "cmmc": CMMC_NOTICE}
 PACK_TITLES = {"eu": gettext_lazy("EU Evidence Pack"), "cert": gettext_lazy("Control Evidence Pack"),
-               "fda": gettext_lazy("FDA Cyber Device Evidence Pack")}
-PACK_FILE_PREFIXES = {"eu": "eu-evidence", "cert": "control-evidence", "fda": "fda-evidence"}
+               "fda": gettext_lazy("FDA Cyber Device Evidence Pack"), "cmmc": gettext_lazy("CMMC Level 2 Evidence Pack")}
+PACK_FILE_PREFIXES = {"eu": "eu-evidence", "cert": "control-evidence", "fda": "fda-evidence", "cmmc": "cmmc-evidence"}
 EU_KEYS = tuple(EuCatalog.values)
 FDA_KEYS = tuple(FdaCatalog.values)
+CMMC_KEYS = tuple(CmmcCatalog.values)
 OVERRIDE_FIELDS = ("status", "justification", "reference")
 CADENCE_FACTS = {"met": CadenceStatus.COMPLIANT, "due": CadenceStatus.DUE, "overdue": CadenceStatus.OVERDUE,
                  "never_scanned": CadenceStatus.NEVER_SCANNED}
@@ -417,6 +424,44 @@ def _lifecycle_metrics(f):
                     + days + _(" The time for an update to reach devices in the field is not recorded in DefectDojo."))
 
 
+# CMMC Level 2 rules: they read the facts of dojo.pro.compliance.cmmc.extra_facts (Federal Compliance part A's POA&M
+# items and ConMon snapshots), which only the CMMC catalog adds, so no other catalog names them.
+
+def _untracked():
+    return _gap(_("POA&M tracking is off for this asset in Federal Compliance."))
+
+
+def _poam_plans(f):
+    poam = f["poam"]
+    if not poam["tracked"]:
+        return _untracked()
+    if not poam["open"]:
+        return _present(_("POA&M tracking is on and no POA&M item is open."))
+    problems = []
+    if poam["without_plan"]:
+        problems.append(_("%(missing)s of %(open)s open POA&M item(s) have no remediation plan recorded")
+                        % {"missing": poam["without_plan"], "open": poam["open"]})
+    if poam["overdue"]:
+        problems.append(_("%(count)s are past their scheduled completion date") % {"count": poam["overdue"]})
+    if problems:
+        return _gap("; ".join(problems) + ".")
+    return _present(_("Every one of %(open)s open POA&M item(s) has a remediation plan recorded, and none is overdue.")
+                    % {"open": poam["open"]})
+
+
+def _conmon_snapshot(f):
+    if not f["poam"]["tracked"]:
+        return _untracked()
+    conmon = f["conmon"]
+    if conmon["days_since"] is None:
+        return _gap(_("No ConMon snapshot has been generated for this asset."))
+    if conmon["days_since"] > CMMC_CONMON_DAYS:
+        return _gap(_("The latest ConMon snapshot was generated %(days)s day(s) ago; none in the last %(limit)s days.")
+                    % {"days": conmon["days_since"], "limit": CMMC_CONMON_DAYS})
+    return _present(_("The latest ConMon snapshot was generated %(days)s day(s) ago, for %(period)s.")
+                    % {"days": conmon["days_since"], "period": conmon["latest_period"]})
+
+
 RULES = {
     "known_exploited_open": _known_exploited_open,
     "scanned": _scanned,
@@ -441,6 +486,8 @@ RULES = {
     "component_support": _component_support,
     "component_vulnerabilities": _component_vulnerabilities,
     "lifecycle_metrics": _lifecycle_metrics,
+    "poam_plans": _poam_plans,
+    "conmon_snapshot": _conmon_snapshot,
 }
 
 
@@ -508,10 +555,13 @@ def evidence(user, product, catalog, now=None):
                          "automatic": {"status": status, "label": str(EuStatus(status).label), "summary": str(summary)},
                          "override": override, "assessor_status": assessor,
                          "assessor_label": str(EuStatus(assessor).label)})
-    return {"catalog": catalog.key, "catalog_name": str(catalog.name), "regulation": str(catalog.regulation),
+    data = {"catalog": catalog.key, "catalog_name": str(catalog.name), "regulation": str(catalog.regulation),
             "catalog_version": catalog.version, "source_url": catalog.source_url,
             "asset": {"id": product.id, "name": product.name}, "facts": f, "controls": controls, "counts": counts,
             "notice": str(NOTICES[catalog.group])}
+    if catalog.score:
+        data["score"] = catalog.score(data)
+    return data
 
 
 def with_tags(data):
@@ -578,6 +628,8 @@ def visible_pack_or_none(user, pack_id, keys=EU_KEYS):
 def group_of(catalog_key):
     if catalog_key in EU_KEYS:
         return "eu"
+    if catalog_key in CMMC_KEYS:
+        return "cmmc"
     return "fda" if catalog_key in FDA_KEYS else "cert"
 
 
@@ -630,7 +682,19 @@ def workbook_sheets(pack):
                          row["assessor_label"]))
     fact_rows = [(_("Fact"), _("Value"))]
     fact_rows.extend(_flatten(data["facts"]))
-    return {"Summary": summary, "Controls": controls, "Facts": fact_rows}
+    sheets = {"Summary": summary, "Controls": controls, "Facts": fact_rows}
+    if "score" in data:
+        sheets["Score"] = _score_rows(data["score"])
+    return sheets
+
+
+def _score_rows(score):
+    """A catalog score (the CMMC estimate) as Measure/Value rows, then each requirement's points and result."""
+    measures = {name: ", ".join(value) if isinstance(value, list) else value
+                for name, value in _flatten({key: value for key, value in score.items() if key != "rows"})}
+    rows = [(_("Measure"), _("Value")), *measures.items(), (), (_("Requirement"), _("Points"), _("Result"))]
+    rows.extend((row["id"], row["points"], row["result"]) for row in score["rows"])
+    return rows
 
 
 def build_workbook(pack) -> bytes:

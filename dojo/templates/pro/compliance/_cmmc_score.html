@@ -1,0 +1,33 @@
+{% load i18n %}
+{% comment %}
+The estimated CMMC Level 2 score of live evidence or a pack (dojo.pro.compliance.cmmc.score): ``score`` and
+``result_rows`` (dojo.pro.compliance.cmmc.with_results). Always labelled an estimate, never an SPRS score.
+{% endcomment %}
+<section class="dd-card" aria-labelledby="pro-cmmc-score-title" data-pro-cmmc-score>
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-cmmc-score-title">{% trans "Estimated Score" %}</h2>
+        <span class="dd-tag dd-tag--info">{% trans "Estimate" %}</span></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <div class="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+            <p class="m-0"><span class="text-3xl font-semibold tabular-nums" data-estimate="{{ score.estimate }}">{{ score.estimate }}</span> <span class="text-text-muted">{% blocktrans with maximum=score.maximum %}of {{ maximum }}{% endblocktrans %}</span></p>
+            <p class="m-0 text-sm text-text-muted" data-upper="{{ score.upper }}">{% blocktrans with upper=score.upper %}{{ upper }} if every Not Assessed requirement turns out Met{% endblocktrans %}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            {% for row in result_rows %}<span class="dd-tag {{ row.tag }}" data-result="{{ row.result }}">{{ row.label }}: <span class="tabular-nums">{{ row.count }}</span></span>{% endfor %}
+        </div>
+        <p class="m-0 text-sm">{% blocktrans with not_met=score.points.not_met not_assessed=score.points.not_assessed %}Points subtracted: {{ not_met }} for Not Met, {{ not_assessed }} for Not Assessed.{% endblocktrans %}</p>
+        {% if score.ssp_not_met %}<div class="dd-alert dd-alert--warn" data-pro-cmmc-ssp><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "3.12.4 (system security plan) is not Met. Under 32 CFR 170.24 an assessment cannot be completed without an up-to-date system security plan, whatever the score." %}</p></div>{% endif %}
+        <div class="flex flex-col gap-1 text-sm" data-pro-cmmc-poam="{{ score.poam.holds|yesno:'holds,fails' }}">
+            {% if score.poam.holds %}
+            <p class="m-0">{% trans "On this estimate, the conditions of 32 CFR 170.21(a)(2) for keeping the Not Met requirements on a POA&M hold." %}</p>
+            {% else %}
+            <p class="m-0">{% trans "On this estimate, the conditions of 32 CFR 170.21(a)(2) for keeping the Not Met requirements on a POA&M do not hold:" %}</p>
+            <ul class="m-0 pl-5 list-disc">
+                {% if not score.poam.ratio_holds %}<li>{% blocktrans with maximum=score.maximum %}the estimate is below 0.8 of {{ maximum }}{% endblocktrans %}</li>{% endif %}
+                {% if score.poam.over_one_point %}<li class="break-words">{% trans "worth more than one point:" %} {{ score.poam.over_one_point|join:", " }}</li>{% endif %}
+                {% if score.poam.never_on_poam %}<li class="break-words">{% trans "never allowed on a POA&M:" %} {{ score.poam.never_on_poam|join:", " }}</li>{% endif %}
+            </ul>
+            {% endif %}
+        </div>
+        <p class="m-0 text-sm text-text-muted" data-pro-cmmc-score-notice>{{ score.notice }}</p>
+    </div>
+</section>

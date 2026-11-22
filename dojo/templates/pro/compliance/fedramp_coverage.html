@@ -1,0 +1,47 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+One asset's NIST SP 800-53 coverage (dojo.pro.compliance.cmmc.coverage, Federal Compliance part B): per control, the
+DefectDojo evidence that answers it, the CMMC requirements NIST SP 800-171 Appendix D maps to it and the other
+catalogs' controls that read the same evidence, each with its assessor status. It never says a control is implemented.
+{% endcomment %}
+{% block pro_page_key %}fedramp-coverage{% endblock %}
+{% block pro_icon %}fa-solid fa-flag-usa{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}Control Coverage: {{ name }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{{ coverage.version }}{% endblock %}
+{% block pro_content %}
+{% include "pro/compliance/_fedramp_tabs.html" %}
+<div class="dd-alert dd-alert--info" data-pro-coverage-notice><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ coverage.notice }}</p></div>
+<p class="m-0 text-sm text-text-muted" data-pro-coverage-catalogs>{% trans "Catalogs read:" %} {% for catalog in coverage.catalogs %}{{ catalog.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+{% regroup coverage.rows by family as families %}
+{% for family in families %}
+<section class="dd-card" aria-label="{{ family.grouper }}" data-pro-coverage-family>
+    <div class="dd-card__header"><h2 class="dd-card__title">{{ family.grouper }}</h2><span class="dd-tag dd-tag--neutral tabular-nums">{{ family.list|length }}</span></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Control" %}</th>
+                    <th scope="col">{% trans "DefectDojo Evidence" %}</th>
+                    <th scope="col">{% trans "CMMC Requirements" %}</th>
+                    <th scope="col">{% trans "Other Catalogs" %}</th>
+                </tr></thead>
+                <tbody>
+                {% for row in family.list %}
+                    <tr data-coverage-control="{{ row.id }}">
+                        <td class="align-top"><span class="font-semibold">{{ row.id }}</span> <span class="block text-sm">{{ row.name }}</span><span class="block text-xs text-text-muted mt-1">{{ row.summary }}</span></td>
+                        <td class="align-top" data-status="{{ row.status }}"><span class="dd-tag {{ row.tag }}">{{ row.label }}</span>
+                            {% if row.rules %}<ul class="m-0 mt-1 p-0 list-none flex flex-col gap-1">{% for rule in row.rules %}<li class="text-xs" data-rule="{{ rule.rule }}"><span class="dd-tag {{ rule.tag }}">{{ rule.label }}</span> <span class="font-semibold">{{ rule.title }}</span><span class="block text-text-muted">{{ rule.summary }}</span></li>{% endfor %}</ul>
+                            {% else %}<span class="block text-xs text-text-muted mt-1">{% trans "No DefectDojo record answers this control; an assessor reviews it." %}</span>{% endif %}</td>
+                        <td class="align-top">{% if row.cmmc %}<ul class="m-0 p-0 list-none flex flex-col gap-1">{% for requirement in row.cmmc %}<li class="text-xs" data-cmmc="{{ requirement.id }}"><a class="font-semibold" href="{% url 'pro_cmmc_asset' product.id %}#control-{{ requirement.id }}">{{ requirement.id }}</a> <span class="dd-tag {{ requirement.tag }}">{{ requirement.label }}</span></li>{% endfor %}</ul>{% else %}<span class="text-sm text-text-muted">-</span>{% endif %}</td>
+                        <td class="align-top">{% if row.others %}<ul class="m-0 p-0 list-none flex flex-col gap-1">{% for other in row.others %}<li class="text-xs" data-other="{{ other.catalog }}:{{ other.id }}"><span class="font-semibold">{{ other.id }}</span> <span class="text-text-muted">{{ other.catalog_name }}</span> <span class="dd-tag {{ other.tag }}">{{ other.label }}</span></li>{% endfor %}</ul>{% else %}<span class="text-sm text-text-muted">-</span>{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endfor %}
+<p class="text-sm text-text-muted m-0">{% blocktrans with url=coverage.source_url %}Control identifiers and names are NIST's ({{ url }}); summaries are DefectDojo's own. Statuses are assessor statuses where an override is set, else what DefectDojo's records show. Only records you can see are counted.{% endblocktrans %}</p>
+{% endblock %}

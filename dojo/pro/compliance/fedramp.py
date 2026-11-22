@@ -11,9 +11,9 @@ POA&M items are computed on read, one per finding, from the viewer's live findin
 duplicate and its severity maps to a FedRAMP risk rating (``FEDRAMP_RISK_BY_SEVERITY``): Closed when mitigated and
 not a false positive; Open when not closed and active, a false positive or risk accepted. The Scheduled Completion
 Date is the template's: the finding date plus ``FEDRAMP_REMEDIATION_DAYS`` of its rating, and an open item is overdue
-from the day after it. Deviation requests are read from OSS records and stay Pending, because DefectDojo records the
-provider's decision, not the agency's approval. Every read is a fixed number of queries and at most
-``MAX_POAM_ITEMS`` items per list.
+from the day after it. Controls is RA-5 for a finding from an imported scan report (``SCAN_CONTROLS``, part B).
+Deviation requests are read from OSS records and stay Pending, because DefectDojo records the provider's decision, not
+the agency's approval. Every read is a fixed number of queries and at most ``MAX_POAM_ITEMS`` items per list.
 
 Nothing here decides FedRAMP authorization, an ATO, compliance or readiness: it prepares POA&M and ConMon material
 from DefectDojo's records for the provider's own submission.
@@ -83,8 +83,11 @@ OPEN_COLUMNS = (
 )
 CLOSED_COLUMNS = tuple("Overall Remediation Plan" if name == "Remediation Plan" else name for name in OPEN_COLUMNS)
 # Columns DefectDojo has no data for: left blank in every row.
-BLANK_COLUMNS = ("Controls", "Adjusted Risk Rating", "Supporting Documents",
-                 "Binding Operational Directive 22-01 Due Date")
+BLANK_COLUMNS = ("Adjusted Risk Rating", "Supporting Documents", "Binding Operational Directive 22-01 Due Date")
+# The Controls of an item whose finding came from an imported scan report (its test has a scan type): the template's
+# example names RA-5 and the ConMon Playbook places the scanning requirements in it. A finding entered by hand gets
+# none, because DefectDojo cannot tell which control it concerns (part B, platform-settings.md).
+SCAN_CONTROLS = ("RA-5",)
 INVENTORY_COLUMNS = (
     "UNIQUE ASSET IDENTIFIER", "IPv4 or IPv6 Address", "Virtual", "Public", "DNS Name or URL", "NetBIOS Name",
     "MAC Address", "Authenticated Scan", "Baseline Configuration Name", "OS Name and Version", "Location",
@@ -323,6 +326,7 @@ def items(findings, product, profile, today):
         rows.append({
             "finding_id": finding.id,
             "poam_id": poam_id(profile, finding.id),
+            "controls": list(SCAN_CONTROLS) if finding.test.scan_type else [],
             "status": status,
             "overdue": is_overdue(status, scheduled, today),
             "weakness_name": finding.title,
@@ -482,8 +486,8 @@ def _date(value):
 
 
 def _item_cells(row):
-    return [row["poam_id"], "", row["weakness_name"], row["weakness_description"], row["detector_source"],
-            row["source_identifier"], "\n".join(row["asset_identifiers"]), row["point_of_contact"],
+    return [row["poam_id"], ", ".join(row.get("controls", [])), row["weakness_name"], row["weakness_description"],
+            row["detector_source"], row["source_identifier"], "\n".join(row["asset_identifiers"]), row["point_of_contact"],
             row["resources_required"], row["remediation_plan"], _date(row["detected"]), _date(row["scheduled"]),
             _date(row["status_date"]), YES if row["vendor_dependency"] else NO, _date(row["last_vendor_checkin"]),
             row["vendor_product_name"], row["original_risk"], "", row["risk_adjustment"], row["false_positive"],
@@ -521,6 +525,9 @@ def workbook_sheets(data):
              ["Closed Items Truncated", str(data["closed_truncated"]).lower()],
              ["Inventory Truncated", str(data["inventory"]["truncated"]).lower()],
              ["Columns Left Blank", ", ".join(BLANK_COLUMNS)],
+             ["Controls", _("RA-5 for an item whose finding came from an imported scan report; blank for a finding "
+                            "entered by hand, whose control DefectDojo cannot tell, and in snapshots generated before "
+                            "the column was filled.")],
              ["Configuration Findings", _("DefectDojo does not classify configuration findings; the tab holds the "
                                           "headers only.")],
              ["Deviation Requests", _("False Positive and Operational Requirement read Pending for a finding marked "

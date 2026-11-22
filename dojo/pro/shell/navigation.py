@@ -335,9 +335,11 @@ def _act() -> NavSection:
         # The viewer's tracked assets; the pages are a 404 while the switch is off.
         NavItem("federal_compliance", _("Federal Compliance"), "fa-flag-usa", ("pro_fedramp_assets",),
                 active_for=("pro_fedramp_items", "pro_fedramp_item", "pro_fedramp_profile", "pro_fedramp_snapshots",
-                            "pro_fedramp_snapshot"),
+                            "pro_fedramp_snapshot", "pro_cmmc_asset", "pro_cmmc_override", "pro_cmmc_pack",
+                            "pro_fedramp_coverage"),
                 visible=_federal_compliance,
-                keywords=("fedramp", "poa&m", "poam", "conmon", "continuous monitoring", "oscal", "ato")),
+                keywords=("fedramp", "poa&m", "poam", "conmon", "continuous monitoring", "oscal", "ato", "cmmc",
+                          "800-171", "800-53", "sprs", "nist")),
         NavItem("psirt", _("PSIRT"), "fa-shield-virus", locked=True, children=psirt_locked),
     ))
 

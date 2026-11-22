@@ -561,7 +561,7 @@ class FedrampSnapshotTest(FedrampWorld, DojoTestCase):
                           row["Original Risk Rating"]))
         self.assertEqual((datetime(2026, 1, 31), datetime(2026, 3, 2)),
                          (row["Original Detection Date"], row["Scheduled Completion Date"]))
-        self.assertEqual([None] * 4, [row[name] for name in fedramp.BLANK_COLUMNS])
+        self.assertEqual([None] * 3, [row[name] for name in fedramp.BLANK_COLUMNS])
         cells = [cell for sheet in book for line in sheet.iter_rows() for cell in line if cell.value is not None]
         self.assertEqual([], [f"{cell.parent.title}!{cell.coordinate}" for cell in cells if cell.data_type == "f"])
         text = "\n".join(str(cell.value) for cell in cells)
