@@ -1320,6 +1320,15 @@ Present / Gap / Not Applicable / Manual; no narrative, attachments, OSCAL or SHA
 certification, compliance or audit readiness: the pages show evidence DefectDojo records against the catalogs'
 control identifiers, for an assessor.
 
+**Built** (2026-11-22, PROGRESS "Certification Control Catalogs (ISO 27001, SOC 2, NIS2)"): as above, in
+`dojo/pro/compliance/cert_catalogs.py` (ISO/IEC 27001 Annex A 18 controls, 5 with rules; SOC 2 13, 6 with rules; NIS2
+13, 5 with rules; all version `2026.1`), `certification.py`, `eu.py` (`Control.also`, `combine`, the catalog group)
+and `ui/cert_views.py`, migration `pro_compliance.0007_certification_catalogs`. ISO controls: A.5.9, A.5.19, A.5.20,
+A.5.21, A.5.24, A.5.26, A.5.30, A.5.35, A.5.36, A.8.8, A.8.9, A.8.15, A.8.16, A.8.19, A.8.25, A.8.28, A.8.29, A.8.32.
+SOC 2: CC2.3, CC3.2, CC3.4, CC4.1, CC4.2, CC6.8, CC7.1-CC7.5, CC8.1, CC9.2. A combined summary lists each distinct
+sentence once. Not built: Pro's named assessments, narrative and attachments, OSCAL output, PCI DSS and FDA columns in
+Shared Evidence, a REST API.
+
 ## Form Configuration (`/settings/form-configuration`)
 
 **Pro reference** (Pro docs; the page was captured on the 3.5.101 demo on 2026-11-17: a list of named form
