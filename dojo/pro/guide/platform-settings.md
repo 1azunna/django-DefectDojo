@@ -1184,7 +1184,7 @@ Later amendments and corrigenda were not checked.
    - CRA (`cra`, 30 controls): Annex I Part I (1) and (2)(a)-(m); Annex I Part II (1)-(8); Article 13(2), (5), (6),
      (8), (9); Article 14 vulnerability reports (14(1)-(2)), severe incident reports (14(3)-(4)), informing users
      (14(8)).
-   - DORA (`dora`, 26 controls): Articles 5, 6(1), 8(1), 8(2), 9(4)(f), 10(1), 11(1), 12(1), 13(1), 14(1); RTS
+   - DORA (`dora`, 27 controls): Articles 5, 6(1), 8(1), 8(2), 9(4)(f), 10(1), 11(1), 12(1), 13(1), 14(1); RTS
      2024/1774 Article 10(1), 10(2)(b), (d), (e), (f), (g), 10(4)(d); Articles 17(1), 18(1), 19(1); 24(1), 24(5),
      24(6), 26(1); 28(1), 28(3), 30(2).
    - Applicability from the Regulatory Profile: CRA for assets whose CRA Product Class is not Not Applicable; DORA
@@ -1224,6 +1224,14 @@ period and release; a pack carries its date instead. States are Evidence Present
 not Pro's five; no narrative, attachments, OSCAL output or SHA-256 artifacts. The catalogs are our own (ids, families,
 summaries and which controls get a rule), not Pro's. Nothing claims compliance or conformity: the wording says the
 pack collects evidence for an assessor.
+
+**Built** (2026-11-22, PROGRESS "EU Evidence Packs (CRA, DORA)"): as above, in `dojo/pro/compliance/eu_catalogs.py`
+(CRA 30 controls, 9 with a rule; DORA 27 controls, 11 with a rule; both version `2026.1`), `eu.py` and
+`ui/eu_views.py`, migration `pro_compliance.0006_eu_evidence_packs`. The DORA count above was 26 in the first draft of
+this section; the built catalog has 27 (Articles 24(1), 24(5), 24(6) and 26(1) make four testing controls). Scan
+Cadence facts are frozen as `met`, `due`, `overdue` and `never_scanned`, so a pack never names a status "compliant".
+Pack and override deletes ask in a confirm dialog. Not built: Pro's named assessments with a period and release,
+narrative and attachments per control, OSCAL output, SHA-256 artifacts, a REST API.
 
 ## Form Configuration (`/settings/form-configuration`)
 
