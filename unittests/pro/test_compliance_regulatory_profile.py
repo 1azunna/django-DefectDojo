@@ -19,6 +19,7 @@ from dojo.pro.compliance.models import ComplianceSettings, RegulatoryProfile, Sc
 from dojo.pro.prioritization import sla
 from dojo.pro.prioritization.models import CriticalitySLAMapping
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -115,7 +116,7 @@ class RegulatoryProfileServiceTest(RegulatoryWorld, DojoTestCase):
                                                                    "updated_by_id")))
 
 
-class RegulatoryProfilePagesTest(RegulatoryWorld, DojoTestCase):
+class RegulatoryProfilePagesTest(PinnedMfaClockMixin, RegulatoryWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

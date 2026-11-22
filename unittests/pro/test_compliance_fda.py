@@ -29,6 +29,7 @@ from dojo.pro.compliance.constants import (
 from dojo.pro.compliance.models import ComplianceSettings, EuEvidenceOverride, EuEvidencePack, RegulatoryProfile
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -573,7 +574,7 @@ class FdaUnderRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         self.assertTrue(EuEvidencePack.objects.filter(id=pack.id).exists())
 
 
-class FdaPackTest(FdaWorld, DojoTestCase):
+class FdaPackTest(PinnedMfaClockMixin, FdaWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

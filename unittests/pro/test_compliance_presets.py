@@ -26,6 +26,7 @@ from dojo.pro.compliance.models import FrameworkPresetApplication, FrameworkPres
 from dojo.pro.shell import services as shell_services
 from dojo.sla_config.helpers import async_update_sla_expiration_dates_sla_config_sync
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 # pghistory prepends "SELECT set_config(...);" to statements run inside a history context, so a write can follow a ";".
@@ -297,7 +298,7 @@ class PresetServiceTest(PresetWorld, DojoTestCase):
             presets.revert(self.admin, application.id)
 
 
-class PresetPagesTest(PresetWorld, DojoTestCase):
+class PresetPagesTest(PinnedMfaClockMixin, PresetWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

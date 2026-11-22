@@ -19,6 +19,7 @@ from dojo.pro.compliance.models import ComplianceSettings, CraDeadlineAlert, Cra
 from dojo.pro.compliance.tasks import send_cra_deadline_alerts
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -183,7 +184,7 @@ class CraDeadlineTest(CraWorld, DojoTestCase):
                 self.assertIn(field, caught.exception.message_dict)
 
 
-class CraSuggestionTest(CraWorld, DojoTestCase):
+class CraSuggestionTest(PinnedMfaClockMixin, CraWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

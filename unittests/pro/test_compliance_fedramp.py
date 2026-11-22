@@ -21,6 +21,7 @@ from dojo.pro.compliance.constants import FedrampImpactLevel, ScanItemPolicy
 from dojo.pro.compliance.models import ComplianceSettings, FedrampProfile, PoamItemDetail, PoamSnapshot
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -456,7 +457,7 @@ class FedrampOscalTest(FedrampWorld, DojoTestCase):
         self.assertEqual(409, self.client.get(reverse("pro_fedramp_oscal", args=[self.asset_a.id])).status_code)
 
 
-class FedrampSnapshotTest(FedrampWorld, DojoTestCase):
+class FedrampSnapshotTest(PinnedMfaClockMixin, FedrampWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
