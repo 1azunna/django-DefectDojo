@@ -827,7 +827,8 @@ enrichment is in `dojo/pro/prioritization/`.
    their record fields.
 
 **Built as (Regulatory Profile, build step 4 and the profile half of step 1; 2026-11-21, PROGRESS "Regulatory
-Profile").** Targeted Risk Analyses and PCI Scan Evidence are not built; CRA Article 14 Reports is built (below).
+Profile").** Targeted Risk Analyses and PCI Scan Evidence are built in 6.4 (section "PCI DSS: scope, Targeted Risk
+Analyses, PCI Scan Evidence"); CRA Article 14 Reports is built (below).
 - `pro_compliance.RegulatoryProfile` (migration `0002_regulatory_profile`): one-to-one `dojo.Product`
   (`related_name="pro_regulatory_profile"`), Pro's field names `supports_critical_or_important_function`,
   `cra_product_class` (Pro's five values), `support_period_end`, `security_contact` (an email address or an http(s)
@@ -1114,6 +1115,12 @@ DefectDojo first found the finding, not when the vendor released the patch; seve
 risk ranking (6.3.1). Internal and external scans cannot be told apart in imports, so every import counts as internal
 scan evidence. The pages and the workbook record evidence for an assessor; they never say that an asset or the
 instance is PCI DSS compliant, that a scan passed unless a person recorded it, or that an assessment passed.
+
+**Built** (2026-11-22, PROGRESS "PCI DSS scope, Targeted Risk Analyses, PCI Scan Evidence"): as above, in
+`dojo/pro/compliance/pci.py`, `regulatory.py` and `ui/pci_views.py`, migration `pro_compliance.0005_pci_dss`. The
+delete actions ask in a confirm dialog. The API adds read-only `pci_scope_confirmed_at`, `pci_scope_confirmed_by`,
+`pci_scope_confirmed_by_username`, `effective_public_facing_web_app` and `effective_assessment_anchor` while PCI DSS is
+on; scope is confirmed on the profile page only.
 
 ## Form Configuration (`/settings/form-configuration`)
 
