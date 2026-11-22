@@ -1281,7 +1281,8 @@ Later amendments, corrigenda and the Implementing Regulation (EU) 2024/2690 anne
    are kept.
 2. Catalog registry in code (`dojo/pro/compliance/cert_catalogs.py`), versioned (`2026.1`), each control an
    identifier, a family, a reference and a short summary of at most 160 characters in our own words, with zero, one
-   or more automatic evidence rules:
+   or more automatic evidence rules. ISO and SOC 2 summaries say what evidence an assessor looks at ("Evidence: ...")
+   and never restructure the standard's own sentence for the control:
    - ISO/IEC 27001:2022 Annex A (`iso27001`): the organisational and technological controls that bear on asset
      inventory, supplier and supply-chain security, incident handling, business continuity, independent review,
      logging and monitoring, vulnerability, configuration and change management, and secure development.
@@ -1300,7 +1301,8 @@ Later amendments, corrigenda and the Implementing Regulation (EU) 2024/2690 anne
 4. **Shared Evidence** page per asset: each rule is evaluated once, from one set of facts, and shown as one row with
    its status and summary, and the controls it answers across the catalogs that apply to the asset: ISO, SOC 2 and
    NIS2, plus CRA and DORA when EU Evidence Packs is in effect and the profile puts the asset in their scope. A
-   control's assessor override, if any, is shown beside it. A filter narrows the table to one catalog.
+   control's assessor override, if any, is shown beside it. A filter narrows the table to one catalog, and the page's
+   counts (pieces of evidence, answered controls, manual controls) then describe that catalog only.
 5. Overrides and packs reuse `EuEvidenceOverride` and `EuEvidencePack` (catalog choices extended; migration
    `pro_compliance.0007`): asset edit permission to override, generate and delete; a pack is immutable; the workbook
    (Summary, Controls, Facts; `store_cells_as_text`) is built from the frozen JSON; GET pages write nothing. EU pages
@@ -1322,8 +1324,8 @@ control identifiers, for an assessor.
 
 **Built** (2026-11-22, PROGRESS "Certification Control Catalogs (ISO 27001, SOC 2, NIS2)"): as above, in
 `dojo/pro/compliance/cert_catalogs.py` (ISO/IEC 27001 Annex A 18 controls, 5 with rules; SOC 2 13, 6 with rules; NIS2
-13, 5 with rules; all version `2026.1`), `certification.py`, `eu.py` (`Control.also`, `combine`, the catalog group)
-and `ui/cert_views.py`, migration `pro_compliance.0007_certification_catalogs`. ISO controls: A.5.9, A.5.19, A.5.20,
+13, 4 with rules: 21(2)(d), (e), (f) and (i); all version `2026.1`), `certification.py`, `eu.py` (`Control.also`,
+`combine`, the catalog group) and `ui/cert_views.py`, migration `pro_compliance.0007_certification_catalogs`. ISO controls: A.5.9, A.5.19, A.5.20,
 A.5.21, A.5.24, A.5.26, A.5.30, A.5.35, A.5.36, A.8.8, A.8.9, A.8.15, A.8.16, A.8.19, A.8.25, A.8.28, A.8.29, A.8.32.
 SOC 2: CC2.3, CC3.2, CC3.4, CC4.1, CC4.2, CC6.8, CC7.1-CC7.5, CC8.1, CC9.2. A combined summary lists each distinct
 sentence once. Not built: Pro's named assessments, narrative and attachments, OSCAL output, PCI DSS and FDA columns in
