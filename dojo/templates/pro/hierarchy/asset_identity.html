@@ -1,0 +1,100 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Asset Identity (P8 8.1): Pro's widget as a page. The identities with their origin tags, Add Identity and Withdraw for
+people who may edit the asset, and the asset's former names (read-only). Needs: product, aliases, former_names,
+can_edit, form, vocabulary.
+{% endcomment %}
+{% block pro_page_key %}asset-identity{% endblock %}
+{% block pro_icon %}fa-solid fa-fingerprint{% endblock %}
+{% block pro_title %}{% trans "Asset Identity" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {{ product.name }}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+    <section class="dd-card" aria-labelledby="identity-title">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="identity-title"><i class="fa-solid fa-fingerprint" aria-hidden="true"></i> {% trans "Asset Identity" %}</h2>
+            {% if aliases %}<span class="dd-tag dd-tag--sm dd-tag--info">{{ summary }}</span>{% endif %}
+        </div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% trans "Every name a source knows this asset by." %}</p>
+            {% if aliases %}
+            <div class="overflow-x-auto">
+                <table class="dd-table" data-asset-identities>
+                    <thead><tr><th>{% trans "Namespace" %}</th><th>{% trans "Type" %}</th><th>{% trans "Identifier" %}</th><th>{% trans "Origin" %}</th><th>{% trans "Added" %}</th>{% if can_edit %}<th><span class="sr-only">{% trans "Actions" %}</span></th>{% endif %}</tr></thead>
+                    <tbody>
+                    {% for row in aliases %}
+                        <tr>
+                            <td>{{ row.namespace_label }}</td>
+                            <td>{{ row.type_label }}</td>
+                            <td class="break-all">{{ row.alias.value }}</td>
+                            <td><span class="dd-tag dd-tag--sm dd-tag--{{ row.origin.color }}"><i class="fa-solid {{ row.origin.icon }}" aria-hidden="true"></i> {{ row.origin.label }}</span></td>
+                            <td>{{ row.alias.created_at|date:"M d, Y" }}{% if row.alias.created_by %} · {{ row.alias.created_by.username }}{% endif %}</td>
+                            {% if can_edit %}
+                            <td class="text-right">
+                                <form method="post" action="{% url 'pro_asset_identity_withdraw' product.id row.alias.id %}" class="inline" data-pro-confirm="{{ row.confirm }}">{% csrf_token %}
+                                    <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm" title="{% trans 'Withdraw' %}"><i class="fa-solid fa-trash-can text-red-400" aria-hidden="true"></i> {% trans "Withdraw" %}</button>
+                                </form>
+                            </td>
+                            {% endif %}
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="m-0">{% trans "No identities recorded, so sources match this asset by name." %}</p>
+            {% endif %}
+        </div>
+    </section>
+    {% if can_edit %}
+    <section class="dd-card" aria-labelledby="identity-add-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="identity-add-title"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Identity" %}</h2></div>
+        <form method="post" class="dd-card__body grid grid-cols-1 md:grid-cols-3 gap-3" data-asset-identity-form>{% csrf_token %}
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="alias-namespace">{% trans "Namespace" %} <span class="text-red-500">*</span></label>
+                <select class="dd-select" id="alias-namespace" name="namespace" required data-placeholder="{% trans 'Select the Issuing Authority' %}">
+                    <option value="">{% trans "Select the Issuing Authority" %}</option>
+                    {% for ns in vocabulary %}<option value="{{ ns.value }}"{% if form.namespace == ns.value %} selected{% endif %}>{{ ns.label }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="alias-type">{% trans "Type" %} <span class="text-red-500">*</span></label>
+                <select class="dd-select" id="alias-type" name="alias_type" required>
+                    <option value="">{% trans "Select an Identifier Type" %}</option>
+                    {% for ns in vocabulary %}{% for t in ns.types %}<option value="{{ t.value }}" data-namespace="{{ ns.value }}"{% if form.alias_type == t.value and form.namespace == ns.value %} selected{% endif %}>{{ t.label }}</option>{% endfor %}{% endfor %}
+                </select>
+            </div>
+            <div class="flex flex-col gap-1">
+                <label class="font-semibold" for="alias-value">{% trans "Identifier" %} <span class="text-red-500">*</span></label>
+                <input type="text" class="dd-input" id="alias-value" name="value" maxlength="500" required value="{{ form.value }}" placeholder="{% trans 'The identifier, as the source spells it' %}">
+            </div>
+            {% if form.error %}<p class="dd-field-error md:col-span-3 m-0">{{ form.error }}</p>{% endif %}
+            <div class="md:col-span-3"><button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button></div>
+        </form>
+    </section>
+    {% endif %}
+    <section class="dd-card" aria-labelledby="former-title">
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="former-title"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {% trans "Former Names" %}</h2></div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">{% blocktrans with days=former_days %}Names this asset and its Organization had before. While Imports Follow Renames and Moves is on, an import that sends one goes into this asset for {{ days }} days.{% endblocktrans %} {% if tolerance %}<span class="dd-tag dd-tag--sm dd-tag--success">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</p>
+            {% if former_names %}
+            <div class="overflow-x-auto">
+                <table class="dd-table" data-former-names>
+                    <thead><tr><th>{% trans "Name" %}</th><th>{% trans "Kind" %}</th><th>{% trans "Recorded" %}</th><th>{% trans "Followed Until" %}</th></tr></thead>
+                    <tbody>
+                    {% for row in former_names %}
+                        <tr><td class="break-all">{{ row.name }}</td><td>{{ row.kind }}</td><td>{{ row.recorded_at|date:"M d, Y" }}</td><td>{% if row.expired %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Expired" %}</span>{% else %}{{ row.until|date:"M d, Y" }}{% endif %}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="m-0">{% trans "No former names recorded." %}</p>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

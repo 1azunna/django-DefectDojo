@@ -59,6 +59,16 @@ def pro_asset_hierarchy(context, product):
     }
 
 
+@register.simple_tag
+def pro_asset_identities(product):
+    """Identities recorded on ``product`` (Asset Identity, P8 8.1)."""
+    if not product or not getattr(product, "id", None):
+        return []
+    from dojo.pro.hierarchy.models import AssetAlias  # noqa: PLC0415 -- keeps this tag library's imports light
+
+    return list(AssetAlias.objects.filter(product=product).order_by("id"))
+
+
 @register.filter
 def pro_is_live(obj):
     """Whether no archive hides ``obj`` (an archivable row): the Archive actions are offered only then (P3 3.7)."""

@@ -1,9 +1,9 @@
 from django.urls import path, re_path
 
-from dojo.pro.hierarchy.api import archive_views, plan_views
+from dojo.pro.hierarchy.api import archive_views, identity_views, plan_views
 from dojo.pro.hierarchy.api import suggestion_views as sv
 from dojo.pro.hierarchy.api import views as api_views
-from dojo.pro.hierarchy.ui import advisor, archive, plans, views
+from dojo.pro.hierarchy.ui import advisor, archive, identity, plans, views
 
 SUGGESTION = "api/v2/hierarchy/suggestions/<int:id>/"
 
@@ -36,6 +36,12 @@ urlpatterns = [
          name="pro_api_product_remove_parent"),
     path("api/v2/assets/bulk_update/", api_views.BulkUpdateView.as_view(), name="pro_api_asset_bulk_update"),
     path("api/v2/products/bulk_update/", api_views.BulkUpdateView.as_view(), name="pro_api_product_bulk_update"),
+    path("asset/<int:product_id>/identity", identity.asset_identity, name="pro_asset_identity"),
+    path("asset/<int:product_id>/identity/<int:alias_id>/withdraw", identity.withdraw, name="pro_asset_identity_withdraw"),
+    path("settings/asset-identity", identity.settings_page, name="pro_asset_identity_settings"),
+    path("api/v2/asset_aliases/", identity_views.AssetAliasesView.as_view(), name="pro_api_asset_aliases"),
+    path("api/v2/asset_aliases/vocabulary/", identity_views.VocabularyView.as_view(), name="pro_api_asset_alias_vocabulary"),
+    path("api/v2/asset_aliases/<int:id>/", identity_views.AssetAliasDetailView.as_view(), name="pro_api_asset_alias"),
     # Archive (P3 3.7): Pro's EXPLORE > Archived, the Archive page, and Pro's archive API (ahead of the v2 router).
     path("archived", archive.archived, name="pro_archived"),
     path("archived/<int:record_id>/unarchive", archive.unarchive, name="pro_archived_unarchive"),

@@ -464,6 +464,26 @@ def auto_map_record(
             op.warnings.append(f"{record.display_name}: an asset named {target_name} exists but {user.username} cannot edit it")
         return "skipped"
 
+    # Imports Follow Renames and Moves (P8 8.2): a former name or identity of one asset the user may edit.
+    from dojo.pro.hierarchy import identity  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    if identity.tolerance_enabled():
+        warning = None
+        try:
+            resolved = identity.resolve_asset(target_name, user=user, permission=Permissions.Product_Edit)
+        except identity.AmbiguousNameError:
+            resolved, warning = None, f"{record.display_name}: {target_name} was a name of several assets"
+        if resolved is not None and record.connector.records.filter(product=resolved).exclude(pk=record.pk).exists():
+            resolved, warning = None, f"{record.display_name}: the asset {resolved.name} is already mapped to another record"
+        if warning is not None:
+            if op is not None:
+                if op.warnings is None:
+                    op.warnings = []
+                op.warnings.append(warning)
+            return "skipped"
+        if resolved is not None:
+            map_record(record, product=resolved)
+            return "matched"
+
     org = organization_for(record, discovered, user=user, connector=record.connector, op=op)
     if org is None:
         if op is not None:

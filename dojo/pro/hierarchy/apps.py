@@ -7,6 +7,8 @@ class HierarchyConfig(AppConfig):
     verbose_name = "Pro: Asset Hierarchy"
 
     def ready(self):
-        from dojo.pro.hierarchy import admin, signals  # noqa: F401, PLC0415 -- registers the admin and the receivers
+        from dojo.pro import hooks  # noqa: PLC0415 -- apps are ready
+        from dojo.pro.hierarchy import admin, identity, signals  # noqa: F401, PLC0415 -- registers the admin and the receivers
 
         signals.connect()
+        hooks.register_import_name_resolver(identity.follow_renames_and_moves)

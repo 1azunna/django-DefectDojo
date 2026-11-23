@@ -1,0 +1,33 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Asset Identity settings (superusers only): Imports Follow Renames and Moves switch (Q13, Q18).
+{% endcomment %}
+{% block pro_page_key %}asset-identity-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-fingerprint{% endblock %}
+{% block pro_title %}{% trans "Asset Identity Settings" %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{{ settings_all_url }}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "All Settings" %}</a>
+{% endblock %}
+{% block pro_content %}
+<form method="post" class="flex flex-col gap-4" data-asset-identity-settings-form>{% csrf_token %}
+    <section class="dd-card" aria-labelledby="settings-tolerance-title">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title" id="settings-tolerance-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {% trans "Imports Follow Renames and Moves" %}</h2>
+        </div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0 text-sm text-text-muted">
+                {% blocktrans with days=former_days %}When on, an import or reimport that names an asset or Organization by a former name, or an asset by one of its identities, goes into that asset when no asset or Organization has that name now. Former names are followed for {{ days }} days. A name several assets had is refused.{% endblocktrans %}
+            </p>
+            <label class="flex items-center gap-2">
+                <input type="checkbox" class="dd-checkbox" name="import_name_tolerance" id="id_import_name_tolerance"{% if import_name_tolerance %} checked{% endif %}>
+                <span class="font-semibold">{% trans "Imports Follow Renames and Moves" %}</span>
+            </label>
+        </div>
+    </section>
+    <div class="flex gap-2">
+        <button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button>
+        <a class="dd-btn dd-btn--secondary" href="{{ settings_all_url }}">{% trans "Cancel" %}</a>
+    </div>
+</form>
+{% endblock %}

@@ -1,4 +1,4 @@
-{% load i18n display_tags %}{% comment %}Pro: the asset detail page's Parent Asset / Child Assets rows. Needs: pro_hier.{% endcomment %}
+{% load i18n display_tags pro_hierarchy %}{% comment %}Pro: the asset detail page's Parent Asset / Child Assets and Asset Identity rows. Needs: pro_hier, prod.{% endcomment %}
 <tr>
   <td><strong>{% trans "Parent Asset" %}</strong></td>
   <td>{% if pro_hier.unavailable %}{% trans "Unavailable" %}{% elif pro_hier.parent %}<a href="{% url 'view_product' pro_hier.parent.id %}">{{ pro_hier.parent.name }}</a>{% else %}{{ None|notspecified }}{% endif %}</td>
@@ -6,4 +6,18 @@
 <tr>
   <td><strong>{% trans "Child Assets" %}</strong></td>
   <td>{% if pro_hier.unavailable %}{% trans "Unavailable" %}{% else %}{{ pro_hier.children }}{% endif %}</td>
+</tr>
+<tr>
+  <td><strong>{% trans "Asset Identity" %}</strong></td>
+  <td>
+    {% pro_asset_identities prod as pro_identities %}
+    {% if pro_identities %}
+      {% for alias in pro_identities %}
+        <span class="label label-default" title="{{ alias.namespace }}:{{ alias.alias_type }}">{{ alias.value }}</span>
+      {% endfor %}
+    {% else %}
+      {% trans "No identities recorded, so sources match this asset by name." %}
+    {% endif %}
+    <a href="{% url 'pro_asset_identity' prod.id %}" class="btn btn-xs btn-default ml-2" title="{% trans 'Manage identities' %}"><i class="fa-solid fa-fingerprint" aria-hidden="true"></i></a>
+  </td>
 </tr>

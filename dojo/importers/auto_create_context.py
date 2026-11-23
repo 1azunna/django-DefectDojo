@@ -12,6 +12,7 @@ from dojo.models import (
     Product_Type,
     Test,
 )
+from dojo.pro.hooks import follow_renames_and_moves
 from dojo.utils import get_current_user, get_last_object_or_none, get_object_or_none
 
 logger = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ class AutoCreateContextManager:
         self.process_object_name("engagement_name", data)
         # Validate the test_title
         self.process_object_name("test_title", data)
+        follow_renames_and_moves(data)  # Pro: Imports Follow Renames and Moves (off unless its setting is on)
 
     """
     ===================================

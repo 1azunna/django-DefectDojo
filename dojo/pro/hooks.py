@@ -22,6 +22,10 @@ own evidence.
 
 ``record_scan_report`` is the third: for a scan type an app registered (``register_scan_report_types``), it keeps the
 uploaded report's bytes (at most MAX_SCAN_REPORT_BYTES) for the event, which the importer does not keep otherwise.
+
+``follow_renames_and_moves`` is the call site in ``AutoCreateContextManager.process_import_meta_data_from_dict``
+(Imports Follow Renames and Moves): the resolver an app registered (``register_import_name_resolver``; the hierarchy
+app's ``identity.follow_renames_and_moves``) may rewrite the import's names to current ones before any lookup.
 """
 import contextlib
 import contextvars
@@ -308,3 +312,27 @@ def _run_risk_handlers(product_ids: list[int]) -> None:
                 handler(product_ids)
         except Exception:
             logger.exception("Pro risk-recalculated handler %r failed for %d product(s)", handler, len(product_ids))
+
+
+_import_name_resolver: Callable[[dict], None] | None = None
+
+
+def register_import_name_resolver(resolver: Callable[[dict], None]) -> None:
+    global _import_name_resolver  # noqa: PLW0603 -- one resolver per process, registered from AppConfig.ready
+    _import_name_resolver = resolver
+
+
+def follow_renames_and_moves(data: dict) -> None:
+    """
+    Let the registered resolver rewrite ``data``'s ``product_name`` / ``product_type_name`` in place. A ValueError
+    (a name several assets had) is the import's answer and propagates; any other failure is logged and the import
+    goes on with the names it sent, as it would without Pro.
+    """
+    if _import_name_resolver is None:
+        return
+    try:
+        _import_name_resolver(data)
+    except ValueError:
+        raise
+    except Exception:
+        logger.exception("Pro import name resolver failed; the import keeps the names it sent")

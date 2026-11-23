@@ -437,3 +437,105 @@ class ArchiveRecord(models.Model):
 
     def __str__(self):
         return f"{self.model} {self.object_id or ''} ({self.state})"
+
+
+class AliasOrigin(models.TextChoices):
+
+    """Who asserted an identity (Pro's origin tags). Only ``user`` is written in this build."""
+
+    USER = "user", _("User")
+    CONNECTOR = "connector", _("Connector")
+    RULE = "rule", _("Rule")
+    IMPORT = "import", _("Import")
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class AssetAlias(models.Model):
+
+    """
+    One identity of an asset (Pro's Asset Identity, ``asset_aliases``): an identifier a source knows the asset by, in a
+    namespace and type of ``identity.VOCABULARY``. ``value`` is kept as entered; ``value_key`` is its normalized form
+    (``identity.normalize``), unique per namespace and type across the instance, so an identifier resolves to one asset.
+    Asserted or withdrawn, never edited.
+    """
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    namespace = models.CharField(max_length=32)
+    alias_type = models.CharField(max_length=32)
+    value = models.CharField(max_length=500)
+    value_key = models.CharField(max_length=500)
+    origin = models.CharField(max_length=12, choices=AliasOrigin.choices, default=AliasOrigin.USER)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("asset identity")
+        verbose_name_plural = _("asset identities")
+        ordering = ("id",)
+        constraints = [
+            models.UniqueConstraint(fields=("namespace", "alias_type", "value_key"), name="pro_asset_alias_unique"),
+        ]
+        indexes = [models.Index(fields=("value_key",), name="pro_asset_alias_key")]
+
+    def __str__(self):
+        return f"{self.namespace}:{self.alias_type}:{self.value}"
+
+
+class FormerNameKind(models.TextChoices):
+    ASSET_NAME = "asset_name", _("Asset name")
+    ASSET_ORGANIZATION = "asset_organization", _("Previous organization")
+    ORGANIZATION_NAME = "organization_name", _("Organization name")
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class FormerName(models.Model):
+
+    """
+    A name an asset or Organization had before (Imports Follow Renames and Moves), written by ``signals`` on a rename
+    or move whether or not the switch is on. ``asset_name`` and ``asset_organization`` (the name of the Organization the
+    asset left) belong to ``product``; ``organization_name`` belongs to ``product_type``. Followed for
+    ``identity.FORMER_NAME_DAYS`` days after ``recorded_at``.
+    """
+
+    kind = models.CharField(max_length=20, choices=FormerNameKind.choices)
+    name = models.CharField(max_length=255)
+    product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    product_type = models.ForeignKey("dojo.Product_Type", null=True, blank=True, on_delete=models.CASCADE,
+                                     related_name="+")
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("former name")
+        ordering = ("-recorded_at", "-id")
+        indexes = [models.Index(fields=("kind", "name"), name="pro_former_name_lookup")]
+
+    def __str__(self):
+        return f"{self.kind}: {self.name}"
+
+
+@pghistory.track(
+    pghistory.InsertEvent(),
+    pghistory.UpdateEvent(condition=pghistory.AnyChange(exclude_auto=True)),
+    pghistory.DeleteEvent(),
+)
+class AssetIdentitySettings(models.Model):
+
+    """Asset Identity instance settings: a singleton (pk=1), changed by superusers only. With no row, the defaults apply."""
+
+    import_name_tolerance = models.BooleanField(
+        default=False, verbose_name=_("Imports Follow Renames and Moves"),
+        help_text=_("When on, an import or reimport that names an asset or Organization by a former name, or an asset "
+                    "by one of its identities, goes into that asset when no asset or Organization has that name now. "
+                    "Former names are followed for 180 days. A name several assets had is refused."))
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("asset identity settings")
+        verbose_name_plural = _("asset identity settings")
+
+    def __str__(self):
+        return "Asset identity settings"
