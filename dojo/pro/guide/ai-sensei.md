@@ -970,6 +970,11 @@ events that match no policy (Pro's Allowed). Each needs its own design; nothing 
   and on, policy form validation, and bounded query counts for the hook and the activity page.
 - ruff, check and makemigrations are clean; the full `unittests.pro` run passes.
 
+**Status (2026-11-23).** Built as above (`427c4c01c`, phone-width fix `ecf22439e`; tests in
+`unittests/pro/test_ai_guardrails.py`, see PROGRESS.md). Prompt Activity is superuser-only, as Pro shows it. Open for the
+owner: whether unmatched events should be recorded too (Pro's Allowed status), whether to build Pro's collectors
+(per-collector tokens) and Monitor/Enforce mode, and group scope.
+
 ## Sensei code fixes and Fix With Sensei entry points
 
 **Pro reference.**
