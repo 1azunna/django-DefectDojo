@@ -976,6 +976,12 @@ events that match no policy (Pro's Allowed). Each needs its own design; nothing 
 owner: whether unmatched events should be recorded too (Pro's Allowed status), whether to build Pro's collectors
 (per-collector tokens) and Monitor/Enforce mode, and group scope.
 
+**Review follow-ups (2026-11-23, 0631eec2f).** A non-integer Content-Length is 400; the command blocklist also checks
+commands inside `$( )`, backticks and `( )` subshells; the activity User filter reads a distinct subquery; the Setup tab
+has an option, unchecked by default, that adds `"onFailure": "block"` to each hook (verified in
+https://code.claude.com/docs/en/hooks on 2026-11-23: a per-handler field of command, http and mcp_tool hooks, values
+`"continue"` or `"block"`, Claude Code 2.1.295 or later). Since 7.3 both pages sit in the AGENT SHIELD section.
+
 ## Agent Shield section, Overview and Agent Targets (P7 7.3, 7.5)
 
 **Pro reference.** PRO-FEATURE-MAP.md §1.3 rows "Agent Shield overview" (`/ui/agent-shield`), "AI Inventory",
@@ -1068,6 +1074,10 @@ targets (Test), AI Governance Policies (7.4, next), the overview's guided tour.
   findings never counted), superuser-only figures hidden from others, unavailable shown as unavailable; Agent Targets
   empty state; Overview query count bounded.
 - The existing nav tests updated for the move, each changed assertion quoted in the commit message.
+
+**Status (2026-11-23).** Built as above (`6c768fb1a`; tests in `unittests/pro/test_agent_shield.py`, see
+PROGRESS.md). Open for the owner: whether to build Pro's Agent Catalog, and whether a preset that hid the whole Attack
+Surface group, Explore or Settings › Configuration before 7.3 should keep hiding the moved items (today it does not).
 
 ## Sensei code fixes and Fix With Sensei entry points
 

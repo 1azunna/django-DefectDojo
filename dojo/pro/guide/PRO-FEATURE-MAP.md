@@ -79,12 +79,12 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 
 | Pro area | Feature | Pro route | Pro flag | Fork status | Fork location | Spec / PROGRESS ref | Gap / note |
 |---|---|---|---|---|---|---|---|
-| Agent Shield | Agent Shield overview (hooked agents, intercepted prompts, blocked calls) | `/ui/agent-shield` | `agent_shield` | Missing | — | none | It needs AI Guardrails data. The fork's sidebar has no AGENT SHIELD section (nav:125-416). |
-| Agent Shield | AI Inventory (AI-BOM: assistants, MCP servers, models, packages, skills, keys) | `/ui/location/ai-inventory` | `ai_inventory` | Partial | attack_surface `pro_ai_inventory` (attack_surface/ui/urls.py:32); nav `attack_surface.ai_inventory` (nav:277) | PROG:60 | Only the AI Package kind is filled, from finding components matched against a package catalog (`dojo/pro/attack_surface/ai.py:1-11`). The other kinds are shown as unavailable (`ai_inventory.html:27`). There is no AI-BOM export and no policy decisions. Pro moves this item into Agent Shield when that flag is on. |
-| Agent Shield | Agent Targets | `/ui/agent-shield/agent-targets` | `agent_shield` | Missing | Sensei hub "AI Agents" card says not available (`hub.html:33`) | none | No honest data source exists. Q28. |
-| Agent Shield | Prompt Activity (hook decisions ledger) | `/ui/ai-guardrails/activity` | `ai_inventory` | Built with deviations | ai_guardrails `pro_ai_guardrails_activity` at `ai-guardrails/activity`, fed by `pro_ai_guardrails_claude_code_hook` at `api/v2/ai_guardrails/claude_code/hook/` (ai_guardrails/ui/urls.py); nav `attack_surface.prompt_activity`, superuser | ai-sensei.md "AI Guardrails and Prompt Activity (P7 7.2)"; PROGRESS "AI Guardrails and Prompt Activity" | Q1: only matched events are stored, as a keyed hash, the policy, the decision and an excerpt of at most 500 characters redacted before the cut; purged after 30 days. Filters Decision, Event, User and Policy and per-decision counts. Not built: Pro's daily chart, Agent, Host and Collector columns, and Allowed (unmatched) events. Sits under Explore › Attack Surface, as Pro without the Agent Shield flag (Q2; 7.3 moves it). |
-| Agent Shield | AI Guardrails (policies, collectors) | `/ui/settings/ai-guardrails` | `ai_inventory` | Built with deviations | ai_guardrails `pro_ai_guardrails` (tabs Policies, Setup, Settings), `pro_ai_guardrails_policy_add`/`_edit`/`_delete` (ai_guardrails/ui/urls.py); nav `configuration.ai_guardrails`, superuser | ai-sensei.md "AI Guardrails and Prompt Activity (P7 7.2)"; PROGRESS "AI Guardrails and Prompt Activity" | Q1, Q18. A flat list of policies (Pro's rules) with custom pattern, built-in secret detectors and command blocklist; Block, Warn (Claude Code `systemMessage`), Log; per-user scope. Not built: Pro's policy container with Monitor/Enforce mode, Collectors and their tokens (the hook uses the developer's own API token, Q1), the Redact and Ask actions, Tool or MCP server, File path and Package install rules, agents other than Claude Code, group scope, Starter Policy and editable retention (fixed at 30 days, Q1). |
-| Agent Shield | AI Governance Policies | `/ui/settings/ai-governance-policies` | `ai_inventory` | Missing | — | prioritization.md, Deliberately not planned ("not feasible: no inventory") | An AI Inventory now exists for AI packages (PROG:60), so that rationale is partly out of date (see §3). |
+| Agent Shield | Agent Shield overview (hooked agents, intercepted prompts, blocked calls) | `/ui/agent-shield` | `agent_shield` | Built with deviations | ai_guardrails `pro_agent_shield` at `agent-shield` (ai_guardrails/ui/agent_shield.py, agent_shield.py); nav `agent_shield.overview` in the AGENT SHIELD section | ai-sensei.md "Agent Shield section, Overview and Agent Targets (P7 7.3, 7.5)"; PROGRESS "Agent Shield section, Overview and Agent Targets" | Q2. Over 7 days from the Prompt Activity ledger, superusers only: Agents Covered, Users Seen, Events Matched, Calls Blocked, Warnings; the viewer's own AI Packages and AI Provider Keys. Guardrail Collectors, Scanned Hosts and the Posture / Test / Govern pillars are shown Not Available (no collectors, no laptop scans, no red teaming, no governance policies yet). |
+| Agent Shield | AI Inventory (AI-BOM: assistants, MCP servers, models, packages, skills, keys) | `/ui/location/ai-inventory` | `ai_inventory` | Partial | attack_surface `pro_ai_inventory` (attack_surface/ui/urls.py:32); nav `agent_shield.ai_inventory` (moved into AGENT SHIELD by 7.3; old key aliased) | PROG:60 | Only the AI Package kind is filled, from finding components matched against a package catalog (`dojo/pro/attack_surface/ai.py:1-11`). The other kinds are shown as unavailable (`ai_inventory.html:27`). There is no AI-BOM export and no policy decisions. It sits in the AGENT SHIELD section, as Pro places it with `agent_shield` on (7.3). |
+| Agent Shield | Agent Targets | `/ui/agent-shield/agent-targets` | `agent_shield` | Built with deviations | ai_guardrails `pro_agent_targets` at `agent-shield/agent-targets`; nav `agent_shield.agent_targets`; the Sensei hub "AI Agents" card links it | ai-sensei.md "Agent Shield section, Overview and Agent Targets (P7 7.3, 7.5)" | Q28: the empty state only (no data source; no target is invented or can be added). Pro redirects to the Sensei hub's AI Agents capability. |
+| Agent Shield | Prompt Activity (hook decisions ledger) | `/ui/ai-guardrails/activity` | `ai_inventory` | Built with deviations | ai_guardrails `pro_ai_guardrails_activity` at `ai-guardrails/activity`, fed by `pro_ai_guardrails_claude_code_hook` at `api/v2/ai_guardrails/claude_code/hook/` (ai_guardrails/ui/urls.py); nav `agent_shield.prompt_activity` (moved by 7.3; old key aliased), superuser | ai-sensei.md "AI Guardrails and Prompt Activity (P7 7.2)"; PROGRESS "AI Guardrails and Prompt Activity" | Q1: only matched events are stored, as a keyed hash, the policy, the decision and an excerpt of at most 500 characters redacted before the cut; purged after 30 days. Filters Decision, Event, User and Policy and per-decision counts. Not built: Pro's daily chart, Agent, Host and Collector columns, and Allowed (unmatched) events. Sits under Explore › Attack Surface, as Pro without the Agent Shield flag (Q2; 7.3 moves it). |
+| Agent Shield | AI Guardrails (policies, collectors) | `/ui/settings/ai-guardrails` | `ai_inventory` | Built with deviations | ai_guardrails `pro_ai_guardrails` (tabs Policies, Setup, Settings), `pro_ai_guardrails_policy_add`/`_edit`/`_delete` (ai_guardrails/ui/urls.py); nav `agent_shield.ai_guardrails` (moved by 7.3; old key aliased; still in the settings hub under "Elsewhere in the app"), superuser | ai-sensei.md "AI Guardrails and Prompt Activity (P7 7.2)"; PROGRESS "AI Guardrails and Prompt Activity" | Q1, Q18. A flat list of policies (Pro's rules) with custom pattern, built-in secret detectors and command blocklist; Block, Warn (Claude Code `systemMessage`), Log; per-user scope. Not built: Pro's policy container with Monitor/Enforce mode, Collectors and their tokens (the hook uses the developer's own API token, Q1), the Redact and Ask actions, Tool or MCP server, File path and Package install rules, agents other than Claude Code, group scope, Starter Policy and editable retention (fixed at 30 days, Q1). |
+| Agent Shield | AI Governance Policies | `/ui/settings/ai-governance-policies` | `ai_inventory` | Missing | nav `agent_shield.governance_policies`, locked ("Not available yet"; 7.4) | prioritization.md, Deliberately not planned ("not feasible: no inventory") | An AI Inventory now exists for AI packages (PROG:60), so that rationale is partly out of date (see §3). |
 
 ### 1.4 Connect
 
@@ -258,15 +258,15 @@ several Pro pages (PSIRT's 10 pages, the 6 Findings lists, and similar) counts o
 | Status | Rows |
 |---|---|
 | Built (matches Pro) | 14 |
-| Built with deviations | 45 |
+| Built with deviations | 47 |
 | Partial | 7 |
 | Locked/stub in fork | 5 |
-| Missing | 52 |
+| Missing | 50 |
 | OSS-equivalent | 21 |
 | Not applicable | 7 |
 | **Total** | **151** |
 
-Built in some form (the first three rows): 66 of 151 (44%). Locked or missing: 57 (38%).
+Built in some form (the first three rows): 68 of 151 (45%). Locked or missing: 55 (36%).
 
 ### 2.2 By area
 
@@ -274,7 +274,7 @@ Built in some form (the first three rows): 66 of 151 (44%). Locked or missing: 5
 |---|---|---|---|---|---|---|---|---|
 | Overview | 7 | 5 | 0 | 0 | 2 | 1 | 0 | 15 |
 | Sensei + AI | 0 | 7 | 0 | 1 | 3 | 0 | 2 | 13 |
-| Agent Shield | 0 | 2 | 1 | 0 | 3 | 0 | 0 | 6 |
+| Agent Shield | 0 | 4 | 1 | 0 | 1 | 0 | 0 | 6 |
 | Connect | 0 | 7 | 0 | 2 | 1 | 0 | 0 | 10 |
 | Act | 3 | 7 | 0 | 1 | 3 | 0 | 1 | 15 |
 | Explore | 3 | 11 | 1 | 0 | 1 | 5 | 0 | 21 |
@@ -291,9 +291,11 @@ shows, or with the code on `dev`.
 **New or moved nav sections and items**
 
 1. **AGENT SHIELD is a new sidebar section.** It holds Overview, AI Inventory, Agent Targets, Prompt Activity, AI
-   Guardrails and AI Governance Policies, and appears when `agent_shield` is on. The registry docstring and
-   `registry()` list six sections and no Agent Shield (nav:5-6, nav:411-416). The fork keeps AI Inventory under
-   Explore › Attack Surface (nav:277). That matches Pro only while `agent_shield` is off.
+   Guardrails and AI Governance Policies, and appears when `agent_shield` is on. **Done (7.3):** the registry has
+   the `agent_shield` section between SENSEI + AI and CONNECT, shown to anyone who can see one of its items (no
+   setting, Q18); AI Inventory, Prompt Activity and AI Guardrails moved into it (old keys aliased through
+   `navigation.MOVED_KEYS`), AI Governance Policies is a locked placeholder until 7.4, and Pro's Agent Catalog is not
+   built.
 2. **ACT › Triage Engine** now has five children: Rules, Runs, Deliveries, Webhook Receivers and Classic Rules. The fork has
    Rules, Runs, Deliveries and a fork-only Export OpenVEX (nav:228-237).
 3. **ACT** has Targeted Risk Analyses, PCI Scan Evidence and CRA Article 14 Reports after Risk Acceptances, as
@@ -471,9 +473,9 @@ P6 is complete: 6.1-6.8 are all built, each with the deviations its PROGRESS row
 |---|---|---|---|---|---|---|---|
 | 7.1 | **MCP toolsets: Asset Hierarchy, Reporting, Dashboards** | Three toolsets, each switchable on the MCP Service page. Read tools first, then writes behind the same permission checks as the UI. **Done with deviations** (d1b237430; ai-sensei.md "MCP toolsets"): 12 read and 5 write tools in `connectors/mcp_toolsets.py`, superuser switches per toolset (tools, write tools; all off by default, Q18: no feature flags). Writes need the new `mcp:write` scope, which REST API tokens hold and MCP OAuth tokens never get; each write call is audited as a diagnostics event. Asset creation, suggestion apply, widget edits and report template/schedule changes are not built (no UI service to reuse unchanged). | M each | 2.1 (flags) | Write tools widen the attack surface; reuse OAuth scopes. | `connectors/mcp.py` `Tool` table; hierarchy, reporting and dashboards services | Q21 |
 | 7.2 | **AI Guardrails and Prompt Activity** | Hook endpoint under `/api/v2/ai_guardrails/claude_code/hook/` (token auth, already allowed on `/api/v2`). Policy engine (regex, secret patterns, shell blocklist; Block, Warn, Log). Activity ledger with retention. **Done with deviations** (427c4c01c, ecf22439e; ai-sensei.md "AI Guardrails and Prompt Activity (P7 7.2)"): app `pro_ai_guardrails`; Claude Code http-hook output per https://code.claude.com/docs/en/hooks (read 2026-11-23); keyed hash and redacted 500-character excerpt of matched events only, 30-day beat purge; read-only mode decides and writes nothing (one `Pro:` READ_ONLY_MODE_EXEMPT_URLS line). Pro's collectors, Monitor/Enforce mode, Redact and Ask are not built. | L | — | Prompt contents are sensitive: store a hash and a redacted excerpt. Latency budget, since the hook is in the developer's loop. | rules condition evaluator; diagnostics purge pattern | Q1 |
-| 7.3 | **Agent Shield section and overview** | New nav section (Overview, AI Inventory moved from Attack Surface, Agent Targets, Prompt Activity, AI Guardrails, AI Governance Policies), shown when the `agent_shield` flag is on | M | 7.2, 2.1 | — | — | Q2 |
+| 7.3 | **Agent Shield section and overview** | New nav section (Overview, AI Inventory moved from Attack Surface, Agent Targets, Prompt Activity, AI Guardrails, AI Governance Policies), shown when the `agent_shield` flag is on. **Done with deviations** (6c768fb1a; ai-sensei.md "Agent Shield section, Overview and Agent Targets (P7 7.3, 7.5)"): no setting, the section shows to anyone who can see one of its items; moved keys aliased; Overview figures from the ledger (superusers) and the viewer's AI Inventory, the rest Not Available; Agent Catalog not built | M | 7.2, 2.1 | — | — | Q2 |
 | 7.4 | **AI Governance Policies** | Allow/deny rules over AI Inventory components. "Unauthorized" components raise findings through the OSS importer path. | M | 7.3 | Only the AI Package kind has data, so the other kinds show unavailable. | `attack_surface/ai.py` | Q2 |
-| 7.5 | **Agent Targets** | Pro's empty state, no invented targets | S | 7.3 | — | — | Q28 |
+| 7.5 | **Agent Targets** | Pro's empty state, no invented targets. **Done** (6c768fb1a): `/agent-shield/agent-targets`, empty state only, linked from the Sensei hub's AI Agents card | S | 7.3 | — | — | Q28 |
 | 7.6 | **Supply Chain Security** | Nightly OSSF malicious-packages sync (Celery and `utils_ssrf`). Critical findings for matching components. Licence policy. Allow/warn/block REST endpoint. | L | — | Feed size; false positives on name collisions (match ecosystem and version). | Dependencies side tables; enrichment sync pattern | Q4 |
 | 7.7 | **Component Support Metadata from SBOMs** | Read supplier and end-of-support data from CycloneDX/SPDX imports through the post-import hook; carry it into an SBOM export | M | — | — | `pro_dependency_support`; hooks | — |
 | 7.8 | **Package Analysis** | Static inspection of npm and PyPI versions | XL | 7.6, Sensei | Sends package names to public registries; heavy compute. | — | Q5 |
