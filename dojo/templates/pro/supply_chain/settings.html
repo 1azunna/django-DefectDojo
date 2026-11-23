@@ -31,7 +31,7 @@ flag), the ecosystems synced, each ecosystem's feed state, Sync Now and Evaluate
                 <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %} aria-describedby="pro-sc-switch-help">
                 {% trans "Supply Chain Security" %}
             </label>
-            <small class="text-text-muted -mt-2" id="pro-sc-switch-help">{% trans "When on, the feed syncs every night at 03:30, every asset is evaluated after it, License Policies and the supply chain API are available. Off by default." %}</small>
+            <small class="text-text-muted -mt-2" id="pro-sc-switch-help">{% trans "When on, the feed syncs every night at 03:30, every asset is evaluated after it, and the evaluate, malicious-package and feed API routes answer. Off by default. License Policies need only Locations." %}</small>
             <fieldset class="flex flex-col gap-2">
                 <legend class="font-medium mb-1">{% trans "Ecosystems" %}</legend>
                 <div class="flex flex-wrap gap-x-5 gap-y-2" data-sc-ecosystems>
