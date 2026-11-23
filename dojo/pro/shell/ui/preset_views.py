@@ -53,10 +53,10 @@ def _render(request, *, preset=None, creating=False, form=None, errors=None, sta
             "name": preset.name if preset else "",
             "description": preset.description if preset else "",
             "is_shared": bool(preset and preset.is_shared),
-            "hidden": set(preset.hidden_keys if preset and isinstance(preset.hidden_keys, list) else []),
+            "hidden": set(presets.stored_keys(preset.hidden_keys) if preset else []),
         }
     # Entries added to the sidebar since the preset was last saved (Pro's "New Since Last Saved").
-    known = preset.known_keys if preset is not None and isinstance(preset.known_keys, list) else ()
+    known = presets.stored_keys(preset.known_keys) if preset is not None else ()
     read_only_mode = _read_only_mode()
     customization_locked = defaults.is_restricted(user)
     editable = editable and not customization_locked
@@ -120,7 +120,7 @@ def sidebar_preset(request, preset_id):
         return _render(request, preset=preset)
     form = _form_from_post(request.POST)
     try:
-        stored = preset.hidden_keys if isinstance(preset.hidden_keys, list) else []
+        stored = presets.stored_keys(preset.hidden_keys)
         presets.update_preset(request.user, preset, name=form["name"], description=form["description"],
                               is_shared=form["is_shared"] if presets.can_share(request.user) else None,
                               hidden_keys=_hidden_from_post(request.POST, stored))

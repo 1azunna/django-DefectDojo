@@ -3,7 +3,7 @@ The navigation registry: one declarative tree that drives the rail, the command
 palette's Navigate mode, the settings hub and breadcrumb fallbacks.
 
 The tree mirrors Pro's information architecture (sections OVERVIEW, SENSEI + AI,
-CONNECT, ACT, EXPLORE, SETTINGS, with Pro's group and item labels), but an item
+AGENT SHIELD, CONNECT, ACT, EXPLORE, SETTINGS, with Pro's group and item labels), but an item
 only renders when it links to a page that exists in this fork:
 
 * Pro features are linked by their canonical URL name (``pro_*``). An item whose
@@ -11,8 +11,8 @@ only renders when it links to a page that exists in this fork:
   that serves them ships.
 * OSS pages are linked by their OSS URL name.
 * Pro features with no counterpart in this edition are ``locked``: rendered as a
-  non-link with a LOCKED tag and "Not available in this edition", never pointed
-  at an unrelated page.
+  non-link with a LOCKED tag and "Not available in this edition" (or their own
+  ``locked_title``), never pointed at an unrelated page.
 
 Every item is gated by the same check as the view it links to (see
 ``services.NavContext``): the OSS ``URL_PERMISSIONS`` table that the
@@ -54,7 +54,8 @@ class NavItem:
     tag: str | None = None  # new | beta (lifecycle state shown next to the label)
     deprecation: str | None = None  # key in dojo.deprecations: shows DEPRECATED while active
     locked: bool = False
-    visible: Predicate | None = None  # extra check on top of URL_PERMISSIONS
+    locked_title: object = ""  # the LOCKED tag's tooltip when it is not "Not available in this edition"
+    visible: Predicate | None = None  # extra check on top of URL_PERMISSIONS (locked items too)
     active_for: tuple[str, ...] = ()  # other URL names under which this item is the current page
     keywords: tuple[str, ...] = ()  # extra palette search terms
     description: object = ""  # settings hub tile copy
@@ -143,6 +144,12 @@ def _fda_cyber_device_pack(ctx: NavContext) -> bool:
     return ctx.authenticated and fda_enabled(ctx.compliance_settings)
 
 
+def _agent_shield(ctx: NavContext) -> bool:
+    # The Overview and Agent Targets views' own check (dojo.pro.ai_guardrails.agent_shield.can_open): superusers, and
+    # everyone who can see AI Inventory (Locations on); a 404 for anyone else.
+    return ctx.authenticated and (ctx.is_superuser or _locations(ctx))
+
+
 def _setting(name: str) -> Predicate:
     return lambda ctx: bool(ctx.setting(name))
 
@@ -224,6 +231,34 @@ def _sensei() -> NavSection:
         NavItem("ai_model_settings", _("AI Model Settings"), "fa-sliders", ("pro_ai_model_settings",),
                 visible=_superuser, keywords=("llm", "anthropic", "claude", "bedrock", "vertex"),
                 description=_("The language model Sensei and the AI features use.")),
+    ))
+
+
+def _agent_shield_section() -> NavSection:
+    # Pro's AGENT SHIELD section (P7 7.3, owner answer Q2), shown whenever one of its items is (no setting: Q18). Each
+    # item keeps its page's own check. Pro's Agent Catalog is not built.
+    return NavSection("agent_shield", _("Agent Shield"), (
+        NavItem("agent_shield.overview", _("Overview"), "fa-shield-halved", ("pro_agent_shield",), tag=TAG_BETA,
+                visible=_agent_shield, keywords=("agent shield", "ai agents", "guardrails", "hooked agents")),
+        NavItem("agent_shield.ai_inventory", _("AI Inventory"), "fa-robot", ("pro_ai_inventory",),
+                visible=_locations, keywords=("ai", "aibom", "shadow ai", "llm", "ai packages", "mcp")),
+        # Pro's empty state (P7 7.5, Q28): this edition cannot red-team agents.
+        NavItem("agent_shield.agent_targets", _("Agent Targets"), "fa-user-secret", ("pro_agent_targets",),
+                visible=_agent_shield, keywords=("ai agents", "red team", "red teaming", "prompt injection")),
+        # Superusers only, as the views check (7.2).
+        NavItem("agent_shield.prompt_activity", _("Prompt Activity"), "fa-comment-dots",
+                ("pro_ai_guardrails_activity",), visible=_superuser,
+                keywords=("ai guardrails", "claude code", "hook", "prompts")),
+        NavItem("agent_shield.ai_guardrails", _("AI Guardrails"), "fa-user-shield", ("pro_ai_guardrails",),
+                visible=_superuser,
+                active_for=("pro_ai_guardrails_tab", "pro_ai_guardrails_policy_add", "pro_ai_guardrails_policy_edit"),
+                keywords=("claude code", "hook", "prompt policy", "secrets", "blocklist"), hub_elsewhere=True,
+                description=_("AI coding agent guardrails: the policies Claude Code's prompts and tool calls are "
+                              "checked against.")),
+        # 7.4 builds it; shown where Pro shows it (aiInventory: the users who see AI Inventory).
+        NavItem("agent_shield.governance_policies", _("AI Governance Policies"), "fa-scale-balanced", locked=True,
+                locked_title=_("Not available yet"), visible=_locations,
+                keywords=("ai governance", "authorized", "unauthorized", "shadow ai")),
     ))
 
 
@@ -347,9 +382,10 @@ def _act() -> NavSection:
 def _explore() -> NavSection:
     return NavSection("explore", _("Explore"), (
         # Pro's group (dojo/pro/attack_surface): Locations, URLs, Dependencies, Source Code, Cloud Resources, Images
-        # (container images, Pro's containerImages flag), AI Inventory (aiInventory), Domains, IP Addresses and
-        # Certificates (Asset Discovery's assetDiscovery) and Components. The flagged pages are available here, not
-        # locked (owner decision). The OSS endpoint pages stay reachable by their URLs.
+        # (container images, Pro's containerImages flag), Domains, IP Addresses and Certificates (Asset Discovery's
+        # assetDiscovery) and Components; AI Inventory sits in AGENT SHIELD, as in Pro with agentShield on (7.3). The
+        # flagged pages are available here, not locked (owner decision). The OSS endpoint pages stay reachable by their
+        # URLs.
         NavItem("attack_surface", _("Attack Surface"), "fa-sitemap", children=(
             NavItem("attack_surface.locations", _("Locations"), "fa-location-dot", ("pro_locations",),
                     active_for=("pro_location",), visible=_locations, keywords=("endpoints", "hosts")),
@@ -365,12 +401,6 @@ def _explore() -> NavSection:
             NavItem("attack_surface.container_images", _("Images"), "fa-layer-group",
                     ("pro_container_images",), active_for=("pro_container_image",), visible=_locations,
                     keywords=("container images", "docker", "oci", "registry", "trivy", "grype")),
-            NavItem("attack_surface.ai_inventory", _("AI Inventory"), "fa-robot", ("pro_ai_inventory",),
-                    visible=_locations, keywords=("ai", "aibom", "shadow ai", "llm", "ai packages", "mcp")),
-            # Pro's place for it without the Agent Shield flag (7.3 moves it); superusers only, as the view checks (7.2)
-            NavItem("attack_surface.prompt_activity", _("Prompt Activity"), "fa-comment-dots",
-                    ("pro_ai_guardrails_activity",), visible=_superuser,
-                    keywords=("ai guardrails", "claude code", "hook", "prompts", "agent shield")),
             NavItem("attack_surface.domains", _("Domains"), "fa-globe", ("pro_domains",), visible=_locations,
                     keywords=("dns", "hosts", "subdomains", "asset discovery", "easm")),
             NavItem("attack_surface.ip_addresses", _("IP Addresses"), "fa-network-wired", ("pro_ip_addresses",),
@@ -558,13 +588,6 @@ def _settings() -> NavSection:
                     keywords=("cra", "cyber resilience act", "dora", "critical or important function", "compliance"),
                     description=_("Turn on per-asset CRA and DORA facts: product class, critical function, support "
                                   "period and disclosure contacts.")),
-            # Pro's place for it without the Agent Shield flag (7.3 moves it); every page is superuser-only (7.2)
-            NavItem("configuration.ai_guardrails", _("AI Guardrails"), "fa-user-shield", ("pro_ai_guardrails",),
-                    visible=_superuser,
-                    active_for=("pro_ai_guardrails_tab", "pro_ai_guardrails_policy_add", "pro_ai_guardrails_policy_edit"),
-                    keywords=("claude code", "hook", "prompt policy", "agent shield", "secrets", "blocklist"),
-                    description=_("AI coding agent guardrails: the policies Claude Code's prompts and tool calls are "
-                                  "checked against.")),
             NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),
                     description=_("The kinds of note people can add, and which are mandatory.")),
             NavItem("configuration.test_types", _("Test Types"), "fa-flask-vial", ("test_type",),
@@ -628,10 +651,25 @@ def _settings() -> NavSection:
 
 def registry() -> tuple[NavSection, ...]:
     """The full tree, before permission filtering. Built per call: labels are lazy and cheap."""
-    return (_overview(), _sensei(), _connect(), _act(), _explore(), _settings())
+    return (_overview(), _sensei(), _agent_shield_section(), _connect(), _act(), _explore(), _settings())
 
 
-SECTION_KEYS = ("overview", "sensei", "connect", "act", "explore", "settings")
+SECTION_KEYS = ("overview", "sensei", "agent_shield", "connect", "act", "explore", "settings")
+
+# Items moved to another place keep working under their old keys wherever a key was stored (a sidebar preset's hidden
+# and known keys, a landing page): each read maps the old key to the new one through current_key. Nothing stored is
+# rewritten; the next save stores the new key. Pins are stored by URL, and a move keeps the URL.
+MOVED_KEYS = {
+    "attack_surface.ai_inventory": "agent_shield.ai_inventory",  # P7 7.3
+    "attack_surface.prompt_activity": "agent_shield.prompt_activity",  # P7 7.3
+    "configuration.ai_guardrails": "agent_shield.ai_guardrails",  # P7 7.3
+}
+
+
+def current_key(key):
+    """The registry key a stored ``key`` now names: its new key when the item moved, else ``key`` itself."""
+    return MOVED_KEYS.get(key, key) if isinstance(key, str) else key
+
 
 # A sidebar preset names a section as "section:<key>" (section and item keys overlap, e.g. "sensei").
 SECTION_KEY_PREFIX = "section:"

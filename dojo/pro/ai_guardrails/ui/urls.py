@@ -1,9 +1,11 @@
 from django.urls import path
 
 from dojo.pro.ai_guardrails.hook import ClaudeCodeHook
-from dojo.pro.ai_guardrails.ui import views
+from dojo.pro.ai_guardrails.ui import agent_shield, views
 
 urlpatterns = [
+    path("agent-shield", agent_shield.overview, name="pro_agent_shield"),
+    path("agent-shield/agent-targets", agent_shield.agent_targets, name="pro_agent_targets"),
     path("ai-guardrails/activity", views.activity, name="pro_ai_guardrails_activity"),
     path("settings/ai-guardrails", views.guardrails, name="pro_ai_guardrails"),
     path("settings/ai-guardrails/<slug:tab>", views.guardrails, name="pro_ai_guardrails_tab"),

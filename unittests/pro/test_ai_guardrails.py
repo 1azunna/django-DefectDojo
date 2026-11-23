@@ -485,7 +485,8 @@ class PagesTest(PinnedMfaClockMixin, GuardrailWorld):
         posts = [reverse("pro_ai_guardrails_policy_add"), reverse("pro_ai_guardrails_policy_edit", args=[policy.id]),
                  reverse("pro_ai_guardrails_policy_delete", args=[policy.id]),
                  reverse("pro_ai_guardrails_tab", args=["settings"])]
-        keys = {"attack_surface.prompt_activity", "configuration.ai_guardrails"}
+        # Both items moved to the AGENT SHIELD section in P7 7.3 (unittests.pro.test_agent_shield).
+        keys = {"agent_shield.prompt_activity", "agent_shield.ai_guardrails"}
         for rbac in (False, True):
             with override_settings(PRO_RBAC_ENABLED=rbac):
                 for user in (self.staff, self.alice):

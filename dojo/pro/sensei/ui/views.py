@@ -20,6 +20,7 @@ from dojo.authorization.authorization import (
 )
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.ai_guardrails import agent_shield
 from dojo.pro.archived import live
 from dojo.pro.hierarchy import suggestions as hierarchy_suggestions
 from dojo.pro.prioritization.services import risk_scoring_available
@@ -138,6 +139,7 @@ def sensei_hub(request):
         "quota_message": services.quota_message(ai_settings, used),
         "can_link": user_has_global_permission(request.user, Permissions.Product_Edit),
         "impact": queries.fix_impact(request.user),
+        "can_open_agent_targets": agent_shield.can_open(request.user),  # the AI Agents card's link (P7 7.5)
     }
     page_number = request.GET.get("page")
     if tab == "targets":

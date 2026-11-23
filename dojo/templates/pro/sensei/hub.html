@@ -32,6 +32,7 @@
             <div class="dd-card__body flex flex-col gap-1">
                 <h2 class="dd-card__title flex items-center gap-2" id="pro-sensei-agents">{% trans "AI Agents" %} <span class="dd-tag dd-tag--neutral dd-tag--sm">{% trans "Not available in this build" %}</span></h2>
                 <p class="m-0 text-text-muted">{% trans "Probe AI agents for vulnerabilities and unsafe behavior." %}</p>
+                {% if can_open_agent_targets %}<a class="text-sm" href="{% url 'pro_agent_targets' %}">{% trans "Agent Targets" %}</a>{% endif %}
             </div>
         </section>
     </div>

@@ -467,21 +467,20 @@ class DiscoveryPagesTest(DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
             self.assertContains(response, TIMEOUT_TEXT, status_code=503)
 
     def test_nav_items_available_not_locked_and_gated_by_locations_enabled(self):
-        new = ["attack_surface.cloud_resources", "attack_surface.ai_inventory", "attack_surface.domains",
+        # AI Inventory sits in the AGENT SHIELD section since P7 7.3 (unittests.pro.test_agent_shield).
+        new = ["attack_surface.cloud_resources", "agent_shield.ai_inventory", "attack_surface.domains",
                "attack_surface.ip_addresses", "attack_surface.certificates"]
 
         def nav(user):
             return {node["key"]: node for _section, node in shell_services.iter_leaves(shell_services.build_nav(user=user))
-                    if node["key"].startswith("attack_surface.")}
+                    if node["key"].startswith("attack_surface.") or node["key"] == "agent_shield.ai_inventory"}
 
         for user in (self.owner, self.outsider, self.admin):
             items = nav(user)
             self.client.force_login(user)
-            # Prompt Activity (P7 7.2) follows AI Inventory, as in Pro, for superusers only (its view's check)
-            prompt_activity = ["attack_surface.prompt_activity"] if user.is_superuser else []
-            self.assertEqual(["attack_surface.locations", "attack_surface.urls", "attack_surface.dependencies",
-                              "attack_surface.source_code", "attack_surface.cloud_resources",
-                              "attack_surface.container_images", "attack_surface.ai_inventory", *prompt_activity,
+            self.assertEqual(["agent_shield.ai_inventory", "attack_surface.locations", "attack_surface.urls",
+                              "attack_surface.dependencies", "attack_surface.source_code",
+                              "attack_surface.cloud_resources", "attack_surface.container_images",
                               "attack_surface.domains", "attack_surface.ip_addresses", "attack_surface.certificates",
                               "attack_surface.components"], [key for key in items if key != "attack_surface.migrate"])
             for key in new:

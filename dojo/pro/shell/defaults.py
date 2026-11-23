@@ -32,7 +32,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from dojo.caching import dojo_settings_cache, invalidate_dojo_settings_cache
-from dojo.pro.shell import services
+from dojo.pro.shell import navigation, services
 from dojo.pro.shell.constants import (
     CUSTOMIZATION_ALLOWED,
     CUSTOMIZATION_CHOICES,
@@ -97,7 +97,7 @@ def instance_defaults() -> dict:
     row = saved_instance_defaults() or {}
     return {
         "restrict": bool(row.get("restrict_layout_customization")),
-        "landing_page": row.get("landing_page") or "",
+        "landing_page": navigation.current_key(row.get("landing_page") or ""),
         "sidebar_preset": row.get("sidebar_preset_id"),
     }
 
@@ -229,7 +229,8 @@ def resolve_landing(user, *, choices: list[dict] | None = None) -> dict:
     if state["profile"]:
         candidates.append((SOURCE_PROFILE, state["profile"]["landing_page"]))
     candidates.append((SOURCE_INSTANCE, state["instance"]["landing_page"]))
-    for source, key in candidates:
+    for source, stored in candidates:
+        key = navigation.current_key(stored)
         if key and key in by_key:
             choice = by_key[key]
             return {"href": choice["href"], "key": key, "label": choice["label"], "source": source}

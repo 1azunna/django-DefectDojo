@@ -26,7 +26,7 @@ from dojo.pro.shell.constants import (
     MAX_SHARED_PRESETS,
 )
 from dojo.pro.shell.models import SidebarPreset
-from dojo.pro.shell.navigation import ALWAYS_SHOWN_KEYS, SECTION_KEY_PREFIX, preset_keys, registry
+from dojo.pro.shell.navigation import ALWAYS_SHOWN_KEYS, SECTION_KEY_PREFIX, current_key, preset_keys, registry
 
 
 class SidebarPresetError(ValueError):
@@ -78,7 +78,7 @@ def clean_hidden_keys(keys, *, stored=()) -> list[str]:
         raise SidebarPresetError(_("The hidden entries must be a list of entry keys."), field="hidden_keys")
     known = preset_keys()
     clean = set()
-    for key in keys:
+    for key in map(current_key, keys):
         if key in ALWAYS_SHOWN_KEYS:
             raise SidebarPresetError(_("Home, All Settings and Sidebar Presets are always shown."),
                                      field="hidden_keys")
@@ -87,6 +87,11 @@ def clean_hidden_keys(keys, *, stored=()) -> list[str]:
         elif key not in stored:
             raise SidebarPresetError(_("Unknown sidebar entry."), field="hidden_keys")
     return [key for key in registry_order() if key in clean]
+
+
+def stored_keys(keys) -> list[str]:
+    """A preset's stored hidden or known keys as current registry keys (moved items under their new keys)."""
+    return [current_key(key) for key in keys if isinstance(key, str)] if isinstance(keys, list) else []
 
 
 def registry_order() -> list[str]:
@@ -172,8 +177,7 @@ def update_preset(user, preset: SidebarPreset, *, name, description="", is_share
     if shared != preset.is_shared and not can_share(user):
         raise SidebarPresetError(_("Only superusers can share presets."), field="is_shared")
     name, description = _clean_text(name, description)
-    stored = preset.hidden_keys if isinstance(preset.hidden_keys, list) else []
-    hidden = clean_hidden_keys(list(hidden_keys), stored=stored)
+    hidden = clean_hidden_keys(list(hidden_keys), stored=stored_keys(preset.hidden_keys))
     if shared and not preset.is_shared:
         _check_cap(user, shared=True)
     if not shared and preset.owner_id is None:
@@ -203,8 +207,7 @@ def duplicate_preset(user, preset: SidebarPreset, *, name=None) -> SidebarPreset
     if name is None or not str(name).strip():
         name = _("%(name)s (Copy)") % {"name": preset.name}
         name = name[:MAX_PRESET_NAME_LENGTH]
-    stored = preset.hidden_keys if isinstance(preset.hidden_keys, list) else []
-    hidden = [key for key in stored if isinstance(key, str) and key in preset_keys()]
+    hidden = [key for key in stored_keys(preset.hidden_keys) if key in preset_keys()]
     return create_preset(user, name=name, description=preset.description, is_shared=False, hidden_keys=hidden)
 
 

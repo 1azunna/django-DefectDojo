@@ -17,7 +17,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from dojo.pro.shell import defaults, page_layouts, services, table_views
+from dojo.pro.shell import defaults, navigation, page_layouts, services, table_views
 from dojo.pro.shell.constants import (
     CUSTOMIZATION_ALLOWED,
     CUSTOMIZATION_INHERIT,
@@ -270,7 +270,8 @@ def _profile_data(post) -> dict:
 def _profile_form(profile) -> dict:
     return {
         "name": profile.name, "description": profile.description,
-        "layout_customization": profile.layout_customization, "landing_page": profile.landing_page,
+        "layout_customization": profile.layout_customization,
+        "landing_page": navigation.current_key(profile.landing_page),
         "sidebar_preset": str(profile.sidebar_preset_id or ""), "dashboard": str(profile.dashboard_id or ""),
         "users": "\n".join(profile.users.order_by("username").values_list("username", flat=True)),
         "groups": "\n".join(profile.groups.order_by("name").values_list("name", flat=True)),

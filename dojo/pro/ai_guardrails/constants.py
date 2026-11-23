@@ -8,6 +8,7 @@ from dojo.pro.rules.constants import REGEX_MAX_SUBJECT
 
 DOCUMENTATION_URL = "https://code.claude.com/docs/en/hooks"
 AGENT_CLAUDE_CODE = "claude_code"
+AGENT_LABELS = {AGENT_CLAUDE_CODE: "Claude Code"}
 
 BODY_MAX_BYTES = 1024 * 1024  # a larger hook body is refused with 413
 SCAN_MAX_CHARS = 32_768  # built-in detectors and command lists read this much of the checked text
@@ -21,6 +22,7 @@ MAX_COMMANDS = 50
 COMMAND_MAX_LENGTH = 200
 MESSAGE_MAX_LENGTH = 500
 ACTIVITY_PAGE_SIZE = 25
+OVERVIEW_WINDOW_DAYS = 7  # the Agent Shield overview counts the ledger over this many days, as Pro does
 REDACTED = "[REDACTED]"
 HASH_SALT = "dojo.pro.ai_guardrails.content"
 BASH_TOOL = "Bash"

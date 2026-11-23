@@ -35,6 +35,7 @@ from dojo.pro.shell.navigation import (
     SECTION_KEY_PREFIX,
     SECTION_KEYS,
     NavItem,
+    current_key,
     preset_keys,
     registry,
 )
@@ -155,7 +156,7 @@ def pin_key(to: str, query: dict) -> str:
 
 def _tag_for(item: NavItem) -> tuple[str | None, str]:
     if item.locked:
-        return TAG_LOCKED, _(LOCKED_TITLE)
+        return TAG_LOCKED, _text(item.locked_title) if item.locked_title else _(LOCKED_TITLE)
     if item.deprecation:
         from dojo.deprecations import get_deprecation  # noqa: PLC0415 -- lazy import, avoids circular dependency
         notice = get_deprecation(item.deprecation)
@@ -168,7 +169,7 @@ def _build_node(item: NavItem, ctx: NavContext, path: tuple[str, ...], depth: in
                 *, parent_locked: bool = False, hidden_keys: frozenset[str] = frozenset(),
                 parent_hidden: bool = False) -> dict | None:
     # Permission filtering comes first and never depends on hidden_keys: a preset only marks nodes already built.
-    if item.visible is not None and not item.locked and not item.visible(ctx):
+    if item.visible is not None and not item.visible(ctx):
         return None
     hidden = parent_hidden or item.key in hidden_keys
     label = _text(item.label)
@@ -451,7 +452,7 @@ def _normalize_stored(raw) -> dict:
         prefs["whats_new_seen"] = raw["whats_new_seen"]
     landing = raw.get("landing_page")
     if isinstance(landing, str) and landing and len(landing) <= MAX_LANDING_KEY_LENGTH:
-        prefs["landing_page"] = landing
+        prefs["landing_page"] = current_key(landing)
     return prefs
 
 
@@ -481,7 +482,7 @@ def _preset_hidden_keys(user, preset_id) -> frozenset[str] | None:
     if row is None:
         return None
     stored = row[1] if isinstance(row[1], list) else []
-    return frozenset(k for k in stored if isinstance(k, str)) & preset_keys()
+    return frozenset(current_key(k) for k in stored if isinstance(k, str)) & preset_keys()
 
 
 def _allowed_pin_keys(user) -> set[str]:

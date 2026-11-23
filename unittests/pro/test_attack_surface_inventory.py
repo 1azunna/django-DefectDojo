@@ -762,7 +762,7 @@ class AttackSurfaceInventoryNavTest(InventoryWorld, DojoTestCase):
         keys = [key for key in self.nav_keys(self.owner) if key.startswith("attack_surface.")]
         self.assertEqual(["attack_surface.locations", "attack_surface.urls", "attack_surface.dependencies",
                           "attack_surface.source_code", "attack_surface.cloud_resources",
-                          "attack_surface.container_images", "attack_surface.ai_inventory", "attack_surface.domains",
+                          "attack_surface.container_images", "attack_surface.domains",
                           "attack_surface.ip_addresses", "attack_surface.certificates",
                           "attack_surface.components"], keys)
 

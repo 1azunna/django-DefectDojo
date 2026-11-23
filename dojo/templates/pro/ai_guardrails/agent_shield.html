@@ -1,0 +1,86 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n humanize %}
+{% comment %}
+Agent Shield overview (Pro's AgentShieldOverview, P7 7.3): what protects the AI agents developers use. Every figure is a
+number or "Not Available" with the reason, never 0 in place of unknown. Guardrail figures come from the Prompt Activity
+ledger and are shown to superusers only, as Prompt Activity is.
+{% endcomment %}
+{% block pro_page_key %}agent-shield{% endblock %}
+{% block pro_icon %}fa-solid fa-shield-halved{% endblock %}
+{% block pro_title %}{% trans "Agent Shield" %}{% endblock %}
+{% block pro_tag %} <span class="dd-tag dd-tag--beta">{% trans "Beta" %}</span>{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<section class="dd-card" aria-labelledby="pro-as-figures">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-figures">{% trans "Agent Shield" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0 text-sm text-text-muted">{% blocktrans with days=window_days %}What protects the AI coding agents developers use: the guardrails they are hooked to, and what the inventory knows about the AI in your code. Guardrail figures cover the last {{ days }} days.{% endblocktrans %}</p>
+        <div class="dd-grid dd-grid--kpis" data-agent-shield-tiles>
+            {% for tile in tiles %}
+                <div class="dd-kpi" data-agent-shield-tile="{{ tile.key }}">
+                    <span class="dd-kpi__label">{{ tile.label }}</span>
+                    {% if tile.value is None %}
+                        <span class="dd-kpi__value"><span class="dd-unavailable text-base" tabindex="0" title="{{ tile.reason }}">{% trans "Not Available" %}</span></span>
+                        <span class="text-xs text-text-muted">{{ tile.reason }}</span>
+                    {% else %}
+                        <span class="dd-kpi__value">{{ tile.value|intcomma }}</span>
+                    {% endif %}
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% if empty %}
+<section class="dd-card" aria-label="{% trans 'Get started' %}">
+    <div class="dd-card__body"><div class="dd-empty">
+        <i class="fa-solid fa-shield-halved dd-empty__icon" aria-hidden="true"></i>
+        <p class="dd-empty__title">{% trans "No agent is hooked to a guardrail and no AI component is in the inventory yet." %}</p>
+        <div class="flex flex-wrap justify-center gap-2">
+            <a class="dd-btn dd-btn--primary dd-btn--sm" href="{{ setup_url }}"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "Set Up AI Guardrails" %}</a>
+            <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+        </div>
+    </div></div>
+</section>
+{% else %}
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+    <section class="dd-card lg:col-span-7" aria-labelledby="pro-as-pillars">
+        <div class="dd-card__header"><h2 class="dd-card__title" id="pro-as-pillars"><i class="fa-solid fa-bug" aria-hidden="true"></i> {% trans "Open Findings by Pillar" %}</h2></div>
+        <div class="dd-card__body">
+            <ul class="m-0 p-0 list-none flex flex-col gap-3" data-agent-shield-pillars>
+                {% for pillar in pillars %}
+                    <li class="flex items-center gap-3" data-agent-shield-pillar="{{ pillar.key }}">
+                        <i class="fa-solid {{ pillar.icon }}" style="color: var(--dd-accent);" aria-hidden="true"></i>
+                        <div class="flex flex-col flex-1 min-w-0 gap-1">
+                            <span class="font-medium">{{ pillar.label }}</span>
+                            <small class="text-text-muted">{{ pillar.description }}</small>
+                        </div>
+                        {% if pillar.value is None %}<span class="dd-unavailable text-sm" tabindex="0" title="{{ pillar.reason }}">{% trans "Not Available" %}</span>{% else %}<span class="text-xl font-bold">{{ pillar.value|intcomma }}</span>{% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        </div>
+    </section>
+    <section class="dd-card lg:col-span-5" aria-labelledby="pro-as-agents">
+        <div class="dd-card__header flex items-center justify-between gap-2">
+            <h2 class="dd-card__title" id="pro-as-agents"><i class="fa-solid fa-plug" aria-hidden="true"></i> {% trans "Hooked Agents" %}</h2>
+            {% if agents is not None %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{{ setup_url }}">{% trans "Setup" %}</a>{% endif %}
+        </div>
+        <div class="dd-card__body">
+            {% if agents is None %}
+                <p class="m-0 text-text-muted">{% trans "Only administrators can see guardrails." %}</p>
+            {% elif agents %}
+                <ul class="m-0 p-0 list-none flex flex-wrap gap-2" data-agent-shield-agents>
+                    {% for agent in agents %}<li><span class="dd-tag dd-tag--accent">{{ agent }}</span></li>{% endfor %}
+                </ul>
+            {% else %}
+                <p class="m-0 text-text-muted">{% blocktrans with days=window_days %}No agent has called the hook in the last {{ days }} days.{% endblocktrans %}</p>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endif %}
+</div>
+{% endblock %}

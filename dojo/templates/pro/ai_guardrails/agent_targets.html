@@ -1,0 +1,18 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Agent Targets (P7 7.5, owner answer Q28): Pro lists the AI agents Sensei red-teams here. This edition cannot red-team
+agents, so the page shows the empty state and never invents a target.
+{% endcomment %}
+{% block pro_page_key %}agent-shield-agent-targets{% endblock %}
+{% block pro_icon %}fa-solid fa-user-secret{% endblock %}
+{% block pro_title %}{% trans "Agent Targets" %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Agent Targets' %}">
+    <div class="dd-card__body"><div class="dd-empty" data-agent-targets-empty>
+        <i class="fa-solid fa-user-secret dd-empty__icon" aria-hidden="true"></i>
+        <p class="dd-empty__title">{% trans "No agent targets yet." %}</p>
+        <p class="m-0 max-w-[32rem] whitespace-normal text-center text-sm text-text-muted">{% trans "Agent targets are the AI agents that get probed for prompt injection and unsafe behaviour, with the scans run against them. This edition cannot red-team agents, so there is nothing to list and no target can be added." %}</p>
+    </div></div>
+</section>
+{% endblock %}

@@ -498,7 +498,7 @@ class ContainerImagePagesTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
 
         self.assertEqual(["attack_surface.locations", "attack_surface.urls", "attack_surface.dependencies",
                           "attack_surface.source_code", "attack_surface.cloud_resources",
-                          "attack_surface.container_images", "attack_surface.ai_inventory", "attack_surface.domains",
+                          "attack_surface.container_images", "attack_surface.domains",
                           "attack_surface.ip_addresses", "attack_surface.certificates",
                           "attack_surface.components"], nav(self.owner))
         with override_settings(V3_FEATURE_LOCATIONS=False):
