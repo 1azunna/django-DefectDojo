@@ -149,6 +149,17 @@ class HookRequestLimitsTest(GuardrailWorld):
                 self.assertEqual("Content-Length must be an integer.", response.json()["detail"])
         self.assertFalse(PromptEvent.objects.exists())
 
+    def test_negative_content_length_is_400(self):
+        # RFC 9110 section 8.6: Content-Length is a non-negative decimal integer.
+        body = json.dumps(prompt_event("deploy now"))
+        for value in ("-1", "-5000"):
+            with self.subTest(content_length=value):
+                response = Client().post(HOOK, data=body, content_type="application/json",
+                                         HTTP_AUTHORIZATION=f"Token {self.alice_token}", CONTENT_LENGTH=value)
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("Content-Length must not be negative.", response.json()["detail"])
+        self.assertFalse(PromptEvent.objects.exists())
+
     def test_schema_errors_name_the_field_never_the_value(self):
         cases = {
             "not json": ("{deploy " + GITHUB_TOKEN, None),

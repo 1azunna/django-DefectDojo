@@ -102,6 +102,8 @@ class ClaudeCodeHook(APIView):
             length = int(request.headers.get("Content-Length") or 0)
         except ValueError:
             return Response({"detail": _("Content-Length must be an integer.")}, status=400)
+        if length < 0:  # RFC 9110 section 8.6
+            return Response({"detail": _("Content-Length must not be negative.")}, status=400)
         if length > BODY_MAX_BYTES:
             return too_big
         try:
