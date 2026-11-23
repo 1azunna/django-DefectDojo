@@ -1,0 +1,98 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n humanize %}
+{% comment %}
+Supply Chain Security settings (P7 7.6, supply_chain/ui/views.settings_page): the superuser switch (Q18 replaces Pro's
+flag), the ecosystems synced, each ecosystem's feed state, Sync Now and Evaluate Now.
+{% endcomment %}
+{% block pro_page_key %}supply-chain-settings{% endblock %}
+{% block pro_icon %}fa-solid fa-box-open{% endblock %}
+{% block pro_title %}{% trans "Supply Chain Security" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Sync the OSSF malicious-packages feed every night and raise a Critical Finding on every component it names." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_supply_chain_license_policies' %}"><i class="fa-solid fa-scale-unbalanced" aria-hidden="true"></i> {% trans "License Policies" %}</a>
+    {% if settings.enabled %}
+        <form method="post" action="{% url 'pro_supply_chain_evaluate' %}" class="inline">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Evaluate Now" %}</button>
+        </form>
+        <form method="post" action="{% url 'pro_supply_chain_sync' %}" class="inline">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i> {% trans "Sync Now" %}</button>
+        </form>
+    {% endif %}
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sc-switch-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-switch-title">{% trans "Settings" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4">
+            {% csrf_token %}
+            <label class="inline-flex items-center gap-2 font-medium" for="{{ form.enabled.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %} aria-describedby="pro-sc-switch-help">
+                {% trans "Supply Chain Security" %}
+            </label>
+            <small class="text-text-muted -mt-2" id="pro-sc-switch-help">{% trans "When on, the feed syncs every night at 03:30, every asset is evaluated after it, License Policies and the supply chain API are available. Off by default." %}</small>
+            <fieldset class="flex flex-col gap-2">
+                <legend class="font-medium mb-1">{% trans "Ecosystems" %}</legend>
+                <div class="flex flex-wrap gap-x-5 gap-y-2" data-sc-ecosystems>
+                    {% for value, label in form.ecosystems.field.choices %}
+                        <label class="inline-flex items-center gap-2" for="pro-sc-eco-{{ forloop.counter }}">
+                            <input type="checkbox" class="dd-checkbox" id="pro-sc-eco-{{ forloop.counter }}" name="{{ form.ecosystems.html_name }}" value="{{ value }}"{% if value in form.ecosystems.value %} checked{% endif %}> {{ label }}
+                        </label>
+                    {% endfor %}
+                </div>
+                {% for error in form.ecosystems.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </fieldset>
+            <div><button type="submit" class="dd-btn dd-btn--primary">{% trans "Save" %}</button></div>
+        </form>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-sc-feed-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-feed-title">{% trans "Malicious-Package Feed" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0 text-sm text-text-muted">{% blocktrans with url=source_url license=feed_license %}Records from <a href="{{ url }}" target="_blank" rel="noopener noreferrer">OSSF malicious-packages</a> ({{ license }}), as OSV publishes them per ecosystem. Only public data is downloaded; your inventory is matched on this instance and never sent anywhere.{% endblocktrans %}</p>
+        <div class="dd-table-wrap relative">
+            <table class="dd-table" data-sc-feeds>
+                <thead><tr>
+                    <th scope="col">{% trans "Ecosystem" %}</th>
+                    <th scope="col">{% trans "Synced" %}</th>
+                    <th scope="col" class="text-right">{% trans "Records" %}</th>
+                    <th scope="col">{% trans "Last Success" %}</th>
+                    <th scope="col">{% trans "Last Error" %}</th>
+                </tr></thead>
+                <tbody>
+                    {% for row in feeds %}
+                        <tr data-sc-feed="{{ row.ecosystem }}">
+                            <td class="font-medium">{{ row.ecosystem }}</td>
+                            <td>{% if row.chosen %}{% trans "Yes" %}{% else %}<span class="text-text-muted">{% trans "No" %}</span>{% endif %}</td>
+                            <td class="text-right">{% if row.state %}{{ row.state.record_count|intcomma }}{% else %}<span class="text-text-muted">—</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">{% if row.state.last_synced_at %}{{ row.state.last_synced_at|date:"M. d, Y H:i" }}{% else %}<span class="text-text-muted">{% trans "Never" %}</span>{% endif %}</td>
+                            <td class="max-w-[28rem] break-words">{% if row.state.last_error %}<span class="dd-tag dd-tag--sm dd-tag--danger">{% trans "Failed" %}</span> <span class="text-sm">{{ row.state.last_error|truncatechars:300 }}</span>{% endif %}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-sc-results-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-results-title">{% trans "Results" %}</h2></div>
+    <div class="dd-card__body grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div data-sc-open-findings>
+            <p class="m-0 text-sm text-text-muted">{% trans "Open Supply Chain Security Findings" %}</p>
+            <p class="m-0 text-2xl font-semibold">{{ open_findings|intcomma }}</p>
+        </div>
+        <div data-sc-not-checked>
+            <p class="m-0 text-sm text-text-muted">{% trans "Components Not Checked" %}</p>
+            <p class="m-0 text-2xl font-semibold">{{ not_checked|intcomma }}</p>
+            <small class="text-text-muted">{% trans "Their ecosystem is unknown: neither the scanner nor a manifest file names it, so they are never matched on name alone." %}</small>
+        </div>
+        <div data-sc-licenses>
+            <p class="m-0 text-sm text-text-muted">{% trans "License Findings" %} <span class="dd-unavailable" title="{% trans 'DefectDojo stores no component license: the importer keeps no license from scan reports.' %}"></span></p>
+            <small class="text-text-muted">{% trans "Unavailable: DefectDojo stores no component license. License Policies apply to the evaluate API, which receives each component's license." %}</small>
+        </div>
+    </div>
+</section>
+{% endblock %}

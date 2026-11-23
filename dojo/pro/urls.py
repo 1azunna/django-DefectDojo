@@ -27,6 +27,7 @@ PRO_APPS = (
     "custom_fields",
     "ai_guardrails",
     "rbac",
+    "supply_chain",
 )
 
 urlpatterns = [re_path(r"^", include(f"dojo.pro.{app}.ui.urls")) for app in PRO_APPS]

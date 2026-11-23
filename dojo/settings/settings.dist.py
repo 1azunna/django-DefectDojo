@@ -1059,6 +1059,7 @@ INSTALLED_APPS = (
     "dojo.pro.workflow",  # Pro: Mitigation Policies (pro_workflow side tables)
     "dojo.pro.custom_fields",  # Pro: Custom Fields (pro_custom_fields side tables)
     "dojo.pro.ai_guardrails",  # Pro: AI Guardrails (pro_ai_guardrails side tables)
+    "dojo.pro.supply_chain",  # Pro: Supply Chain Security (pro_supply_chain side tables, P7 7.6)
     "dojo.pro.rbac",  # Pro: RBAC mode (adopted role tables, resolver, shadow); keep last of the dojo.pro apps
     "social_django",  # Pro: SSO core (social-auth-app-django's own tables)
     "watson",
@@ -1372,6 +1373,10 @@ CELERY_BEAT_SCHEDULE.update({
     "pro-ai-governance-nightly": {  # Pro: AI Governance Policies, re-decide every asset's AI packages (P7 7.4)
         "task": "dojo.pro.attack_surface.tasks.evaluate_ai_governance",
         "schedule": crontab(hour=6, minute=0),
+    },
+    "pro-supply-chain-nightly": {  # Pro: Supply Chain Security, OSSF malicious-packages sync, then evaluation (P7 7.6)
+        "task": "dojo.pro.supply_chain.tasks.sync_supply_chain_feed",
+        "schedule": crontab(hour=3, minute=30),
     },
     "pro-mcp-oauth-purge-clients": {
         "task": "dojo.pro.mcp_oauth.tasks.purge_expired_clients",

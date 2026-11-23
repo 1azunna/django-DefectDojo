@@ -1,0 +1,68 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+License Policies (P7 7.6, supply_chain/ui/views.license_policies): the default policy and the policies of assets the
+viewer can view. The default is a superuser's; an asset's needs edit on that asset.
+{% endcomment %}
+{% block pro_page_key %}supply-chain-license-policies{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-unbalanced{% endblock %}
+{% block pro_title %}{% trans "License Policies" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Denied, review and allowed licenses by SPDX identifier. An asset's own policy replaces the default." %}{% endblock %}
+{% block pro_actions %}
+    {% if request.user.is_superuser %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_supply_chain_settings' %}"><i class="fa-solid fa-box-open" aria-hidden="true"></i> {% trans "Supply Chain Security" %}</a>{% endif %}
+    <a class="dd-btn dd-btn--primary" href="{% url 'pro_supply_chain_license_policy_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Policy" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-sc-lp-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-sc-lp-title">{% trans "Policies" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0 text-sm text-text-muted">{% trans "Entries are case-insensitive and may use * (AGPL-* covers every AGPL version); deprecated identifiers match their current form. MIT OR GPL-3.0-only is as acceptable as MIT; MIT AND GPL-3.0-only only as acceptable as its stricter part. An asset policy that is turned off opts that asset out." %}</p>
+        <div class="dd-alert dd-alert--info" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><div><p class="m-0">{% trans "License Findings on assets are unavailable: DefectDojo stores no component license. Policies apply to POST /api/v2/supply_chain_evaluate/, which receives the license with each component." %}</p></div></div>
+        <div class="dd-table-wrap relative">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Name" %}</th>
+                    <th scope="col">{% trans "Asset" %}</th>
+                    <th scope="col">{% trans "Denied" %}</th>
+                    <th scope="col">{% trans "Review" %}</th>
+                    <th scope="col">{% trans "Allowed" %}</th>
+                    <th scope="col">{% trans "Flag Unknown" %}</th>
+                    <th scope="col">{% trans "Enabled" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                    {% for row in rows %}{% with policy=row.policy %}
+                        <tr data-sc-policy="{{ policy.id }}">
+                            <td>{% if row.editable %}<a href="{% url 'pro_supply_chain_license_policy_edit' policy.id %}">{{ policy.name }}</a>{% else %}{{ policy.name }}{% endif %}</td>
+                            <td>{% if policy.product %}{{ policy.product.name }}{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Default" %}</span>{% endif %}</td>
+                            <td class="max-w-[16rem]"><span class="font-mono text-xs break-words">{{ policy.denied_licenses|join:", "|default:"—" }}</span>{% if policy.denied_licenses %} <span class="block text-xs text-text-muted">{{ policy.denied_severity }}</span>{% endif %}</td>
+                            <td class="max-w-[16rem]"><span class="font-mono text-xs break-words">{{ policy.review_licenses|join:", "|default:"—" }}</span>{% if policy.review_licenses %} <span class="block text-xs text-text-muted">{{ policy.review_severity }}</span>{% endif %}</td>
+                            <td class="max-w-[16rem]"><span class="font-mono text-xs break-words">{{ policy.allowed_licenses|join:", "|default:"—" }}</span></td>
+                            <td>{% if policy.flag_unknown %}{% trans "Yes" %}{% else %}<span class="text-text-muted">{% trans "No" %}</span>{% endif %}</td>
+                            <td>{% if policy.enabled %}{% trans "Yes" %}{% else %}<span class="text-text-muted">{% trans "No" %}</span>{% endif %}</td>
+                            <td class="whitespace-nowrap">
+                                {% if row.editable %}
+                                    <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% url 'pro_supply_chain_license_policy_edit' policy.id %}" aria-label="{% blocktrans with name=policy.name %}Edit {{ name }}{% endblocktrans %}"><i class="fa-solid fa-pen" aria-hidden="true"></i></a>
+                                    <form method="post" action="{% url 'pro_supply_chain_license_policy_delete' policy.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this license policy?" %}');">
+                                        {% csrf_token %}
+                                        <button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-label="{% blocktrans with name=policy.name %}Delete {{ name }}{% endblocktrans %}"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+                                    </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="8">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-scale-unbalanced dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No license policies found." %}</p>
+                                <p class="dd-empty__text">{% trans "Without a policy, the evaluate API checks components for malware only." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if capped %}<p class="m-0 text-sm text-text-muted">{% trans "Only the first 500 policies are listed." %}</p>{% endif %}
+    </div>
+</section>
+{% endblock %}

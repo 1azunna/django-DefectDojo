@@ -129,6 +129,8 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
                 "registry": "registry.example.com", "repository": "acme/web", "tag": "1", "digest": "",
                 "oci_source": "", "oci_revision": ""}, "finding_ids": ids}]), {}),
             "dojo.pro.attack_surface.tasks.evaluate_ai_governance_asset": ((self.asset_a.id, self.admin.id), {}),
+            "dojo.pro.supply_chain.tasks.evaluate_supply_chain": ((), {"user_id": self.admin.id}),
+            "dojo.pro.supply_chain.tasks.evaluate_supply_chain_assets": (([self.asset_a.id], self.admin.id), {}),
             "dojo.pro.compliance.tasks.evaluate_scan_cadence_for_product": ((), {"product_id": self.asset_a.id}),
             "dojo.pro.compliance.tasks.evaluate_scan_cadence_policy": ((), {"policy_id": 1}),
             "dojo.pro.ingestion.tasks.record_api_import": ((), {

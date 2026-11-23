@@ -1,0 +1,76 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}New / Edit License Policy (P7 7.6, supply_chain/ui/views._form_page). The assets offered are the ones the user may edit.{% endcomment %}
+{% block pro_page_key %}supply-chain-license-policy-form{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-unbalanced{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "Leave the asset empty to make this the default license policy (superusers only)." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.name.id_for_label }}">{{ form.name.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                    <input type="text" class="dd-input w-full" id="{{ form.name.id_for_label }}" name="{{ form.name.html_name }}" value="{{ form.name.value|default:'' }}" maxlength="128" required>
+                    {% for error in form.name.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.product.id_for_label }}">{% trans "Asset" %}</label>
+                    <select id="{{ form.product.id_for_label }}" name="{{ form.product.html_name }}" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Default (every asset without its own policy)' %}">
+                        <option value=""></option>
+                        {% for id, name in assets %}<option value="{{ id }}"{% if id|stringformat:"s" == form.product.value|stringformat:"s" %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.product.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.denied_licenses.id_for_label }}">{{ form.denied_licenses.label }}</label>
+                <textarea class="dd-input w-full font-mono" rows="2" id="{{ form.denied_licenses.id_for_label }}" name="{{ form.denied_licenses.html_name }}" aria-describedby="pro-sc-denied-help">{{ form.denied_licenses.value|default_if_none:'' }}</textarea>
+                <small class="text-text-muted" id="pro-sc-denied-help">{% trans "SPDX identifiers separated by commas, for example AGPL-*, SSPL-1.0. A component under one of these is blocked." %}</small>
+                {% for error in form.denied_licenses.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.review_licenses.id_for_label }}">{{ form.review_licenses.label }}</label>
+                <textarea class="dd-input w-full font-mono" rows="2" id="{{ form.review_licenses.id_for_label }}" name="{{ form.review_licenses.html_name }}" aria-describedby="pro-sc-review-help">{{ form.review_licenses.value|default_if_none:'' }}</textarea>
+                <small class="text-text-muted" id="pro-sc-review-help">{% trans "A component under one of these needs a review (warn), for example GPL-*, LGPL-*." %}</small>
+                {% for error in form.review_licenses.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.allowed_licenses.id_for_label }}">{{ form.allowed_licenses.label }}</label>
+                <textarea class="dd-input w-full font-mono" rows="2" id="{{ form.allowed_licenses.id_for_label }}" name="{{ form.allowed_licenses.html_name }}" aria-describedby="pro-sc-allowed-help">{{ form.allowed_licenses.value|default_if_none:'' }}</textarea>
+                <small class="text-text-muted" id="pro-sc-allowed-help">{% trans "Optional. When not empty, any license that is not on it needs a review." %}</small>
+                {% for error in form.allowed_licenses.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.denied_severity.id_for_label }}">{{ form.denied_severity.label }}</label>
+                    <select id="{{ form.denied_severity.id_for_label }}" name="{{ form.denied_severity.html_name }}" class="dd-select w-full" data-dd-search="false">
+                        {% for value, label in form.denied_severity.field.choices %}<option value="{{ value }}"{% if value == form.denied_severity.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.review_severity.id_for_label }}">{{ form.review_severity.label }}</label>
+                    <select id="{{ form.review_severity.id_for_label }}" name="{{ form.review_severity.html_name }}" class="dd-select w-full" data-dd-search="false">
+                        {% for value, label in form.review_severity.field.choices %}<option value="{{ value }}"{% if value == form.review_severity.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+            </div>
+            <label class="inline-flex items-center gap-2" for="{{ form.flag_unknown.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ form.flag_unknown.id_for_label }}" name="{{ form.flag_unknown.html_name }}"{% if form.flag_unknown.value %} checked{% endif %}> {% trans "A component with no declared license needs a review" %}
+            </label>
+            <label class="inline-flex items-center gap-2" for="{{ form.enabled.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %}> {{ form.enabled.label }}
+            </label>
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--text" href="{% url 'pro_supply_chain_license_policies' %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

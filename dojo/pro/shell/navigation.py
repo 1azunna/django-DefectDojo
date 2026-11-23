@@ -112,6 +112,10 @@ def _regulatory_profiles(ctx: NavContext) -> bool:
     return ctx.authenticated and ctx.compliance_settings.regulatory_profiles_enabled
 
 
+def _superuser_locations(ctx: NavContext) -> bool:
+    return _superuser(ctx) and _locations(ctx)
+
+
 def _pci_dss(ctx: NavContext) -> bool:
     # The PCI DSS views' own check: they 404 while PCI DSS is off (dojo.pro.compliance.ui.pci_views).
     return ctx.authenticated and ctx.compliance_settings.pci_dss_enabled
@@ -590,6 +594,18 @@ def _settings() -> NavSection:
                     keywords=("cra", "cyber resilience act", "dora", "critical or important function", "compliance"),
                     description=_("Turn on per-asset CRA and DORA facts: product class, critical function, support "
                                   "period and disclosure contacts.")),
+            NavItem("configuration.supply_chain", _("Supply Chain Security"), "fa-box-open",
+                    ("pro_supply_chain_settings",), visible=_superuser_locations,
+                    keywords=("ossf", "malicious packages", "malware", "osv", "supply chain"),
+                    description=_("Sync the OSSF malicious-packages feed nightly and raise Critical Findings for the "
+                                  "components it names.")),
+            # Any signed-in user reads the policies while Locations is on (the switch does not gate them, so policies can
+            # be prepared before the sync is turned on); changes check the scope.
+            NavItem("configuration.license_policies", _("License Policies"), "fa-scale-unbalanced",
+                    ("pro_supply_chain_license_policies",),
+                    active_for=("pro_supply_chain_license_policy_add", "pro_supply_chain_license_policy_edit"),
+                    visible=_locations, keywords=("spdx", "licenses", "supply chain", "allow warn block"),
+                    description=_("Denied, review and allowed licenses for the supply chain evaluate API.")),
             NavItem("configuration.note_types", _("Note Types"), "fa-note-sticky", ("note_type",),
                     description=_("The kinds of note people can add, and which are mandatory.")),
             NavItem("configuration.test_types", _("Test Types"), "fa-flask-vial", ("test_type",),
