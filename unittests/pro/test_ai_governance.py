@@ -431,6 +431,7 @@ class PagesTest(PinnedMfaClockMixin, GovernanceWorld):
             self.client.force_login(self.viewer)
             response = self.client.post(reverse("pro_ai_governance_policy_edit", args=[mine.pk]),
                                         form_data(name="Moved", scope="asset", asset=self.beta.pk))
+            self.assertEqual(200, response.status_code)
             self.assertIn("asset", response.context["form"].errors)
         self.assertEqual({"Viewer asset", "Org one"},
                          set(AIGovernancePolicy.objects.filter(name__in=["Viewer asset", "Org one", "No", "Moved"])
@@ -445,6 +446,7 @@ class PagesTest(PinnedMfaClockMixin, GovernanceWorld):
         for match_type, value in bad:
             with self.subTest(match_type=match_type, value=value):
                 response = self.client.post(add, form_data(match_type=match_type, match_value=value))
+                self.assertEqual(200, response.status_code)
                 self.assertIn("match_value", response.context["form"].errors)
         with patch("dojo.pro.attack_surface.ui.governance.dojo_dispatch_task"), \
                 self.captureOnCommitCallbacks(execute=True):
@@ -536,12 +538,14 @@ class RbacOnTest(RbacShadowMixin, RbacWorld, DojoTestCase):
                 assert_denied(self, self.client.get(edit))
                 assert_denied(self, self.client.post(edit, form_data(name="x", scope="asset", asset=self.a1.pk)))
                 response = self.client.post(add, form_data(name="Theirs", scope="asset", asset=self.a1.pk))
+                self.assertEqual(200, response.status_code)
                 self.assertIn("asset", response.context["form"].errors)
         for user in (self.group_pt, self.pt_writer):  # Reader and Writer on PT1
             with self.subTest(user=user.username):
                 self.client.force_login(user)
                 response = self.client.post(add, form_data(name="Theirs", scope="organization",
                                                            organization=self.pt1.pk))
+                self.assertEqual(200, response.status_code)
                 self.assertIn("organization", response.context["form"].errors)
         with patch("dojo.pro.attack_surface.ui.governance.dojo_dispatch_task"), \
                 self.captureOnCommitCallbacks(execute=True):
