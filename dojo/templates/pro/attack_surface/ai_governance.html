@@ -96,7 +96,7 @@ Rows are the policies the viewer may see; VERDICTS counts verdicts on assets the
 <section class="dd-card mt-4" aria-labelledby="pro-gv-kinds-title">
     <div class="dd-card__header"><h2 class="dd-card__title" id="pro-gv-kinds-title">{% trans "Component Kinds" %}</h2></div>
     <div class="dd-card__body flex flex-col gap-2">
-        <p class="m-0 text-sm text-text-muted">{% trans "This edition's AI Inventory holds AI packages only, known by name as pkg:generic/<name>. Policies cannot decide the other kinds: there is nothing to decide." %}</p>
+        <p class="m-0 text-sm text-text-muted">{% trans "This edition's AI Inventory holds AI packages only, known by name as pkg:generic/&lt;name&gt;. Policies cannot decide the other kinds: there is nothing to decide." %}</p>
         <ul class="m-0 p-0 list-none flex flex-wrap gap-2" data-gv-kinds>
             {% for key, label, icon in kinds %}
                 <li class="dd-tag{% if key == ai_package %} dd-tag--ok{% endif %}" data-gv-kind="{{ key }}"><i class="{{ icon }}" aria-hidden="true"></i> {{ label }}{% if key != ai_package %} <span class="dd-unavailable" title="{% trans 'Not detected in this edition: it has no AI inventory scanner.' %}"></span>{% endif %}</li>
