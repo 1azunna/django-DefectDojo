@@ -1343,8 +1343,10 @@ nothing; at most three queries whatever the number of components (settings, feed
   findings count, the components not checked for want of an ecosystem, the data's source and licence. Nav
   `configuration.supply_chain` (superusers).
 - `GET /settings/supply-chain/license-policies` (`pro_supply_chain_license_policies`) with New, Edit and Delete,
-  for signed-in users while Supply Chain Security and Locations are on; licence findings shown as unavailable with the
+  for signed-in users while Locations is on; licence findings shown as unavailable with the
   reason. Nav `configuration.license_policies`.
+
+**Status (2026-11-23).** Built as above (`aa5eb3843`; tests in `unittests/pro/test_supply_chain.py`, see PROGRESS.md), with these changes made while building: the License Policies page and API are gated by Locations only, not by the switch (policies can be prepared before the sync is on, and the shell's nav query budget allows no extra settings read); saving the switch dispatches nothing (Sync Now and the nightly run do); the evaluate response's per-result `malware_feed` is additive. No live download was run. Open for the owner: whether the nightly run should also evaluate on import; a mirror setting (`DD_SUPPLY_CHAIN_OSV_BASE_URL`) would be one more `Pro:` settings line.
 
 **Not built (Pro has them).** Package Analysis and alert policies (7.8), the `analysis`/`alerts` content, the mirror
 setting `DD_SUPPLY_CHAIN_OSV_BASE_URL` and `load_malware_feed` command (air-gapped load), licence findings on assets
