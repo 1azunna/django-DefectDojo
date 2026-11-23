@@ -593,6 +593,8 @@ and on; query counts bounded.
 
 **Not built.** Licence storage (7.6 Q4), SPDX annotations, SPDX 3.0, CycloneDX 1.7, and reports over 10 MB.
 
+**Status (2026-11-23).** Built as above (`e1a17c300`; tests in `unittests/pro/test_attack_surface_sbom.py`, see PROGRESS.md), with one change made while building: the Author column shows nothing (not the unavailable marker) when unset, since the author has no manual input. Not checked in a browser (no renderer was connected); the dev-stack page was checked over HTTP after one throwaway import.
+
 ## Change Plans
 
 **Pro reference** (`/ui/asset/hierarchy/plans`; nav Assets › Change Plans `fa-list-check`).
