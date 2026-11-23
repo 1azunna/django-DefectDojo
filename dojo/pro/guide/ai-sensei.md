@@ -30,6 +30,7 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 | MCP toolsets: Asset Hierarchy, Reporting, Dashboards (PRO-FEATURE-MAP.md P7 7.1) | P7 | M | MCP tools | answered: Q21 (reads first, writes behind a per-toolset switch), Q18 (superuser switches, no feature flags) |
 | AI Guardrails and Prompt Activity (PRO-FEATURE-MAP.md P7 7.2) | P7 | L | none | answered: Q1 (hash, matched policy, decision, secret-redacted excerpt of at most 500 characters; 30-day purge; user API token), Q18 (superuser settings, no feature flags), Q2 (Agent Shield section waits for 7.3) |
 | Agent Shield section, Overview and Agent Targets (PRO-FEATURE-MAP.md P7 7.3, 7.5) | P7 | M | AI Guardrails | answered: Q2 (create the section, move AI Inventory into it), Q28 (Agent Targets empty state), Q18 (no feature flags) |
+| AI Governance Policies (PRO-FEATURE-MAP.md P7 7.4) | P7 | M | Agent Shield section, AI Inventory | answered: Q2 (AI packages only, the other component kinds unavailable), Q18 (no feature flags) |
 | Sensei code fixes and Fix With Sensei entry points | P2 | M | Sensei fix agent | no |
 | Sensei Advisor | P2 | L | AI Model Settings | no |
 | Threat Modeling | P2 | L | AI Model Settings | no |
@@ -1078,6 +1079,127 @@ targets (Test), AI Governance Policies (7.4, next), the overview's guided tour.
 **Status (2026-11-23).** Built as above (`6c768fb1a`; tests in `unittests/pro/test_agent_shield.py`, see
 PROGRESS.md). Open for the owner: whether to build Pro's Agent Catalog, and whether a preset that hid the whole Attack
 Surface group, Explore or Settings › Configuration before 7.3 should keep hiding the moved items (today it does not).
+
+## AI Governance Policies (P7 7.4)
+
+**Pro reference.** PRO-FEATURE-MAP.md §1.3 row "AI Governance Policies" (`/ui/settings/ai-governance-policies`, flag
+`ai_inventory`) and P7 row 7.4. Read-only capture of the 3.5.200 demo (2026-11-23, every non-GET aborted, none sent):
+the page, `GET /api/vue/ai_governance/policies/` and the `AiGovernancePolicies`, `useAiPolicyForm` and `useAiInventory`
+bundles.
+- Page "AI Governance Policies" (Documentation link, an "AI Inventory" button, "Re-evaluate All"), text "Policies mark
+  each AI component authorized, unauthorized or needing review." and "Unauthorized components become Findings.
+  Components no enabled policy matches need review." A switch "Raise Info Findings for AI Components Needing Review"
+  ("When on, every AI component no policy has decided raises an Info Finding, so undecided AI shows up in the Findings
+  workflow. When off, only unauthorized components raise Findings.").
+- Table columns NAME (with a Starter tag), SCOPE, MATCH (match type over match value), DECISION, SEVERITY, ENABLED,
+  OWNER, VERDICTS, UPDATED, a row menu (Edit, Delete "Components it decided are re-evaluated against the policies that
+  remain.") and an enable toggle. The demo has four Starter policies, all `scope: global`.
+- A policy: `name`, `scope` (`global` | `organization` with `product_type` | `asset` with `product`), `match_type`
+  (`purl` "Exact Package URL", `purl_glob` "Package URL Pattern" with `*` and `?`, `category` "AI Category", `provider`
+  "Provider"), `match_value`, `decision` (`authorized` | `unauthorized` | `needs_review`), `severity` (only for
+  unauthorized; blank is "Default for Kind": "High for MCP servers and AI services, Medium for assistants, models and
+  packages, Low for skills"), `justification` ("Shown on the verdict and in the Finding description."), owner (a user or
+  a group), `enabled`, `is_starter`, `verdict_count`.
+- Precedence: "Global applies to every asset. An organization policy applies to every asset in that organization, and
+  an asset policy to that asset only. When several policies match, the most specific scope wins." and "The most
+  specific policy wins, and a component no enabled policy matches needs review."
+- Permissions: "Only a superuser can create or change a global policy."; a 403 reads "No permission to create a policy
+  with this scope." Saving or deleting re-evaluates in the background; "Re-evaluate All" queues one re-evaluation per
+  asset.
+- AI Inventory shows each component's decision (Authorized, Unauthorized, Needs Review) with the deciding verdict.
+
+Owner answers: Q2 (Governance Policies covers AI packages only; the other component kinds are unavailable) and Q18 (no
+feature flags).
+
+**What this edition can decide.** The AI Inventory knows one kind, the AI Package, and knows it by name only: a
+component is (asset, catalog package), read from the findings whose component name normalizes to a catalog key
+(`dojo/pro/attack_surface/ai.py`), with the versions those findings carry. There is no ecosystem, so a component's
+Package URL is `pkg:generic/<name>` and, per version, `pkg:generic/<name>@<version>`, exactly as the Dependencies list
+synthesizes it (`purl.component_purl`). The other six kinds have no data and no policy can match them.
+
+**Build.** No new app (no INSTALLED_APPS line): the models live in `pro_attack_surface`, beside the AI Inventory they
+decide, with one makemigrations migration.
+1. `AIGovernancePolicy`: name, scope (global / organization / asset, with `organization` (Product_Type) or `asset`
+   (Product), CASCADE), match type and value, decision, severity (blank or Critical..Info, unauthorized only),
+   justification, enabled, created_by / updated_by, created / updated. Match types as Pro, restricted to what the
+   inventory holds:
+   - Exact Package URL: `pkg:generic/<name>` matches every version of the package; `pkg:generic/<name>@<version>` that
+     version only.
+   - Package URL Pattern: `*` (any run) and `?` (one character) over the same Package URLs, so
+     `pkg:generic/langchain*` matches every LangChain package and `pkg:generic/openai@0.*` the 0.x versions. Matched by
+     a two-pointer wildcard matcher (no regular expression, linear in practice), at most 255 characters.
+   - AI Category: one of the catalog's categories. Provider: one of the catalog's providers.
+   - Values are compared after `ai.normalize` (lower case, runs of `-` and `_` as one `-`), on both sides. A Package
+     URL of any other type than `generic` is refused when the policy is saved, with the reason (it could never match).
+2. `AIGovernanceSettings` (singleton): `needs_review_findings`, off by default (Pro's switch).
+3. `AIComponentVerdict` (unique asset + package): decision, the deciding policy (SET_NULL) and its name, severity, the
+   versions the decision covers, evaluated_at. The AI Inventory's Authorization column, pills and Shadow AI filter read
+   it (one correlated subquery; a component without a verdict yet is Needs Review, as before).
+4. Evaluation (`dojo/pro/attack_surface/governance.py`), per asset, one version at a time:
+   - The candidates are the enabled policies whose scope covers the asset (global, its organization, the asset) and
+     whose match matches the version (category and provider match the package, so every version).
+   - Precedence: the most specific scope (asset, then organization, then global); within one scope the most specific
+     match (Exact Package URL, then Package URL Pattern, then Provider, then AI Category); then the strictest decision
+     (unauthorized, then needs review, then authorized); then the lowest id. Pro documents the scope order only; the
+     rest is this edition's choice, written on the page.
+   - No candidate: Needs Review, no policy.
+   - The package's verdict is its strictest version's (unauthorized over needs review over authorized), with that
+     version's policy; the verdict records the versions it covers.
+   - Severity of an unauthorized package: the policy's severity, else Medium (Pro's default for packages). Needs
+     review: Info.
+5. Findings through the OSS importer path. Per asset, the unauthorized packages (and, with the setting on, the needs
+   review ones) are written as a JSON report and imported by `import_scan` (first time) or `reimport_scan` with
+   `close_old_findings=True` (afterwards) as scan type "AI Governance", with the connectors' parser override
+   (`ConnectorImporter` / `ConnectorReImporter`) and `crum.impersonate(user)`, into one test in the engagement "AI
+   Governance" of the asset (CI/CD, created on first need, found again by asset and name). One finding per package:
+   title "Unauthorized AI Package: <name>" or "AI Package Needs Review: <name>", severity as above, the description
+   names the policy, its justification, the versions, provider, category and Package URL. The scan type has no
+   HASHCODE/dedup entry in settings.dist.py (OSS), so the importer uses the legacy algorithm, whose reimport match is
+   (title, severity): stable while the decision and severity stay; a severity change closes the old finding and opens
+   one at the new severity. A package that becomes authorized or leaves the inventory is left out of the next report,
+   so the reimport closes its finding (OSS close-old semantics; no status is written directly). No report, no test and
+   no engagement are created for an asset that has nothing to report and no governance test yet. The governance
+   findings carry no component name, so they never feed the AI Inventory back.
+6. Tasks (`ProTask`, skipped in read-only mode): `evaluate_ai_governance(product_ids=None, user_id=None)` finds the
+   assets to evaluate (those with AI components, a verdict or a governance test; or the given ones) and dispatches
+   `evaluate_ai_governance_asset(product_id, user_id)` for each with `force_async=True`. Saving or deleting a policy
+   dispatches it on commit for the assets the policy's scope covers (every asset for a global one; before and after a
+   scope change); Re-evaluate All for every asset; beat `pro-ai-governance-nightly` at 05:15 in the Pro block.
+   Re-running with unchanged inputs changes nothing (verdict rows rewritten only when they differ; the reimport
+   reports every finding untouched). The findings are attributed to the user who saved the policy or pressed
+   Re-evaluate All; the nightly run uses the active superuser with the lowest id, and does nothing without one.
+7. Page `GET /settings/ai-governance-policies` (`pro_ai_governance_policies`), Pro's route; New, Edit
+   (`.../new`, `.../<id>`), Delete (POST `.../<id>/delete`), Re-evaluate All (POST `.../evaluate`) and the needs review
+   switch (POST `.../settings`). The nav item `agent_shield.governance_policies` replaces the locked placeholder.
+   - Who sees it: superusers, and every signed-in user while Locations is on (the AI Inventory's gate); 404 otherwise.
+   - What they see: global policies and the organization and asset policies of organizations and assets they can view
+     (`get_authorized_product_types` / `get_authorized_products`, View). VERDICTS counts the verdicts the policy
+     decides on assets the viewer can view. One query for the page whatever the number of policies (capped at
+     `MAX_GOVERNANCE_POLICIES` = 500).
+   - Who changes it (RBAC on or off, through `user_has_permission`): a global policy, superusers; an organization
+     policy, Product_Type_Edit on that organization; an asset policy, Product_Edit on that asset. A scope change needs
+     the permission on the old and the new scope. A policy the viewer cannot see is 404; one they see but cannot change
+     is 403. Re-evaluate All and the switch are superuser-only.
+   - The form offers the organizations and assets the user may edit, and the catalog's categories and providers.
+   - Kinds other than AI Package are listed as unavailable on the page.
+8. AI Inventory: the locked "AI Governance Policies" button becomes a link; the decision panel names the deciding
+   policy, its justification and the versions (one query for the page's rows); the text no longer says nothing is
+   decided.
+9. Agent Shield Overview: the Govern pillar shows the viewer's unauthorized AI packages, from the same
+   `ai_summary` read as the AI Packages tile (no extra query); unavailable when that read is.
+
+**Not built (Pro has them).** Owner (person or group), Starter policies, the enable toggle in the table (Edit has the
+checkbox), per-asset Re-evaluate, kinds other than AI Package, ecosystems other than `generic`, and a policy API.
+
+**Done when.**
+- `unittests/pro/test_ai_governance.py`: matching (exact with and without version, glob, category, provider, version
+  glob, normalization, non-generic refused); precedence (scope, then match, then decision, then id; disabled skipped;
+  another organization's or asset's policy never applies); the page scoped per viewer (hidden assets' policies and
+  verdict counts never shown); editing permissions with RBAC off and on; the task creates findings through the real
+  importer, reimport closes them when a component is authorized or disappears, a rerun creates no duplicate, read-only
+  mode skips, dispatch on save is on commit with force_async; the inventory shows verdicts; query counts bounded.
+- `unittests/pro/test_agent_shield.py`: the nav item replaces the placeholder (changed assertions quoted in the
+  commit message).
 
 ## Sensei code fixes and Fix With Sensei entry points
 

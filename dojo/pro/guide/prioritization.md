@@ -929,12 +929,10 @@ offered.
 - **`risk_band_filter()` DISTINCT.** Done: `distinct=False` (`dojo/pro/prioritization/filters.py:25`).
 - **`_product_id_for_test` lru_cache going stale.** Done: uncached in both
   `dojo/pro/prioritization/signals.py:37` and `dojo/pro/remediation/signals.py:23`.
-- **AI Governance Policies (`/ui/settings/ai-governance-policies`).** Not built. Pro evaluates policies against
-  its AI Inventory (MCP servers, models, skills and AI packages discovered in onboarded repositories) and, on
-  3.5.101, groups the page under the AGENT SHIELD section. The fork now has an AI Inventory, but for AI packages only
-  (Attack Surface part 4, PROGRESS.md), so there is still no evaluator for six of Pro's seven component kinds and
-  those verdicts would be fabricated. Restated rationale (PRO-FEATURE-MAP.md §3 item 12, owner answer Q2): a policy
-  page may cover AI packages only, and lists the other component kinds as unavailable.
+- **AI Governance Policies (`/ui/settings/ai-governance-policies`).** No longer deliberately not planned: built
+  in P7 7.4 for the one component kind this edition's AI Inventory holds, the AI Package (owner answer Q2), with
+  the other six kinds shown unavailable. The earlier rationale ("not feasible: no inventory") no longer holds now
+  that the AI Inventory exists. Spec: ai-sensei.md "AI Governance Policies (P7 7.4)".
 - **Dedupe Pools: Reset External Links, the asset-page "Dedupe Pool" panel, "Pool this asset and everything
   under it", Rules "Assign to a Dedupe Pool".** Later: they need asset hierarchy (`remediation-explorer.md`
   "Asset Hierarchy") and rules asset nodes (`rules-engine.md`); the pool page covers membership directly.
