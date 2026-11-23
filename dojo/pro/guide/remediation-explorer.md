@@ -32,6 +32,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Saved table views | P3 | M | none | yes: who may publish Shared views |
 | Read-only REST API | P3 | M | none | no |
 | Needs Attention: Unplaced reason | P2 | S | Connector framework: asset connectors (`connectors-import.md`) | no |
+| Component Support Metadata from SBOMs (P7 7.7) | P7 | M | Attack Surface: Dependencies and Source Code | no (licence storage waits on 7.6 Q4) |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -527,6 +528,70 @@ edges, and hierarchy suggestions, need container-image locations OSS lacks.
 
 **Watch for.** Group in SQL and page with `Paginator` over the values queryset. Never materialize all
 components in Python.
+
+## Component Support Metadata from SBOMs (P7 7.7)
+
+**Pro reference.** PRO-FEATURE-MAP.md P7 row 7.7: "Read supplier and end-of-support data from CycloneDX/SPDX imports
+through the post-import hook; carry it into an SBOM export", reusing the Dependency records (Set Support Metadata,
+`pro_dependency_support`) and the hooks. No Pro demo capture was made for this slice: Pro reads the same data through
+its Locations importer, which has no page of its own.
+
+**Current state.** The OSS CycloneDX (`dojo/tools/cyclonedx/`) and SPDX (`dojo/tools/spdx/`, 2.2/2.3 JSON and
+tag-value) parsers keep no supplier, author or support data, and the importer keeps no copy of the report. The
+Dependency record (`pro_attack_surface.Dependency`) holds supplier, supplier URL, support level and end of support,
+entered by hand only; the Dependencies list and the FDA inventory and CycloneDX export (P6 6.7) read them.
+
+**Fields read** (only these; anything else in the SBOM is ignored):
+
+| Field | CycloneDX 1.4, 1.5, 1.6 (JSON and XML) | SPDX 2.3 (JSON and tag-value; 2.2 has no `validUntilDate`) |
+|---|---|---|
+| identity | `component.purl`; else `pkg:generic/<name>@<version>` with `group` as namespace | `externalRefs` `PACKAGE-MANAGER`/`purl` (tag-value `ExternalRef: PACKAGE-MANAGER purl`); else `pkg:generic/<name>@<versionInfo>` |
+| supplier | `component.supplier.name` (OrganizationalEntity, 1.2+); else `manufacturer.name` (1.6); else `publisher` (1.0+) | `supplier` / `PackageSupplier` (§7.5: `Organization: <name> (<email>)` or `Person: ...`; `NOASSERTION` is none) |
+| supplier URL | the first http(s) `supplier.url[]` (else `manufacturer.url[]`) | none (SPDX gives an email only) |
+| author | `component.authors[].name` (1.6, joined with ", "); else `component.author` (1.0+, deprecated in 1.6) | `originator` / `PackageOriginator` (§7.6) |
+| support level | property `defectdojo:support_level` (one of the Support Level keys) | none |
+| end of support | property `defectdojo:end_of_support` (ISO date); else `defectdojo:end_of_life` | `validUntilDate` / `ValidUntilDate` (§7.27, 2.3: "the end of the support period for a package from the supplier") |
+
+CycloneDX 1.4 to 1.6 have no native end-of-support or support-level field (`metadata.lifecycles`, 1.5+, is the SBOM's
+own lifecycle phase, not the component's), so the two properties are the names the FDA export already writes
+(`defectdojo:` prefix): a DefectDojo export imports back unchanged. SPDX annotations are free text and are not read.
+Licences are not stored (7.6 Q4 is open with the owner).
+
+**Build.**
+1. Capture. One `Pro:` line in `BaseImporter.parse_findings` calls `hooks.record_scan_report(importer, scan)` after
+   the parser ran: for a scan type an app registered (`hooks.register_scan_report_types`; attack_surface registers
+   "CycloneDX Scan" and "SPDX Scan"), the report's bytes (at most `MAX_SBOM_BYTES`, 10 MB; a larger report is not
+   kept and a warning is logged) are kept on the importer and moved onto `ImportEvent.scan_report` /
+   `scan_report_name` by `run_post_import`. The importer itself is unchanged otherwise.
+2. Dispatch. attack_surface's post-import handler (on commit, isolated) dispatches `capture_sbom_support` with the
+   asset, test, user, scan type, file name and the report compressed (zlib, base64: the Celery serializer is JSON).
+   It does nothing else.
+3. Parse (`dojo/pro/attack_surface/sbom.py`, pure): JSON with `json.loads` (a document nested too deeply is refused),
+   XML with `defusedxml` (DTDs, entities and external references refused), SPDX tag-value line by line; at most
+   10,000 components, nested CycloneDX components to depth 10, every value cut to its column. A malformed, oversized
+   or refused report records nothing and logs why.
+4. Record (`services.record_sbom_support`): only when the importing user may view the asset (`Product_View`; no user,
+   no record) and the asset is live. Per component carrying at least one field: the Dependency record of that
+   identity in the asset's Organization (created on first sight), tied to the asset and to this test's findings that
+   name the component. Idempotent: a re-import of the same SBOM writes nothing.
+5. Precedence, per field: **manual > SBOM > none**. `Dependency.sbom_fields` lists the fields currently holding a
+   value from an SBOM, with `sbom_recorded_at` and `sbom_test`. An SBOM value is written into a field only when it is
+   empty or already an SBOM value. Setting a field by hand (Set Support Metadata, New or Edit Dependency) makes it
+   manual; clearing it by hand leaves it empty, so a later SBOM may fill it again. The author has no manual input.
+6. Display. The Dependencies list marks each SBOM value with an "SBOM" tag whose title gives the import time, and a
+   hand-entered one with the time it was set; a hidden-by-default Author column. The FDA inventory shows the same tag
+   and the author.
+7. Export. The FDA CycloneDX 1.6 export writes `supplier` (as before), `authors: [{name}]` for the author, and the
+   properties `defectdojo:support_level`, `defectdojo:end_of_support` (as before) plus
+   `defectdojo:metadata_source` (`<field>=sbom|manual`, comma-separated) for the fields that hold a value.
+
+**Done when.** `unittests/pro/test_attack_surface_sbom.py`: parse fixtures for CycloneDX 1.4/1.5/1.6 JSON and XML and
+SPDX 2.3 JSON and tag-value (under `unittests/scans/pro/sbom/`); malformed, oversized, deeply nested and XXE inputs
+refused with nothing written; the hook keeps the report and the handler dispatches on commit (dispatch asserted, then
+the task run); precedence manual > SBOM; idempotent re-import; the FDA export carries the fields; scoping with RBAC off
+and on; query counts bounded.
+
+**Not built.** Licence storage (7.6 Q4), SPDX annotations, SPDX 3.0, CycloneDX 1.7, and reports over 10 MB.
 
 ## Change Plans
 
