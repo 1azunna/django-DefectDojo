@@ -327,6 +327,66 @@ class FeedSyncTest(SupplyChainWorld):
         self.assertEqual((0, 0, 0), (second["created"], second["updated"], second["deleted"]))
         self.assertEqual(ids, dict(MaliciousPackage.objects.values_list("osv_id", "id")))
 
+    def test_a_too_deeply_nested_member_is_skipped_and_counted(self):
+        # json.loads raises RecursionError (not JSONDecodeError) on a document nested past the interpreter's limit.
+        nested = b"[" * 100_000 + b"]" * 100_000
+        payload = zip_of([osv("MAL-2026-1", "npm", "evil", ranges=[everything()])], extra=[("MAL-2026-2.json", nested)])
+        result, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, payload))])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(1, result["skipped"])
+        self.assertEqual({("npm", "MAL-2026-1", "evil")}, stored())
+
+    def test_a_too_deeply_nested_document_fails_the_ecosystem(self):
+        self.malicious("MAL-2026-1", "npm", "evil", all_versions=True)
+        nested = b"[" * 100_000 + b"]" * 100_000
+        for label, body in (("json", nested), ("gzip", gzip.compress(nested))):
+            with self.subTest(format=label):
+                result, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, body))])
+                self.assert_failed_and_unchanged(result, "npm", "not valid JSON")
+
+    def test_apply_reads_keys_and_hashes_only_in_bounded_chunks(self):
+        payload = zip_of([osv(f"MAL-2026-{n}", "npm", f"pkg-{n}", ranges=[everything()], details="D" * 3000)
+                          for n in range(30)])
+        first, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, payload))])
+        before = {(row["osv_id"], row["id"], row["summary"], row["details"])
+                  for row in MaliciousPackage.objects.values("osv_id", "id", "summary", "details")}
+        changed = zip_of([osv(f"MAL-2026-{n}", "npm", f"pkg-{n}", ranges=[everything()], details="D" * 3000,
+                              summary="Changed" if n == 7 else None) for n in range(30)])
+        table = MaliciousPackage._meta.db_table
+        with patch.object(feed, "APPLY_BATCH", 10), CaptureQueriesContext(connection) as ctx:
+            second, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, changed))])
+        self.assertEqual((30, 0, 0), (first["created"], first["updated"], first["deleted"]))
+        self.assertEqual((0, 1, 0), (second["created"], second["updated"], second["deleted"]))
+        after = {(row["osv_id"], row["id"], row["summary"], row["details"])
+                 for row in MaliciousPackage.objects.values("osv_id", "id", "summary", "details")}
+        self.assertEqual({row for row in before if row[0] != "MAL-2026-7"},
+                         {row for row in after if row[0] != "MAL-2026-7"})
+        self.assertEqual("Changed", MaliciousPackage.objects.get(osv_id="MAL-2026-7").summary)
+        reads = [q["sql"] for q in ctx.captured_queries if q["sql"].startswith("SELECT") and f'"{table}"' in q["sql"]]
+        self.assertTrue(reads)
+        for sql in reads:
+            # Only the identity and the content hash of existing rows are read, never their content, and in chunks.
+            self.assertNotIn(f'"{table}"."details"', sql)
+            self.assertNotIn(f'"{table}"."summary"', sql)
+            self.assertIn("LIMIT 10", sql)
+        self.assertLessEqual(len(reads), 4)
+        self.assertLessEqual(len(ctx.captured_queries), 16)
+
+    def test_rows_stored_before_the_content_hash_are_compared_field_by_field_once(self):
+        payload = zip_of([osv("MAL-2026-1", "npm", "evil", versions=["1.0.0"]),
+                          osv("MAL-2026-2", "npm", "worse", ranges=[everything()])])
+        self.sync("npm", [("GET", archive_url("npm"), {}, response(200, payload))])
+        MaliciousPackage.objects.update(content_hash="")  # rows written before pro_supply_chain 0002
+        same, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, payload))])
+        self.assertEqual((0, 0, 0), (same["created"], same["updated"], same["deleted"]))
+        self.assertEqual({64}, {len(value) for value in MaliciousPackage.objects.values_list("content_hash", flat=True)})
+        MaliciousPackage.objects.update(content_hash="")
+        changed = zip_of([osv("MAL-2026-1", "npm", "evil", versions=["1.0.0"], summary="Changed"),
+                          osv("MAL-2026-2", "npm", "worse", ranges=[everything()])])
+        result, _transport = self.sync("npm", [("GET", archive_url("npm"), {}, response(200, changed))])
+        self.assertEqual((0, 1, 0), (result["created"], result["updated"], result["deleted"]))
+        self.assertEqual("Changed", MaliciousPackage.objects.get(osv_id="MAL-2026-1").summary)
+
 
 class SyncTaskTest(SupplyChainWorld):
 
@@ -593,6 +653,23 @@ class FindingsTest(SupplyChainWorld):
         Engagement.objects.create(name=SCAN_TYPE, product=self.alpha, target_start=now, target_end=now)
         tasks.evaluate_supply_chain_assets([self.alpha.id], self.admin.id)
         self.assertEqual(older.id, self.supply_chain_findings(self.alpha).get().test.engagement_id)
+
+    def test_engagement_creation_is_serialised_per_asset(self):
+        """
+        Two concurrent evaluations of one asset serialise on a per-asset transaction lock taken before the
+        engagement is looked for, so the first-time get-or-create makes one engagement and one test. (Two live
+        transactions would need a TransactionTestCase, whose flush would empty the shared --keepdb test database;
+        this asserts the lock order instead, as test_hierarchy does.)
+        """
+        with CaptureQueriesContext(connection) as ctx:
+            tasks.evaluate_supply_chain_assets([self.alpha.id], self.admin.id)
+        statements = [q["sql"] for q in ctx.captured_queries]
+        lock = next((i for i, sql in enumerate(statements) if "pg_advisory_xact_lock" in sql), None)
+        self.assertIsNotNone(lock, "no per-asset lock is taken")
+        first_engagement_read = next(i for i, sql in enumerate(statements)
+                                     if sql.startswith("SELECT") and 'FROM "dojo_engagement"' in sql)
+        self.assertLess(lock, first_engagement_read)
+        self.assertEqual(1, Engagement.objects.filter(product=self.alpha, name=SCAN_TYPE).count())
 
     def test_off_raises_nothing(self):
         SupplyChainSettings.objects.update(enabled=False)

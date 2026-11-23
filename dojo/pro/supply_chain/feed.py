@@ -9,6 +9,7 @@ The snapshot then replaces the ecosystem's rows in one transaction: withdrawn an
 changed ones updated, new ones created. Any failure writes nothing and is stored on the ecosystem's state.
 """
 import gzip
+import hashlib
 import io
 import json
 import logging
@@ -243,7 +244,7 @@ def _read_zip(spool, snapshot, deadline):
                 raise FeedError(msg)
             try:
                 record = json.loads(data)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):  # RecursionError: nested too deeply
                 snapshot.skipped += 1
                 continue
             snapshot.add(record)
@@ -252,7 +253,7 @@ def _read_zip(spool, snapshot, deadline):
 def _read_document(data, snapshot):
     try:
         document = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:  # RecursionError: nested too deeply
         msg = f"the document is not valid JSON: {exc}"
         raise FeedError(msg) from exc
     for record in document if isinstance(document, list) else [document]:
@@ -292,31 +293,70 @@ def _comparable(value):
     return value.isoformat() if isinstance(value, datetime) else value
 
 
-def apply(snapshot):
-    """Make the ecosystem's rows equal the snapshot. Returns {created, updated, deleted, records}."""
+def content_hash(values):
+    """sha256 over a row's stored fields: what ``apply`` compares instead of loading each existing row's content."""
+    text = json.dumps([_comparable(values[field]) for field in STORED_FIELDS], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _existing(ecosystem):
+    """(id, osv id, normalized name, content hash) of the ecosystem's rows, locked, APPLY_BATCH rows per query."""
     from dojo.pro.supply_chain.models import MaliciousPackage  # noqa: PLC0415 -- app registry
 
-    ecosystem = snapshot.ecosystem
+    last = 0
+    while True:
+        chunk = list(MaliciousPackage.objects.filter(ecosystem=ecosystem, id__gt=last).order_by("id")
+                     .select_for_update().values_list("id", "osv_id", "normalized_name", "content_hash")[:APPLY_BATCH])
+        yield from chunk
+        if len(chunk) < APPLY_BATCH:
+            return
+        last = chunk[-1][0]
+
+
+def apply(snapshot):
+    """
+    Make the ecosystem's rows equal the snapshot. Returns {created, updated, deleted, records}. Existing rows are read
+    as their key and content hash only, APPLY_BATCH at a time; a row stored before the hash existed is compared field
+    by field once and given its hash.
+    """
+    from dojo.pro.supply_chain.models import MaliciousPackage  # noqa: PLC0415 -- app registry
+
+    hashes = {key: content_hash(values) for key, values in snapshot.rows.items()}
     with transaction.atomic():
-        existing = {(row.osv_id, row.normalized_name): row
-                    for row in MaliciousPackage.objects.filter(ecosystem=ecosystem).select_for_update()}
-        if not snapshot.rows and existing:
+        seen, stale, legacy, update = set(), [], {}, []
+        for row_id, osv_id, normalized_name, stored_hash in _existing(snapshot.ecosystem):
+            key = (osv_id, normalized_name)
+            if key not in snapshot.rows:
+                stale.append(row_id)
+                continue
+            seen.add(key)
+            if not stored_hash:
+                legacy[row_id] = key
+            elif stored_hash != hashes[key]:
+                update.append(MaliciousPackage(id=row_id, **snapshot.rows[key], content_hash=hashes[key]))
+        if not snapshot.rows and stale:
             msg = "the archive holds no MAL- record for this ecosystem; treating it as truncated"
             raise FeedError(msg)
-        create, update = [], []
-        for key, values in snapshot.rows.items():
-            row = existing.pop(key, None)
-            if row is None:
-                create.append(MaliciousPackage(**values))
-            elif any(_comparable(getattr(row, field)) != _comparable(values[field]) for field in STORED_FIELDS):
-                for field in STORED_FIELDS:
-                    setattr(row, field, values[field])
-                update.append(row)
-        stale = [row.id for row in existing.values()]
+        rehash = []
+        ids = list(legacy)
+        for start in range(0, len(ids), APPLY_BATCH):
+            for row in MaliciousPackage.objects.filter(id__in=ids[start:start + APPLY_BATCH]).only("id", *STORED_FIELDS):
+                key = legacy[row.id]
+                values = snapshot.rows[key]
+                target = rehash
+                if any(_comparable(getattr(row, field)) != _comparable(values[field]) for field in STORED_FIELDS):
+                    for field in STORED_FIELDS:
+                        setattr(row, field, values[field])
+                    target = update
+                row.content_hash = hashes[key]
+                target.append(row)
+        create = [MaliciousPackage(**values, content_hash=hashes[key])
+                  for key, values in snapshot.rows.items() if key not in seen]
         for start in range(0, len(stale), APPLY_BATCH):
             MaliciousPackage.objects.filter(id__in=stale[start:start + APPLY_BATCH]).delete()
         MaliciousPackage.objects.bulk_create(create, batch_size=APPLY_BATCH)
-        MaliciousPackage.objects.bulk_update(update, list(STORED_FIELDS), batch_size=APPLY_BATCH)
+        MaliciousPackage.objects.bulk_update(update, [*STORED_FIELDS, "content_hash"], batch_size=APPLY_BATCH)
+        MaliciousPackage.objects.bulk_update(rehash, ["content_hash"], batch_size=APPLY_BATCH)
     return {"created": len(create), "updated": len(update), "deleted": len(stale), "records": len(snapshot.rows)}
 
 

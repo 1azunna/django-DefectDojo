@@ -12,6 +12,7 @@ from datetime import timedelta
 
 import crum
 from django.core.files.base import ContentFile
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -145,10 +146,21 @@ def sync_findings(product, rows, user):
                            importer_class=SupplyChainImporter, **options)
 
 
+def _lock_asset(product_id):
+    """
+    A transaction lock per asset: two evaluations of one asset run one after the other, so the first-time
+    get-or-create of its engagement and test makes one of each (the asset row itself is not locked).
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [f"pro_supply_chain:asset:{product_id}"])
+
+
 def evaluate_asset(product, user):
     """Match the asset's components and raise or close its Supply Chain Security findings."""
-    components, _not_checked = components_of(product.id)
-    return sync_findings(product, report_rows(find_matches(components)), user)
+    with transaction.atomic():
+        _lock_asset(product.id)
+        components, _not_checked = components_of(product.id)
+        return sync_findings(product, report_rows(find_matches(components)), user)
 
 
 def assets_to_evaluate(product_ids=None):

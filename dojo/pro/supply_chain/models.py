@@ -68,6 +68,8 @@ class MaliciousPackage(models.Model):
     aliases = models.JSONField(default=list, blank=True)
     published = models.DateTimeField(null=True, blank=True)
     modified = models.DateTimeField(null=True, blank=True)
+    # sha256 of the stored fields (feed.content_hash): the sync compares it instead of reading every row's content.
+    content_hash = models.CharField(max_length=64, blank=True, default="")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["ecosystem", "osv_id", "normalized_name"],
