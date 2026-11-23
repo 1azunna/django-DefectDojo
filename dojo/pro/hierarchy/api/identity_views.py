@@ -70,8 +70,12 @@ class AssetAliasesView(HierarchyAPIView):
     def get(self, request):
         viewable = get_authorized_products(Permissions.Product_View, request.user).values_list("id", flat=True)
         queryset = AssetAlias.objects.filter(product_id__in=viewable).select_related("product").order_by("id")
-        product_id = request.query_params.get("product")
-        if product_id:
+        product_param = request.query_params.get("product")
+        if product_param is not None:
+            try:
+                product_id = int(product_param)
+            except (ValueError, TypeError):
+                return Response({"product": [_("Enter a valid integer.")]}, status=status.HTTP_400_BAD_REQUEST)
             queryset = queryset.filter(product_id=product_id)
         paginator = LimitOffsetPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)

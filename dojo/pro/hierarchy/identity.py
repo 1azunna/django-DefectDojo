@@ -111,10 +111,7 @@ def normalize(namespace, alias_type, value):
 
 
 def can_edit(user, product):
-    return (
-        user_has_permission(user, product, Permissions.Product_Edit)
-        or user_has_permission(user, product, Permissions.Engagement_Add)
-    )
+    return user_has_permission(user, product, Permissions.Product_Edit)
 
 
 def add_alias(product, *, namespace, alias_type, value, user, origin=AliasOrigin.USER):
@@ -188,16 +185,21 @@ def resolve_asset(name, *, user, permission=Permissions.Product_View):
     """
     if not name or user is None:
         return None
-    former = set(FormerName.objects.filter(kind=FormerNameKind.ASSET_NAME, name=name,
-                                           recorded_at__gte=former_name_cutoff()).values_list("product_id", flat=True))
-    ids = former or set(_alias_candidates(name))
-    if not ids:
-        return None
-    candidates = _viewable(ids, user, permission)
-    if len(candidates) > 1:
+    former_ids = set(FormerName.objects.filter(kind=FormerNameKind.ASSET_NAME, name=name,
+                                               recorded_at__gte=former_name_cutoff()).values_list("product_id", flat=True))
+    former_candidates = _viewable(former_ids, user, permission) if former_ids else []
+    if len(former_candidates) > 1:
         raise AmbiguousNameError(_("%(name)s was a name of several assets; import by the current name or by id.")
                                  % {"name": name})
-    return candidates[0] if candidates else None
+    if former_candidates:
+        return former_candidates[0]
+
+    alias_ids = set(_alias_candidates(name))
+    alias_candidates = _viewable(alias_ids, user, permission) if alias_ids else []
+    if len(alias_candidates) > 1:
+        raise AmbiguousNameError(_("%(name)s was a name of several assets; import by the current name or by id.")
+                                 % {"name": name})
+    return alias_candidates[0] if alias_candidates else None
 
 
 def _organization_followed(product, organization_name):
@@ -210,6 +212,7 @@ def _organization_followed(product, organization_name):
 
 
 def _resolve_organization(name, user):
+    from dojo.authorization.authorization import user_has_permission  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.authorization.query_filters import get_auth_filter  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.product_type.queries import get_authorized_product_types  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
@@ -222,7 +225,10 @@ def _resolve_organization(name, user):
     if auth_filter:
         candidates = list(auth_filter(Permissions.Product_Type_View, user=user).filter(id__in=ids))
     else:
-        candidates = list(get_authorized_product_types(Permissions.Product_Type_View).filter(id__in=ids))
+        candidates = [
+            pt for pt in get_authorized_product_types(Permissions.Product_Type_View).filter(id__in=ids)
+            if user_has_permission(user, pt, Permissions.Product_Type_View)
+        ]
     if len(candidates) > 1:
         raise AmbiguousNameError(_("%(name)s was a name of several organizations; import by the current name.")
                                  % {"name": name})

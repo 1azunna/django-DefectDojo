@@ -19,6 +19,9 @@ Asset Identity settings (superusers only): Imports Follow Renames and Moves swit
             <p class="m-0 text-sm text-text-muted">
                 {% blocktrans with days=former_days %}When on, an import or reimport that names an asset or Organization by a former name, or an asset by one of its identities, goes into that asset when no asset or Organization has that name now. Former names are followed for {{ days }} days. A name several assets had is refused.{% endblocktrans %}
             </p>
+            <p class="m-0 text-sm text-text-muted">
+                {% trans "Identities of free-text types act like extra case-insensitive names that can capture auto-create imports by name (so only holders of Product_Edit may add them). The duplicate-identifier message reveals only that an identifier exists elsewhere. Former organization names are shown to asset viewers. FormerName rows are not purged and QuerySet.update() renames are not recorded." %}
+            </p>
             <label class="flex items-center gap-2">
                 <input type="checkbox" class="dd-checkbox" name="import_name_tolerance" id="id_import_name_tolerance"{% if import_name_tolerance %} checked{% endif %}>
                 <span class="font-semibold">{% trans "Imports Follow Renames and Moves" %}</span>

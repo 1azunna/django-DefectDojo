@@ -631,18 +631,23 @@ Identity itself gets no switch: Pro's `asset_aliases` flag would only hide the c
 **Build (app `pro_hierarchy`, migration 0006).**
 1. Models. `AssetAlias(product, namespace, alias_type, value, value_key, origin, created_by, created_at, updated_at)`,
    unique on (`namespace`, `alias_type`, `value_key`) across the instance; `value_key` is the normalized value (below).
+   The duplicate-identifier validation message reveals only that an identifier exists elsewhere, not which asset holds it.
    `FormerName(kind, name, product, product_type, recorded_at)` with kinds `asset_name` (the asset's earlier name),
    `asset_organization` (the name of an Organization the asset was moved out of) and `organization_name` (an
-   Organization's earlier name). `AssetIdentitySettings` singleton (pk=1) with `import_name_tolerance` (default off).
+   Organization's earlier name). FormerName rows are not purged (rows older than 180 days are ignored by resolution).
+   `AssetIdentitySettings` singleton (pk=1) with `import_name_tolerance` (default off).
    All three tracked by pghistory.
 2. Normalization (`identity.normalize`): every value is stripped; `dns` hostnames, `oci` values, `git` URLs and
    `hw_uuid` are lower-cased; a hostname loses a trailing dot; a git URL loses its scheme or `git@host:` prefix, a
    trailing `/` and `.git`; a MAC address keeps its 12 hex digits as `aa:bb:cc:dd:ee:ff` (anything else is refused);
    `purl`, `serial_number` and `cloud_instance_id` are kept as written. At most 500 characters.
+   Identities of free-text types act like extra case-insensitive names that can capture auto-create imports by name
+   (so only holders of Product_Edit may add or withdraw them).
 3. Recording former names. `signals.py` receivers (no OSS model change): the name and Organization at load time are
    remembered on the instance (`post_init`, no query); `post_save` of a renamed asset writes `asset_name`, of a moved
    asset writes `asset_organization` (one query for the old Organization's name), of a renamed Organization writes
-   `organization_name`. Recorded whether or not the switch is on.
+   `organization_name`. Recorded whether or not the switch is on. Bulk `QuerySet.update()` renames bypass model
+   signals and are not recorded.
 4. Resolver (`identity.py`), the single OSS touch point: `AutoCreateContextManager.process_import_meta_data_from_dict`
    ends with one `Pro:` line, `follow_renames_and_moves(data)`. Every by-name path calls that method before any
    lookup: the API v2 permission check, views and serializers (import, reimport), API v3 `import`, the UI import
@@ -673,7 +678,7 @@ Identity itself gets no switch: Pro's `asset_aliases` flag would only hide the c
    "Asset Identity" row: the identities as chips with their origin, or Pro's empty text, and a link to the asset's
    identity page (no new OSS template line). Page `/asset/<id>/identity`: Pro's card (help, count, origin tags, Add
    Identity form, Withdraw with Pro's confirm text) and a read-only Former Names table (name, kind, recorded,
-   expires). View: Product_View; add and withdraw: Product_Edit, checked in the views.
+   expires; former Organization names are shown to asset viewers). View: Product_View; add and withdraw: Product_Edit only, checked in the views.
 7. API (Pro's paths, ahead of the v2 router): `GET/POST /api/v2/asset_aliases/` (`?product=`), `GET/DELETE
    /api/v2/asset_aliases/<id>/`, `GET /api/v2/asset_aliases/vocabulary/`. No update. Rows only for assets the caller
    may view (others 404); writes need Product_Edit; a namespace or type outside the vocabulary is refused.

@@ -150,6 +150,22 @@ class AssetIdentityPageRbacOffTest(FreshSwitchMixin, PinnedMfaClockMixin, DojoTe
         self.client.post(withdraw)
         self.assertFalse(AssetAlias.objects.exists())
 
+    def test_api_rbac_off_member_edits_outsider_refused(self):
+        client = APIClient()
+        url = reverse("pro_api_asset_aliases")
+        body = {"product": self.asset.id, "namespace": "oci", "alias_type": "repository", "value": "reg.example.com/off"}
+        client.force_authenticate(self.outsider)
+        self.assertEqual(400, client.post(url, body, format="json").status_code)
+        client.force_authenticate(self.member)
+        response = client.post(url, body, format="json")
+        self.assertEqual(201, response.status_code, response.content)
+        alias_id = response.json()["id"]
+        detail = reverse("pro_api_asset_alias", args=[alias_id])
+        client.force_authenticate(self.outsider)
+        self.assertEqual(404, client.delete(detail).status_code)
+        client.force_authenticate(self.member)
+        self.assertEqual(204, client.delete(detail).status_code)
+
     def test_asset_page_row_shows_the_identities(self):
         self.client.force_login(self.member)
         response = self.client.get(reverse("view_product", args=[self.asset.id]))
@@ -192,19 +208,24 @@ class AssetIdentityRbacOnTest(FreshSwitchMixin, PinnedMfaClockMixin, RbacShadowM
     def test_page_reader_views_writer_edits_outsider_refused(self):
         page = reverse("pro_asset_identity", args=[self.a1.id])
         add = {"namespace": "dns", "alias_type": "hostname", "value": "new.example.com"}
+        withdraw_url = reverse("pro_asset_identity_withdraw", args=[self.a1.id, self.alias.id])
         self.client.force_login(self.outsider)
         self.assertEqual(404, self.client.get(page).status_code)
-        self.client.force_login(self.direct["Reader"])
-        response = self.client.get(page)
-        self.assertContains(response, "a1.example.com")
-        self.assertNotContains(response, "Add Identity")
-        self.assertEqual(403, self.client.post(page, add).status_code)
-        self.assertEqual(403, self.client.post(reverse("pro_asset_identity_withdraw",
-                                                       args=[self.a1.id, self.alias.id])).status_code)
-        self.client.force_login(self.direct["Writer"])
+
+        for role_name in ("Reader", "API_Importer", "Writer"):
+            self.client.force_login(self.direct[role_name])
+            response = self.client.get(page)
+            self.assertContains(response, "a1.example.com")
+            self.assertNotContains(response, "Add Identity")
+            self.assertEqual(403, self.client.post(page, add).status_code)
+            self.assertEqual(403, self.client.post(withdraw_url).status_code)
+
+        self.client.force_login(self.direct["Maintainer"])
         self.assertContains(self.client.get(page), "Add Identity")
         self.client.post(page, add)
         self.assertTrue(AssetAlias.objects.filter(product=self.a1, value_key="new.example.com").exists())
+        self.assertEqual(302, self.client.post(withdraw_url).status_code)
+        self.assertFalse(AssetAlias.objects.filter(id=self.alias.id).exists())
 
     def test_api_lists_only_viewable_assets_and_writes_need_edit(self):
         url = reverse("pro_api_asset_aliases")
@@ -219,8 +240,10 @@ class AssetIdentityRbacOnTest(FreshSwitchMixin, PinnedMfaClockMixin, RbacShadowM
 
         body = {"product": self.a1.id, "namespace": "oci", "alias_type": "repository", "value": "reg.example.com/a1"}
         self.assertEqual(403, self.api(self.direct["Reader"]).post(url, body, format="json").status_code)
+        self.assertEqual(403, self.api(self.direct["API_Importer"]).post(url, body, format="json").status_code)
+        self.assertEqual(403, self.api(self.direct["Writer"]).post(url, body, format="json").status_code)
         self.assertEqual(400, self.api(self.outsider).post(url, body, format="json").status_code)
-        response = self.api(self.direct["Writer"]).post(url, body, format="json")
+        response = self.api(self.direct["Maintainer"]).post(url, body, format="json")
         self.assertEqual(201, response.status_code, response.content)
         self.assertEqual("reg.example.com/a1", AssetAlias.objects.get(id=response.json()["id"]).value_key)
         refused = self.api(self.admin).post(url, {**body, "namespace": "connector:3"}, format="json")
@@ -229,13 +252,21 @@ class AssetIdentityRbacOnTest(FreshSwitchMixin, PinnedMfaClockMixin, RbacShadowM
         detail = reverse("pro_api_asset_alias", args=[self.alias.id])
         self.assertEqual(404, self.api(self.outsider).delete(detail).status_code)
         self.assertEqual(403, self.api(self.direct["Reader"]).delete(detail).status_code)
-        self.assertEqual(405, self.api(self.direct["Writer"]).patch(detail, {"value": "x"}, format="json").status_code)
-        self.assertEqual(204, self.api(self.direct["Writer"]).delete(detail).status_code)
+        self.assertEqual(403, self.api(self.direct["API_Importer"]).delete(detail).status_code)
+        self.assertEqual(403, self.api(self.direct["Writer"]).delete(detail).status_code)
+        self.assertEqual(405, self.api(self.direct["Maintainer"]).patch(detail, {"value": "x"}, format="json").status_code)
+        self.assertEqual(204, self.api(self.direct["Maintainer"]).delete(detail).status_code)
         self.assertFalse(AssetAlias.objects.filter(id=self.alias.id).exists())
 
         vocabulary = self.api(self.direct["Reader"]).get(reverse("pro_api_asset_alias_vocabulary")).json()
         self.assertEqual(["dns", "oci", "purl", "git", "hw", "cloud"],
                          [namespace["value"] for namespace in vocabulary["namespaces"]])
+
+    def test_api_alias_list_invalid_product_parameter_returns_400(self):
+        url = reverse("pro_api_asset_aliases")
+        response = self.api(self.admin).get(url, {"product": "not-an-int"})
+        self.assertEqual(400, response.status_code)
+        self.assertIn("product", response.json())
 
 
 class FormerNameRecordingTest(FreshSwitchMixin, DojoTestCase):
@@ -426,6 +457,24 @@ class ImportPermissionRbacOnTest(FreshSwitchMixin, PinnedMfaClockMixin, RbacShad
         with impersonate(self.direct["Reader"]):
             AutoCreateContextManager().process_import_meta_data_from_dict(data)
         self.assertEqual(self.a1.name, data["product_name"])
+
+    def test_hidden_asset_former_name_does_not_suppress_identity(self):
+        rename(self.b1, "shared-target.example.com")
+        rename(Product.objects.get(id=self.b1.id), "Asset B1 Renamed Again")
+        identity.add_alias(self.a1, namespace="dns", alias_type="hostname",
+                           value="shared-target.example.com", user=self.admin)
+        resolved = identity.resolve_asset("shared-target.example.com", user=self.direct["Reader"])
+        self.assertIsNotNone(resolved)
+        self.assertEqual(self.a1.id, resolved.id)
+
+    def test_former_organization_resolved_only_if_user_has_view_permission(self):
+        pt1 = Product_Type.objects.get(id=self.pt1.id)
+        pt1.name = "Renamed Org One"
+        pt1.save()
+        self.assertIsNone(identity._resolve_organization(self.pt1.name, self.outsider))
+        resolved = identity._resolve_organization(self.pt1.name, self.direct["Reader"])
+        self.assertIsNotNone(resolved)
+        self.assertEqual(self.pt1.id, resolved.id)
 
 
 class ConnectorAutoMapIdentityTest(FreshSwitchMixin, ConnectorWorldMixin, DojoTestCase):
