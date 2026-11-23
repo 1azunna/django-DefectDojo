@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.attack_surface.ui import views
+from dojo.pro.attack_surface.ui import governance, views
 
 urlpatterns = [
     # Pro's /ui/location/..., /ui/url/..., /ui/dependency/... and /ui/component/... pages, without the /ui prefix.
@@ -33,4 +33,12 @@ urlpatterns = [
     path("location/domains", views.domains, name="pro_domains"),
     path("location/ips", views.ip_addresses, name="pro_ip_addresses"),
     path("location/certificates", views.certificates, name="pro_certificates"),
+    # AI Governance Policies (P7 7.4), Pro's /ui/settings/ai-governance-policies.
+    path("settings/ai-governance-policies", governance.policies, name="pro_ai_governance_policies"),
+    path("settings/ai-governance-policies/new", governance.policy_add, name="pro_ai_governance_policy_add"),
+    path("settings/ai-governance-policies/evaluate", governance.evaluate, name="pro_ai_governance_evaluate"),
+    path("settings/ai-governance-policies/settings", governance.save_settings, name="pro_ai_governance_settings"),
+    path("settings/ai-governance-policies/<int:pk>", governance.policy_edit, name="pro_ai_governance_policy_edit"),
+    path("settings/ai-governance-policies/<int:pk>/delete", governance.policy_delete,
+         name="pro_ai_governance_policy_delete"),
 ]

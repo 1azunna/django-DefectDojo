@@ -255,10 +255,12 @@ def _agent_shield_section() -> NavSection:
                 keywords=("claude code", "hook", "prompt policy", "secrets", "blocklist"), hub_elsewhere=True,
                 description=_("AI coding agent guardrails: the policies Claude Code's prompts and tool calls are "
                               "checked against.")),
-        # 7.4 builds it; shown where Pro shows it (aiInventory: the users who see AI Inventory).
-        NavItem("agent_shield.governance_policies", _("AI Governance Policies"), "fa-scale-balanced", locked=True,
-                locked_title=_("Not available yet"), visible=_locations,
-                keywords=("ai governance", "authorized", "unauthorized", "shadow ai")),
+        # P7 7.4; shown where Pro shows it (aiInventory: the users who see AI Inventory), as its views check.
+        NavItem("agent_shield.governance_policies", _("AI Governance Policies"), "fa-scale-balanced",
+                ("pro_ai_governance_policies",), visible=_locations,
+                active_for=("pro_ai_governance_policy_add", "pro_ai_governance_policy_edit"),
+                keywords=("ai governance", "authorized", "unauthorized", "shadow ai"), hub_elsewhere=True,
+                description=_("Decide which AI packages are authorized; unauthorized ones raise Findings.")),
     ))
 
 

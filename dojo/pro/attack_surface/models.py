@@ -1,7 +1,8 @@
 """
 Attack Surface side tables: Pro's Dependency records (hand-entered dependencies, and the supplier and support metadata
 of any dependency), Container Image records (the images Trivy, Grype and Anchore scans were run on) and Certificate
-records (TLS certificates by SHA-256 fingerprint; nothing writes them yet), one set per Organization.
+records (TLS certificates by SHA-256 fingerprint; nothing writes them yet), one set per Organization. AI
+Governance Policies and the verdicts they give the AI Inventory's packages live here too (the end of this module).
 
 The Dependencies list is first derived from findings (each finding's component name and version, as
 ``pkg:generic/<name>@<version>``; nothing is stored for it). A ``Dependency`` row is written only when someone
@@ -23,8 +24,14 @@ from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from dojo.pro.attack_surface import oci
-from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
+from dojo.pro.attack_surface import ai, oci
+from dojo.pro.attack_surface.constants import (
+    GOVERNANCE_MATCH_MAX_LENGTH,
+    GOVERNANCE_MATCH_TYPES,
+    GOVERNANCE_SCOPES,
+    SEVERITIES,
+    SUPPORT_LEVELS,
+)
 from dojo.pro.attack_surface.purl import GENERIC, purl
 
 NAME_LENGTH = 500  # Finding.component_name
@@ -275,3 +282,84 @@ class CertificateFinding(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["certificate", "finding"],
                                                name="pro_as_certificate_finding_unique")]
+
+
+# --------------------------------------------------------------------------------------------------
+# AI Governance Policies (P7 7.4; spec: ai-sensei.md "AI Governance Policies")
+# --------------------------------------------------------------------------------------------------
+
+class AIGovernanceSettings(models.Model):
+
+    """Singleton: whether AI packages no policy has decided raise Info findings (Pro's switch, off by default)."""
+
+    needs_review_findings = models.BooleanField(_("Raise Info Findings for AI Components Needing Review"),
+                                                default=False)
+    updated = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        verbose_name = _("AI governance settings")
+        verbose_name_plural = _("AI governance settings")
+
+    def __str__(self):
+        return f"AI governance (needs review findings {'on' if self.needs_review_findings else 'off'})"
+
+    @classmethod
+    def load(cls):
+        """The singleton, unsaved when it was never configured (GET handlers must not write)."""
+        return cls.objects.order_by("id").first() or cls(needs_review_findings=False)
+
+
+class AIGovernancePolicy(models.Model):
+
+    """One decision over AI Inventory packages: which ones (scope and match), and authorized, unauthorized or review."""
+
+    name = models.CharField(_("Name"), max_length=200)
+    scope = models.CharField(_("Scope"), max_length=20, choices=GOVERNANCE_SCOPES, default="global")
+    organization = models.ForeignKey("dojo.Product_Type", null=True, blank=True, on_delete=models.CASCADE,
+                                     related_name="+")
+    asset = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    match_type = models.CharField(_("Match Type"), max_length=20, choices=GOVERNANCE_MATCH_TYPES,
+                                  default="purl_glob")
+    match_value = models.CharField(_("Match Value"), max_length=GOVERNANCE_MATCH_MAX_LENGTH)
+    decision = models.CharField(_("Decision"), max_length=20, choices=ai.AUTHORIZATIONS, default=ai.UNAUTHORIZED)
+    severity = models.CharField(_("Finding Severity"), max_length=10, blank=True, default="",
+                                choices=[(severity, severity) for severity in SEVERITIES])
+    justification = models.TextField(_("Justification"), blank=True, default="", max_length=2000)
+    enabled = models.BooleanField(_("Enabled"), default=True)
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+        verbose_name = _("AI governance policy")
+        verbose_name_plural = _("AI governance policies")
+
+    def __str__(self):
+        return self.name
+
+
+class AIComponentVerdict(models.Model):
+
+    """The decision the policies made about one AI package of one asset, at the last evaluation."""
+
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=NAME_LENGTH)  # the normalized catalog name (ai.normalize)
+    decision = models.CharField(max_length=20, choices=ai.AUTHORIZATIONS)
+    policy = models.ForeignKey(AIGovernancePolicy, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="verdicts")
+    policy_name = models.CharField(max_length=200, blank=True, default="")
+    severity = models.CharField(max_length=10, blank=True, default="")
+    versions = models.CharField(max_length=2000, blank=True, default="")  # the versions the decision covers
+    evaluated_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["product", "name"], name="pro_as_ai_verdict_unique")]
+
+    def __str__(self):
+        return f"{self.name}: {self.decision}"

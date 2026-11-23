@@ -63,6 +63,7 @@ from dojo.pro.archived import live
 from dojo.pro.attack_surface import ai
 from dojo.pro.attack_surface.constants import MAX_FORM_OPTIONS, MAX_MONTHS, SEVERITIES, SUPPORT_LEVEL_NOT_SET
 from dojo.pro.attack_surface.models import (
+    AIComponentVerdict,
     Certificate,
     CertificateAsset,
     CertificateFinding,
@@ -1220,9 +1221,9 @@ def certificate_rows(user, *, search="", conditions=(), order=None):
 # AI Inventory (the user's findings whose component is a package of the AI catalog)
 # --------------------------------------------------------------------------------------------------
 # One row per (asset, catalog package): the user's findings on that asset whose component name, normalized as
-# ai.normalize does, is a catalog key. Kind is always AI Package (the only kind this edition can detect) and the
-# authorization always Needs Review (there are no AI governance policies to decide it; Pro treats a component no
-# policy has evaluated the same way). Source Ref is the branch or commit of the newest such finding's test (else its
+# ai.normalize does, is a catalog key. Kind is always AI Package (the only kind this edition can detect). The
+# authorization is the asset's AIComponentVerdict for the package (P7 7.4), or Needs Review when it has none yet (Pro
+# treats a component no policy has evaluated the same way). Source Ref is the branch or commit of the newest such finding's test (else its
 # engagement's) that has one.
 
 AI_FIELDS = {
@@ -1250,12 +1251,16 @@ def _catalog_case(index):
                 default=Value(""), output_field=CharField())
 
 
-def ai_findings(user):
-    """The user's findings whose normalized component name is a catalog package."""
+def with_ai_name(findings):
+    """``findings`` whose normalized component name is a catalog package, annotated with it as ``ai_name``."""
     normalized = Lower(Func(Trim("component_name"), Value(ai.SEPARATORS_SQL), Value("-"), Value("g"),
                             function="regexp_replace", output_field=CharField()))
-    return (live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by()
-            .annotate(ai_name=normalized).filter(ai_name__in=list(ai.CATALOG)))
+    return findings.order_by().annotate(ai_name=normalized).filter(ai_name__in=list(ai.CATALOG))
+
+
+def ai_findings(user):
+    """The user's findings whose normalized component name is a catalog package."""
+    return with_ai_name(live(get_authorized_findings(Permissions.Finding_View, user=user)))
 
 
 def ai_rows(user, *, search="", conditions=(), order=None, shadow=False):
@@ -1263,8 +1268,11 @@ def ai_rows(user, *, search="", conditions=(), order=None, shadow=False):
     source_ref = Coalesce(NullIf("test__commit_hash", Value("")), NullIf("test__branch_tag", Value("")),
                           NullIf("test__engagement__commit_hash", Value("")),
                           NullIf("test__engagement__branch_tag", Value("")), output_field=CharField())
+    verdict = AIComponentVerdict.objects.filter(product_id=OuterRef("test__engagement__product_id"),
+                                                name=OuterRef("ai_name")).values("decision")[:1]
     rows = (ai_findings(user)
-            .annotate(kind=Value(ai.AI_PACKAGE), authorization=Value(ai.NEEDS_REVIEW),
+            .annotate(kind=Value(ai.AI_PACKAGE),
+                      authorization=Coalesce(Subquery(verdict), Value(ai.NEEDS_REVIEW), output_field=CharField()),
                       provider=_catalog_case(0), category=_catalog_case(1), ref=source_ref)
             .values("ai_name", "kind", "authorization", "provider", "category", "test__engagement__product_id",
                     "test__engagement__product__name", "test__engagement__product__prod_type__name")
@@ -1290,11 +1298,24 @@ def ai_summary(user):
     The summary tiles: the user's AI packages per authorization, and the AI Provider Keys (the user's active findings
     tagged ai-secret). Kinds this edition cannot detect are not counted here: the page shows them unavailable.
     """
-    packages = ai_rows(user)[0].count()
+    counts = ai_rows(user)[0].order_by().aggregate(
+        packages=Count("ai_name"),
+        **{decision: Count("ai_name", filter=Q(authorization=decision)) for decision, _label in ai.AUTHORIZATIONS})
     keys = (live(get_authorized_findings(Permissions.Finding_View, user=user))
             .filter(active=True, tags__name=ai.AI_SECRET_TAG).count())
     return {
-        "packages": packages,
-        "authorization": {ai.AUTHORIZED: 0, ai.UNAUTHORIZED: 0, ai.NEEDS_REVIEW: packages},
+        "packages": counts["packages"],
+        "authorization": {decision: counts[decision] for decision, _label in ai.AUTHORIZATIONS},
         "ai_keys": keys,
     }
+
+
+def ai_verdicts(rows):
+    """{(product id, package): verdict} for the given inventory rows, in one query (the decision panel)."""
+    pairs = Q()
+    for row in rows:
+        pairs |= Q(product_id=row["test__engagement__product_id"], name=row["ai_name"])
+    if not pairs:
+        return {}
+    return {(verdict.product_id, verdict.name): verdict
+            for verdict in AIComponentVerdict.objects.filter(pairs).select_related("policy")}

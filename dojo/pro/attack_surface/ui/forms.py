@@ -1,7 +1,7 @@
 """
 Pro's URL form (New URL / Edit URL): Assets, Findings, Protocol, Host, Port, Path, Query, Fragment, User Info, Tags;
 Pro's Dependency form (New Dependency / Edit Dependency) and its bulk "Set Support Metadata" form; Pro's Link
-Repository dialog on a container image.
+Repository dialog on a container image; the AI Governance Policy form and its needs review switch (P7 7.4).
 
 The Assets and Findings choices are validated against querysets scoped to the user (an id from elsewhere is an
 invalid choice); the template renders a bounded set of options (``queries.product_options`` /
@@ -14,16 +14,28 @@ from django import forms
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.labels import get_labels
 from dojo.models import Finding, Product, Product_Type
-from dojo.pro.attack_surface import oci, queries
-from dojo.pro.attack_surface.constants import SUPPORT_LEVELS
-from dojo.pro.attack_surface.models import IDENTITY_FIELDS, NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
+from dojo.pro.archived import live
+from dojo.pro.attack_surface import ai, governance, oci, queries
+from dojo.pro.attack_surface.constants import SEVERITIES, SUPPORT_LEVELS
+from dojo.pro.attack_surface.models import (
+    IDENTITY_FIELDS,
+    NAME_LENGTH,
+    PART_LENGTH,
+    VERSION_LENGTH,
+    AIGovernancePolicy,
+    AIGovernanceSettings,
+)
 from dojo.pro.attack_surface.purl import GENERIC
 from dojo.pro.attack_surface.services import SUPPORT_FIELDS
+from dojo.product.queries import get_authorized_products
+from dojo.product_type.queries import get_authorized_product_types
 from dojo.url.models import URL
 from dojo.validators import tag_validator
 
+GOVERNANCE_PURL_PREFIX = "pkg:generic/"
 MAX_TAGS = 50
 MAX_TAG_LENGTH = 100
 CHOICE_ERRORS = {
@@ -231,3 +243,75 @@ class LinkRepositoryForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["product"].queryset = queries.repository_choices(user, image)
         self.fields["product"].label = get_labels().ASSET_LABEL
+
+
+class GovernancePolicyForm(forms.ModelForm):
+
+    """
+    New / Edit AI Governance Policy (P7 7.4). The organization and asset choices are the ones the user may edit
+    (Product_Type_Edit / Product_Edit), so a scope the user cannot change is an invalid choice; a global policy is
+    a superuser's. The fields a scope or decision does not use are cleared.
+    """
+
+    class Meta:
+        model = AIGovernancePolicy
+        fields = ("name", "scope", "organization", "asset", "match_type", "match_value", "decision", "severity",
+                  "justification", "enabled")
+
+    def __init__(self, *args, user, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.user = user
+        self.fields["organization"].queryset = editable_organizations(user)
+        self.fields["asset"].queryset = editable_assets(user)
+        for name in ("organization", "asset"):
+            self.fields[name].error_messages.update(CHOICE_ERRORS)
+        self.fields["severity"].choices = [("", _("Default for Kind"))] + [(s, s) for s in SEVERITIES]
+
+    def clean_match_value(self):
+        return (self.cleaned_data.get("match_value") or "").strip()
+
+    def clean(self):
+        cleaned = super().clean()
+        scope, match_type, value = cleaned.get("scope"), cleaned.get("match_type"), cleaned.get("match_value", "")
+        if scope == "global" and not self.user.is_superuser:
+            self.add_error("scope", _("Only a superuser can create or change a global policy."))
+        for field, needed in (("organization", "organization"), ("asset", "asset")):
+            if scope == needed and not cleaned.get(field) and field not in self.errors:
+                self.add_error(field, _("Choose the %(scope)s this policy applies to.") % {"scope": field})
+            if scope != needed:
+                cleaned[field] = None
+        if match_type in {"purl", "purl_glob"}:
+            if not governance.canonical(value).startswith(GOVERNANCE_PURL_PREFIX):
+                self.add_error("match_value", _(
+                    "This edition's AI Inventory knows a package by name only: write it as pkg:generic/<name>, "
+                    "optionally @<version>."))
+        elif match_type == "category":
+            categories = {governance.canonical(key): key for key, _label in ai.CATEGORIES}
+            if governance.canonical(value) not in categories:
+                self.add_error("match_value", _("Choose one of the AI categories."))
+            else:
+                cleaned["match_value"] = categories[governance.canonical(value)]
+        elif match_type == "provider":
+            providers = {governance.canonical(provider): provider for provider in ai.PROVIDERS}
+            if governance.canonical(value) not in providers:
+                self.add_error("match_value", _("Choose one of the providers."))
+            else:
+                cleaned["match_value"] = providers[governance.canonical(value)]
+        if cleaned.get("decision") != ai.UNAUTHORIZED:
+            cleaned["severity"] = ""
+        return cleaned
+
+
+class GovernanceSettingsForm(forms.ModelForm):
+
+    class Meta:
+        model = AIGovernanceSettings
+        fields = ("needs_review_findings",)
+
+
+def editable_organizations(user):
+    return live(get_authorized_product_types(Permissions.Product_Type_Edit)).order_by("name", "id")
+
+
+def editable_assets(user):
+    return live(get_authorized_products(Permissions.Product_Edit, user)).order_by("name", "id")

@@ -1369,6 +1369,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.ai_guardrails.tasks.purge_prompt_events",
         "schedule": crontab(hour=5, minute=45),
     },
+    "pro-ai-governance-nightly": {  # Pro: AI Governance Policies, re-decide every asset's AI packages (P7 7.4)
+        "task": "dojo.pro.attack_surface.tasks.evaluate_ai_governance",
+        "schedule": crontab(hour=6, minute=0),
+    },
     "pro-mcp-oauth-purge-clients": {
         "task": "dojo.pro.mcp_oauth.tasks.purge_expired_clients",
         "schedule": crontab(hour=5, minute=0),

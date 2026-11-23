@@ -1,0 +1,99 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}New / Edit AI Governance Policy (P7 7.4, ui/governance._form_page). The organizations and assets offered are the ones the user may edit.{% endcomment %}
+{% block pro_page_key %}ai-governance-policy-form{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-balanced{% endblock %}
+{% block pro_title %}{{ title }}{% endblock %}
+{% block pro_subtitle %}{% trans "Unauthorized components become findings. The most specific policy wins, and a component no enabled policy matches needs review." %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{{ title }}">
+    <div class="dd-card__body">
+        <form method="post" class="flex flex-col gap-4" novalidate>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.name.id_for_label }}">{{ form.name.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                <input type="text" class="dd-input w-full" id="{{ form.name.id_for_label }}" name="{{ form.name.html_name }}" value="{{ form.name.value|default:'' }}" maxlength="200" required>
+                {% for error in form.name.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.scope.id_for_label }}">{{ form.scope.label }}</label>
+                    <select id="{{ form.scope.id_for_label }}" name="{{ form.scope.html_name }}" class="dd-select w-full" data-dd-search="false" aria-describedby="pro-gv-scope-help">
+                        {% for value, label in form.scope.field.choices %}<option value="{{ value }}"{% if value == form.scope.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.scope.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.organization.id_for_label }}">{% trans "Organization" %} <span class="text-sm text-text-muted">({% trans "Organization scope" %})</span></label>
+                    <select id="{{ form.organization.id_for_label }}" name="{{ form.organization.html_name }}" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Choose an Organization' %}">
+                        <option value=""></option>
+                        {% for id, name in organizations %}<option value="{{ id }}"{% if id|stringformat:"s" == form.organization.value|stringformat:"s" %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.organization.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.asset.id_for_label }}">{% trans "Asset" %} <span class="text-sm text-text-muted">({% trans "Asset scope" %})</span></label>
+                    <select id="{{ form.asset.id_for_label }}" name="{{ form.asset.html_name }}" class="dd-select w-full" data-dd-search="true" data-placeholder="{% trans 'Choose an Asset' %}">
+                        <option value=""></option>
+                        {% for id, name in assets %}<option value="{{ id }}"{% if id|stringformat:"s" == form.asset.value|stringformat:"s" %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.asset.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <small class="text-text-muted -mt-2" id="pro-gv-scope-help">{% trans "Global applies to every asset (superusers only). An organization policy applies to every asset in that organization, and an asset policy to that asset only. When several policies match, the most specific scope wins." %}</small>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.match_type.id_for_label }}">{{ form.match_type.label }}</label>
+                    <select id="{{ form.match_type.id_for_label }}" name="{{ form.match_type.html_name }}" class="dd-select w-full" data-dd-search="false">
+                        {% for value, label in form.match_type.field.choices %}<option value="{{ value }}"{% if value == form.match_type.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.match_type.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2 md:col-span-2">
+                    <label class="font-medium" for="{{ form.match_value.id_for_label }}">{{ form.match_value.label }} <i class="text-[color:var(--dd-danger)]" aria-hidden="true">*</i><span class="sr-only">{% trans "(required)" %}</span></label>
+                    <input type="text" class="dd-input w-full font-mono" id="{{ form.match_value.id_for_label }}" name="{{ form.match_value.html_name }}" value="{{ form.match_value.value|default:'' }}" maxlength="255" list="pro-gv-match-values" aria-describedby="pro-gv-match-help" required>
+                    <datalist id="pro-gv-match-values">
+                        {% for key, label in categories %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+                        {% for provider in providers %}<option value="{{ provider }}"></option>{% endfor %}
+                    </datalist>
+                    <small class="text-text-muted" id="pro-gv-match-help">{% trans "Exact Package URL: pkg:generic/openai (every version) or pkg:generic/openai@1.3.0. Package URL Pattern: * and ? over the same, for example pkg:generic/langchain* or pkg:generic/openai@0.*. AI Category or Provider: one of the listed values." %}</small>
+                    {% for error in form.match_value.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.decision.id_for_label }}">{{ form.decision.label }}</label>
+                    <select id="{{ form.decision.id_for_label }}" name="{{ form.decision.html_name }}" class="dd-select w-full" data-dd-search="false">
+                        {% for value, label in form.decision.field.choices %}<option value="{{ value }}"{% if value == form.decision.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    {% for error in form.decision.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="font-medium" for="{{ form.severity.id_for_label }}">{{ form.severity.label }}</label>
+                    <select id="{{ form.severity.id_for_label }}" name="{{ form.severity.html_name }}" class="dd-select w-full" data-dd-search="false" aria-describedby="pro-gv-severity-help">
+                        {% for value, label in form.severity.field.choices %}<option value="{{ value }}"{% if value == form.severity.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                    <small class="text-text-muted" id="pro-gv-severity-help">{% trans "Severity of the Finding an unauthorized component raises. Default for Kind is Medium for AI packages." %}</small>
+                    {% for error in form.severity.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+                </div>
+            </div>
+            <div class="flex flex-col gap-2">
+                <label class="font-medium" for="{{ form.justification.id_for_label }}">{{ form.justification.label }}</label>
+                <textarea class="dd-input w-full" rows="3" maxlength="2000" id="{{ form.justification.id_for_label }}" name="{{ form.justification.html_name }}" aria-describedby="pro-gv-justification-help">{{ form.justification.value|default:'' }}</textarea>
+                <small class="text-text-muted" id="pro-gv-justification-help">{% trans "Why this decision was made. Shown on the verdict and in the Finding description." %}</small>
+                {% for error in form.justification.errors %}<small class="dd-field-error">{{ error }}</small>{% endfor %}
+            </div>
+            <label class="inline-flex items-center gap-2" for="{{ form.enabled.id_for_label }}">
+                <input type="checkbox" class="dd-checkbox" id="{{ form.enabled.id_for_label }}" name="{{ form.enabled.html_name }}"{% if form.enabled.value %} checked{% endif %}> {{ form.enabled.label }}
+            </label>
+            <div class="flex flex-wrap gap-2">
+                <button type="submit" class="dd-btn dd-btn--primary">{% trans "Submit" %}</button>
+                <a class="dd-btn dd-btn--text" href="{% url 'pro_ai_governance_policies' %}">{% trans "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+</section>
+{% endblock %}

@@ -2,23 +2,23 @@
 {% load i18n static humanize display_tags %}
 {% comment %}
 AI Inventory (Pro's AllAiInventory): the summary tiles, the authorization pills with Shadow AI Only, and the inventory
-table with its decision panel. This edition has no AI inventory scanner and no AI governance policies, so the one kind
-it can show is the AI Package (a finding whose component is a package of dojo/pro/attack_surface/ai.py's catalog), every
-other kind's tile is unavailable, and every component is undecided (Needs Review), as Pro treats a component no policy
-has evaluated. AI Governance Policies is locked.
+table with its decision panel. This edition has no AI inventory scanner, so the one kind it can show is the AI Package
+(a finding whose component is a package of dojo/pro/attack_surface/ai.py's catalog) and every other kind's tile is
+unavailable. Each package shows the verdict the AI Governance Policies gave it at the last evaluation (P7 7.4); one not
+evaluated yet is Needs Review, as Pro treats a component no policy has decided.
 {% endcomment %}
 {% block pro_page_key %}attack-surface-ai-inventory{% endblock %}
 {% block pro_icon %}fa-solid fa-robot{% endblock %}
 {% block pro_title %}{% trans "AI Inventory" %}{% endblock %}
 {% block pro_actions %}
-    <span class="dd-btn dd-btn--secondary opacity-60 cursor-not-allowed" aria-disabled="true" title="{% trans 'Not available in this edition' %}"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> {% trans "AI Governance Policies" %} <span class="dd-tag dd-tag--sm dd-tag--locked"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Locked" %}</span></span>
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_ai_governance_policies' %}"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> {% trans "AI Governance Policies" %}</a>
     <a class="dd-btn dd-btn--secondary dd-btn--icon" href="{{ request.get_full_path }}" title="{% trans 'Refresh' %}" aria-label="{% trans 'Refresh' %}"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></a>
 {% endblock %}
 {% block pro_content %}
 <section class="dd-card" aria-label="{% trans 'AI Inventory' %}">
     <div class="dd-card__body flex flex-col gap-3">
         <p class="m-0">{% trans "The AI in the code and on developer machines: coding assistants and their rules files, MCP servers, models, AI packages, AI service endpoints, agent skills and agent extensions, with the decision the policies make about each one." %}</p>
-        <p class="m-0 text-sm text-text-muted">{% trans "This edition has no AI inventory scanner: it lists the AI packages that scanners reported findings on (a finding's component is a known AI SDK, agent framework or ML library). The other kinds cannot be detected, and with no AI governance policy every package still needs review." %}</p>
+        <p class="m-0 text-sm text-text-muted">{% trans "This edition has no AI inventory scanner: it lists the AI packages that scanners reported findings on (a finding's component is a known AI SDK, agent framework or ML library). The other kinds cannot be detected. The AI Governance Policies decide each package; one they have not evaluated yet needs review." %}</p>
         <div class="dd-grid dd-grid--kpis" data-ai-tiles>
             {% for tile in tiles %}
                 {% if tile.value is None %}
@@ -47,7 +47,7 @@ has evaluated. AI Governance Policies is locked.
         </div>
         <div class="flex flex-wrap items-center gap-2" data-ai-pills>
             {% for pill in pills %}
-                <a class="dd-tag {{ pill.tag }}{% if pill.active %} ring-2 ring-current{% endif %}" href="{{ pill.href }}" data-ai-pill="{{ pill.key }}"{% if pill.key != "needs_review" %} title="{% trans 'No AI governance policy exists in this edition, so no component is decided.' %}"{% else %} title="{% trans 'Not evaluated yet. It is treated as needing review until a policy decides it.' %}"{% endif %}>{{ pill.label }}: {{ pill.value|intcomma }}</a>
+                <a class="dd-tag {{ pill.tag }}{% if pill.active %} ring-2 ring-current{% endif %}" href="{{ pill.href }}" data-ai-pill="{{ pill.key }}" title="{% if pill.key == "needs_review" %}{% trans 'No enabled policy decides these, or they were not evaluated yet.' %}{% else %}{% trans 'As the AI Governance Policies decided at the last evaluation.' %}{% endif %}">{{ pill.label }}: {{ pill.value|intcomma }}</a>
             {% endfor %}
             <span class="flex-1"></span>
             <a class="dd-btn dd-btn--text dd-btn--sm" href="{{ shadow_href }}" role="switch" aria-checked="{{ shadow|yesno:'true,false' }}" data-ai-shadow><i class="fa-regular {% if shadow %}fa-square-check{% else %}fa-square{% endif %}" aria-hidden="true"></i> {% trans "Shadow AI Only" %}</a>
@@ -87,7 +87,8 @@ has evaluated. AI Governance Policies is locked.
                                     <div class="dd-menu absolute left-0 mt-1 w-[24rem] max-w-[80vw] p-3 flex flex-col gap-2 whitespace-normal" data-ai-why>
                                         <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
                                             <dt class="font-semibold">{% trans "Decision" %}</dt><dd class="m-0"><span class="dd-tag dd-tag--sm {{ row.authorization_tag }}">{{ row.authorization_label }}</span></dd>
-                                            <dt class="font-semibold">{% trans "Policy" %}</dt><dd class="m-0">{% trans "Not evaluated yet. It is treated as needing review until a policy decides it." %}</dd>
+                                            <dt class="font-semibold">{% trans "Policy" %}</dt><dd class="m-0">{% if row.verdict_policy %}{{ row.verdict_policy }}{% if row.verdict_justification %}<span class="block text-text-muted">{{ row.verdict_justification }}</span>{% endif %}{% elif row.verdict_evaluated %}{% trans "No enabled policy matches it, so it needs review." %}{% else %}{% trans "Not evaluated yet. It is treated as needing review until a policy decides it." %}{% endif %}</dd>
+                                            {% if row.verdict_versions %}<dt class="font-semibold">{% trans "Versions Decided" %}</dt><dd class="m-0">{{ row.verdict_versions }}</dd>{% endif %}
                                             <dt class="font-semibold">{% trans "Match" %}</dt><dd class="m-0">{% trans "Component name" %}: <code>{{ row.ai_name }}</code></dd>
                                         </dl>
                                     </div>

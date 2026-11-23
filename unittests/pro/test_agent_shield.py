@@ -117,21 +117,22 @@ class AgentShieldNavTest(AgentShieldWorld):
         items = self.items(self.admin)
         self.assertEqual(SECTION_ITEMS, list(items))
         self.assertEqual("Agent Shield", self.nav(self.admin)["sections"][sections.index("agent_shield")]["label"])
-        self.assertTrue(items["agent_shield.governance_policies"]["locked"])
-        self.assertEqual("Not available yet", items["agent_shield.governance_policies"]["tag_title"])
-        self.assertIsNone(items["agent_shield.governance_policies"]["href"])
+        # 7.4 replaced the locked placeholder with the real page.
+        self.assertFalse(items["agent_shield.governance_policies"]["locked"])
+        self.assertEqual("/settings/ai-governance-policies", items["agent_shield.governance_policies"]["href"])
         self.assertEqual("beta", items["agent_shield.overview"]["tag"])
         self.client.force_login(self.admin)
-        for key in SECTION_ITEMS[:-1]:
+        for key in SECTION_ITEMS:
             with self.subTest(item=key):
                 self.assertEqual(200, self.client.get(items[key]["href"]).status_code)
 
-    def test_ai_inventory_viewer_sees_overview_inventory_targets_and_the_placeholder(self):
+    def test_ai_inventory_viewer_sees_overview_inventory_targets_and_governance_policies(self):
         items = self.items(self.viewer)
         self.assertEqual(["agent_shield.overview", "agent_shield.ai_inventory", "agent_shield.agent_targets",
                           "agent_shield.governance_policies"], list(items))
         self.client.force_login(self.viewer)
-        for key in ("agent_shield.overview", "agent_shield.ai_inventory", "agent_shield.agent_targets"):
+        for key in ("agent_shield.overview", "agent_shield.ai_inventory", "agent_shield.agent_targets",
+                    "agent_shield.governance_policies"):
             with self.subTest(item=key):
                 self.assertEqual(200, self.client.get(items[key]["href"]).status_code)
         for name in ("pro_ai_guardrails_activity", "pro_ai_guardrails"):
@@ -263,7 +264,8 @@ class AgentShieldOverviewTest(PinnedMfaClockMixin, AgentShieldWorld):
                 self.assertTrue(tiles[key]["reason"])
         pillars = {pillar["key"]: pillar for pillar in self.get(self.admin, "pro_agent_shield").context["pillars"]}
         self.assertEqual(["posture", "test", "govern"], list(pillars))
-        for key, pillar in pillars.items():
+        # Govern is a count since 7.4 (AgentShieldOverviewTest.test_govern_counts_the_viewers_unauthorized_packages).
+        for key, pillar in ((key, pillars[key]) for key in ("posture", "test")):
             with self.subTest(pillar=key):
                 self.assertIsNone(pillar["value"])
                 self.assertTrue(pillar["reason"])
@@ -288,6 +290,22 @@ class AgentShieldOverviewTest(PinnedMfaClockMixin, AgentShieldWorld):
             with self.subTest(tile=key, timeout=True):
                 self.assertIsNone(tiles[key]["value"])
                 self.assertEqual("The AI Inventory took too long to count.", tiles[key]["reason"])
+
+    def test_govern_counts_the_viewers_unauthorized_packages(self):
+        from dojo.pro.attack_surface.models import AIComponentVerdict  # noqa: PLC0415 -- this test only
+
+        for product, name in ((self.alpha, "openai"), (self.alpha, "langchain-core"), (self.hidden, "torch")):
+            AIComponentVerdict.objects.create(product=product, name=name, decision=ai.UNAUTHORIZED,
+                                              evaluated_at=timezone.now())
+        counts = {}
+        for user in (self.admin, self.viewer, self.outsider):
+            pillars = {p["key"]: p for p in self.get(user, "pro_agent_shield").context["pillars"]}
+            counts[user.username] = pillars["govern"]["value"]
+        self.assertEqual({"as-admin": 3, "as-viewer": 2, "as-outsider": 0}, counts)
+        with override_settings(V3_FEATURE_LOCATIONS=False):
+            pillars = {p["key"]: p for p in self.get(self.admin, "pro_agent_shield").context["pillars"]}
+        self.assertIsNone(pillars["govern"]["value"])
+        self.assertEqual("AI Inventory is off while Locations is off.", pillars["govern"]["reason"])
 
     def test_empty_state_only_for_a_superuser_with_nothing_seen(self):
         with override_settings(V3_FEATURE_LOCATIONS=False):

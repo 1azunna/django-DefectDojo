@@ -903,7 +903,13 @@ def ai_inventory(request):
     shadow = request.GET.get("shadow") == "true"
     context = _list_context(request, ai_columns(), queries.ai_rows, queries.DEFAULT_AI_ORDER, _("AI Inventory"),
                             shadow=shadow)
+    verdicts = queries.ai_verdicts(context["page"].object_list)
     for row in context["page"].object_list:
+        verdict = verdicts.get((row["test__engagement__product_id"], row["ai_name"]))
+        row["verdict_evaluated"] = verdict is not None
+        row["verdict_policy"] = verdict.policy_name if verdict else ""
+        row["verdict_justification"] = verdict.policy.justification if verdict and verdict.policy else ""
+        row["verdict_versions"] = verdict.versions if verdict else ""
         row["kind_label"] = ai.KIND_LABELS.get(row["kind"], row["kind"])
         row["category_label"] = ai.CATEGORY_LABELS.get(row["category"], row["category"])
         row["authorization_label"] = ai.AUTHORIZATION_LABELS.get(row["authorization"], row["authorization"])

@@ -78,3 +78,20 @@ IMAGE_SCAN_TYPES = frozenset({"Trivy Scan", "Anchore Grype", "Anchore Grype deta
                               "Anchore Enterprise Policy Check"})
 # Distinct images one capture records (the hook already keeps at most hooks.MAX_IMAGES_PER_IMPORT per import pass).
 MAX_IMAGES_PER_CAPTURE = 50
+
+# AI Governance Policies (P7 7.4; spec: ai-sensei.md "AI Governance Policies").
+GOVERNANCE_SCAN_TYPE = "AI Governance"  # the test type and title of each asset's governance test
+GOVERNANCE_ENGAGEMENT = "AI Governance"  # the engagement that holds it, one per asset
+GOVERNANCE_SCOPES = (("global", _("Global")), ("organization", _("Organization")), ("asset", _("Asset")))
+# Pro's match types, over the Package URL this edition gives a component (pkg:generic/<name>[@<version>]).
+GOVERNANCE_MATCH_TYPES = (
+    ("purl", _("Exact Package URL")),
+    ("purl_glob", _("Package URL Pattern")),
+    ("provider", _("Provider")),
+    ("category", _("AI Category")),
+)
+GOVERNANCE_SEVERITY_DEFAULT = "Medium"  # Pro's "Default for Kind" for AI packages
+GOVERNANCE_NEEDS_REVIEW_SEVERITY = "Info"
+GOVERNANCE_MATCH_MAX_LENGTH = 255
+MAX_GOVERNANCE_POLICIES = 500
+GOVERNANCE_DOCUMENTATION_URL = "https://docs.defectdojo.com/"

@@ -1,0 +1,107 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n humanize %}
+{% comment %}
+AI Governance Policies (P7 7.4, ui/governance.policies): Pro's policy list, its needs review switch and Re-evaluate All.
+Rows are the policies the viewer may see; VERDICTS counts verdicts on assets they can view.
+{% endcomment %}
+{% block pro_page_key %}ai-governance-policies{% endblock %}
+{% block pro_icon %}fa-solid fa-scale-balanced{% endblock %}
+{% block pro_title %}{% trans "AI Governance Policies" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Policies mark each AI component authorized, unauthorized or needing review." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--text" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+    <a class="dd-btn dd-btn--secondary" href="{% url 'pro_ai_inventory' %}"><i class="fa-solid fa-robot" aria-hidden="true"></i> {% trans "AI Inventory" %}</a>
+    {% if request.user.is_superuser %}
+        <form method="post" action="{% url 'pro_ai_governance_evaluate' %}" class="inline">
+            {% csrf_token %}
+            <button type="submit" class="dd-btn dd-btn--secondary"><i class="fa-solid fa-rotate" aria-hidden="true"></i> {% trans "Re-evaluate All" %}</button>
+        </form>
+    {% endif %}
+    <a class="dd-btn dd-btn--primary" href="{% url 'pro_ai_governance_policy_add' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Policy" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-gv-switch-title">
+    <div class="dd-card__body flex flex-col gap-2">
+        <p class="m-0">{% trans "Unauthorized components become Findings. Components no enabled policy matches need review." %}</p>
+        {% if request.user.is_superuser %}
+            <form method="post" action="{% url 'pro_ai_governance_settings' %}" class="flex flex-wrap items-center gap-3">
+                {% csrf_token %}
+                <label class="inline-flex items-center gap-2 font-medium" id="pro-gv-switch-title" for="pro-gv-needs-review">
+                    <input type="checkbox" class="dd-checkbox" id="pro-gv-needs-review" name="needs_review_findings"{% if settings.needs_review_findings %} checked{% endif %} aria-describedby="pro-gv-switch-help">
+                    {% trans "Raise Info Findings for AI Components Needing Review" %}
+                </label>
+                <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm">{% trans "Save" %}</button>
+            </form>
+        {% else %}
+            <p class="m-0 font-medium" id="pro-gv-switch-title">{% trans "Raise Info Findings for AI Components Needing Review" %}: {% if settings.needs_review_findings %}{% trans "On" %}{% else %}{% trans "Off" %}{% endif %}</p>
+        {% endif %}
+        <small class="text-text-muted" id="pro-gv-switch-help">{% trans "When on, every AI component no policy has decided raises an Info Finding, so undecided AI shows up in the Findings workflow. When off, only unauthorized components raise Findings." %}</small>
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-gv-policies-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-gv-policies-title">{% trans "Policies" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0 text-sm text-text-muted">{% trans "Global applies to every asset. An organization policy applies to every asset in that organization, and an asset policy to that asset only. When several policies match, the most specific scope wins; within one scope an exact Package URL beats a pattern, a pattern beats a provider and a provider beats a category; then Unauthorized beats Needs Review beats Authorized." %}</p>
+        <div class="dd-table-wrap relative">
+            <table class="dd-table">
+                <thead><tr>
+                    <th scope="col">{% trans "Name" %}</th>
+                    <th scope="col">{% trans "Scope" %}</th>
+                    <th scope="col">{% trans "Match" %}</th>
+                    <th scope="col">{% trans "Decision" %}</th>
+                    <th scope="col">{% trans "Severity" %}</th>
+                    <th scope="col">{% trans "Enabled" %}</th>
+                    <th scope="col" class="text-right">{% trans "Verdicts" %}</th>
+                    <th scope="col">{% trans "Updated" %}</th>
+                    <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                </tr></thead>
+                <tbody>
+                    {% for row in rows %}{% with policy=row.policy %}
+                        <tr data-gv-policy="{{ policy.id }}">
+                            <td>{% if row.editable %}<a href="{% url 'pro_ai_governance_policy_edit' policy.id %}">{{ policy.name }}</a>{% else %}{{ policy.name }}{% endif %}</td>
+                            <td>{% if policy.scope == "organization" %}{% blocktrans with name=policy.organization.name %}Organization: {{ name }}{% endblocktrans %}{% elif policy.scope == "asset" %}{% blocktrans with name=policy.asset.name %}Asset: {{ name }}{% endblocktrans %}{% else %}{% trans "Global" %}{% endif %}</td>
+                            <td class="max-w-[22rem]"><span class="block text-xs text-text-muted">{{ row.match_label }}</span><code class="font-mono text-xs break-all">{{ row.match_display }}</code></td>
+                            <td><span class="dd-tag dd-tag--sm {{ row.decision_tag }}">{{ row.decision_label }}</span></td>
+                            <td>{% if policy.decision == "unauthorized" %}{% if policy.severity %}{{ policy.severity }}{% else %}<span class="text-text-muted">{% trans "Default for Kind" %}</span>{% endif %}{% endif %}</td>
+                            <td>{% if policy.enabled %}{% trans "Yes" %}{% else %}<span class="text-text-muted">{% trans "No" %}</span>{% endif %}</td>
+                            <td class="text-right">{{ row.verdicts|intcomma }}</td>
+                            <td class="whitespace-nowrap">{{ policy.updated|date:"M. d, Y" }}</td>
+                            <td class="whitespace-nowrap">
+                                {% if row.editable %}
+                                    <a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% url 'pro_ai_governance_policy_edit' policy.id %}" aria-label="{% blocktrans with name=policy.name %}Edit {{ name }}{% endblocktrans %}"><i class="fa-solid fa-pen" aria-hidden="true"></i></a>
+                                    <form method="post" action="{% url 'pro_ai_governance_policy_delete' policy.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this policy? Components it decided are re-evaluated against the policies that remain." %}');">
+                                        {% csrf_token %}
+                                        <button type="submit" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-label="{% blocktrans with name=policy.name %}Delete {{ name }}{% endblocktrans %}"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+                                    </form>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endwith %}{% empty %}
+                        <tr><td colspan="9">
+                            <div class="dd-empty">
+                                <i class="fa-solid fa-scale-balanced dd-empty__icon" aria-hidden="true"></i>
+                                <p class="dd-empty__title">{% trans "No policies found." %}</p>
+                                <p class="dd-empty__text">{% trans "Every AI package needs review until a policy decides it." %}</p>
+                            </div>
+                        </td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if capped %}<p class="m-0 text-sm text-text-muted">{% trans "Only the first 500 policies are listed." %}</p>{% endif %}
+    </div>
+</section>
+
+<section class="dd-card mt-4" aria-labelledby="pro-gv-kinds-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-gv-kinds-title">{% trans "Component Kinds" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-2">
+        <p class="m-0 text-sm text-text-muted">{% trans "This edition's AI Inventory holds AI packages only, known by name as pkg:generic/<name>. Policies cannot decide the other kinds: there is nothing to decide." %}</p>
+        <ul class="m-0 p-0 list-none flex flex-wrap gap-2" data-gv-kinds>
+            {% for key, label, icon in kinds %}
+                <li class="dd-tag{% if key == ai_package %} dd-tag--ok{% endif %}" data-gv-kind="{{ key }}"><i class="{{ icon }}" aria-hidden="true"></i> {{ label }}{% if key != ai_package %} <span class="dd-unavailable" title="{% trans 'Not detected in this edition: it has no AI inventory scanner.' %}"></span>{% endif %}</li>
+            {% endfor %}
+        </ul>
+    </div>
+</section>
+{% endblock %}
