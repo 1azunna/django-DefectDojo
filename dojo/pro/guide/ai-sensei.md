@@ -1164,14 +1164,15 @@ decide, with one makemigrations migration.
    assets to evaluate (those with AI components, a verdict or a governance test; or the given ones) and dispatches
    `evaluate_ai_governance_asset(product_id, user_id)` for each with `force_async=True`. Saving or deleting a policy
    dispatches it on commit for the assets the policy's scope covers (every asset for a global one; before and after a
-   scope change); Re-evaluate All for every asset; beat `pro-ai-governance-nightly` at 05:15 in the Pro block.
+   scope change); Re-evaluate All for every asset; beat `pro-ai-governance-nightly` at 06:00 in the Pro block.
    Re-running with unchanged inputs changes nothing (verdict rows rewritten only when they differ; the reimport
    reports every finding untouched). The findings are attributed to the user who saved the policy or pressed
    Re-evaluate All; the nightly run uses the active superuser with the lowest id, and does nothing without one.
 7. Page `GET /settings/ai-governance-policies` (`pro_ai_governance_policies`), Pro's route; New, Edit
    (`.../new`, `.../<id>`), Delete (POST `.../<id>/delete`), Re-evaluate All (POST `.../evaluate`) and the needs review
    switch (POST `.../settings`). The nav item `agent_shield.governance_policies` replaces the locked placeholder.
-   - Who sees it: superusers, and every signed-in user while Locations is on (the AI Inventory's gate); 404 otherwise.
+   - Who sees it: every signed-in user while Locations is on (the AI Inventory's gate, Pro's `aiInventory`); 404
+     otherwise, superusers included.
    - What they see: global policies and the organization and asset policies of organizations and assets they can view
      (`get_authorized_product_types` / `get_authorized_products`, View). VERDICTS counts the verdicts the policy
      decides on assets the viewer can view. One query for the page whatever the number of policies (capped at
@@ -1200,6 +1201,12 @@ checkbox), per-asset Re-evaluate, kinds other than AI Package, ecosystems other 
   mode skips, dispatch on save is on commit with force_async; the inventory shows verdicts; query counts bounded.
 - `unittests/pro/test_agent_shield.py`: the nav item replaces the placeholder (changed assertions quoted in the
   commit message).
+
+**Status (2026-11-23).** Built as above (`1c37d87f3`, `010bf771a`; tests in `unittests/pro/test_ai_governance.py`,
+see PROGRESS.md), with the page gated by Locations alone and the nightly run at 06:00. Open for the owner: registering
+"AI Governance" in `DEDUPLICATION_ALGORITHM_PER_PARSER` (OSS `settings.dist.py`) so a severity change updates the
+finding instead of closing it and opening a new one; whether new components should be decided on import rather than
+at the next evaluation.
 
 ## Sensei code fixes and Fix With Sensei entry points
 
