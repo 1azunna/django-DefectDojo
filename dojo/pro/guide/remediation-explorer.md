@@ -683,7 +683,10 @@ Identity itself gets no switch: Pro's `asset_aliases` flag would only hide the c
    /api/v2/asset_aliases/<id>/`, `GET /api/v2/asset_aliases/vocabulary/`. No update. Rows only for assets the caller
    may view (others 404); writes need Product_Edit; a namespace or type outside the vocabulary is refused.
 8. Settings. Page `/settings/asset-identity` ("Asset Identity", superuser only, nav Settings > System) with the
-   checkbox **Imports Follow Renames and Moves**.
+   checkbox **Imports Follow Renames and Moves**. Its help text is written for administrators; the developer detail
+   it summarises stays here: free-text identities as extra names (Product_Edit only, step 2), the duplicate-identifier
+   message (step 1), former Organization names shown to asset viewers (step 6), FormerName rows never purged (step 1)
+   and bulk `QuerySet.update()` renames not recorded (step 3).
 
 **Done when.** `unittests/pro/test_hierarchy_asset_identity.py`: normalization and uniqueness; identity page and API
 permissions with RBAC off and on; rename and move record former names; with the switch off an import by an old name
