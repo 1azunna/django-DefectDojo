@@ -31,6 +31,7 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 | AI Guardrails and Prompt Activity (PRO-FEATURE-MAP.md P7 7.2) | P7 | L | none | answered: Q1 (hash, matched policy, decision, secret-redacted excerpt of at most 500 characters; 30-day purge; user API token), Q18 (superuser settings, no feature flags), Q2 (Agent Shield section waits for 7.3) |
 | Agent Shield section, Overview and Agent Targets (PRO-FEATURE-MAP.md P7 7.3, 7.5) | P7 | M | AI Guardrails | answered: Q2 (create the section, move AI Inventory into it), Q28 (Agent Targets empty state), Q18 (no feature flags) |
 | AI Governance Policies (PRO-FEATURE-MAP.md P7 7.4) | P7 | M | Agent Shield section, AI Inventory | answered: Q2 (AI packages only, the other component kinds unavailable), Q18 (no feature flags) |
+| Supply Chain Security (PRO-FEATURE-MAP.md P7 7.6) | P7 | L | Attack Surface Dependencies | answered: Q4 (nightly OSSF download through `utils_ssrf`, one "Supply Chain Security" test per asset, match on ecosystem, name and version), Q18 (superuser switch, off by default) |
 | Sensei code fixes and Fix With Sensei entry points | P2 | M | Sensei fix agent | no |
 | Sensei Advisor | P2 | L | AI Model Settings | no |
 | Threat Modeling | P2 | L | AI Model Settings | no |
@@ -1207,6 +1208,153 @@ see PROGRESS.md), with the page gated by Locations alone and the nightly run at 
 "AI Governance" in `DEDUPLICATION_ALGORITHM_PER_PARSER` (OSS `settings.dist.py`) so a severity change updates the
 finding instead of closing it and opening a new one; whether new components should be decided on import rather than
 at the next evaluation.
+
+## Supply Chain Security (P7 7.6)
+
+**Pro reference.** PRO-FEATURE-MAP.md §1.8 row "Supply Chain Security" (flag `supply_chain`) and P7 row 7.6.
+Read-only capture of the Pro demo (3.4.101, 2026-11-23; every non-GET aborted, none sent): the Feature Flags page,
+`GET /api/vue/feature-flags/`, `GET /api/v2/oa3/schema/`, the empty `GET /api/v2/supply_chain_malware_feed/`,
+`/supply_chain_malicious_packages/` and `/supply_chain_license_policies/`, and the public documentation page
+`docs.defectdojo.com/asset_modelling/locations/pro__supply_chain_security/`.
+- Flag "Supply Chain Security" (NEW, BETA, Experimental; off by default; requires Locations): "Sync the OSSF
+  malicious-packages feed every night and raise a Critical Finding on every component it names, enforce license
+  policies on component licenses, and answer allow, warn or block for a list of packages through the API." Package
+  Analysis (`supply_chain_package_analysis`, 7.8) requires it.
+- The demo has no Supply Chain page: no route in the bundle's route catalog and no lazy chunk. The feature is the
+  nightly sync, findings on assets and the v2 API.
+- v2 API (schema): `POST /api/v2/supply_chain_evaluate/` (body `{product?: int, components: [{purl, license_expression?}]}`,
+  answer `{policy: int|null, results: [{purl, decision: allow|warn|block, malware: [{osv_id, summary, aliases}],
+  license: {verdict: allowed|review|denied, expression, reasons} | null, analysis: complete|failed|unsupported|pending|off,
+  alerts: [...]}]}`; "Nothing is written"; a component without `license_expression` answers `license: null`, an empty
+  expression or `NOASSERTION` declares no license); `/api/v2/supply_chain_license_policies/` (CRUD; `name`, `product`
+  (null is the default policy), `enabled`, `denied_licenses`, `review_licenses`, `allowed_licenses`, `flag_unknown`,
+  `denied_severity`, `review_severity`; filters `default`, `enabled`, `product`); `GET /api/v2/supply_chain_malicious_packages/[{id}/]`
+  (read-only; filters `ecosystem`, `purl_type`, `package`, `osv_id`, `modified_after`, `withdrawn`); `GET
+  /api/v2/supply_chain_malware_feed/[{ecosystem}/]` (`ecosystem`, `last_modified`, `last_synced_at`, `record_count`,
+  `last_error`). Alert policies and package analyses belong to 7.8.
+- Docs: eight ecosystems (npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist) synced nightly "from OSV's
+  public data" (air-gapped: `https://osv-vulnerabilities.storage.googleapis.com/<ecosystem>/all.zip`); names compared
+  "the way each registry compares them" (PyPI `Django_REST.framework` = `django-rest-framework`); a record that names
+  specific versions matches only those; "When a component's version cannot be compared to a record's version range,
+  the component is treated as affected". Licence policies: denied (default High), review (default Low), allowed
+  (non-empty: anything else needs review), flag unknown; entries case-insensitive with `*`; deprecated identifiers match
+  their current form; `OR` is as acceptable as its most acceptable part, `AND` as its strictest. One default policy and
+  per-asset replacements; a disabled asset policy opts the asset out. Findings in an engagement and test "Supply Chain
+  Policy", reimported nightly so removed or upgraded components close.
+
+**Feed source and format (decided).** OSSF malicious-packages (github.com/ossf/malicious-packages, Apache-2.0, main at
+`e731fd4d6693f084cf4183f25f62a73e1a316684`, 2026-11-23) is published by OSV as `MAL-` records. The sync downloads
+OSV's per-ecosystem archive `https://osv-vulnerabilities.storage.googleapis.com/<ecosystem>/all.zip` (the source Pro
+documents; HEAD on 2026-11-23: npm 222 MB, PyPI 38 MB, Go 13 MB, Packagist 11 MB, Maven 11 MB, RubyGems 5 MB,
+crates.io 4 MB, NuGet 3 MB, each with `ETag` and `Last-Modified`), rather than the GitHub repository (355 MB, no
+conditional fetch) or per-record API calls (about 200,000 for npm). Only members named `MAL-*.json` are read; the rest
+of the archive (GHSA, PYSEC, ...) is skipped unread. Record format: OSV schema 1.x (`id`, `modified`, `published`,
+`withdrawn`, `aliases`, `summary`, `details`, `affected[].package.{ecosystem,name,purl}`, `affected[].versions`,
+`affected[].ranges[].{type,events}`). The data is Apache-2.0 (the OSSF repository's licence); the page says so and
+links the source.
+
+**Build.** New app `dojo/pro/supply_chain/` (label `pro_supply_chain`; one `# Pro:` INSTALLED_APPS line), models:
+1. `SupplyChainSettings` (singleton): `enabled` (off by default; Q18 replaces the flag) and `ecosystems` (default all
+   eight). While off, or while Locations is off: no sync, no evaluation, the API answers 403 "Supply Chain Security is
+   not enabled.", the License Policies page is 404; the settings page stays open to superusers (with Locations on).
+2. `MaliciousPackage` (unique ecosystem + OSV id + normalized name; index ecosystem + normalized name): ecosystem,
+   Package URL type, name as stated, normalized name, affected versions (at most 1,000) and ranges (at most 50, events
+   kept as given), whether every version is affected, summary (500), details (4,000), aliases (at most 50), published,
+   modified. One row per (record, affected package). `MalwareFeedState` per ecosystem: ETag, Last-Modified, last
+   attempt, last success, record count, bytes, last error.
+3. `LicensePolicy`: name, `product` (null: the default; at most one default and one per asset), enabled, denied /
+   review / allowed licence lists (at most 200 entries of 100 characters), flag unknown, denied severity (High), review
+   severity (Low), created/updated by and at.
+
+**Sync** (`feed.py`, task `sync_supply_chain_feed`, `ProTask`, beat `pro-supply-chain-nightly` 03:30 in the Pro
+block, one at a time through a cache lock). Per enabled ecosystem: `validate_url_for_ssrf` + `make_ssrf_safe_session`
+(Celery only, never from a request), `If-None-Match`/`If-Modified-Since` from the state; 304 changes nothing but the
+attempt and success times; any other non-200, a body over 512 MB (streamed to a temporary file), more than 30 minutes
+in total, a member over 2 MB, more than 2 GB decompressed, more than 500,000 records, a file that is not a zip, gzip
+or JSON document, or an archive with no `MAL-` record while the table holds some for that ecosystem fails that
+ecosystem: nothing is written and the error is stored on its state (and a failed diagnostics event). A malformed member
+(not JSON, no id) is skipped and counted. Formats: zip (`all.zip`), gzip of a JSON document, a JSON document; the
+document is one OSV record or a list of them. A record whose `withdrawn` is set, and every row of the ecosystem the
+new snapshot does not hold, is deleted; rows whose content changed are updated; the apply runs in one transaction per
+ecosystem, so a rerun with the same archive changes nothing. After the sync, the evaluation fan-out is dispatched.
+
+**Matching** (`matching.py`). A component is (ecosystem, name, version) of an asset:
+- Dependency records tied to the asset (`pro_attack_surface.DependencyAsset`) whose Package URL type maps to an
+  ecosystem (npm, pypi, golang, maven, cargo, gem, nuget, composer); Maven names are `namespace:name`, other namespaced
+  names `namespace/name`.
+- The asset's active findings (not the Supply Chain Security test's own) with a component name. Their ecosystem comes
+  from the scan type of single-ecosystem scanners (NPM Audit, NPM Audit v7+, Yarn Audit, pnpm Audit, Retire.js,
+  pip-audit, Bundler-Audit, CargoAudit, Govulncheck, Nancy, Composer Audit) or else from the manifest or lock file at the
+  end of the finding's file path (`package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`,
+  `requirements*.txt`, `Pipfile.lock`, `poetry.lock`, `pyproject.toml`, `uv.lock`, `go.mod`, `go.sum`, `pom.xml`,
+  `gradle.lockfile`, `build.gradle[.kts]`, `Cargo.lock`, `Cargo.toml`, `Gemfile.lock`, `*.gemspec`,
+  `packages.lock.json`, `packages.config`, `*.csproj`, `composer.lock`, `composer.json`). The OSS importer keeps no
+  Package URL for a finding (parsers' `LocationData.dependency` is dropped: `LocationManager.get_supported_location_types`
+  supports URLs only), so a finding with neither is a component without an ecosystem: it is never matched (never on name
+  alone) and the settings page counts such components as not checked.
+- Names are normalized per ecosystem: PyPI PEP 503 (lower case, runs of `-`, `_`, `.` as `-`); crates.io lower case
+  with `_` as `-`; npm, NuGet, RubyGems and Packagist lower case; Go and Maven exact.
+- Versions per OSV: a listed version matches exactly (PyPI also after PEP 440 normalization); `SEMVER` and
+  `ECOSYSTEM` ranges are evaluated from their `introduced`, `fixed`, `last_affected` and `limit` events with PEP 440
+  for PyPI and a dotted numeric order (a leading `v` dropped, pre-release after the release's predecessors) elsewhere;
+  a version either order cannot compare, or a range of another type (`GIT`), counts as affected (Pro's rule); a record
+  with neither versions nor ranges, or a range introduced at `0` and never closed, affects every version.
+- A component without a version matches only a record that affects every version (a record naming specific versions
+  is not matched on name alone).
+
+**Findings** (`evaluation.py`, tasks `evaluate_supply_chain` and `evaluate_supply_chain_assets`). Per asset, one
+Critical finding per matched component: title "Malicious Package: <Package URL>", component name and version, the
+records' ids, summaries, a details excerpt, aliases and osv.dev links in the description, references to osv.dev, OSV
+ids and aliases as the finding's vulnerability ids, `unique_id_from_tool` = `supply-chain:malicious:<ecosystem>:<normalized
+name>@<version>`. Written as a JSON report and imported through `import_scan` (first time) or `reimport_scan` with
+`close_old_findings=True`, scan type "Supply Chain Security", into one test in the asset's engagement "Supply Chain
+Security" (CI/CD, created on first need, found again as the oldest engagement of that name on the asset). The
+importer subclasses override `determine_deduplication_algorithm` (BaseImporter's documented "Overridden in Pro" seam)
+to `unique_id_from_tool`, so a changed record or severity updates the same finding instead of closing it and opening
+another (the 7.4 legacy-match issue) with no OSS settings change. Nothing is created for an asset with no match and no
+test. Fan-out: the assets to evaluate (live assets with an active component finding, a Dependency tie or a Supply
+Chain Security test) in batches of 25, one `evaluate_supply_chain_assets` dispatch per batch with `force_async=True`.
+Findings are attributed to the active superuser with the lowest id (nothing without one), or to the superuser who
+pressed Evaluate Now. Owner Q4 names the test "Supply Chain Security"; Pro's docs call it "Supply Chain Policy".
+
+**Licence policy.** Evaluated by `licenses.py` over an SPDX expression: identifiers, `AND`, `OR`, `WITH` (the
+exception is kept in the text, the licence id decides) and parentheses; deprecated ids map to their current form
+(`GPL-2.0` → `GPL-2.0-only`, `GPL-2.0+` → `GPL-2.0-or-later`, likewise GPL-1.0/3.0, LGPL-2.0/2.1/3.0, AGPL-1.0/3.0,
+GFDL-1.1/1.2/1.3); entries case-insensitive with `*`; an unparsable expression needs review. DefectDojo holds no
+component licence (the importer drops parsers' `license_expression`, Finding has no licence field, and the Dependency
+record has none), so licence findings on assets are unavailable and the page says so: policies apply to the evaluate
+endpoint, which receives the licence with each component. Who changes a policy: the default, superusers; an asset's,
+Product_Edit on it; listed: the default and the policies of assets the viewer can view.
+
+**Evaluate endpoint** `POST /api/v2/supply_chain_evaluate/` (path under `api/v2/`, not the router; token or session;
+`IsAuthenticated`): 1 to 500 components, Package URLs of at most 2,048 characters, `product` resolved among the assets
+the caller can view (another id is the same 400 as a missing one). Answers from the local tables only (no outbound
+HTTP): `block` when a record matches or the licence is denied, `warn` when the licence needs review or the
+component's ecosystem has no successful feed sync (or is not one of the eight), else `allow`; `analysis: "off"`,
+`alerts: []` (7.8 not built). Additive field per result: `malware_feed` (`synced`, `not_synced`, `unsupported`). Writes
+nothing; at most three queries whatever the number of components (settings, feed states, records). Also
+`GET /api/v2/supply_chain_malicious_packages/[<id>/]` and `GET /api/v2/supply_chain_malware_feed/[<ecosystem>/]`
+(signed-in users; public data), and `/api/v2/supply_chain_license_policies/` on the v2 router (`DojoModelViewSet`).
+
+**Pages.**
+- `GET/POST /settings/supply-chain` (`pro_supply_chain_settings`), superusers only (404 for others, and for everyone
+  while Locations is off): the switch and ecosystems, the per-ecosystem feed state (last success, records, last error),
+  "Sync Now" and "Evaluate Now" (POST, dispatched on commit with `force_async=True`), the open Supply Chain Security
+  findings count, the components not checked for want of an ecosystem, the data's source and licence. Nav
+  `configuration.supply_chain` (superusers).
+- `GET /settings/supply-chain/license-policies` (`pro_supply_chain_license_policies`) with New, Edit and Delete,
+  for signed-in users while Supply Chain Security and Locations are on; licence findings shown as unavailable with the
+  reason. Nav `configuration.license_policies`.
+
+**Not built (Pro has them).** Package Analysis and alert policies (7.8), the `analysis`/`alerts` content, the mirror
+setting `DD_SUPPLY_CHAIN_OSV_BASE_URL` and `load_malware_feed` command (air-gapped load), licence findings on assets
+(no licence data), IOCs and the `withdrawn` filter on stored records (withdrawn records are deleted).
+
+**Done when.** `unittests/pro/test_supply_chain.py`: sync through a fake transport (zip, gzip, JSON, caps exceeded,
+304, malformed, withdrawn), idempotent rerun, read-only skip, dispatch rules; normalization and range matching with the
+no-ecosystem, no-version and cross-ecosystem name cases; findings through the real importer, reimport closes, no
+duplicates on rerun; licence expressions and policy precedence; the evaluate endpoint's auth, authorization, bounds,
+no outbound HTTP and query count; the pages' permissions with RBAC off and on; nav conformance.
 
 ## Sensei code fixes and Fix With Sensei entry points
 
