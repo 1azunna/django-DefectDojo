@@ -9,7 +9,7 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
 {% block pro_icon %}fa-solid fa-cubes{% endblock %}
 {% block pro_title %}{% trans "All Dependencies" %}{% endblock %}
 {% block pro_content %}
-{% trans "Not set. Supplier and support are entered by hand, per organization." as not_set %}
+{% trans "Not set. Supplier and support are entered by hand, per organization, or read from an imported SBOM." as not_set %}
 <section class="dd-card" aria-label="{% trans 'All Dependencies' %}">
     <div class="dd-card__body flex flex-col gap-3" data-pro-dependencies>
         <div class="dd-toolbar flex flex-wrap items-center gap-2">
@@ -79,9 +79,10 @@ which opens in the right drawer (attack-surface.js clones #pro-dep-support-templ
                             <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
                             <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
                             <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
-                            <td data-col="supplier" class="max-w-[12rem]">{% if row.supplier_name %}{% if row.supplier_url %}<a class="block truncate" href="{{ row.supplier_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--dd-link);" title="{{ row.supplier_url }}">{{ row.supplier_name }}</a>{% else %}<span class="block truncate" title="{{ row.supplier_name }}">{{ row.supplier_name }}</span>{% endif %}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
-                            <td data-col="support_level">{% if row.support_label %}<span class="dd-tag {{ row.support_tag }} dd-tag--sm">{{ row.support_label }}</span>{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
-                            <td data-col="end_of_support" class="whitespace-nowrap">{% if row.end_of_support_date %}{{ row.end_of_support_date|date:"M. d, Y" }}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="supplier" class="max-w-[12rem]">{% if row.supplier_name %}{% if row.supplier_url %}<a class="block truncate" href="{{ row.supplier_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--dd-link);" title="{{ row.supplier_url }}">{{ row.supplier_name }}</a>{% else %}<span class="block truncate" title="{{ row.supplier_name }}">{{ row.supplier_name }}</span>{% endif %}{% include "pro/attack_surface/_dep_source.html" with source=row.sources.supplier_name %}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="author" class="max-w-[12rem]" hidden>{% if row.author %}<span class="block truncate" title="{{ row.author }}">{{ row.author }}</span>{% include "pro/attack_surface/_dep_source.html" with source=row.sources.author %}{% endif %}</td>
+                            <td data-col="support_level">{% if row.support_label %}<span class="dd-tag {{ row.support_tag }} dd-tag--sm">{{ row.support_label }}</span>{% include "pro/attack_surface/_dep_source.html" with source=row.sources.support_level %}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
+                            <td data-col="end_of_support" class="whitespace-nowrap">{% if row.end_of_support_date %}{{ row.end_of_support_date|date:"M. d, Y" }}{% include "pro/attack_surface/_dep_source.html" with source=row.sources.end_of_support_date %}{% else %}<span class="dd-unavailable" title="{{ not_set }}"></span>{% endif %}</td>
                             <td data-col="severity" hidden>{% if row.worst %}{% severity_tag row.worst %}{% endif %}</td>
                             <td data-col="created" class="whitespace-nowrap" hidden>{% if row.created %}{{ row.created|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>
                             <td data-col="updated" class="whitespace-nowrap" hidden>{% if row.updated %}{{ row.updated|date:"M. d, Y h:i A" }}{% else %}<span class="dd-unavailable" title="{% trans 'Derived from findings: no dependency record has been entered for it.' %}"></span>{% endif %}</td>

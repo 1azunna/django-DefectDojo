@@ -9,7 +9,8 @@ read the profile. Otherwise the pages and the export are a 404 and the profile's
 
 The component inventory is built from what the viewer may see, because Package Analysis (7.8) is not built: the
 component name and version of the viewer's live findings on the asset (``get_authorized_findings``), and the Attack
-Surface Dependency records of the asset's Organization tied to the asset or to one of those findings. One row per
+Surface Dependency records of the asset's Organization tied to the asset or to one of those findings (their supplier,
+author and support fields entered by hand or read from an imported SBOM, P7 7.7, with each field's source). One row per
 package URL; a finding's component (``pkg:generic/<name>@<version>``) joins the one tied record of the same name and
 version when there is exactly one. A row's finding counts are the larger of what its findings and its record's
 finding ties show, never their sum, so no finding is counted twice. Everything is read in a fixed number of queries
@@ -35,7 +36,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.finding.queries import get_authorized_findings
 from dojo.pro.archived import live
 from dojo.pro.attack_surface.constants import SUPPORT_LEVEL_LABELS
-from dojo.pro.attack_surface.models import Dependency, DependencyFinding
+from dojo.pro.attack_surface.models import Dependency, DependencyFinding, metadata_sources
 from dojo.pro.attack_surface.purl import component_purl, finding_component_name, purl
 from dojo.pro.compliance import queries, regulatory
 from dojo.pro.compliance.constants import MAX_INVENTORY_COMPONENTS, FdaCatalog
@@ -80,8 +81,9 @@ def _visible_findings(user, product):
 
 def _row(identity, name, group):
     return {"purl": purl(*identity), "type": identity[0], "group": group, "name": name, "version": identity[3],
-            "supplier": "", "supplier_url": "", "support_level": "", "support_level_label": "",
-            "end_of_support": None, "sources": [], "total_findings": 0, "active_findings": 0, "known_exploited": 0}
+            "supplier": "", "supplier_url": "", "author": "", "support_level": "", "support_level_label": "",
+            "end_of_support": None, "metadata_source": {}, "sbom_recorded_at": None, "sources": [],
+            "total_findings": 0, "active_findings": 0, "known_exploited": 0}
 
 
 def _counts_into(row, counts):
@@ -121,9 +123,12 @@ def inventory(user, product, limit=MAX_INVENTORY_COMPONENTS):
         row = rows.get(record.purl)
         if row is None:
             row = rows[record.purl] = _row(record.identity, record.name, record.namespace)
-        row.update(supplier=record.supplier_name, supplier_url=record.supplier_url, support_level=record.support_level,
+        row.update(supplier=record.supplier_name, supplier_url=record.supplier_url, author=record.author,
+                   support_level=record.support_level,
                    support_level_label=str(SUPPORT_LEVEL_LABELS.get(record.support_level, "")),
-                   end_of_support=record.end_of_support_date.isoformat() if record.end_of_support_date else None)
+                   end_of_support=record.end_of_support_date.isoformat() if record.end_of_support_date else None,
+                   metadata_source=metadata_sources(record),
+                   sbom_recorded_at=record.sbom_recorded_at.isoformat() if record.sbom_recorded_at else None)
         if SOURCE_RECORD not in row["sources"]:
             row["sources"].append(SOURCE_RECORD)
         _counts_into(row, ties.get(record.id, {"total_findings": 0, "active_findings": 0, "known_exploited": 0}))
@@ -216,12 +221,17 @@ def _component(row):
         component["supplier"] = {key: value for key, value in (("name", row["supplier"]),
                                                                ("url", [row["supplier_url"]] if row["supplier_url"]
                                                                 else None)) if value}
+    if row.get("author"):
+        component["authors"] = [{"name": row["author"]}]
     component["purl"] = row["purl"]
     properties = [_property("source", ",".join(row["sources"]))]
     if row["support_level"]:
         properties.append(_property("support_level", row["support_level"]))
     if row["end_of_support"]:
         properties.append(_property("end_of_support", row["end_of_support"]))
+    if row.get("metadata_source"):
+        properties.append(_property("metadata_source", ",".join(f"{name}={source}" for name, source
+                                                                in sorted(row["metadata_source"].items()))))
     properties += [_property("active_findings", row["active_findings"]),
                    _property("known_exploited_findings", row["known_exploited"]),
                    _property("known_vulnerable", str(row["known_vulnerable"]).lower())]

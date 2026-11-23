@@ -19,6 +19,9 @@ The module also hosts context-scoped controls:
 own fields (``unsaved_reachability``, and the container images among ``unsaved_locations``, which OSS drops) on the
 importer, keyed by finding id, and ``run_post_import`` moves it onto the event, so each import pass carries only its
 own evidence.
+
+``record_scan_report`` is the third: for a scan type an app registered (``register_scan_report_types``), it keeps the
+uploaded report's bytes (at most MAX_SCAN_REPORT_BYTES) for the event, which the importer does not keep otherwise.
 """
 import contextlib
 import contextvars
@@ -96,6 +99,10 @@ class ImportEvent:
     # The URL name of the request that ran the import ("importscan-list" for the REST API), "" outside a request.
     # Read when the event is built: handlers run on commit, which a test or an atomic caller defers past the response.
     route: str = ""
+    # The uploaded report, for a scan type registered with register_scan_report_types (b"" otherwise, or when it was
+    # larger than MAX_SCAN_REPORT_BYTES), and its file name.
+    scan_report: bytes = b""
+    scan_report_name: str = ""
 
 
 _post_import_handlers: list[Callable[[ImportEvent], None]] = []
@@ -111,6 +118,40 @@ _REACHABILITY_PENDING = "_pro_reachability_pending"  # [(unsaved finding, raw va
 _IMAGES = "_pro_images"                          # {image key: {"image": data, "finding_ids": set, "pending": list}}
 # Distinct images one import pass keeps (a scan reports the one image it ran on, or a few digests of it).
 MAX_IMAGES_PER_IMPORT = 50
+_SCAN_REPORT = "_pro_scan_report"                # (file name, bytes), this pass only
+# The largest report record_scan_report keeps (the SBOM reader's own bound is the same).
+MAX_SCAN_REPORT_BYTES = 10 * 1024 * 1024
+_scan_report_types: set[str] = set()
+
+
+def register_scan_report_types(scan_types) -> None:
+    """Ask for the uploaded report of these scan types on the post-import event (``ImportEvent.scan_report``)."""
+    _scan_report_types.update(scan_types)
+
+
+def record_scan_report(importer, scan) -> None:
+    """
+    Keep the uploaded report of a registered scan type for the post-import event: called once per import pass by
+    BaseImporter.parse_findings, after the parser read the file. The file is read again from its start (at most
+    MAX_SCAN_REPORT_BYTES + 1 bytes) and rewound; a larger report, a report of another type, or no file (an API pull)
+    keeps nothing. Never raises: a Pro extra must not break an import.
+    """
+    try:
+        importer.__dict__.pop(_SCAN_REPORT, None)
+        if str(getattr(importer, "scan_type", "") or "") not in _scan_report_types or not hasattr(scan, "read"):
+            return
+        scan.seek(0)
+        data = scan.read(MAX_SCAN_REPORT_BYTES + 1)
+        scan.seek(0)
+        data = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        if len(data) > MAX_SCAN_REPORT_BYTES:
+            logger.warning("Pro: the %s report is larger than %d bytes and was not kept", importer.scan_type,
+                           MAX_SCAN_REPORT_BYTES)
+            return
+        name = str(getattr(scan, "name", "") or "").replace("\\", "/").rsplit("/", 1)[-1]  # the file name, no path
+        importer.__dict__[_SCAN_REPORT] = (name[:255], data)
+    except Exception:
+        logger.exception("Pro: the scan report could not be kept")
 
 
 def record_parser_extras(importer, finding, parsed) -> None:
@@ -194,6 +235,7 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
     except Exception:
         logger.exception("Pro parser image locations could not be read")
         images = ()
+    report_name, report = importer.__dict__.pop(_SCAN_REPORT, None) or ("", b"")
     if not _post_import_handlers:
         return
     try:
@@ -214,6 +256,8 @@ def run_post_import(importer, *, test_import=None, new_finding_ids=(), closed_fi
             reachability=reachability,
             images=images,
             route=_route(),
+            scan_report=report,
+            scan_report_name=report_name,
         )
     except Exception:
         logger.exception("Pro post-import event could not be built; handlers skipped")

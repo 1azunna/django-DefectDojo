@@ -121,6 +121,8 @@ def dependency_columns():
         Column("version", _("Version"), sort="version", kind="text", placeholder=_("Search by version")),
         *_counts()[:6],
         Column("supplier", _("Supplier"), sort="supplier", kind="text", placeholder=_("Search by supplier")),
+        Column("author", _("Author"), sort="author", kind="text", placeholder=_("Search by author"),
+               default_hidden=True),
         Column("support_level", _("Support Level"), sort="support_level", kind="multi",
                options=((SUPPORT_LEVEL_NOT_SET, _("Not Set")), *SUPPORT_LEVELS)),
         Column("end_of_support", _("End of Support"), sort="end_of_support", kind="date"),

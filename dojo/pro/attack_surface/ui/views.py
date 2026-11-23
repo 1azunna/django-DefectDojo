@@ -41,7 +41,7 @@ from dojo.pro.attack_surface.constants import (
     SUPPORT_LEVEL_TAG,
     SUPPORT_LEVELS,
 )
-from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH
+from dojo.pro.attack_surface.models import NAME_LENGTH, PART_LENGTH, VERSION_LENGTH, metadata_sources
 from dojo.pro.attack_surface.purl import component_purl
 from dojo.pro.attack_surface.ui.filters import (
     ai_columns,
@@ -471,6 +471,7 @@ def _decorate_dependencies(user, rows):
         row["can_delete"] = row["dependency_id"] in deletable
         row["support_label"] = SUPPORT_LEVEL_LABELS.get(row["support_level"] or "")
         row["support_tag"] = SUPPORT_LEVEL_TAG.get(row["support_level"] or "", "dd-tag--neutral")
+        row["sources"] = metadata_sources(row)
     return rows
 
 

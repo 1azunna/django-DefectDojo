@@ -1,0 +1,30 @@
+SPDXVersion: SPDX-2.3
+DataLicense: CC0-1.0
+SPDXID: SPDXRef-DOCUMENT
+DocumentName: sbom-target
+DocumentNamespace: https://example.com/spdx/sbom-target-1.0
+Creator: Tool: example-1.0
+Created: 2026-11-01T00:00:00Z
+
+PackageName: left-pad
+SPDXID: SPDXRef-Package-left-pad
+PackageVersion: 1.3.0
+PackageDownloadLocation: NOASSERTION
+PackageSupplier: Organization: Left Pad Org (ops@left-pad.example.com)
+PackageOriginator: Person: Jane Dev (jane@example.com)
+ValidUntilDate: 2027-06-30T00:00:00Z
+ExternalRef: PACKAGE-MANAGER purl pkg:npm/left-pad@1.3.0
+
+PackageName: plain-lib
+SPDXID: SPDXRef-Package-plain-lib
+PackageVersion: 0.1
+PackageDownloadLocation: NOASSERTION
+PackageSupplier: NOASSERTION
+PackageOriginator: Organization: Acme Corp
+
+PackageName: no-meta
+SPDXID: SPDXRef-Package-no-meta
+PackageVersion: 1.0
+PackageDownloadLocation: NOASSERTION
+PackageSupplier: NOASSERTION
+ExternalRef: PACKAGE-MANAGER purl pkg:pypi/no-meta@1.0

@@ -489,6 +489,7 @@ DEPENDENCY_FIELDS = {
     "active_assets": "active_assets",
     "total_assets": "total_assets",
     "supplier": "supplier_name",
+    "author": "author",
     "support_level": f"COALESCE(NULLIF(support_level, ''), '{SUPPORT_LEVEL_NOT_SET}')",
     "end_of_support": "end_of_support_date",
     "severity": SEVERITY_SQL,
@@ -595,7 +596,8 @@ class DependencyRows:
                        CASE WHEN g.active_findings > 0 OR g.active_assets > 0 THEN 'Active' ELSE 'Mitigated' END
                            AS overall_status,
                        o.name AS organization_name, d.id AS dependency_id, d.tags, d.supplier_name, d.supplier_url,
-                       d.support_level, d.end_of_support_date, d.created, d.updated
+                       d.support_level, d.end_of_support_date, d.created, d.updated, d.author, d.sbom_fields,
+                       d.sbom_recorded_at, d.support_updated_at
                 FROM grouped g JOIN {ORGANIZATIONS} o ON o.id = g.p_org
                 LEFT JOIN {DEPENDENCIES} d
                     ON d.organization_id = g.p_org AND d.purl_type = g.p_type AND d.namespace = g.p_ns

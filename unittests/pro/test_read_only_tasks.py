@@ -128,6 +128,8 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.attack_surface.tasks.capture_images": ((self.asset_a.id, [{"image": {
                 "registry": "registry.example.com", "repository": "acme/web", "tag": "1", "digest": "",
                 "oci_source": "", "oci_revision": ""}, "finding_ids": ids}]), {}),
+            "dojo.pro.attack_surface.tasks.capture_sbom_support": ((self.asset_a.id, self.test_a.id, self.admin.id,
+                                                                    "CycloneDX Scan", "bom.json", "eJyrrgUAAXUA+Q=="), {}),
             "dojo.pro.attack_surface.tasks.evaluate_ai_governance_asset": ((self.asset_a.id, self.admin.id), {}),
             "dojo.pro.supply_chain.tasks.evaluate_supply_chain": ((), {"user_id": self.admin.id}),
             "dojo.pro.supply_chain.tasks.evaluate_supply_chain_assets": (([self.asset_a.id], self.admin.id), {}),

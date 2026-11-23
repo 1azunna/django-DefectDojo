@@ -16,12 +16,13 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.location.models import Location, LocationFindingReference, LocationProductReference
 from dojo.location.queries import get_authorized_location_finding_reference, locations_shared_outside
 from dojo.location.status import FindingLocationStatus
-from dojo.models import Finding, Product
+from dojo.models import Dojo_User, Finding, Product
 from dojo.pro.archived import live
 from dojo.pro.attack_surface import oci, queries
 from dojo.pro.attack_surface.constants import MAX_BULK_DEPENDENCIES, MAX_BULK_FINDINGS, MAX_IMAGES_PER_CAPTURE
 from dojo.pro.attack_surface.models import (
     IDENTITY_FIELDS,
+    SBOM_FIELDS,
     ContainerImage,
     ContainerImageAsset,
     ContainerImageFinding,
@@ -30,10 +31,12 @@ from dojo.pro.attack_surface.models import (
     DependencyFinding,
     identity_hash,
 )
+from dojo.pro.attack_surface.purl import finding_component_name
 from dojo.pro.hierarchy import edges
 from dojo.pro.hierarchy import queries as hierarchy_queries
 from dojo.pro.hierarchy import services as hierarchy
 from dojo.pro.hierarchy.models import AssetLink, Origin, Relationship
+from dojo.product.queries import get_authorized_products
 
 logger = logging.getLogger(__name__)
 
@@ -156,10 +159,14 @@ class DependencyExistsError(Exception):
 
 
 def _set_support(record, user, support, now):
+    """The non-empty fields of ``support`` on ``record``, each one manual from now on (an SBOM no longer changes it)."""
+    named = set()
     for name in SUPPORT_FIELDS:
         value = support.get(name)
         if value not in {None, ""}:
             setattr(record, name, value)
+            named.add(name)
+    record.sbom_fields = [name for name in record.sbom_fields or () if name not in named]
     record.support_updated_at = now
     record.support_updated_by = user
 
@@ -215,6 +222,88 @@ def set_support_metadata(user, keys, support):
     return SupportResult(updated=updated, skipped=len(named) - updated)
 
 
+# --------------------------------------------------------------------------------------------------
+# Component support metadata from SBOM imports (P7 7.7; the import hook's task, ``sbom`` reads the report)
+# --------------------------------------------------------------------------------------------------
+# Precedence per field, manual > SBOM > none: an SBOM value is written only into an empty field or one an SBOM filled
+# before (``Dependency.sbom_fields``); a hand-set field is never changed. A field a later SBOM omits keeps its value.
+
+def _apply_sbom(record, entry):
+    """Write ``entry``'s values into ``record``'s empty or SBOM-held fields. True when anything changed."""
+    held = set(record.sbom_fields or ())
+    changed = False
+    for name in SBOM_FIELDS:
+        value = entry.get(name)
+        if value in {None, ""}:
+            continue
+        current = getattr(record, name)
+        if current not in {None, ""} and name not in held:
+            continue  # set by hand: manual wins
+        if current != value:
+            setattr(record, name, value)
+            changed = True
+        held.add(name)
+    if sorted(held) != sorted(record.sbom_fields or ()):
+        record.sbom_fields = sorted(held)
+        changed = True
+    return changed
+
+
+def record_sbom_support(product_id, test_id, user_id, components):
+    """
+    Record ``components`` (``sbom.parse`` entries) on the Dependency records of ``product_id``'s Organization: each one
+    with metadata gets its record (created on first sight), tied to the asset and to the test's findings that name it.
+    Only for an importing user who may view the live asset; nothing otherwise. Idempotent: the same report writes
+    nothing. A fixed number of queries, whatever the number of components. Returns the number of records written.
+    """
+    product = live(Product.objects.filter(pk=product_id)).values("id", "prod_type_id").first()
+    user = Dojo_User.objects.filter(pk=user_id, is_active=True).first() if user_id else None
+    if product is None or user is None:
+        return 0
+    if not live(get_authorized_products(Permissions.Product_View, user)).filter(pk=product_id).exists():
+        return 0
+    organization = product["prod_type_id"]
+    wanted = {}
+    for entry in components:
+        if any(entry.get(name) not in {None, ""} for name in SBOM_FIELDS):
+            wanted.setdefault(identity_hash(*entry["identity"]), entry)
+    if not wanted:
+        return 0
+    now = timezone.now()
+    with transaction.atomic():
+        existing = {record.identity_hash: record for record in Dependency.objects.select_for_update()
+                    .filter(organization_id=organization, identity_hash__in=list(wanted))}
+        create, update = [], []
+        for key, entry in wanted.items():
+            record = existing.get(key)
+            if record is None:
+                record = Dependency(organization_id=organization, identity_hash=key,
+                                    **dict(zip(IDENTITY_FIELDS, entry["identity"], strict=True)))
+                _apply_sbom(record, entry)
+                create.append(record)
+            elif _apply_sbom(record, entry):
+                update.append(record)
+            else:
+                continue
+            record.sbom_recorded_at, record.sbom_test_id, record.updated = now, test_id, now
+        Dependency.objects.bulk_create(create, batch_size=FINDING_TIE_BATCH)
+        Dependency.objects.bulk_update(update, [*SBOM_FIELDS, "sbom_fields", "sbom_recorded_at", "sbom_test",
+                                                "updated"], batch_size=FINDING_TIE_BATCH)
+        records = [*existing.values(), *create]
+        DependencyAsset.objects.bulk_create([DependencyAsset(dependency=record, product_id=product_id)
+                                             for record in records], ignore_conflicts=True, batch_size=FINDING_TIE_BATCH)
+        named = {}
+        for finding_id, name, version in (Finding.objects.filter(test_id=test_id, test__engagement__product_id=product_id)
+                                          .exclude(component_name__isnull=True).exclude(component_name="")
+                                          .values_list("id", "component_name", "component_version")):
+            named.setdefault((name, version or ""), []).append(finding_id)
+        ties = [DependencyFinding(dependency=record, finding_id=finding_id) for record in records
+                for finding_id in named.get((finding_component_name(record.purl_type, record.namespace, record.name),
+                                             record.version), ())]
+        DependencyFinding.objects.bulk_create(ties, ignore_conflicts=True, batch_size=FINDING_TIE_BATCH)
+    return len(create) + len(update)
+
+
 def create_dependency(user, organization, identity, *, products=(), findings=(), tags=(), support=None):
     """
     Pro's New Dependency: record ``identity`` in ``organization`` and tie it to ``products`` and ``findings``, which
@@ -253,9 +342,12 @@ def update_dependency(user, record, *, identity, products, findings, tags, suppo
         record.tags = list(tags)
         wanted = {name: support.get(name) or (None if name == "end_of_support_date" else "")
                   for name in SUPPORT_FIELDS}
-        if any(getattr(record, name) != value for name, value in wanted.items()):
+        changed = {name for name, value in wanted.items() if getattr(record, name) != value}
+        if changed:
             for name, value in wanted.items():
                 setattr(record, name, value)
+            # A field the edit changed is manual from now on; one it left as it was keeps its source.
+            record.sbom_fields = [name for name in record.sbom_fields or () if name not in changed]
             record.support_updated_at = timezone.now()
             record.support_updated_by = user
         record.save()

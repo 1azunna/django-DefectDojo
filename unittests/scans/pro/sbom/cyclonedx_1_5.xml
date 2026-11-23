@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bom xmlns="http://cyclonedx.org/schema/bom/1.5" serialNumber="urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79" version="1">
+  <metadata>
+    <timestamp>2026-11-01T00:00:00Z</timestamp>
+    <component type="application"><supplier><name>Should Not Be Read</name></supplier><name>sbom-target</name></component>
+  </metadata>
+  <components>
+    <component type="library" bom-ref="left-pad">
+      <supplier><name>Left Pad Org</name><url>https://left-pad.example.com</url></supplier>
+      <author>Jane Dev, Joe Dev</author>
+      <name>left-pad</name>
+      <version>1.3.0</version>
+      <purl>pkg:npm/left-pad@1.3.0</purl>
+      <properties>
+        <property name="defectdojo:support_level">security_fixes_only</property>
+        <property name="defectdojo:end_of_support">2027-06-30</property>
+        <property name="unrelated:property">x</property>
+      </properties>
+      <components>
+        <component type="library"><supplier><name>Nested Supplier</name></supplier><name>nested</name><version>2.0</version><purl>pkg:npm/nested@2.0</purl></component>
+      </components>
+    </component>
+    <component type="library">
+      <publisher>Example Publisher</publisher>
+      <group>org.example</group>
+      <name>core</name>
+      <version>2.0</version>
+      <purl>pkg:maven/org.example/core@2.0</purl>
+      <properties><property name="defectdojo:end_of_life">2026-01-31</property></properties>
+    </component>
+    <component type="library">
+      <supplier><name>Acme Corp</name><url>javascript:alert(1)</url></supplier>
+      <group>acme</group>
+      <name>plain-lib</name>
+      <version>0.1</version>
+    </component>
+    <component type="library">
+      <name>no-meta</name>
+      <version>1.0</version>
+      <purl>pkg:pypi/no-meta@1.0</purl>
+    </component>
+  </components>
+</bom>

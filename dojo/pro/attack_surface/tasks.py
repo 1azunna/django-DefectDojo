@@ -22,6 +22,23 @@ def capture_images(product_id, images, **kwargs):
 
 
 @app.task(base=ProTask)
+def capture_sbom_support(product_id, test_id, user_id, scan_type, name, payload, **kwargs):
+    """
+    The import hook's SBOM work: read the report's component support metadata (``sbom``) and record it on the asset's
+    Organization's Dependency records (``services.record_sbom_support``). A report that cannot be read safely records
+    nothing.
+    """
+    from dojo.pro.attack_surface import sbom, services  # noqa: PLC0415 -- celery app import order
+
+    try:
+        components = sbom.parse(sbom.decode_payload(payload), scan_type, name)
+    except sbom.SbomError as exc:
+        logger.warning("SBOM support metadata: the report of test %s was not read: %s", test_id, exc)
+        return None
+    return services.record_sbom_support(product_id, test_id, user_id, components)
+
+
+@app.task(base=ProTask)
 def evaluate_ai_governance(product_ids=None, user_id=None, **kwargs):
     """Fan out one AI governance evaluation per asset (``product_ids``, or every asset with something to decide)."""
     from dojo.pro.attack_surface import governance  # noqa: PLC0415 -- celery app import order

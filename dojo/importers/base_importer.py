@@ -63,7 +63,7 @@ from dojo.models import (
     Test_Type,
 )
 from dojo.notifications.helper import async_create_notification
-from dojo.pro.hooks import mark_import_in_progress, unmark_import_in_progress
+from dojo.pro.hooks import mark_import_in_progress, record_scan_report, unmark_import_in_progress
 from dojo.tags.utils import bulk_add_tags_to_instances
 from dojo.tools import tool_issue_updater
 from dojo.tools.factory import get_parser
@@ -520,6 +520,7 @@ class BaseImporter(ImporterOptions):
             parsed_findings = self.parse_findings_dynamic_test_type(scan, parser)
         else:
             parsed_findings = self.parse_findings_static_test_type(scan, parser)
+        record_scan_report(self, scan)  # Pro: SBOM component support metadata
         elapsed_time = time.perf_counter() - start_time
         logger.info(f"Parsing findings took {elapsed_time:.2f} seconds ({len(parsed_findings) if parsed_findings else 0} findings parsed)")
         return parsed_findings

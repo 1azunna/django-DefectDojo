@@ -6,7 +6,8 @@ Governance Policies and the verdicts they give the AI Inventory's packages live 
 
 The Dependencies list is first derived from findings (each finding's component name and version, as
 ``pkg:generic/<name>@<version>``; nothing is stored for it). A ``Dependency`` row is written only when someone
-enters a dependency by hand or sets its supplier and support metadata, and it belongs to one Organization
+enters a dependency by hand or sets its supplier and support metadata, or an SBOM import carries that metadata
+(``sbom``; a hand-set field always wins over an SBOM's), and it belongs to one Organization
 (Product_Type): its identity is (organization, pURL parts), and its ties point only at that Organization's assets and
 findings. A derived row joins the record of its finding's own Organization, never another one. OSS tables gain no
 column: ties to assets and findings live here.
@@ -39,6 +40,18 @@ VERSION_LENGTH = 255  # holds Finding.component_version (100)
 PART_LENGTH = 255  # package type, namespace, qualifiers, subpath
 TAG_LENGTH = 100
 IDENTITY_FIELDS = ("purl_type", "namespace", "name", "version", "qualifiers", "subpath")
+# The fields an SBOM import may fill (P7 7.7, ``sbom``); every one but the author can also be set by hand.
+SBOM_FIELDS = ("supplier_name", "supplier_url", "author", "support_level", "end_of_support_date")
+
+
+def metadata_sources(values):
+    """
+    {field: "sbom" or "manual"} for the SBOM_FIELDS that hold a value in ``values`` (a Dependency, or a row dict with
+    its columns): "sbom" when the value came from an SBOM import (``sbom_fields``), else "manual".
+    """
+    get = values.get if isinstance(values, dict) else lambda name: getattr(values, name, None)
+    held = set(get("sbom_fields") or ())
+    return {name: "sbom" if name in held else "manual" for name in SBOM_FIELDS if get(name) not in {None, ""}}
 
 
 def identity_hash(purl_type, namespace, name, version, qualifiers, subpath):
@@ -68,6 +81,12 @@ class Dependency(models.Model):
     support_updated_at = models.DateTimeField(null=True, blank=True)
     support_updated_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
                                            related_name="+")
+    author = models.CharField(_("Author"), max_length=255, blank=True, default="")
+    # Precedence per field, manual > SBOM > none: the SBOM_FIELDS whose value came from an SBOM import. An import writes
+    # a field only when it is empty or listed here; setting a field by hand takes it out.
+    sbom_fields = ArrayField(models.CharField(max_length=32), default=list, blank=True)
+    sbom_recorded_at = models.DateTimeField(null=True, blank=True)
+    sbom_test = models.ForeignKey("dojo.Test", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
 
