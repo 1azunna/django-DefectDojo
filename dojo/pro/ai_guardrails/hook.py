@@ -99,10 +99,14 @@ class ClaudeCodeHook(APIView):
         too_big = Response({"detail": _("The body is larger than %(n)s bytes.") % {"n": BODY_MAX_BYTES}},
                            status=413)
         try:
-            if int(request.headers.get("Content-Length") or 0) > BODY_MAX_BYTES:
-                return too_big
+            length = int(request.headers.get("Content-Length") or 0)
+        except ValueError:
+            return Response({"detail": _("Content-Length must be an integer.")}, status=400)
+        if length > BODY_MAX_BYTES:
+            return too_big
+        try:
             raw = request.body
-        except (ValueError, RequestDataTooBig):
+        except RequestDataTooBig:
             return too_big
         if len(raw) > BODY_MAX_BYTES:
             return too_big

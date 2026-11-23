@@ -29,8 +29,10 @@ from dojo.pro.ai_guardrails.constants import (
 )
 from dojo.pro.rules.conditions import check_regex
 
-# A Bash line is checked command by command: split on ;, &, |, newlines and the && / || operators.
-_COMMAND_SEPARATORS = re.compile(r"[;&|\n]+")
+# A Bash line is checked command by command: split on ;, &, |, newlines and the && / || operators, and on the
+# delimiters of command substitutions and subshells ($( ), backticks, ( )), so a command inside one is checked on its
+# own. One character class under one repeat: linear, no backtracking.
+_COMMAND_SEPARATORS = re.compile(r"[;&|\n()`]+")
 
 
 @dataclass(frozen=True)

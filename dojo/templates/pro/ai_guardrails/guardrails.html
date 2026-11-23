@@ -78,8 +78,15 @@
             <li>{% blocktrans with variable=token_variable %}Each developer sets <code class="font-mono">{{ variable }}</code> to their own API token (API v2 Key under their profile). The token is read from the environment, so it never appears in a settings file.{% endblocktrans %}</li>
             <li>{% trans "Add these hooks to .claude/settings.json in the repository, or to ~/.claude/settings.json for every project:" %}</li>
         </ol>
+        <form method="get" class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-2" for="pro-ag-fail-closed">
+                <input type="checkbox" name="fail_closed" value="1" id="pro-ag-fail-closed" class="dd-checkbox"{% if fail_closed %} checked{% endif %} aria-describedby="pro-ag-fail-closed-help">
+                <span class="font-medium">{% trans "Block when DefectDojo cannot be reached" %}</span>
+            </label>
+            <button type="submit" class="dd-btn dd-btn--secondary dd-btn--sm">{% trans "Update Snippet" %}</button>
+        </form>
         <pre class="font-mono text-sm m-0 p-3 rounded-lg border border-border overflow-x-auto" id="pro-ag-hook-json">{{ hook_json }}</pre>
-        <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% blocktrans %}If DefectDojo cannot be reached, Claude Code lets the prompt or tool call through. To refuse it instead, add "onFailure": "block" to each hook (Claude Code 2.1.295 or later).{% endblocktrans %} <a href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer">{% trans "Claude Code hooks reference" %}</a></p></div>
+        <div class="dd-alert dd-alert--info" id="pro-ag-fail-closed-help"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% if fail_closed %}{% blocktrans %}Each hook carries "onFailure": "block" (Claude Code 2.1.295 or later): if DefectDojo cannot be reached, times out or answers with an error, Claude Code refuses the prompt or tool call.{% endblocktrans %}{% else %}{% blocktrans %}If DefectDojo cannot be reached, times out or answers with an error, Claude Code lets the prompt or tool call through. To refuse it instead, tick the option above to add "onFailure": "block" to each hook (Claude Code 2.1.295 or later).{% endblocktrans %}{% endif %} <a href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer">{% trans "Claude Code hooks reference" %}</a></p></div>
     </div>
 </section>
 {% else %}

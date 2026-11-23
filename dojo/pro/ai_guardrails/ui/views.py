@@ -71,17 +71,23 @@ def activity(request):
     return render(request, "pro/ai_guardrails/activity.html", {
         "page": page, "counts": counts, "selected": selected, "query": query.urlencode(),
         "decisions": Action.choices, "events": Event.choices, "retention_days": RETENTION_DAYS,
-        "users": Dojo_User.objects.filter(id__in=PromptEvent.objects.values("user_id")).order_by("username")
+        "users": Dojo_User.objects.filter(id__in=PromptEvent.objects.values("user_id").distinct()).order_by("username")
         .only("id", "username"),
         "policies": GuardrailPolicy.objects.order_by("order", "id").only("id", "name"),
         "targets": dict(Target.choices),
     })
 
 
-def hook_settings_json(hook_url):
-    """The .claude/settings.json block for the hook; the token is read from the environment, never printed."""
+def hook_settings_json(hook_url, *, fail_closed=False):
+    """
+    The .claude/settings.json block for the hook; the token is read from the environment, never printed. With
+    ``fail_closed``, each hook carries ``"onFailure": "block"`` (https://code.claude.com/docs/en/hooks, read
+    2026-11-23; Claude Code 2.1.295 or later), so a failed hook call blocks the action instead of letting it through.
+    """
     hook = {"type": "http", "url": hook_url, "timeout": 10,
             "headers": {"Authorization": f"Token ${TOKEN_VARIABLE}"}, "allowedEnvVars": [TOKEN_VARIABLE]}
+    if fail_closed:
+        hook["onFailure"] = "block"
     return json.dumps({"hooks": {
         "UserPromptSubmit": [{"hooks": [hook]}],
         "PreToolUse": [{"matcher": "*", "hooks": [hook]}],
@@ -108,12 +114,14 @@ def guardrails(request, tab="policies"):
     elif request.method == "POST":
         return redirect("pro_ai_guardrails_tab", tab=tab)
     hook_url = request.build_absolute_uri(reverse("pro_ai_guardrails_claude_code_hook"))
+    fail_closed = request.GET.get("fail_closed") == "1"
     return render(request, "pro/ai_guardrails/guardrails.html", {
         "tab": tab, "tabs": TABS, "form": form, "retention_days": RETENTION_DAYS,
         "policies": GuardrailPolicy.objects.prefetch_related("users").order_by("order", "id"),
         "detector_labels": {key: label for key, (label, _pattern) in DETECTORS.items()},
         "kinds": dict(Kind.choices), "target_labels": dict(Target.choices),
-        "hook_url": hook_url, "hook_json": hook_settings_json(hook_url), "token_variable": TOKEN_VARIABLE,
+        "hook_url": hook_url, "hook_json": hook_settings_json(hook_url, fail_closed=fail_closed),
+        "fail_closed": fail_closed, "token_variable": TOKEN_VARIABLE,
         "documentation_url": DOCUMENTATION_URL,
     })
 

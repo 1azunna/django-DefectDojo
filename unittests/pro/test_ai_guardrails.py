@@ -139,6 +139,16 @@ class HookRequestLimitsTest(GuardrailWorld):
         self.assertEqual(413, response.status_code)
         self.assertFalse(PromptEvent.objects.exists())
 
+    def test_non_integer_content_length_is_400(self):
+        body = json.dumps(prompt_event("deploy now"))
+        for value in ("abc", "1e3", "12.5", " "):
+            with self.subTest(content_length=value):
+                response = Client().post(HOOK, data=body, content_type="application/json",
+                                         HTTP_AUTHORIZATION=f"Token {self.alice_token}", CONTENT_LENGTH=value)
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("Content-Length must be an integer.", response.json()["detail"])
+        self.assertFalse(PromptEvent.objects.exists())
+
     def test_schema_errors_name_the_field_never_the_value(self):
         cases = {
             "not json": ("{deploy " + GITHUB_TOKEN, None),
@@ -253,6 +263,24 @@ class HookDecisionTest(GuardrailWorld):
             with self.subTest(command=command):
                 self.assertEqual({}, self.decide(pre_tool("Bash", {"command": command})))
         self.assertEqual({}, self.decide(prompt_event("git push origin main --force")))
+
+    def test_command_blocklist_checks_substitutions_and_subshells(self):
+        self.policy("No force push", kind=Kind.COMMANDS, commands=["git push * --force*", "terraform destroy*"],
+                    targets=[])
+        blocked = ["echo $(terraform destroy)", "echo `terraform destroy -auto-approve`", "(cd infra && terraform destroy)",
+                   "x=$(git push origin main --force)", 'echo "$(cd repo; git push origin main --force)"',
+                   "out=`ls`; (terraform destroy)"]
+        allowed = ["echo $(ls -la)", "echo `date`", "(cd infra && terraform plan)", "echo terraform destroy"]
+        for command in blocked:
+            with self.subTest(command=command):
+                self.assertEqual("deny", self.decide(pre_tool("Bash", {"command": command}))["hookSpecificOutput"][
+                    "permissionDecision"])
+        for command in allowed:
+            with self.subTest(command=command):
+                self.assertEqual({}, self.decide(pre_tool("Bash", {"command": command})))
+        start = time.monotonic()
+        self.decide(pre_tool("Bash", {"command": "$(`(" * 10_000 + "terraform plan"}))
+        self.assertLess(time.monotonic() - start, 2)
 
     def test_targets_choose_the_text_checked(self):
         self.policy("Prod in tool input", pattern="prod-db", targets=[Target.TOOL_INPUT], message="input")
@@ -534,6 +562,35 @@ class PagesTest(PinnedMfaClockMixin, GuardrailWorld):
         self.assertContains(response, "http://testserver/api/v2/ai_guardrails/claude_code/hook/")
         self.assertContains(response, "$DEFECTDOJO_API_TOKEN")
         self.assertNotContains(response, self.admin_token)
+
+    def test_setup_tab_fail_closed_option_adds_on_failure_block(self):
+        url = reverse("pro_ai_guardrails_tab", args=["setup"])
+        events = ("UserPromptSubmit", "PreToolUse", "PostToolUse")
+        default = self.client.get(url)
+        hooks = json.loads(default.context["hook_json"])["hooks"]
+        self.assertEqual(set(events), set(hooks))
+        for event in events:
+            self.assertNotIn("onFailure", hooks[event][0]["hooks"][0], event)
+        closed = self.client.get(url, {"fail_closed": "1"})
+        hooks = json.loads(closed.context["hook_json"])["hooks"]
+        for event in events:
+            self.assertEqual("block", hooks[event][0]["hooks"][0]["onFailure"], event)
+            self.assertEqual("Token $DEFECTDOJO_API_TOKEN", hooks[event][0]["hooks"][0]["headers"]["Authorization"])
+        self.assertEqual((False, True), (default.context["fail_closed"], closed.context["fail_closed"]))
+        self.assertNotContains(closed, self.admin_token)
+
+    def test_activity_user_filter_lists_each_user_once_from_a_distinct_subquery(self):
+        self.policy("Mentions prod", pattern="prod", action=Action.LOG)
+        for _ in range(3):
+            self.decide(prompt_event("prod"))
+        self.decide(prompt_event("prod"), token=self.bob_token)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("pro_ai_guardrails_activity"))
+        self.assertEqual([self.alice.id, self.bob.id], [user.id for user in response.context["users"]])
+        users_sql = [q["sql"] for q in queries.captured_queries
+                     if 'FROM "auth_user"' in q["sql"] and "pro_ai_guardrails_promptevent" in q["sql"]]
+        self.assertEqual(1, len(users_sql), users_sql)
+        self.assertIn('IN (SELECT DISTINCT U0."user_id"', users_sql[0])
 
     def test_activity_lists_events_and_filters(self):
         prod = self.policy("Mentions prod", pattern="prod", action=Action.LOG)
