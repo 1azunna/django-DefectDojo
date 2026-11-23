@@ -33,6 +33,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Read-only REST API | P3 | M | none | no |
 | Needs Attention: Unplaced reason | P2 | S | Connector framework: asset connectors (`connectors-import.md`) | no |
 | Component Support Metadata from SBOMs (P7 7.7) | P7 | M | Attack Surface: Dependencies and Source Code | no (licence storage waits on 7.6 Q4) |
+| Asset Identity and Imports Follow Renames and Moves (P8 8.1, 8.2) | P8 | M + L | Asset Hierarchy (moves) | no (Q13 and Q18 answered) |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -594,6 +595,103 @@ and on; query counts bounded.
 **Not built.** Licence storage (7.6 Q4), SPDX annotations, SPDX 3.0, CycloneDX 1.7, and reports over 10 MB.
 
 **Status (2026-11-23).** Built as above (`e1a17c300`; tests in `unittests/pro/test_attack_surface_sbom.py`, see PROGRESS.md), with one change made while building: the Author column shows nothing (not the unavailable marker) when unset, since the author has no manual input. Not checked in a browser (no renderer was connected); the dev-stack page was checked over HTTP after one throwaway import.
+
+## Asset Identity and Imports Follow Renames and Moves (P8 8.1, 8.2)
+
+**Pro reference.** Captured read-only from the Pro demo (3.5.200-Pro, 2026-11-23; every non-GET aborted) and from
+Pro's docs ("Asset Identity: Aliases" in `asset_modelling/engagements_tests/pro__assets`, "Pipelines that still use
+the old names" in `asset_modelling/pro_hierarchy/reorganize_later`):
+- The asset page has an **Asset Identity** widget (`fa-fingerprint`), help "Every name a source knows this asset by.",
+  empty text "No identities recorded, so sources match this asset by name.", button **Add Identity**. Each identity
+  shows its namespace, type, value and an origin tag: User (green, `fa-user-pen`), Connector (purple, `fa-plug`), Rule
+  (orange, `fa-wand-magic-sparkles`), Import (blue, `fa-file-import`). Row menu **Withdraw** (confirm "Withdraw
+  Identity": for a user identity 'Withdraw "<value>"? Sources that resolve this asset by that identifier will fall back
+  to matching it by name.'). The add dialog has **Namespace** ("Select the Issuing Authority"), **Type** ("Select an
+  Identifier Type") and **Identifier** ("The identifier, as the source spells it"). Add and Withdraw need AssetEdit.
+  Identities are asserted or withdrawn, never edited.
+- `GET /api/vue/asset_aliases/vocabulary/`: namespaces `dns` (hostname), `oci` (repository, image_digest, image_tag),
+  `purl` (purl), `git` (repo_url, url), `hw` (mac_address, hw_uuid, serial_number), `cloud` (cloud_instance_id).
+  `/api/v2/asset_aliases/` rows: `id, product, asset_name, namespace, alias_type, value, origin, connector_config,
+  connector_name, created_at, updated_at`. "An identifier resolves to exactly one Asset." Writes to a `connector:`
+  namespace are refused. `asset_aliases/conflicts/` lists connector records whose repository resolves to another asset.
+- Flags: `asset_aliases` (Asset Identity, off by default in Pro) and `import_name_tolerance` (Imports Follow Renames
+  and Moves). With it on, an import by `product_name` / `product_type_name` (`import-scan`, `reimport-scan`,
+  `sbom-import`, v3 `import`) follows a rename ("When no Asset has the name the pipeline sends and exactly one Asset
+  had it before a rename, the import goes into that Asset"), a move ("the Organization the Asset was in before the
+  move, or a former name of the Organization it is in now") and an Organization rename when `auto_create_context`
+  creates an asset. Limits: an Organization the asset was never in is refused with the same error as before; a former
+  name stops working after 180 days or once another asset or Organization takes it; a name two assets had resolves to
+  neither; names match exactly (case included); only a user who can view the asset gets this. Connectors use former
+  names too, but never hand one to an asset another record of the same connector already maps.
+
+**Owner answers.** Q13: one `Pro:` call in the importer's asset resolution, consulting the fork's data only while
+`import_name_tolerance` is on. Q18: no feature flags; the switch is a superuser-only setting, off by default. Asset
+Identity itself gets no switch: Pro's `asset_aliases` flag would only hide the card, and Q13/Q18 name no switch for it.
+
+**Build (app `pro_hierarchy`, migration 0006).**
+1. Models. `AssetAlias(product, namespace, alias_type, value, value_key, origin, created_by, created_at, updated_at)`,
+   unique on (`namespace`, `alias_type`, `value_key`) across the instance; `value_key` is the normalized value (below).
+   `FormerName(kind, name, product, product_type, recorded_at)` with kinds `asset_name` (the asset's earlier name),
+   `asset_organization` (the name of an Organization the asset was moved out of) and `organization_name` (an
+   Organization's earlier name). `AssetIdentitySettings` singleton (pk=1) with `import_name_tolerance` (default off).
+   All three tracked by pghistory.
+2. Normalization (`identity.normalize`): every value is stripped; `dns` hostnames, `oci` values, `git` URLs and
+   `hw_uuid` are lower-cased; a hostname loses a trailing dot; a git URL loses its scheme or `git@host:` prefix, a
+   trailing `/` and `.git`; a MAC address keeps its 12 hex digits as `aa:bb:cc:dd:ee:ff` (anything else is refused);
+   `purl`, `serial_number` and `cloud_instance_id` are kept as written. At most 500 characters.
+3. Recording former names. `signals.py` receivers (no OSS model change): the name and Organization at load time are
+   remembered on the instance (`post_init`, no query); `post_save` of a renamed asset writes `asset_name`, of a moved
+   asset writes `asset_organization` (one query for the old Organization's name), of a renamed Organization writes
+   `organization_name`. Recorded whether or not the switch is on.
+4. Resolver (`identity.py`), the single OSS touch point: `AutoCreateContextManager.process_import_meta_data_from_dict`
+   ends with one `Pro:` line, `follow_renames_and_moves(data)`. Every by-name path calls that method before any
+   lookup: the API v2 permission check, views and serializers (import, reimport), API v3 `import`, the UI import
+   service and connector imports. It rewrites `product_name` / `product_type_name` in the dict to the current names;
+   everything after it is the unchanged OSS code, so permissions (Import_Scan_Result on the asset,
+   Product_Type_Add_Product on the Organization) and errors are exactly the OSS ones for the current names. With the
+   switch off it returns after one cached settings read and the dict is unchanged. With it on, for the current user
+   (none: nothing is rewritten):
+   a. An asset has the sent name: when `product_type_name` is sent, differs from its Organization, and is the name
+      of an Organization the asset was moved out of or a former name of its current Organization (that no
+      Organization has now), it is rewritten to the current Organization's name. Otherwise nothing changes (OSS
+      raises its conflict error).
+   b. No asset has the sent name: candidates are the assets that had it as a former name, else the assets with an
+      identity whose normalized value equals the sent name normalized for that identity's type. Only former names
+      recorded in the last 180 days count. Candidates the user cannot view (`get_authorized_products(Product_View)`)
+      are ignored. One candidate: `product_name` becomes its name, and `product_type_name` its Organization's name
+      when (a)'s rule allows; an Organization the asset was never in is left as sent, so OSS refuses it as before.
+      Several: refused with "<name> was a name of several assets; import by the current name or by id." (a
+      ValueError, which every caller turns into a 400 or a form error). None: nothing changes.
+   c. `product_type_name` names no Organization: the Organizations that had it as a former name (180 days) and the
+      user may view (`get_authorized_product_types(Product_Type_View)`). One: rewritten; several: refused as in (b).
+   Exact matching, case included, for names; identities match by their normalized value.
+5. Connectors. `services.auto_map_record`, after the existing by-name match fails and before creating an asset,
+   asks the same resolver (with Product_Edit) when the switch is on: one candidate not already mapped by another
+   record of the connector is mapped; several give the warning "<record>: <name> was a name of several assets" and the
+   record stays NEW.
+6. Asset page. The existing `{# Pro: Parent Asset / Child Assets #}` include (`_asset_detail_rows.html`) gains an
+   "Asset Identity" row: the identities as chips with their origin, or Pro's empty text, and a link to the asset's
+   identity page (no new OSS template line). Page `/asset/<id>/identity`: Pro's card (help, count, origin tags, Add
+   Identity form, Withdraw with Pro's confirm text) and a read-only Former Names table (name, kind, recorded,
+   expires). View: Product_View; add and withdraw: Product_Edit, checked in the views.
+7. API (Pro's paths, ahead of the v2 router): `GET/POST /api/v2/asset_aliases/` (`?product=`), `GET/DELETE
+   /api/v2/asset_aliases/<id>/`, `GET /api/v2/asset_aliases/vocabulary/`. No update. Rows only for assets the caller
+   may view (others 404); writes need Product_Edit; a namespace or type outside the vocabulary is refused.
+8. Settings. Page `/settings/asset-identity` ("Asset Identity", superuser only, nav Settings > System) with the
+   checkbox **Imports Follow Renames and Moves**.
+
+**Done when.** `unittests/pro/test_hierarchy_asset_identity.py`: normalization and uniqueness; identity page and API
+permissions with RBAC off and on; rename and move record former names; with the switch off an import by an old name
+behaves exactly as OSS (dict untouched, new asset or the OSS error); with it on import and reimport (API v2 with
+`product_name`/`product_type_name`, and the UI import service) land on the renamed or moved asset; a user who may view
+but not import is refused as OSS refuses by name; ambiguity refused; connectors use the resolver; bounded queries. The
+OSS importer suites (`unittests.test_import_reimport`, `unittests.test_import_request_queries`,
+`unittests.test_importers_importer`, `unittests.test_importers_performance`, `unittests.test_rest_framework`) pass.
+
+**Not built.** Pro's `name_resolution` block in the import response (the rewrite is logged instead); the nightly purge
+of expired former names (they are ignored after 180 days); connector-asserted identities and repository conflicts
+(no connector writes identities yet); Rule-, Smart Upload- and GitLab-import use of former names; the `asset_aliases`
+switch (Q18).
 
 ## Change Plans
 
