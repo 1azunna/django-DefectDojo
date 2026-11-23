@@ -29,6 +29,7 @@ unlocked when its feature ships. Everything below that the Build steps name unde
 | MCP endpoint at /mcp and page parity | P2 | S | none | yes: approve one `LOGIN_EXEMPT_URLS` line in `dojo/settings/settings.dist.py` |
 | MCP toolsets: Asset Hierarchy, Reporting, Dashboards (PRO-FEATURE-MAP.md P7 7.1) | P7 | M | MCP tools | answered: Q21 (reads first, writes behind a per-toolset switch), Q18 (superuser switches, no feature flags) |
 | AI Guardrails and Prompt Activity (PRO-FEATURE-MAP.md P7 7.2) | P7 | L | none | answered: Q1 (hash, matched policy, decision, secret-redacted excerpt of at most 500 characters; 30-day purge; user API token), Q18 (superuser settings, no feature flags), Q2 (Agent Shield section waits for 7.3) |
+| Agent Shield section, Overview and Agent Targets (PRO-FEATURE-MAP.md P7 7.3, 7.5) | P7 | M | AI Guardrails | answered: Q2 (create the section, move AI Inventory into it), Q28 (Agent Targets empty state), Q18 (no feature flags) |
 | Sensei code fixes and Fix With Sensei entry points | P2 | M | Sensei fix agent | no |
 | Sensei Advisor | P2 | L | AI Model Settings | no |
 | Threat Modeling | P2 | L | AI Model Settings | no |
@@ -974,6 +975,99 @@ events that match no policy (Pro's Allowed). Each needs its own design; nothing 
 `unittests/pro/test_ai_guardrails.py`, see PROGRESS.md). Prompt Activity is superuser-only, as Pro shows it. Open for the
 owner: whether unmatched events should be recorded too (Pro's Allowed status), whether to build Pro's collectors
 (per-collector tokens) and Monitor/Enforce mode, and group scope.
+
+## Agent Shield section, Overview and Agent Targets (P7 7.3, 7.5)
+
+**Pro reference.** PRO-FEATURE-MAP.md §1.3 rows "Agent Shield overview" (`/ui/agent-shield`), "AI Inventory",
+"Agent Targets" (`/ui/agent-shield/agent-targets`), "Prompt Activity", "AI Guardrails" and "AI Governance
+Policies", the "New or moved nav sections" item 1, and P7 rows 7.3 and 7.5. Read-only capture of the 3.5.200 demo
+(2026-11-23, every non-GET aborted, none sent; the demo has `agentShield` off, so the section itself was read from the
+`appNav` bundle):
+- Section AGENT SHIELD (`fa-shield-halved`), between SENSEI + AI and CONNECT, shown when any item is visible. Items in
+  order: Overview (`fa-shield-halved`, `/agent-shield`, BETA), Agent Catalog (superuser), AI Inventory (`fa-robot`,
+  `/location/ai-inventory`, Locations and `aiInventory` on), Agent Targets (`fa-user-secret`,
+  `/agent-shield/agent-targets`, `SenseiView`, LOCKED without the Sensei licence), Prompt Activity
+  (`fa-comment-dots`, superuser), AI Guardrails (`fa-user-shield`, superuser) and AI Governance Policies
+  (`fa-scale-balanced`). Every item also needs the `agentShield` flag; with it on, Explore › Attack Surface and
+  Settings › Configuration drop the moved items, and the settings hub lists AI Guardrails and AI Governance Policies
+  under section "Agent Shield".
+- Overview (`GET /api/vue/agent_shield/summary/` →
+  `{"guardrails": {"collectors", "agents", "blocked_last_7_days"}, "findings": [{"pillar": "posture"|"test"|"govern",
+  "open"}], "scanned_hosts"}`): a card "Agent Shield" (help text "What protects the AI coding and desktop agents
+  developers use: the guardrails they are hooked to, and the findings about them.", BETA) with tiles Guardrail
+  Collectors, Agents Covered, Scanned Hosts and Calls Blocked in the Last 7 Days. A non-superuser gets
+  `guardrails: null`, and the guardrail tiles show "Not Available" with "Only administrators can see this count."
+  Below: Open Findings by Pillar (Posture "How each agent on a laptop is configured, from laptop scans.", Test "What
+  red teaming found in the agent targets.", Govern "AI components the governance policies do not authorize.") and
+  Hooked Agents (the agents seen, "No guardrail collector is active yet.", link Collectors). When everything is zero:
+  the empty state "No agent is hooked to a guardrail and no agent finding is open yet." with Set Up AI Guardrails
+  (superusers) and Documentation.
+- Agent Targets redirects to the Sensei hub's AI Agents capability (`/ai/sensei?capability=agentsec`), under the
+  "Sensei Not Included in License" modal on the demo. Its tab "Agent Targets" is empty: "No agent targets yet." and
+  "Onboard an AI agent target from Add Accounts, then scan it from its row menu." Search text: "The AI agents Sensei
+  red-teams, and the scans run against them."
+
+Owner answers: Q2 (create the AGENT SHIELD section now that Overview and Guardrails exist, move AI Inventory out of
+Explore › Attack Surface into it; Governance Policies is 7.4, the next slice), Q28 (Agent Targets with Pro's empty
+state inside the section, no invented targets; the Sensei hub's AI Agents card links it or stays consistent) and Q18
+(no feature flags).
+
+**Visibility (decision).** No setting: the section is shown to every user who can see at least one of its items, and
+each item keeps exactly the check its page performs. An "Enable Agent Shield" switch was rejected because, off, it
+would keep today's places and, on, it would only move them, so it adds a state to test without hiding anything; and
+no user who sees AI Inventory today loses it.
+- Overview and Agent Targets: superusers, and every signed-in user while Locations is on (the users who can see AI
+  Inventory). Their views answer 404 to anyone else, as the Attack Surface pages do while Locations is off.
+- AI Inventory: unchanged (Locations on). Prompt Activity and AI Guardrails: unchanged (superusers).
+- AI Governance Policies: a locked item titled "Not available yet" (7.4 builds it), shown while Locations is on (Pro's
+  `aiInventory` gate); a locked item now honours its `visible` predicate, so the section never shows to a user for
+  whom it would hold only that placeholder.
+- A user who can see none of them (not a superuser, Locations off) sees no AGENT SHIELD section.
+
+**Build.** No new app: the Overview and Agent Targets live in `dojo/pro/ai_guardrails` (its ledger is the Overview's
+data), so there is no new INSTALLED_APPS line and no migration.
+1. Navigation (`dojo/pro/shell/navigation.py`): section `agent_shield` "Agent Shield" after `sensei`, items
+   `agent_shield.overview` (`pro_agent_shield`, BETA), `agent_shield.ai_inventory` (`pro_ai_inventory`),
+   `agent_shield.agent_targets` (`pro_agent_targets`), `agent_shield.prompt_activity`
+   (`pro_ai_guardrails_activity`), `agent_shield.ai_guardrails` (`pro_ai_guardrails`, still listed in the settings
+   hub under "Elsewhere in the app") and `agent_shield.governance_policies` (locked). Explore › Attack Surface and
+   Settings › Configuration lose the moved items. URL names and paths do not change.
+2. Old keys. `attack_surface.ai_inventory`, `attack_surface.prompt_activity` and `configuration.ai_guardrails` map to
+   their new keys (`navigation.MOVED_KEYS`, read through `current_key`) wherever a stored key is read: a sidebar
+   preset's hidden and known keys (the rail, the preset editor and Duplicate), and a landing page (the user's, a
+   Default Profile's and the instance's). Nothing stored is rewritten, so there is no data migration; the next save of
+   a preset or a default stores the new keys. Pins are stored by URL and the URLs do not move. A preset that hid the
+   whole Attack Surface group, Explore or Settings › Configuration no longer hides the moved items: they now sit in a
+   section that preset has not seen, which its editor marks new.
+3. Overview `GET /agent-shield` (`pro_agent_shield`), the Pro route shape. The window is the last 7 days.
+   - Guardrail tiles, superusers only, from one aggregate over `PromptEvent`: Agents Covered (distinct agents),
+     Users Seen, Events Matched (prompts and tool calls a policy matched; unmatched events are not recorded),
+     Calls Blocked and Warnings. Anyone else sees each as "Not Available" ("Only administrators can see this count.")
+     and the ledger is not queried.
+   - Guardrail Collectors and Scanned Hosts: "Not Available" for everyone (this edition has no collectors, every
+     developer uses their own API token; it does not scan laptops).
+   - AI Inventory, the viewer's own: AI Packages and AI Provider Keys (`attack_surface.queries.ai_summary`, run under
+     the Attack Surface statement timeout). "Not Available" while Locations is off, or when the read runs out of
+     time; never 0 in place of unknown.
+   - Open Findings by Pillar: Posture, Test and Govern, each "Not Available" with the reason (no laptop scans, no agent
+     targets, AI Governance Policies not built yet).
+   - Hooked Agents (superusers): the agents seen in the window, with a link to the Setup tab.
+   - Empty state for a superuser when no event was matched in the window and the inventory is empty or unavailable:
+     "No agent is hooked to a guardrail and no AI component is in the inventory yet." with Set Up AI Guardrails.
+   - Bounded: a fixed number of queries whatever the ledger or inventory size.
+4. Agent Targets `GET /agent-shield/agent-targets` (`pro_agent_targets`): the empty state in our own words, no data
+   source and no add action. The Sensei hub's AI Agents card links to it.
+
+**Not built (Pro has them).** Agent Catalog, collectors, laptop scans (Scanned Hosts, Posture), red teaming of agent
+targets (Test), AI Governance Policies (7.4, next), the overview's guided tour.
+
+**Done when.**
+- `unittests/pro/test_agent_shield.py`: section visibility for a superuser, an AI Inventory viewer and an outsider;
+  the moved items reachable in the section and gone from Explore and Settings; old URL names resolve; old keys in a
+  preset, a landing page (user, profile, instance) and a pin keep working; Overview counts scoped (another user's
+  findings never counted), superuser-only figures hidden from others, unavailable shown as unavailable; Agent Targets
+  empty state; Overview query count bounded.
+- The existing nav tests updated for the move, each changed assertion quoted in the commit message.
 
 ## Sensei code fixes and Fix With Sensei entry points
 
