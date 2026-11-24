@@ -755,7 +755,8 @@ by `locations_enabled()` (404 when off).
    (`pro_asset_location_map_expand`), `asset/<id>/location/map/stats?type=&group=&value=`
    (`pro_asset_location_map_stats`, findings by severity).
 4. Page `pro/attack_surface/location_map.html` (extends `pro/base_pro.html`), drawn by `location-map.js` with the
-   hierarchy canvas (its `dd-hier*` rail, canvas, zoom and panel styles and its tidy-tree layout): rail Actions (Open
+   hierarchy canvas (its `dd-hier*` rail, canvas, zoom, card and panel styles; as built, regions stack top to bottom and a
+   node's children wrap into rows sized to the canvas, so a 10-group region stays readable instead of one wide tree): rail Actions (Open
    Location, Copy Value), Show On Nodes (Location Count, Findings, Status, Child Count), Type Boundaries, Legend; the
    Map Overview panel with Pro's text; a node panel with its findings by severity. Entry point: a Location Map button
    in the asset page's existing Pro button include (`pro/hierarchy/_asset_detail_button.html`), shown while Locations
