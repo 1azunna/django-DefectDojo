@@ -34,6 +34,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Needs Attention: Unplaced reason | P2 | S | Connector framework: asset connectors (`connectors-import.md`) | no |
 | Component Support Metadata from SBOMs (P7 7.7) | P7 | M | Attack Surface: Dependencies and Source Code | no (licence storage waits on 7.6 Q4) |
 | Asset Identity and Imports Follow Renames and Moves (P8 8.1, 8.2) | P8 | M + L | Asset Hierarchy (moves) | no (Q13 and Q18 answered) |
+| Location Map (P8 8.3) | P8 | L | Attack Surface: Locations and URLs, Dependencies and Source Code | no (Q18: no flag) |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -700,6 +701,75 @@ OSS importer suites (`unittests.test_import_reimport`, `unittests.test_import_re
 of expired former names (they are ignored after 180 days); connector-asserted identities and repository conflicts
 (no connector writes identities yet); Rule-, Smart Upload- and GitLab-import use of former names; the `asset_aliases`
 switch (Q18).
+
+## Location Map (P8 8.3)
+
+**Pro reference.** Captured read-only from the Pro demo (3.5.200-Pro, 2026-11-23, admin, asset 23 "BU_A_App1"; every
+non-GET aborted, the sign-in excepted) at `/ui/asset/23/location/all/` in light and dark, and from its page chunk
+`AllLocations-*.js` (`useLocationMap`, `LocationMapActionsPanel`, `LocationMapDetailsPanel`):
+- Breadcrumb Organization > Asset > Locations. Title "<asset> Locations", help "Every location this asset has, grouped
+  by what it shares. Tick locations in the list to narrow the map; select a node for its findings." Buttons **New
+  Location**, **Add Existing**, **Choose Locations** (shows a location list whose ticks narrow the map).
+- The hierarchy canvas layout: a left rail ("Select a node on the canvas to act on it."; ACTIONS View Findings and Copy
+  Value, for a single location only: "Select a single location: a group is drawn from several."; SHOW ON NODES
+  Location Count and Findings (on), Status and Child Count (off); CANVAS Type Boundaries (on); LEGEND URLs, Source
+  Code, Dependencies, Cloud Resources, Container Images, Domains, IP Addresses, Certificates, Selected in the List,
+  Type boundary), the canvas with zoom out / in / fit, and a right panel **Map Overview**: "Each dashed region is one
+  kind of location: URLs, source files, dependencies, cloud resources, container images, domains, IP addresses,
+  certificates." / "Inside a region, locations are grouped by what they share: a host, a directory, a package, an
+  account. Load pulls in more of a group." / "Select a node to see its findings by severity; tick locations in the
+  list to narrow the map to them." / "Counts are distinct active findings, so a finding recorded on two locations under
+  one group counts once there." Empty canvas: "No locations yet." with New Location.
+- Data: `POST /api/vue/location_map/load_map/` (`product`, `location_types`, `initial_depth`, `nodes_per_level`,
+  optional `location_ids`) returns `location_types` and `trees` (`root`, `nodes`, `edges` of `source_id` ->
+  `target_id`); a node has `id`, `node_kind` (`type`, `group`, `location`), `location_type`, `name`, `location_id`,
+  `location_value`, `status`, `relationship`, `parent_id`, `level`, `has_more_children`, `total_children`,
+  `findings_count`, `locations_count`. `expand_node` (`node_id`, `offset`, `limit`, Load amounts 5/10/25/50/100,
+  default 10) returns `nodes`, `edges`, `has_more`, `total`. `node_stats` returns a node's findings by severity. The
+  demo's map load was a POST, so it was aborted: no populated map was seen ("Location Map Not Found" toast).
+
+**Owner answers.** Q18: no feature flag (Pro's `locationMap` / `location_map`); gated like the other Locations pages
+by `locations_enabled()` (404 when off).
+
+**Build (app `pro_attack_surface`, no models, no migration).**
+1. `location_map.py` reads, for one asset the user may view (`get_authorized_products(Product_View)`, live) and only
+   from the user's authorized data. Five regions (the fork's location types with per-asset records):
+   - URLs: OSS Locations in `get_authorized_locations(Location_View)` that the asset references
+     (`LocationProductReference`) or that one of the asset's authorized findings references; grouped by host.
+   - Source Code: the asset's authorized findings' `file_path`; grouped by directory.
+   - Dependencies: the asset's authorized findings' component `name@version`; grouped by package name.
+   - Container Images: the images the asset runs (`ContainerImageAsset`); grouped by registry/repository.
+   - Certificates: the certificates seen on the asset (`CertificateAsset`); grouped by issuer.
+   Findings counts are distinct active findings of the asset the user may view (`get_authorized_findings`), linked
+   to the location (URL references, the finding's own path or component, `ContainerImageFinding`,
+   `CertificateFinding`); a node's severity is the worst of them. A location's status is Active when it has one,
+   else Mitigated. Another asset's findings, and locations only another asset references, never count or show.
+2. Bounds: the initial map is at most the five region nodes, `MAP_PER_LEVEL` (10) groups per region and one overflow
+   summary node per region ("N more <groups>") carrying the locations and distinct findings of the groups not drawn.
+   A Load (expand) returns at most `MAP_MAX_LIMIT` (100) groups of a region or locations of a group, each page with
+   its own overflow summary. Every read is a fixed number of aggregate queries per region, whatever the asset's size,
+   under the hierarchy statement timeout (503 JSON when it runs out).
+3. Endpoints (GET only, `login_required`, 404 when Locations are off or the asset is not viewable), paths mirror Pro
+   without `/ui`: page `asset/<id>/location/all` (`pro_asset_location_map`), JSON `asset/<id>/location/map`
+   (`pro_asset_location_map_load`), `asset/<id>/location/map/expand?type=&group=&offset=&limit=`
+   (`pro_asset_location_map_expand`), `asset/<id>/location/map/stats?type=&group=&value=`
+   (`pro_asset_location_map_stats`, findings by severity).
+4. Page `pro/attack_surface/location_map.html` (extends `pro/base_pro.html`), drawn by `location-map.js` with the
+   hierarchy canvas (its `dd-hier*` rail, canvas, zoom and panel styles and its tidy-tree layout): rail Actions (Open
+   Location, Copy Value), Show On Nodes (Location Count, Findings, Status, Child Count), Type Boundaries, Legend; the
+   Map Overview panel with Pro's text; a node panel with its findings by severity. Entry point: a Location Map button
+   in the asset page's existing Pro button include (`pro/hierarchy/_asset_detail_button.html`), shown while Locations
+   are on; no new OSS template line.
+
+**Done when.** `unittests/pro/test_attack_surface_location_map.py`: the JSON shape (regions, groups, edges, counts);
+hidden assets, locations and findings never in nodes, edges or counts, with RBAC off and on; the cap and the
+overflow summary with its counts, and Load returning the rest; Locations off -> 404 on the page and every endpoint;
+an unviewable asset -> 404; GET writes nothing; query counts independent of the number of locations.
+
+**Not built.** Cloud Resources, Domains and IP Addresses regions (Cloud Resources come from connector records, not
+asset locations; Domains and IP Addresses are the URL hosts, already the URL groups); hand-entered Dependency
+records without findings; New Location / Add Existing / Choose Locations (narrowing by a ticked list) and the
+relationship editor; Pro's per-location reference status (the status shown is derived from active findings).
 
 ## Change Plans
 
