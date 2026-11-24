@@ -1,6 +1,6 @@
 from django.urls import path
 
-from dojo.pro.attack_surface.ui import governance, views
+from dojo.pro.attack_surface.ui import governance, location_map, views
 
 urlpatterns = [
     # Pro's /ui/location/..., /ui/url/..., /ui/dependency/... and /ui/component/... pages, without the /ui prefix.
@@ -30,6 +30,11 @@ urlpatterns = [
          name="pro_container_image_unlink"),
     path("location/cloud", views.cloud_resources, name="pro_cloud_resources"),
     path("location/ai-inventory", views.ai_inventory, name="pro_ai_inventory"),
+    # Location Map (P8 8.3), Pro's /ui/asset/:id/location/all/; literal tails, so no OSS asset/<id> route is swallowed.
+    path("asset/<int:product_id>/location/all", location_map.page, name="pro_asset_location_map"),
+    path("asset/<int:product_id>/location/map", location_map.load, name="pro_asset_location_map_load"),
+    path("asset/<int:product_id>/location/map/expand", location_map.expand, name="pro_asset_location_map_expand"),
+    path("asset/<int:product_id>/location/map/stats", location_map.stats, name="pro_asset_location_map_stats"),
     path("location/domains", views.domains, name="pro_domains"),
     path("location/ips", views.ip_addresses, name="pro_ip_addresses"),
     path("location/certificates", views.certificates, name="pro_certificates"),

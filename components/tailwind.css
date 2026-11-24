@@ -3308,3 +3308,35 @@ span.dd-preset-row__caret { cursor: default; }
 .dd-pl-defaults { padding: .85rem 1rem; border: 1px solid var(--dd-line); border-radius: .5rem; }
 .dd-pl-defaults__row { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
 .dd-pl-defaults__row[hidden] { display: none; }
+/* Location Map (P8 8.3, location-map.js): the hierarchy canvas with one colour per location type (Pro's legend),
+   dashed type boundaries, a dashed summary card for what a page leaves out, and the node panel's facts. */
+.dd-lmap { --dd-lmap-url: #0ea5e9; --dd-lmap-code: #10b981; --dd-lmap-dependency: #8b5cf6; --dd-lmap-image: #6366f1; --dd-lmap-certificate: #d946ef; }
+html.dojo-dark .dd-lmap { --dd-lmap-url: #38bdf8; --dd-lmap-code: #34d399; --dd-lmap-dependency: #a78bfa; --dd-lmap-image: #818cf8; --dd-lmap-certificate: #e879f9; }
+.dd-lmap .dd-hier { border-top: 0; }
+.dd-lmap__swatch--url { background: var(--dd-lmap-url); }
+.dd-lmap__swatch--code { background: var(--dd-lmap-code); }
+.dd-lmap__swatch--dependency { background: var(--dd-lmap-dependency); }
+.dd-lmap__swatch--image { background: var(--dd-lmap-image); }
+.dd-lmap__swatch--certificate { background: var(--dd-lmap-certificate); }
+.dd-lmap__swatch--boundary { border: 1px dashed var(--dd-muted); background: transparent; }
+.dd-lmap__hint { margin: .35rem 0 0; font-size: .8rem; color: var(--dd-faint); }
+.dd-lmap__hint[hidden] { display: none; }
+.dd-lmap-card { border-top-color: var(--dd-lmap-color, var(--dd-hier-related)); }
+.dd-lmap-card .dd-hier-card__org i { color: var(--dd-lmap-color, var(--dd-hier-related)); }
+.dd-lmap-card.is-selected { border-color: var(--dd-lmap-color, var(--dd-hier-related)); }
+.dd-lmap-card--more { border-style: dashed; background: var(--dd-elev); }
+.dd-lmap-boundary { fill: none; stroke: var(--dd-lmap-color, var(--dd-muted)); stroke-width: 1.5; stroke-dasharray: 6 4; opacity: .75; }
+.dd-lmap-sev--critical { color: var(--dojo-severity-critical); }
+.dd-lmap-sev--high { color: var(--dojo-severity-high); }
+.dd-lmap-sev--medium { color: var(--dojo-severity-medium); }
+.dd-lmap-sev--low { color: var(--dojo-severity-low); }
+.dd-lmap-sev--info { color: var(--dojo-severity-info); }
+.dd-lmap__panel { padding: 1rem; }
+.dd-lmap__panel[hidden] { display: none; }
+.dd-lmap__node-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .5rem; align-items: start; margin-bottom: .75rem; padding-top: .5rem; border-top: 3px solid var(--dd-lmap-color, var(--dd-hier-related)); }
+.dd-lmap__node-head .dd-hier-card__org { grid-column: 1; }
+.dd-lmap__node-head .dd-btn { grid-column: 2; grid-row: 1 / span 2; }
+.dd-lmap__node-name { margin: 0; overflow-wrap: anywhere; }
+.dd-lmap-facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .3rem .75rem; margin: 0 0 .75rem; }
+.dd-lmap-facts dt { font-weight: 400; color: var(--dd-muted); }
+.dd-lmap-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

@@ -1,0 +1,81 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% comment %}
+Location Map (P8 8.3), Pro's /ui/asset/:id/location/all/: one asset's locations on the hierarchy canvas (the dd-hier
+rail, canvas, zoom and panel), drawn by location-map.js from the JSON reads in lmap_config. Regions are location
+types, groups what their locations share; Load pulls in more of a node. Text is set with textContent only.
+{% endcomment %}
+{% block pro_page_key %}asset-location-map{% endblock %}
+{% block pro_icon %}fa-solid fa-location-dot{% endblock %}
+{% block pro_title %}{% blocktrans with name=product.name %}{{ name }} Locations{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "Every location this asset has, grouped by what it shares. Select a node for its findings." %}{% endblock %}
+{% block pro_actions %}
+    {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_url_new' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New URL" %}</a>{% endif %}
+    <a class="dd-btn dd-btn--secondary" href="{% url 'view_product' product.id %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> {% trans "Back to Asset" %}</a>
+    <a class="dd-btn dd-btn--secondary dd-hier-doc" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card dd-lmap" aria-label="{% trans 'Location Map' %}">
+    <div class="dd-hier" data-lm-workspace>
+        <aside class="dd-hier__rail" aria-label="{% trans 'Location map actions' %}">
+            <p class="dd-hier__rail-head" data-lm-rail-head>{% trans "Select a node on the canvas to act on it." %}</p>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-bolt" aria-hidden="true"></i> {% trans "Actions" %}</h2>
+            <ul class="dd-hier__actions">
+                <li><button type="button" class="dd-hier__action" data-lm-action="open" disabled><i class="fa-solid fa-arrow-up-right-from-square fa-fw" aria-hidden="true"></i> {% trans "Open Location" %}</button></li>
+                <li><button type="button" class="dd-hier__action" data-lm-action="copy" disabled><i class="fa-solid fa-copy fa-fw" aria-hidden="true"></i> {% trans "Copy Value" %}</button></li>
+            </ul>
+            <p class="dd-lmap__hint" data-lm-action-hint>{% trans "Select a node on the canvas first." %}</p>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-eye" aria-hidden="true"></i> {% trans "Show On Nodes" %}</h2>
+            <ul class="dd-hier__show">
+                <li><label><input type="checkbox" class="dd-checkbox" data-lm-show="locations" checked> {% trans "Location Count" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-lm-show="findings" checked> {% trans "Findings" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-lm-show="status"> {% trans "Status" %}</label></li>
+                <li><label><input type="checkbox" class="dd-checkbox" data-lm-show="children"> {% trans "Child Count" %}</label></li>
+            </ul>
+            <h2 class="dd-hier__rail-title"><i class="fa-regular fa-square" aria-hidden="true"></i> {% trans "Canvas" %}</h2>
+            <ul class="dd-hier__show">
+                <li><label><input type="checkbox" class="dd-checkbox" data-lm-show="boundaries" checked> {% trans "Type Boundaries" %}</label></li>
+            </ul>
+            <h2 class="dd-hier__rail-title"><i class="fa-solid fa-palette" aria-hidden="true"></i> {% trans "Legend" %}</h2>
+            <ul class="dd-hier__legend">
+                {% for type in lmap_config.types %}
+                <li><span class="dd-hier__swatch dd-lmap__swatch--{{ type.type }}" aria-hidden="true"></span> {{ type.label }}</li>
+                {% endfor %}
+                <li><span class="dd-hier__swatch dd-hier__swatch--selected" aria-hidden="true"></span> {% trans "Selected" %}</li>
+                <li><span class="dd-hier__swatch dd-lmap__swatch--boundary" aria-hidden="true"></span> {% trans "Type boundary" %}</li>
+            </ul>
+        </aside>
+
+        <div class="dd-hier__canvas" data-lm-canvas>
+            <svg class="dd-hier__svg" data-lm-svg role="img" aria-label="{% trans 'Location map' %}"></svg>
+            <div class="dd-hier__empty" data-lm-empty>
+                <i class="fa-solid fa-location-dot" aria-hidden="true"></i>
+                <span>{% trans "No locations yet." %}</span>
+            </div>
+            <div class="dd-hier__zoom">
+                <button type="button" class="dd-btn dd-btn--icon dd-btn--sm dd-hier-tonal" data-lm-zoom="out" aria-label="{% trans 'Zoom Out' %}" title="{% trans 'Zoom Out' %}"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
+                <button type="button" class="dd-btn dd-btn--icon dd-btn--sm dd-hier-tonal" data-lm-zoom="in" aria-label="{% trans 'Zoom In' %}" title="{% trans 'Zoom In' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+                <button type="button" class="dd-btn dd-btn--icon dd-btn--sm dd-hier-tonal" data-lm-zoom="fit" aria-label="{% trans 'Fit View' %}" title="{% trans 'Fit View' %}"><i class="fa-solid fa-minimize" aria-hidden="true"></i></button>
+            </div>
+        </div>
+
+        <aside class="dd-hier__panel" aria-live="polite">
+            <div class="dd-lmap__panel" data-lm-overview>
+                <h2 class="dd-hier__panel-title">{% trans "Map Overview" %}</h2>
+                <ol class="dd-hier__steps">
+                    <li>{% trans "Each dashed region is one kind of location: URLs, source files, dependencies, container images, certificates." %}</li>
+                    <li>{% trans "Inside a region, locations are grouped by what they share: a host, a directory, a package, a repository, an issuer. Load pulls in more of a group." %}</li>
+                    <li>{% trans "Select a node to see its findings by severity." %}</li>
+                </ol>
+                <p class="dd-hier__note">{% trans "Counts are distinct active findings, so a finding recorded on two locations under one group counts once there." %}</p>
+                <p class="dd-hier__note mt-2">{% blocktrans with n=lmap_config.per_level %}The map first draws at most {{ n }} groups per region; the rest are summed up in one node until you load them.{% endblocktrans %}</p>
+            </div>
+            <div class="dd-lmap__panel" data-lm-node hidden></div>
+        </aside>
+    </div>
+</section>
+{{ lmap_config|json_script:"lm-config" }}
+{% endblock %}
+{% block pro_scripts %}
+    <script src="{% static 'dojo/js/pro/location-map.js' %}?v={% static_v 'dojo/js/pro/location-map.js' %}"></script>
+{% endblock %}
