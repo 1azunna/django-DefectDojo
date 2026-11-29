@@ -12,8 +12,11 @@ run for real.
 import base64
 import json
 import re
+from datetime import timedelta
+from importlib import import_module
 from unittest.mock import patch
 
+import crum
 import pghistory
 import requests
 from django.contrib import admin as django_admin
@@ -318,8 +321,78 @@ class JiraPushErrorRecordingTest(JiraErrorsWorld, DojoTestCase):
         self.assertIsNotNone(model_admin)
         request = RequestFactory().get("/admin/")
         request.user = self.admin
-        self.assertEqual((False, False), (model_admin.has_add_permission(request),
-                                          model_admin.has_change_permission(request)))
+        self.assertEqual((False, False, False), (model_admin.has_add_permission(request),
+                                                 model_admin.has_change_permission(request),
+                                                 model_admin.has_delete_permission(request)))
+
+    def test_migration_merges_duplicates_and_drops_unreachable_rows(self):
+        from django.apps import apps  # noqa: PLC0415
+
+        model = push_error_model()
+        migration = import_module("dojo.pro.connectors.migrations.0013_jira_push_error_unique")
+        # Rows as they could exist before the constraint: drop it inside this test's transaction (rolled back after)
+        constraint = next(c for c in model._meta.constraints if c.name == "pro_conn_jira_err_unique")
+        with connection.schema_editor() as editor:
+            editor.remove_constraint(model, constraint)
+        first = self.finding(self.asset_a, "Duplicated")
+        other = self.finding(self.asset_a, "Single")
+        now = timezone.now()
+        same = {"finding": first, "jira_instance": self.instance, "project_key": "SEC", "operation": "create",
+                "error_type": "vendor", "code": "400"}
+        oldest = model.objects.create(**same, attempts=2, user_message="oldest", first_seen=now - timedelta(days=3),
+                                      timestamp=now - timedelta(days=2))
+        newest = model.objects.create(**same, attempts=3, user_message="newest", first_seen=now - timedelta(days=1),
+                                      timestamp=now)
+        middle = model.objects.create(**same, attempts=1, user_message="middle", first_seen=now - timedelta(days=2),
+                                      timestamp=now - timedelta(days=1))
+        single = model.objects.create(finding=other, jira_instance=self.instance, project_key="SEC",
+                                      operation="create", error_type="vendor", code="400", user_message="single")
+        project_only = {"jira_instance": self.instance, "project_key": "SEC", "operation": "push",
+                        "error_type": "vendor", "code": "503"}  # NULL targets count as equal
+        model.objects.create(**project_only, user_message="p1", timestamp=now - timedelta(hours=1))
+        p2 = model.objects.create(**project_only, user_message="p2", timestamp=now)
+        model.objects.create(finding=other, jira_instance=None, project_key="SEC", operation="create",
+                             error_type="vendor", code="401")
+        model.objects.create(finding=other, jira_instance=self.instance, project_key="", operation="create",
+                             error_type="vendor", code="402")
+        migration.merge_duplicate_jira_push_errors(apps, None)
+        self.assertEqual({newest.id, single.id, p2.id}, set(model.objects.values_list("id", flat=True)))
+        newest.refresh_from_db()
+        self.assertEqual((6, "newest", now - timedelta(days=3), now),
+                         (newest.attempts, newest.user_message, newest.first_seen, newest.timestamp))
+        self.assertEqual(2, model.objects.get(id=p2.id).attempts)
+        self.assertFalse(model.objects.filter(id__in=[oldest.id, middle.id]).exists())
+
+    def test_webhook_source_context_without_url_keeps_the_errors(self):
+        finding = self.finding(self.asset_a, "Source only")
+        hooks.jira_push_failed("JiraError HTTP 400", finding, kind="push_failed")
+        # dojo/jira/views.py wraps webhook processing in pghistory.context(source="jira_webhook", ...)
+        self.assertIsNone(crum.get_current_request())
+        with pghistory.context(source="jira_webhook"):
+            JIRA_Issue.objects.create(jira_project=self.project_a, jira_id="30001", jira_key="SEC-30",
+                                      finding_id=finding.id)
+        self.assertEqual(1, push_error_model().objects.filter(finding=finding).count())
+
+    def test_prefixed_webhook_url_keeps_the_errors(self):
+        finding = self.finding(self.asset_a, "Sub-path mount")
+        hooks.jira_push_failed("JiraError HTTP 400", finding, kind="push_failed")
+        # Mounted under /dojo: pghistory records request.path (with the prefix), which does not resolve
+        request = RequestFactory(SCRIPT_NAME="/dojo").post(reverse("jira_web_hook"))
+        self.assertEqual("/dojo" + reverse("jira_web_hook"), request.path)
+        crum.set_current_request(request)
+        self.addCleanup(crum.set_current_request, None)
+        with pghistory.context(url=request.path):
+            JIRA_Issue.objects.create(jira_project=self.project_a, jira_id="30002", jira_key="SEC-31",
+                                      finding_id=finding.id)
+        self.assertEqual(1, push_error_model().objects.filter(finding=finding).count())
+
+    def test_outbound_save_in_another_context_clears(self):
+        finding = self.finding(self.asset_a, "Pushed from the UI")
+        hooks.jira_push_failed("JiraError HTTP 400", finding, kind="push_failed")
+        with pghistory.context(source="ui", url=reverse("view_finding", args=[finding.id])):
+            JIRA_Issue.objects.create(jira_project=self.project_a, jira_id="30003", jira_key="SEC-32",
+                                      finding_id=finding.id)
+        self.assertFalse(push_error_model().objects.filter(finding=finding).exists())
 
 
 class SanitizeTest(DojoTestCase):
@@ -346,6 +419,14 @@ class SanitizeTest(DojoTestCase):
             "jsessionid anywhere": ("redirected to /login;JSESSIONID=jsess-0009 after", "jsess-0009"),
             "phpsessid": ("Location: /sso?PHPSESSID=php-0014", "php-0014"),
             "connect.sid": ("redirect carried connect.sid=s%3Asid-0013 back", "s%3Asid-0013"),
+            "cookie quoted value": ('Cookie: session="secret-q-0015"', "secret-q-0015"),
+            "set-cookie quoted value": ('Set-Cookie: atlassian.xsrf.token="xsrf-q-0016"; Path=/', "xsrf-q-0016"),
+            "digest nonce": ('Authorization: Digest username="bot", nonce="nonce-0017", response="dead0018beef"',
+                             "nonce-0017"),
+            "digest response": ('Authorization: Digest username="bot", nonce="nonce-0017", response="dead0018beef"',
+                                "dead0018beef"),
+            "phpsessid quoted": ('body had PHPSESSID="php-q-0019" in it', "php-q-0019"),
+            "connect.sid quoted": ("echoed connect.sid='sid-q-0020' back", "sid-q-0020"),
             "token userinfo": ("https://tok-0010@acme.example.com/rest", "tok-0010"),
             "user and password userinfo": ("https://bot:pw-0011@acme.example.com/rest", "pw-0011"),
         }
@@ -354,6 +435,13 @@ class SanitizeTest(DojoTestCase):
                 clean = self.sanitize(text)
                 self.assertNotIn(secret, clean)
                 self.assertIn("[redacted]", clean)
+
+    def test_userinfo_never_spans_quotes_or_angle_brackets(self):
+        for text in ('["https://acme.example.com","bot@example.com"]',
+                     "<https://acme.example.com><bot@example.com>",
+                     "('https://acme.example.com', 'bot@example.com')"):
+            with self.subTest(text):
+                self.assertEqual(text, self.sanitize(text))
 
     @override_settings(ADDITIONAL_HEADERS={"X-Gateway-Key": "gw-header-value-0012"})
     def test_additional_headers_values_are_redacted_without_an_instance(self):

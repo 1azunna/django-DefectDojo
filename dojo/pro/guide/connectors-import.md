@@ -2207,6 +2207,16 @@ Jira receiver (two-way sync) are not part of it and stay unbuilt.
   still clears. Failures without an instance or project key are not stored; `pro_conn_jira_err_unique` (nulls equal,
   migration `pro_connectors.0013_jira_push_error_unique`) keeps one row per target and error under concurrency; the
   model is in the Pro admin, read-only. No retention purge (owner question open).
+- **Second review fixes (2026-11-29):** unquoted header values are redacted to the end of the line and quoted ones to
+  their closing quote; session cookies accept quoted values; URL userinfo never spans quotes or angle brackets. A
+  `JIRA_Issue` save counts as webhook-sourced when the pghistory context source is `jira_webhook` (set by
+  `dojo/jira/views.py`), else its url resolves to a webhook route, else the request's `path_info` does (sub-path
+  mounts). The `jira_status_reconciliation` command saves outside a webhook context and clears errors in every mode,
+  including `import_status_from_jira`. Migration 0013 first merges duplicate rows (newest kept, attempts summed,
+  earliest first_seen) and deletes rows without an instance or key, then adds the constraint.
+- **Deployment requirement:** `pro_conn_jira_err_unique` uses `nulls_distinct=False`, which needs PostgreSQL 15 or
+  later. On PostgreSQL 14 Django reports `models.W047` and creates no constraint, so two workers recording the same
+  error at the same moment can leave two rows; sequential repeats still merge (the recorder updates first).
 
 ## Smart Upload and Unassigned Findings
 

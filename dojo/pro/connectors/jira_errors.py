@@ -13,8 +13,10 @@ A failure with no Jira instance or project key is not stored: no page could show
 Clearing. A ``JIRA_Issue`` save clears the rows of its finding, finding group or engagement only when it reflects a
 successful outbound push: the OSS helper saves the issue after Jira created or updated it (and when a user links an
 existing issue). Two saves are not that and clear nothing: saves made while handling the inbound Jira webhook (the
-pghistory context, or the current request, is a ``web_hook`` / ``jira_web_hook`` route), and reassignments
-(``update_fields`` limited to finding, finding_group and engagement).
+pghistory context source "jira_webhook", or its url, or the current request's path, is a ``web_hook`` /
+``jira_web_hook`` route), and reassignments (``update_fields`` limited to finding, finding_group and engagement).
+The ``jira_status_reconciliation`` management command saves issues outside any webhook context, so it clears them in
+every mode, including ``import_status_from_jira`` (an inbound read).
 
 Reading. ``authorized_errors(user)`` holds the rows of live findings (``Finding_View``), finding groups
 (``Finding_Group_View``) and engagements (``Engagement_View``) the user may view, and the rows tied only to a Jira
@@ -67,22 +69,29 @@ _KNOWN = (
     ("jira instance could not be connected", DownstreamErrorType.VENDOR, "error_connection"),
     ("Failed to find a jira issue template", DownstreamErrorType.INTERNAL, "error_template"),
 )
-# Header values, wherever they appear (a dict repr, a quoted proxy echo, a raw header line): everything up to the next
-# quote or line end
-_HEADER_VALUE = re.compile(r"(?i)\b(proxy-authorization|authorization|set-cookie|cookie)([\"']?\s*[:=]\s*)([\"']?)"
-                           r"([^\"'\r\n]*)")
-# Session cookies (JSESSIONID, PHPSESSID, ASP.NET_SessionId, connect.sid, Atlassian's session and XSRF tokens)
+# A quoted value, double or single, with backslash escapes; one line at most. Each branch scans forward only, so the
+# patterns below stay linear.
+_QUOTED = r"\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*'"
+# Header values, wherever they appear: a quoted value (a dict repr, a quoted proxy echo) up to its closing quote,
+# otherwise (a raw header line such as "Authorization: Digest username="bot", nonce=...") the rest of the line
+_HEADER_VALUE = re.compile(r"(?i)\b(proxy-authorization|authorization|set-cookie|cookie)([\"']?\s*[:=]\s*)"
+                           r"(" + _QUOTED + r"|[^\r\n]*)")
+# Session cookies (JSESSIONID, PHPSESSID, ASP.NET_SessionId, connect.sid, Atlassian's session and XSRF tokens), quoted
+# or not, also outside a Cookie header
 _SESSION_COOKIE = re.compile(r"(?i)\b(jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|"
-                             r"[a-z0-9_.\-]{0,40}session[a-z0-9_.\-]{0,40}|atlassian\.xsrf\.token)=([^;\s\"',&]+)")
+                             r"[a-z0-9_.\-]{0,40}session[a-z0-9_.\-]{0,40}|atlassian\.xsrf\.token)="
+                             r"(" + _QUOTED + r"|[^;\s\"',&]+)")
 # A credential-named key, quoted or not, then : or = and a quoted or bare value (JSON, Python reprs, query strings)
 _CREDENTIAL_NAME_PATTERN = (r"[a-z0-9_.\-]{0,40}(?:password|passwd|passphrase|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
                r"private[_\-]?key|session[_\-]?id|credentials?)[a-z0-9_.\-]{0,40}")
 _KEY_VALUE = re.compile(r"(?i)([\"']?)\b(" + _CREDENTIAL_NAME_PATTERN + r")\1(\s*[:=]\s*)"
                         r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s,;&}\])]+)")
 # Any userinfo in a URL: user:password@ and a single token@
-_USERINFO = re.compile(r"(?<=://)[^/\s@]+(?=@)")
+_USERINFO = re.compile(r"(?<=://)[^/\s@\"'<>]+(?=@)")  # never across quotes or angle brackets
 # Webhook routes (dojo/jira/urls.py): a JIRA_Issue saved while handling one reflects Jira's change, not a push
 WEBHOOK_URL_NAMES = frozenset({"web_hook", "web_hook_secret", "jira_web_hook", "jira_web_hook_secret"})
+# The pghistory context source the OSS webhook view sets around its processing
+WEBHOOK_SOURCE = "jira_webhook"
 REASSIGNMENT_FIELDS = frozenset({"finding", "finding_group", "engagement"})
 
 
@@ -99,12 +108,18 @@ def sanitize(text, secrets=()) -> str:
     for secret in (*secrets, *extra):
         if secret and len(secret) >= 4:
             clean = clean.replace(secret, REDACTED)
-    clean = _HEADER_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{REDACTED}", clean)
-    clean = _SESSION_COOKIE.sub(lambda m: f"{m.group(1)}={REDACTED}", clean)
+    clean = _HEADER_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{_redacted_like(m.group(3))}", clean)
+    clean = _SESSION_COOKIE.sub(lambda m: f"{m.group(1)}={_redacted_like(m.group(2))}", clean)
     clean = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{REDACTED}", clean)
     clean = _USERINFO.sub(REDACTED, clean)
     clean, _ = redact_text(clean)
     return clean.strip()
+
+
+def _redacted_like(value: str) -> str:
+    """[redacted], inside the same quotes when the value was quoted."""
+    quote = value[:1] if value[:1] in {'"', "'"} and len(value) > 1 and value[-1:] == value[:1] else ""
+    return f"{quote}{REDACTED}{quote}"
 
 
 def _secrets(instance) -> tuple[str, ...]:
@@ -205,23 +220,29 @@ def record_push_failure(error, obj, *, kind: str) -> None:
 
 
 def _from_jira_webhook() -> bool:
-    """Whether the current save happens while handling the inbound Jira webhook (pghistory context, else request)."""
-    url = ""
+    """
+    Whether the current save happens while handling the inbound Jira webhook: the pghistory context's source is
+    "jira_webhook" (dojo/jira/views.py sets it), else its url resolves to a webhook route, else (no url, or a url that
+    does not resolve, as under a sub-path mount or FORCE_SCRIPT_NAME) the current request's path_info does.
+    """
+    metadata = {}
     try:
         from pghistory import runtime  # noqa: PLC0415 -- the context of the request or task being run
 
         context = getattr(runtime._tracker, "value", None)  # pghistory has no public getter
-        url = str((getattr(context, "metadata", None) or {}).get("url") or "")
+        metadata = dict(getattr(context, "metadata", None) or {})
     except Exception:  # a pghistory change must not break the save
-        url = ""
-    if not url:
-        url = getattr(crum.get_current_request(), "path_info", "") or ""
-    if not url:
-        return False
-    try:
-        return resolve(urlsplit(url).path).url_name in WEBHOOK_URL_NAMES
-    except Resolver404:
-        return False
+        metadata = {}
+    if metadata.get("source") == WEBHOOK_SOURCE:
+        return True
+    for url in (str(metadata.get("url") or ""), getattr(crum.get_current_request(), "path_info", "") or ""):
+        if not url:
+            continue
+        try:
+            return resolve(urlsplit(url).path).url_name in WEBHOOK_URL_NAMES
+        except Resolver404:
+            continue
+    return False
 
 
 def clear_for_issue(sender, instance, *, raw=False, update_fields=None, **kwargs) -> None:
