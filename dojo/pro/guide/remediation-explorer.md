@@ -852,16 +852,25 @@ schema (`/api/v2/oa3/schema/`, whose operation descriptions are quoted below), a
    - pairs marked not copies are left out; one suggestion per Organization (kind `possible_duplicates`, target
      `org:<id>:duplicates`), informational with confidence info: there is no fix to apply, since merging assets
      (Pro's Merge) and deduplication pools (Keep Both) are not built.
-   - Viewer (D3): a pair is shown and counted only when the viewer sees both assets and it is not marked; with none
-     such in an Organization where they cannot see every asset, the suggestion is hidden from them.
+   - Viewer (D3): a pair is shown and counted only when the viewer can view both assets and the findings of both (an
+     active finding of each among `get_authorized_findings`) and it is not marked; with no such pair, open or marked by
+     them, in an Organization where they cannot see every asset, the suggestion is hidden from them.
+   - Work caps: at most `MAX_DUPLICATE_ASSETS` (5,000) assets with hash codes and `MAX_DUPLICATE_CANDIDATES`
+     (1,000,000) candidate pairs per Organization (else skipped, `too_many_assets` / `too_many_pairs`).
 2. Pairs (`suggestions.pair_view`, `mark_not_copies`, `restore_pair`), same permission as dismiss (an editor of the
    suggestion's Organization, or a superuser):
    - `pairs/{pair}/`: `{pair, status (open | not_copies), position, count, previous, next, sides: [{id, name,
      organization {id, name}, created, engagements, active_findings}], shared: {findings, jaccard_percent,
      same_name}, fixes: [], marked: {by, at} | null}`; position and neighbours over the viewer's open pairs; 404 for
      a pair that is not one of the suggestion's, or with an asset the viewer cannot see;
+   - a mark is per Organization (`HierarchyPairSuppression` unique on organization, low, high; migration
+     `0008_pair_suppression_per_organization`); every pair route reads and writes only the suggestion's
+     Organization's mark, and a pair whose two assets are not both in that Organization now is a 404;
    - `not_copies/`: on an open suggestion only (409 `not_open`); records the suppression once (a second call changes
-     nothing); with no stored pair left open, the suggestion is resolved; returns the detail;
+     nothing); with no stored pair left open the suggestion is resolved, but only when the one marking sees every
+     asset of the Organization: a partial viewer's mark never changes the status (whether pairs are left depends on
+     pairs hidden from them), so their answer is the same with or without hidden pairs, and the next check leaves the
+     marked pairs out; returns the detail (a partial viewer keeps the suggestion while it holds a pair they marked);
    - `restore/`: removes the suppression; a suggestion resolved with no pair open opens again unless the check has
      opened another for that Organization since; returns the detail.
 3. Name checks (`suggestions.group_name_check`, `row_name_check`), read under the viewer's draft, `name` 1 to 255
@@ -878,7 +887,8 @@ schema (`/api/v2/oa3/schema/`, whose operation descriptions are quoted below), a
    superuser's apply and undo answer 400 `shadow_mode`. This build sends no suggestion notifications, so nothing else
    is held back.
 6. Pages: `/advisor/hierarchy` shows h9 in the Checks table, the Shadow Mode notice and the Labeling Precision table
-   (superusers, while shadow mode is on), and a **Not in This Build** list naming placement, Keep It Tidy, Organize
+   (superusers, while shadow mode is on; Undo of an applied suggestion is hidden then, as Pro), and a **Not in This
+   Build** list naming placement, Keep It Tidy, Organize
    With Sensei and telemetry with their reasons; `/advisor/hierarchy/<id>` adds the Label card (superusers), the pair
    comparison of an h9 suggestion (Previous Pair, Next Pair, These Are Not Copies, Undo) and a live name check under
    each group rename. Shadow mode has no switch on the pages (as Pro: the API only).
