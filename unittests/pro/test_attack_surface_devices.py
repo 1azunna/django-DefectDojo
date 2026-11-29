@@ -5,6 +5,7 @@ permission.
 """
 import re
 
+from django.contrib.auth.models import Permission
 from django.test import override_settings
 from django.urls import reverse
 
@@ -53,6 +54,15 @@ class AssetDiscoveryDevicesTest(PinnedMfaClockMixin, DojoTestCase):
         self.assertIn(response.status_code, (400, 403))
         self.assertNotContains(response, "No devices found.", status_code=response.status_code)
         self.assertNotIn(KEY, self.nav(self.reader))
+
+    def test_user_granted_the_connector_view_permission_sees_the_page_and_the_item(self):
+        granted = Dojo_User.objects.create(username="as86-granted")
+        granted.user_permissions.add(Permission.objects.get(codename="view_upstreamconnector",
+                                                            content_type__app_label="pro_connectors"))
+        granted = Dojo_User.objects.get(pk=granted.pk)  # fresh permission cache
+        self.assertFalse(granted.is_staff or granted.is_superuser)
+        self.assertEqual(200, self.get(granted).status_code)
+        self.assertIn(KEY, self.nav(granted))
 
     def test_item_sits_between_certificates_and_components(self):
         for user in (self.admin, self.staff):
