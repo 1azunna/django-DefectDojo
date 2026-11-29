@@ -1659,8 +1659,10 @@ runs; the Cloud Resources page shows them while Locations are on (`locations_ena
    Reconcile upserts each item (new: Active, `first_seen = last_seen = now`; seen again: Active, `last_seen = now`,
    `mitigated_at` cleared, metadata refreshed) and, only when `complete`, sets the record's other Active rows to
    Mitigated (`mitigated_at = now`). Nothing is ever deleted (only a record's deletion cascades). Over the ceiling:
-   nothing changes for that record, `op.errors` gets "<record> reported more than <max> cloud resources; its
-   locations were left unchanged." and the sync goes on with the next record. A failed or rate-limited record, or
+   nothing changes for that record, `op.errors` gets "<record>: reported more than <max> cloud resources; its
+   locations were left unchanged." and the sync goes on with the next record. `_run_asset_sync` calls the same
+   reconcile (`complete=True`, discovery listed everything) for each mapped record found, when the fetcher reports an
+   inventory; no asset fetcher does yet. A failed or rate-limited record, or
    an auth error, changes nothing. Queries per record are a fixed number plus one per 1,000 new rows and per 500
    changed rows. `op.summary["locations"]` counts added, seen, mitigated and reactivated.
 4. Cloud Resources (`pro_cloud_resources`): the Google project rows as before, plus one row per connector location
