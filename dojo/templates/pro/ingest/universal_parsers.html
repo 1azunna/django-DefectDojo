@@ -1,0 +1,72 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}ingest-universal-parsers{% endblock %}
+{% block pro_icon %}fa-solid fa-globe{% endblock %}
+{% block pro_title %}{% trans "All Universal Parsers" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Custom scan types built from your own CSV, JSON or XML report formats. Universal Parser scan types import from this page and the Pro API only." %}{% endblock %}
+{% block pro_actions %}{% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_universal_parser_new' %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Universal Parser" %}</a>{% endif %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-up-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title" id="pro-up-title">{% trans "All Universal Parsers" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ page.paginator.count }}</span></h2>
+        <form method="get" class="dd-card__actions" role="search">
+            {% if order != "id" %}<input type="hidden" name="o" value="{{ order }}">{% endif %}
+            <label class="dd-input-icon" style="width: 16rem;"><span class="sr-only">{% trans "Keyword Search" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" name="q" value="{{ search }}" class="dd-input dd-input--sm" placeholder="{% trans 'Keyword Search' %}"></label>
+            {% if search %}<a class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" href="{% url 'pro_universal_parsers' %}" aria-label="{% trans 'Clear filters' %}" title="{% trans 'Clear filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>{% endif %}
+        </form>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table" data-pro-table="universal-parsers">
+            <thead><tr>
+                <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+                {% for key, name in sort_columns %}
+                <th scope="col"{% if order == key %} aria-sort="ascending"{% elif order == "-"|add:key %} aria-sort="descending"{% endif %}>
+                    <a class="inline-flex items-center gap-1" href="?o={% if order == key %}-{% endif %}{{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}">{{ name }}{% if order == key %} <i class="fa-solid fa-arrow-up text-xs" aria-hidden="true"></i>{% elif order == "-"|add:key %} <i class="fa-solid fa-arrow-down text-xs" aria-hidden="true"></i>{% endif %}</a>
+                </th>
+                {% endfor %}
+            </tr></thead>
+            <tbody>
+            {% for parser in page.object_list %}
+                <tr>
+                    <td>
+                        <div class="relative" data-pro-menu>
+                            <button type="button" class="dd-btn dd-btn--text dd-btn--sm dd-btn--icon" aria-haspopup="menu" aria-expanded="false" aria-label="{% blocktrans with name=parser.label %}Actions for {{ name }}{% endblocktrans %}" data-pro-menu-toggle><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+                            <div class="dd-menu absolute left-0 mt-1" role="menu" hidden data-pro-menu-list>
+                                {% if can_change %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_universal_parser' parser.id %}"><i class="fa-solid fa-pencil" aria-hidden="true"></i>{% trans "Edit Field Mappings" %}</a>{% endif %}
+                                {% if parser.active %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_universal_parser_import' parser.id %}"><i class="fa-solid fa-upload" aria-hidden="true"></i>{% trans "Import Scan" %}</a>{% endif %}
+                                {% if can_change %}
+                                <form method="post" action="{% url 'pro_universal_parser_toggle' parser.id %}" class="dd-menu__form"{% if parser.active %} data-pro-confirm="{% trans 'Deactivate this Universal Parser? Its scan type can no longer import; existing tests keep their findings.' %}"{% endif %}>
+                                    {% csrf_token %}
+                                    {% if parser.active %}
+                                    <button type="submit" class="dd-menu__item dd-menu__item--danger" role="menuitem"><i class="fa-solid fa-circle-pause" aria-hidden="true"></i>{% trans "Deactivate Universal Parser" %}</button>
+                                    {% else %}
+                                    <button type="submit" class="dd-menu__item" role="menuitem"><i class="fa-solid fa-circle-play" aria-hidden="true"></i>{% trans "Activate Universal Parser" %}</button>
+                                    {% endif %}
+                                </form>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </td>
+                    <td class="font-mono text-sm">{{ parser.id }}</td>
+                    <td>{% if can_change %}<a href="{% url 'pro_universal_parser' parser.id %}">{{ parser.label }}</a>{% else %}{{ parser.label }}{% endif %}</td>
+                    <td>{% if parser.active %}<i class="fa-solid fa-check" style="color: var(--dd-ok);" aria-hidden="true"></i><span class="sr-only">{% trans "Active" %}</span>{% else %}<span class="text-text-muted">{% trans "Inactive" %}</span>{% endif %}</td>
+                    <td>{{ parser.file_type }}</td>
+                    <td>{{ parser.scan_type }}</td>
+                    <td class="whitespace-nowrap">{{ parser.created_at|date:"N d, Y h:i:s A" }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with page=page param="page" extra=extra %}
+        {% elif search %}
+        <p class="m-0 text-text-muted">{% trans "No Universal Parsers match this search." %}</p>
+        {% else %}
+        <div class="dd-empty">
+            <p class="m-0">{% trans "No Universal Parsers yet. Create one from a sample of your report to import findings from a format DefectDojo has no parser for." %}</p>
+        </div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

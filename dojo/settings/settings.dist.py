@@ -1049,6 +1049,7 @@ INSTALLED_APPS = (
     "dojo.pro.governance",
     "dojo.pro.identity",  # Pro: MFA (#32)
     "dojo.pro.reporting",
+    "dojo.pro.ingest",  # Pro: Universal Parser (pro_ingest side tables, P9 9.2)
     "dojo.pro.sensei",  # Pro: Sensei + AI (#34)
     "oauth2_provider",  # Pro: MCP OAuth 2.1 authorization server (django-oauth-toolkit)
     "dojo.pro.mcp_oauth",  # Pro: MCP OAuth

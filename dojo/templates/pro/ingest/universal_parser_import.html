@@ -1,0 +1,35 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}ingest-universal-parser-import{% endblock %}
+{% block pro_icon %}fa-solid fa-upload{% endblock %}
+{% block pro_title %}{% blocktrans with label=parser.label %}Import Scan: {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with scan_type=parser.scan_type file_type=parser.file_type %}Import a {{ file_type }} report with the scan type {{ scan_type }}, into a new test of an engagement or into an existing test of this scan type.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_universal_parsers' %}">{% trans "All Universal Parsers" %}</a>{% if can_change %} <a class="dd-btn dd-btn--outlined" href="{% url 'pro_universal_parser' parser.id %}">{% trans "Edit Field Mappings" %}</a>{% endif %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-up-import-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-up-import-title">{% trans "Import Scan" %}</h2></div>
+    <div class="dd-card__body">
+        {% if not parser.active %}
+        <div class="dd-alert dd-alert--warn" role="status"><p class="m-0">{% trans "This Universal Parser is inactive. Activate it to import with it." %}</p></div>
+        {% else %}
+        <form method="post" enctype="multipart/form-data" novalidate class="flex flex-col gap-4 max-w-4xl">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% with field=form.file %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div class="grid gap-4 md:grid-cols-2">
+                {% with field=form.engagement %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.test %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+            <div class="grid gap-4 md:grid-cols-2">
+                {% with field=form.minimum_severity %}{% include "pro/connectors/_field.html" %}{% endwith %}
+                {% with field=form.version %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            </div>
+            {% with field=form.close_old_findings %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div><button type="submit" class="dd-btn dd-btn--primary"><i class="fa-solid fa-upload" aria-hidden="true"></i> {% trans "Import" %}</button></div>
+        </form>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

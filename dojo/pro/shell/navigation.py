@@ -305,7 +305,11 @@ def _connect() -> NavSection:
             # tools there (Pro's binaries are not distributed), so the item carries the page's own name.
             NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",),
                     keywords=("universal importer", "cli", "ci/cd", "github action", "mcp", "api")),
-            NavItem("import.universal_parser", _("Universal Parser"), "fa-globe", locked=True),
+            # The list view's own check (dojo.pro.ingest.constants.VIEW_PERMISSION)
+            NavItem("import.universal_parser", _("Universal Parser"), "fa-globe", ("pro_universal_parsers",),
+                    visible=lambda ctx: ctx.config("pro_ingest.view_universalparser"),
+                    active_for=("pro_universal_parser_new", "pro_universal_parser", "pro_universal_parser_import"),
+                    keywords=("csv", "json", "xml", "custom parser")),
         )),
     ))
 

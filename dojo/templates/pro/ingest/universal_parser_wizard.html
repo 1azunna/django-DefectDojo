@@ -1,0 +1,133 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}ingest-universal-parser-wizard{% endblock %}
+{% block pro_icon %}fa-solid fa-globe{% endblock %}
+{% block pro_title %}{% if parser %}{% blocktrans with label=parser.label %}Edit Field Mappings: {{ label }}{% endblocktrans %}{% else %}{% trans "New Universal Parser" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% if parser %}{% blocktrans with scan_type=parser.scan_type file_type=parser.file_type %}Scan type {{ scan_type }}, reading {{ file_type }} files.{% endblocktrans %}{% else %}{% trans "Map the fields of a sample report onto DefectDojo finding fields. Submitting creates the parser and imports nothing." %}{% endif %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_universal_parsers' %}" data-up-leave>{% trans "All Universal Parsers" %}</a>{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4" data-up-wizard>
+{{ config|json_script:"pro-up-config" }}
+<section class="dd-card" aria-labelledby="pro-up-wizard-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-up-wizard-title">{% trans "Universal Parser" %}</h2></div>
+    <div class="dd-card__body flex flex-col gap-4">
+        <ol class="flex flex-wrap items-center gap-3 m-0 p-0 list-none" aria-label="{% trans 'Steps' %}" data-up-steps>
+            {% if parser %}
+            <li class="flex items-center gap-2" data-up-step-tab="1"><span class="dd-tag dd-tag--blue">1</span> {% trans "Sample File" %}</li>
+            <li class="flex items-center gap-2" data-up-step-tab="2"><span class="dd-tag dd-tag--neutral">2</span> {% trans "Field Mapping" %}</li>
+            <li class="flex items-center gap-2" data-up-step-tab="3"><span class="dd-tag dd-tag--neutral">3</span> {% trans "Review Impact" %}</li>
+            {% else %}
+            <li class="flex items-center gap-2" data-up-step-tab="1"><span class="dd-tag dd-tag--blue">1</span> {% trans "File Upload & Inspection" %}</li>
+            <li class="flex items-center gap-2" data-up-step-tab="2"><span class="dd-tag dd-tag--neutral">2</span> {% trans "Field Mapping" %}</li>
+            <li class="flex items-center gap-2" data-up-step-tab="3"><span class="dd-tag dd-tag--neutral">3</span> {% trans "Import Preview" %}</li>
+            {% endif %}
+        </ol>
+        <div class="dd-alert dd-alert--danger" role="alert" hidden data-up-error></div>
+
+        <div class="flex flex-col gap-3" data-up-step="1">
+            {% if parser %}
+            <p class="m-0">{% trans "Upload a scan file of the type this parser reads. Its fields are the ones the mappings below can point at: nothing is kept from the file this parser was created with, so the choices are rebuilt from a current sample. Without a sample, the stored mappings are offered as they are." %}</p>
+            {% else %}
+            <p class="m-0 text-text-muted">{% trans "The sample should be under 1 to 2 MB and contain a value for every optional field you want to map." %}</p>
+            {% endif %}
+            <label class="flex flex-col gap-1"><span>{% trans "Scan File" %}{% if not parser %}<span class="dd-required">*</span>{% endif %}</span>
+                <input type="file" class="dd-input" accept=".csv,.json,.xml,text/csv,application/json,application/xml,text/xml" data-up-file></label>
+            {% if not parser %}
+            <label class="flex flex-col gap-1"><span>{% trans "File Type" %}<span class="dd-required">*</span></span>
+                <select class="dd-select" data-up-file-type>
+                    {% for value in file_types %}<option value="{{ value }}">{{ value }}</option>{% endfor %}
+                </select></label>
+            <label class="flex flex-col gap-1"><span>{% trans "Parser Name" %}<span class="dd-required">*</span></span>
+                <input type="text" class="dd-input" maxlength="100" required data-up-label>
+                <span class="text-xs text-text-muted">{% blocktrans with prefix=scan_type_prefix %}Unique. The scan type becomes "{{ prefix }}" followed by this name, and the name cannot be changed later.{% endblocktrans %}</span></label>
+            <label class="flex flex-col gap-1" data-up-records-row hidden><span>{% trans "Records Path" %}</span>
+                <input type="text" class="dd-input" maxlength="500" data-up-records-path>
+                <span class="text-xs text-text-muted">{% trans "Where the finding objects sit in the file, filled in from the sample. Empty for a top-level array." %}</span></label>
+            <div class="flex flex-wrap gap-4">
+                <label class="inline-flex items-center gap-2" title="{% trans 'Findings from this parser are marked as static findings, and its test type as a static tool.' %}"><input type="checkbox" class="dd-checkbox" data-up-flag="static_tool"> {% trans "Static Tool" %} <i class="fa-regular fa-circle-question text-text-muted" aria-hidden="true"></i></label>
+                <label class="inline-flex items-center gap-2" title="{% trans 'Findings from this parser are marked as dynamic findings, and its test type as a dynamic tool.' %}"><input type="checkbox" class="dd-checkbox" data-up-flag="dynamic_tool"> {% trans "Dynamic Tool" %} <i class="fa-regular fa-circle-question text-text-muted" aria-hidden="true"></i></label>
+                <label class="inline-flex items-center gap-2" title="{% trans 'The report holds SOC alerts. Stored with the parser.' %}"><input type="checkbox" class="dd-checkbox" data-up-flag="soc"> {% trans "SOC Alerts" %} <i class="fa-regular fa-circle-question text-text-muted" aria-hidden="true"></i></label>
+            </div>
+            {% endif %}
+            <p class="m-0 text-sm text-text-muted" hidden data-up-inspected></p>
+        </div>
+
+        <div class="flex flex-col gap-3" data-up-step="2" hidden>
+            <p class="m-0 text-text-muted">{% trans "Pick one or more fields of the file for each DefectDojo field. Title, Severity and Description need at least one input. Fields that take several inputs show each value under a header named after its input field." %}</p>
+            <div class="dd-table-wrap"><table class="dd-table">
+                <thead><tr><th scope="col">{% trans "DefectDojo Field" %}</th><th scope="col">{% trans "Scan File Fields" %}</th></tr></thead>
+                <tbody>
+                {% for name, field in supported_fields.items %}
+                    <tr data-up-row="{{ name }}"{% if not field.available %} class="dd-unavailable" aria-disabled="true"{% endif %}>
+                        <th scope="row" class="align-top font-normal">
+                            <span class="font-semibold">{{ field.label }}</span>{% if field.required %}<span class="dd-required">*</span>{% endif %}{% if field.multi %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Multi" %}</span>{% endif %}
+                            <div class="text-xs text-text-muted">{{ field.help_text }}</div>
+                        </th>
+                        <td class="align-top" style="min-width: 18rem;">
+                            {% if field.available %}
+                            <select class="dd-select" {% if field.multi %}multiple{% endif %} data-up-field="{{ name }}" data-up-multi="{{ field.multi|yesno:'true,false' }}" aria-label="{% blocktrans with label=field.label %}Scan file fields for {{ label }}{% endblocktrans %}">{% if not field.multi %}<option value="">{% trans "Not mapped" %}</option>{% endif %}</select>
+                            {% else %}
+                            <span class="text-sm text-text-muted"><i class="fa-solid fa-ban" aria-hidden="true"></i> {{ field.reason }}</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table></div>
+        </div>
+
+        <div class="flex flex-col gap-3" data-up-step="3" hidden>
+            {% if parser %}
+            <div class="flex flex-col gap-2" data-up-impact>
+                <p class="m-0" data-up-impact-summary></p>
+                <div class="dd-alert dd-alert--warn" hidden data-up-identity>
+                    <p class="m-0">{% trans "This edit changes fields used to match findings on reimport (title, severity, description, unique id, CWE, line or file path)." %} {{ identity_warning }}</p>
+                    <label class="inline-flex items-center gap-2 mt-2"><input type="checkbox" class="dd-checkbox" data-up-acknowledge> {% trans "I understand; save the change." %}</label>
+                </div>
+            </div>
+            {% endif %}
+            <p class="m-0 font-semibold" data-up-preview-count></p>
+            <p class="m-0 text-text-muted">{% if parser %}{% trans "These findings will NOT be imported when you save." %}{% else %}{% trans "These findings will NOT be imported upon submission." %}{% endif %}</p>
+            <div class="flex flex-col gap-2" data-up-preview></div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2">
+            <button type="button" class="dd-btn dd-btn--outlined" data-up-back>{% trans "Back" %}</button>
+            <button type="button" class="dd-btn dd-btn--primary" data-up-submit hidden>{% if parser %}{% trans "Save" %}{% else %}{% trans "Submit" %}{% endif %}</button>
+            <button type="button" class="dd-btn dd-btn--primary" data-up-next>{% trans "Next" %}</button>
+        </div>
+    </div>
+</section>
+
+{% if parser %}
+<section class="dd-card" aria-labelledby="pro-up-revisions-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-up-revisions-title">{% trans "Revisions" %}</h2></div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Revision" %}</th><th scope="col">{% trans "Changed Fields" %}</th><th scope="col">{% trans "Classification" %}</th><th scope="col">{% trans "Saved By" %}</th><th scope="col">{% trans "Saved" %}</th></tr></thead>
+            <tbody>
+            {% for revision in revisions %}
+                <tr>
+                    <td>{% blocktrans with number=revision.number %}Revision {{ number }}{% endblocktrans %}</td>
+                    <td>{% if revision.number == 1 %}<span class="text-text-muted">{% trans "Created" %}</span>{% else %}{{ revision.changed_fields|join:", "|default:"—" }}{% endif %}</td>
+                    <td>{% if revision.identity_change %}<span class="dd-tag dd-tag--sm dd-tag--warn">{% trans "Identity" %}</span>{% elif revision.number > 1 %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Presentation" %}</span>{% endif %}</td>
+                    <td>{{ revision.saved_by.username|default:"—" }}</td>
+                    <td class="whitespace-nowrap">{{ revision.saved_at|date:"N d, Y h:i:s A" }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+    </div>
+</section>
+{% endif %}
+<dialog class="dd-dialog m-auto" aria-labelledby="pro-up-abandon-title" data-up-abandon>
+    <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-up-abandon-title">{% trans "Abandon Universal Parser Progress" %}</h2></div>
+    <div class="dd-dialog__body"><p class="m-0">{% trans "Leave this page? The mappings you made are not saved." %}</p></div>
+    <div class="dd-dialog__footer">
+        <button type="button" class="dd-btn dd-btn--outlined" data-up-abandon-cancel>{% trans "Stay" %}</button>
+        <button type="button" class="dd-btn dd-btn--danger" data-up-abandon-ok>{% trans "Leave" %}</button>
+    </div>
+</dialog>
+</div>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/ingest.js' %}?v={% static_v 'dojo/js/pro/ingest.js' %}"></script>{% endblock %}

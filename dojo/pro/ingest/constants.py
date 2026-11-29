@@ -1,0 +1,33 @@
+"""Universal Parser limits, permissions and copy (connectors-import.md "Universal Parser")."""
+from django.utils.translation import gettext_lazy as _
+
+FILE_TYPES = ("CSV", "JSON", "XML")
+SCAN_TYPE_PREFIX = "Universal Parser - "
+LABEL_MAX_LENGTH = 100
+
+VIEW_PERMISSION = "pro_ingest.view_universalparser"
+ADD_PERMISSION = "pro_ingest.add_universalparser"
+CHANGE_PERMISSION = "pro_ingest.change_universalparser"
+
+UNAVAILABLE_REASON = _("OSS findings have no field for this value.")
+IDENTITY_WARNING = _("Findings imported before this change will not match on reimport.")
+
+# Untrusted-file limits. A sample (inspect, preview) is capped at 2 MB as Pro asks; an import at the smaller of
+# DD_SCAN_FILE_MAX_SIZE and MAX_IMPORT_BYTES, because JSON and XML are parsed into memory.
+MAX_SAMPLE_BYTES = 2 * 1024 * 1024
+MAX_IMPORT_BYTES = 50 * 1024 * 1024
+MAX_RECORDS = 100_000
+MAX_JSON_DEPTH = 64
+MAX_XML_DEPTH = 64
+MAX_XML_ELEMENTS = 2_000_000
+MAX_CSV_COLUMNS = 1000
+MAX_CSV_FIELD_CHARS = 131_072
+MAX_PATH_CHARS = 500
+MAX_PATH_SEGMENTS = 32
+MAX_MAPPINGS = 200
+MAX_FIELDS = 1000
+MAX_VALUES_PER_PATH = 100
+MAX_LIST_ITEMS = 1000
+MAX_TEXT_CHARS = 100_000
+PREVIEW_LIMIT = 25
+PAGE_SIZE = 10
