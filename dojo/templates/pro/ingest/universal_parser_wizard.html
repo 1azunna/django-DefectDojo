@@ -59,11 +59,11 @@
                 <tbody>
                 {% for name, field in supported_fields.items %}
                     <tr data-up-row="{{ name }}"{% if not field.available %} class="dd-unavailable" aria-disabled="true"{% endif %}>
-                        <th scope="row" class="align-top font-normal">
+                        <td class="align-top" style="white-space: normal; max-width: 32rem;">
                             <span class="font-semibold">{{ field.label }}</span>{% if field.required %}<span class="dd-required">*</span>{% endif %}{% if field.multi %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Multi" %}</span>{% endif %}
                             <div class="text-xs text-text-muted">{{ field.help_text }}</div>
-                        </th>
-                        <td class="align-top" style="min-width: 18rem;">
+                        </td>
+                        <td class="align-top" style="min-width: 18rem; white-space: normal;">
                             {% if field.available %}
                             <select class="dd-select" {% if field.multi %}multiple{% endif %} data-up-field="{{ name }}" data-up-multi="{{ field.multi|yesno:'true,false' }}" aria-label="{% blocktrans with label=field.label %}Scan file fields for {{ label }}{% endblocktrans %}">{% if not field.multi %}<option value="">{% trans "Not mapped" %}</option>{% endif %}</select>
                             {% else %}
