@@ -14,11 +14,13 @@ import io
 import re
 from datetime import timedelta
 from importlib import import_module
+from time import monotonic
 from unittest.mock import patch
 
 from celery.schedules import crontab
 from django.conf import settings
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import AnonymousUser, Permission
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -814,8 +816,9 @@ class SmartUploadHostRuleTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Sma
         model_admin = django_admin.site._registry[models().HostAssignment]
         request = RequestFactory().get("/")
         request.user = self.admin
-        self.assertEqual((False, False), (model_admin.has_add_permission(request),
-                                          model_admin.has_change_permission(request)))
+        self.assertEqual((False, False, False), (model_admin.has_add_permission(request),
+                                                 model_admin.has_change_permission(request),
+                                                 model_admin.has_delete_permission(request)))
 
 
 class SmartUploadScopeTest(SmartUploadWorld, DojoTestCase):
@@ -1087,3 +1090,84 @@ class SmartUploadInputTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, SmartU
         self.assertFalse(stuck.scan_file)
         self.assertEqual("queued", fresh.status)
         self.assertTrue(default_storage.exists(fresh.scan_file.name))
+
+
+def wide_nmap_payload(count):
+    """The payload of one Nmap open-port finding merged across ``count`` hosts (one "### Host" block per location)."""
+    hosts = [f"h{n}.example.com" for n in range(count)]
+    return {
+        "fields": {"title": "Open port: 22/tcp", "severity": "Info",
+                   "description": "".join(f"### Host\n\n**IP Address:** 10.{n // 65536}.{n // 256 % 256}.{n % 256}\n"
+                                          f"**PTR:** {host}\n\n**Port/Protocol:** 22/tcp\n" for n, host in
+                                          enumerate(hosts))},
+        "tags": [], "vulnerability_ids": [], "cwes": [], "endpoints": [],
+        "locations": [{"type": "url", "data": {"host": host, "port": 22, "protocol": "tcp"}} for host in hosts],
+    }
+
+
+class SmartUploadSplitCostTest(DojoTestCase):
+
+    """Third review: splitting is linear in the locations, and budgets stop it before copies are built."""
+
+    def counted_items(self):
+        built = []
+        real = smart().Item
+
+        def counting(*args, **kwargs):
+            built.append(1)
+            return real(*args, **kwargs)
+
+        return built, patch.object(smart(), "Item", side_effect=counting)
+
+    def test_split_is_linear_in_the_number_of_hosts(self):
+        payload = wide_nmap_payload(20_000)
+        started = monotonic()
+        items, unsplit, size = smart().split_by_host(payload, "Nmap Scan")
+        elapsed = monotonic() - started
+        self.assertEqual((20_000, False), (len(items), unsplit))
+        self.assertEqual("h19999.example.com", items[-1].host)
+        self.assertEqual(["h19999.example.com"], [loc["data"]["host"] for loc in items[-1].payload["locations"]])
+        self.assertGreater(size, 0)
+        self.assertLess(elapsed, 5.0)
+
+    def test_finding_budget_aborts_before_copies_are_built(self):
+        payload = wide_nmap_payload(1_000)
+        built, spy = self.counted_items()
+        with spy, patch.object(smart(), "MAX_UPLOAD_FINDINGS", 5), self.assertRaises(smart().SmartUploadError) as raised:
+            smart().split_by_host(payload, "Nmap Scan", max_items=5)
+        self.assertIn("more than 5 findings", str(raised.exception))
+        self.assertLessEqual(len(built), 5)
+
+    def test_payload_budget_aborts_while_copies_are_built(self):
+        payload = wide_nmap_payload(1_000)
+        one = smart().split_by_host(wide_nmap_payload(1), "Nmap Scan")[2]
+        built, spy = self.counted_items()
+        with spy, self.assertRaises(smart().SmartUploadError) as raised:
+            smart().split_by_host(payload, "Nmap Scan", max_bytes=one * 3)
+        self.assertIn("too large", str(raised.exception))
+        self.assertLessEqual(len(built), 4)
+
+    def test_parse_passes_the_remaining_budget(self):
+        """The second finding of a file gets what the first left: 3 hosts after 3 items exceed a cap of 5."""
+        report = nmap_xml(("10.6.0.1", None, [22, 80, 443]), ("10.6.0.2", None, [8080]), ("10.6.0.3", None, [8080]),
+                          ("10.6.0.4", None, [8080]))
+        upload = smart().SmartUpload(scan_type="Nmap Scan", file_name="b.xml", options={})
+        upload.scan_file.save("budget.scan", ContentFile(report), save=False)
+        self.addCleanup(upload.scan_file.delete, save=False)
+        built, spy = self.counted_items()
+        with spy, patch.object(smart(), "MAX_UPLOAD_FINDINGS", 5), self.assertRaises(smart().SmartUploadError):
+            smart()._parse(upload, set(), {"unsplit": 0})
+        self.assertLessEqual(len(built), 5)
+
+
+class SmartUploadVisibilityTest(DojoTestCase):
+
+    def test_a_user_without_a_primary_key_sees_no_rows(self):
+        """Rows whose uploader was deleted (uploaded_by NULL) are nobody's but a superuser's."""
+        user = Dojo_User.objects.create(username="su-gone")
+        upload = models().SmartUpload.objects.create(uploaded_by=user, scan_type="Nmap Scan", file_name="g.xml")
+        models().UnassignedFinding.objects.create(upload=upload, scan_type="Nmap Scan", host="g.example.com",
+                                                  title="t", severity="Info", fingerprint="f" * 64)
+        user.delete()
+        self.assertEqual(0, smart().visible_unassigned(AnonymousUser()).count())
+        self.assertEqual(0, smart().visible_unassigned(None).count())

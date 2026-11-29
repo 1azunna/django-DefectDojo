@@ -123,7 +123,9 @@ def visible_unassigned(user):
     queryset = UnassignedFinding.objects.all()
     if getattr(user, "is_superuser", False):
         return queryset
-    return queryset.filter(upload__uploaded_by_id=getattr(user, "pk", None))
+    if getattr(user, "pk", None) is None:
+        return queryset.none()  # never the rows whose uploader was deleted (uploaded_by NULL)
+    return queryset.filter(upload__uploaded_by_id=user.pk)
 
 
 # ---------------------------------------------------------------------------------------------------------------- scan types
@@ -465,32 +467,61 @@ def _nmap_parts(payload: dict, entries) -> list[str] | None:
 SPLITTERS = {"Nmap Scan": _nmap_parts}
 
 
-def split_by_host(payload: dict, scan_type: str = "") -> tuple[list[Item], bool]:
+def _too_many() -> SmartUploadError:
+    return SmartUploadError(_("The scan file holds more than %(count)s findings.") % {"count": MAX_UPLOAD_FINDINGS})
+
+
+def _too_large() -> SmartUploadError:
+    return SmartUploadError(_("The parsed findings are too large to store (more than %(size)s MB).")
+                            % {"size": max(1, MAX_UPLOAD_PAYLOAD_BYTES // (1024 * 1024))})
+
+
+def split_by_host(payload: dict, scan_type: str = "", *, max_items: int | None = None,
+                  max_bytes: int | None = None) -> tuple[list[Item], bool, int]:
     """
     One item per host the finding was found on, each with that host's locations and, for a splittable scan type,
-    only that host's text. Returns (items, unsplit): a multi-host finding that cannot be split safely is one item
-    with host "" (it routes nowhere) and unsplit True.
+    only that host's text. Returns (items, unsplit, JSON size of the items): a multi-host finding that cannot be split
+    safely is one item with host "" (it routes nowhere) and unsplit True.
+
+    Linear in the locations (one grouping pass). ``max_items`` and ``max_bytes`` are what the upload has left: more
+    hosts than ``max_items`` raise before any copy is built, and the copies stop as soon as they pass ``max_bytes``.
     """
     entries = _entries(payload)
-    hosts = list(dict.fromkeys(host for _kind, _entry, host in entries if host))
-    if len(hosts) <= 1:
-        return [Item(hosts[0] if hosts else "", payload)], False
+    by_host: dict[str, list[int]] = defaultdict(list)
+    for index, (_kind, _entry, host) in enumerate(entries):
+        if host:
+            by_host[host].append(index)
     splitter = SPLITTERS.get(scan_type)
-    parts = splitter(payload, entries) if splitter else None
-    if parts is None or any(not host for _kind, _entry, host in entries):
-        return [Item("", payload)], True
+    parts = None
+    if len(by_host) > 1 and splitter and all(host for _kind, _entry, host in entries):
+        parts = splitter(payload, entries)
+    if parts is None:
+        if len(by_host) > 1:
+            unsplit, item = True, Item("", payload)
+        else:
+            unsplit, item = False, Item(next(iter(by_host), ""), payload)
+        if max_items is not None and max_items < 1:
+            raise _too_many()
+        size = len(json.dumps(payload, default=str))
+        if max_bytes is not None and size > max_bytes:
+            raise _too_large()
+        return [item], unsplit, size
+    if max_items is not None and len(by_host) > max_items:
+        raise _too_many()
     joiner = "" if parts[0].startswith(NMAP_HOST_BLOCK) else NMAP_VULN_SEPARATOR
-    items = []
-    for host in hosts:
-        mine = [index for index, (_kind, _entry, entry_host) in enumerate(entries) if entry_host == host]
+    items, size = [], 0
+    for host, mine in by_host.items():
         copy = {**payload, "fields": dict(payload["fields"])}
         copy["locations"] = [entries[i][1] for i in mine if entries[i][0] == "locations"]
         copy["endpoints"] = [entries[i][1] for i in mine if entries[i][0] == "endpoints"]
         copy["fields"]["description"] = joiner.join(parts[i] for i in mine)
         if "nb_occurences" in copy["fields"]:
             copy["fields"]["nb_occurences"] = len(mine)
+        size += len(json.dumps(copy, default=str))
+        if max_bytes is not None and size > max_bytes:
+            raise _too_large()
         items.append(Item(host, copy))
-    return items, False
+    return items, False, size
 
 
 def fingerprint(scan_type: str, item: Item, uploader_id) -> str:
@@ -541,24 +572,19 @@ def _parse(upload: SmartUpload, dropped: set, stats: dict) -> list[Item]:
         logger.warning("Smart Upload %s: the %s parser failed: %s", upload.pk, upload.scan_type, type(exc).__name__)
         raise SmartUploadError(unreadable) from exc
     if len(findings) > MAX_UPLOAD_FINDINGS:
-        raise SmartUploadError(_("The scan file holds more than %(count)s findings.") % {"count": MAX_UPLOAD_FINDINGS})
+        raise _too_many()
     minimum = upload.options.get("minimum_severity") or "Info"
     items, size = [], 0
     for finding in findings:
         if not _meets(finding.severity, minimum):
             continue
-        parts, unsplit = split_by_host(serialize(finding, dropped), upload.scan_type)
+        # Each split gets what the upload has left, so a merged finding cannot build copies past either limit
+        parts, unsplit, part_size = split_by_host(serialize(finding, dropped), upload.scan_type,
+                                                  max_items=MAX_UPLOAD_FINDINGS - len(items),
+                                                  max_bytes=MAX_UPLOAD_PAYLOAD_BYTES - size)
         stats["unsplit"] += int(unsplit)
-        # Both limits are checked as the items grow, so splitting a merged finding cannot build an unbounded list
-        for item in parts:
-            items.append(item)
-            if len(items) > MAX_UPLOAD_FINDINGS:
-                raise SmartUploadError(_("The scan file holds more than %(count)s findings.")
-                                       % {"count": MAX_UPLOAD_FINDINGS})
-            size += len(json.dumps(item.payload, default=str))
-            if size > MAX_UPLOAD_PAYLOAD_BYTES:
-                raise SmartUploadError(_("The parsed findings are too large to store (more than %(size)s MB).")
-                                       % {"size": max(1, MAX_UPLOAD_PAYLOAD_BYTES // (1024 * 1024))})
+        items.extend(parts)
+        size += part_size
     return items
 
 

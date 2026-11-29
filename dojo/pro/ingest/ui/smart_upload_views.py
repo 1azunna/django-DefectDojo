@@ -173,8 +173,10 @@ def host_assignments(request):
 @login_required
 @require_POST
 def remove_host_assignment(request, rid):
-    rule = HostAssignment.objects.select_related("product").filter(pk=rid).first()
-    # A rule of an asset the user cannot edit gets the answer of one that does not exist
+    pk = smart_upload._pk(rid)
+    rule = HostAssignment.objects.select_related("product").filter(pk=pk).first() if pk else None
+    # A rule of an asset the user cannot edit gets the answer of one that does not exist. Rules of an archived asset
+    # can be removed on purpose: they still route scans (refused on import), and removing one is how it is undone
     if rule is None or not user_has_permission(request.user, rule.product, Permissions.Product_Edit):
         messages.error(request, _("Host rule not found."))
     else:
