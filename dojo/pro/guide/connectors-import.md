@@ -81,6 +81,7 @@ from the vendors' public API references; each fetcher is checked against a recor
 | [Smart Upload and Unassigned Findings](#smart-upload-and-unassigned-findings) | P2 | L | Universal Parser | yes: retention of unrouted findings; whether existing asset endpoints count as assignment rules |
 | [Connector Field Mappings](#connector-field-mappings) | P3 | L | Universal Parser | yes: apply to connector syncs only, or to every import of the scan type |
 | [Ticket template Test Render](#ticket-template-test-render) | P3 | M | Ticket Routing | no |
+| [Amazon SNS messaging connector and `notify.sns` (P9 9.4)](#amazon-sns-messaging-connector-and-notifysns-p9-94) | P9 | M | Connector framework (downstream integrators); Triage Engine egress | no (Q14, Q18) |
 | [Messaging Alerts](#messaging-alerts) | P3 | M | `dojo/pro/rules`; Slack and Teams destinations need "Slack and Microsoft Teams egress" (`rules-engine.md`, P1, no owner decision) | no |
 | [Asynchronous Add Findings](#asynchronous-add-findings) | P3 | M | — | yes: where queued scan files are stored and for how long |
 | [External Tools page](#external-tools-page) | P3 | S | — | yes: whether to list third-party OSS import clients |
@@ -2326,6 +2327,96 @@ Nothing previews them.
 
 **Watch for.**
 - `jira_description` truncates at `JIRA_DESCRIPTION_MAX_LENGTH`; show the rendered length next to the preview.
+
+## Amazon SNS messaging connector and `notify.sns` (P9 9.4)
+
+**Pro reference** (captured read-only on 2026-11-29, demo 3.5.200; every non-GET request aborted, only the admin
+sign-in sent). Downstream catalog, Messaging: **Amazon SNS** (`integrationType: "AmazonSNS"`, route type
+`amazon-sns`, `payloadKinds: ["message"]`). `/ui/connections/downstream/amazon-sns/new`, "New Amazon SNS
+Connector": Owned By, Connector Type (Amazon SNS), Instance Label, Location, **Access Key ID** (placeholder
+`AKIAIOSFODNN7EXAMPLE`, hint "That does not look like an access key ID. It is uppercase letters and digits, and it is
+not the secret half." unless it matches `^[A-Z0-9]{16,128}$`; help "The access key ID of an IAM user or role allowed
+to publish to the target topics. It looks like AKIAIOSFODNN7EXAMPLE."), **Secret Access Key** (password field,
+required only when none is stored; help "The secret access key shown when that access key was created. AWS does not
+show it again, so create a new key if it was not saved." plus "Leave blank to keep the stored secret access key."),
+and the info note "The key needs **sns:Publish** on each target topic. The region is taken from the topic ARN, so one
+connection can publish to topics in more than one region." The destination is per message (`AmazonSNSDestinationFields`):
+**Topic ARN** (`topic_arn`, placeholder `arn:aws:sns:us-east-1:123456789012:security-alerts`, valid only when it
+matches `^arn:aws[\w-]*:sns:[a-z0-9-]+:\d{12}:[^:]+$`, "That does not look like a topic ARN", and "FIFO topics are
+not supported" for a `.fifo` name; help "Open the topic in the SNS console and copy its ARN from the top of the page.
+The credential needs sns:Publish on this topic. Publishes to <region>, taken from the ARN."). Triage Engine node
+`notify.sns` "Publish to an SNS Topic" (Egress; "Publishes one message about the batch, or one per item, to an Amazon
+SNS topic, which fans it out to whatever is subscribed."; family permission `Rule_Node_Messaging`), config:
+`connection` ("Which configured Amazon SNS connection to publish over."), `destination` (`{topic_arn}`, "Which topic
+to publish to, as its ARN."), `per_item` ("One Message per Item"), `message_template` (default
+`{{finding.severity}}: {{finding.title}} ({{product.name}})`), `digest_top_n` ("Items Listed in the Digest",
+default 10, shown when `per_item` is off). Pro's node has no subject.
+
+**AWS reference** (read 2026-11-29): SNS `Publish` (https://docs.aws.amazon.com/sns/latest/api/API_Publish.html):
+Query API, `Action=Publish&Version=2010-03-31&TopicArn=...&Message=...[&Subject=...]`; Message UTF-8, at most
+262,144 bytes by default; Subject UTF-8 "with no line breaks or control characters, and less than 100 characters";
+"You can publish messages only to topics and endpoints in the same AWS Region"; answer
+`<PublishResponse><PublishResult><MessageId>`; errors `AuthorizationError` 403, `InvalidSecurity` 403, `NotFound`
+404, `InvalidParameter` 400, `InternalError` 500, and the common errors
+(https://docs.aws.amazon.com/sns/latest/api/CommonErrors.html): `ThrottlingException` 400, `ServiceUnavailable`
+503, `InternalFailure` 500, `UnrecognizedClientException` 403, `NotAuthorized` 401, `RequestExpired` 400. Endpoints
+`sns.<region>.amazonaws.com` (https://docs.aws.amazon.com/general/latest/gr/sns.html). STS `GetCallerIdentity`
+(https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html) needs no permission. Signature
+Version 4 (https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html) and the published test
+vectors `get-vanilla` and `post-x-www-form-urlencoded` of the AWS signing test suite
+(https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4).
+
+**Current state.** `downstream.CATALOG` lists Amazon SNS as not available; `nodes.UNAVAILABLE_CATALOGUE` greys out
+`notify.sns`. Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
+
+**Build (owner answer Q14: credentials encrypted and write-only, sent from Celery; Q18: no flag).**
+1. `downstream_registry.AMAZON_SNS`: key `amazon-sns`, integration type `AmazonSNS`, category Messaging,
+   `payload_kinds=("message",)`, client `integrators.sns.SNSClient`; `message_integrators()`. The catalog entry
+   becomes available (`pro_connectors_downstream_new`, `amazon-sns`). Rows are `DownstreamConnector`s (no new table,
+   no OSS column): `secret` holds the secret access key encrypted with `dojo_crypto_encrypt`, `vendor_details`
+   holds `access_key_id` (an identifier, shown back in the form as Pro does). **Location** is the AWS region Test
+   Connection checks the key in (for example `us-east-1`), validated as a region; publishing always uses the region
+   of each topic ARN. Only access keys: no instance profile or role credentials (the metadata address is refused by
+   the egress rules, and the fork has no IAM role configuration).
+2. `integrators/sns.py`: Signature Version 4 by hand (no boto3: it is only a transitive dependency of
+   `celery[sqs]`), `parse_topic_arn` (Pro's pattern, partition `aws`, `aws-us-gov` or `aws-cn` matching the region,
+   region `^(?:[a-z]{2}|us-gov)-[a-z]+-\d{1,2}$`, no `.fifo`), endpoint `https://sns.<region>.amazonaws.com`
+   (`.amazonaws.com.cn` for `cn-` regions) built only from the validated region, so no host comes from user input.
+   `SNSClient.publish(topic_arn, message, subject)` POSTs the form body through `make_ssrf_safe_session()`
+   (`dojo/utils_ssrf.py`), timeout (10, 30), redirects not followed. Message cut to 262,144 UTF-8 bytes on a
+   character boundary; Subject stripped of control characters and cut to 99 characters. Answers: 2xx with a
+   MessageId is sent; HTTP 429, 5xx and the throttling codes are `RetryLater`; 401/403 and the credential codes are
+   a permanent `VendorError(code="auth")`; any other 4xx is a permanent `VendorError`; a 2xx without a MessageId is
+   a permanent `VendorError(code="malformed")` (a retry could publish twice). `caller_identity(region)` signs STS
+   `GetCallerIdentity` for Test Connection.
+3. Pages: `DownstreamConnectorForm` stays GitHub's; `SNSConnectorForm` has Instance Label, Location (region), Access
+   Key ID and Secret Access Key (never rendered; blank keeps the stored one unless the Access Key ID changed).
+   The connector page shows the region, the access key ID, Test Connection and its last result, without mappings
+   or assignments. Permissions are those of every downstream connector (`DOWNSTREAM_*_PERMISSION`).
+4. Test Connection: `tasks.test_downstream_connection` calls `caller_identity(location)` and stores
+   `{"ok", "login": <caller ARN>}` or the error on `vendor_details.last_test`.
+5. Triage Engine: `Channel.SNS = "sns"` (migration `pro_rules` AlterField); `notify.sns` moves from
+   `UNAVAILABLE_CATALOGUE` to `NODE_TYPES` with `connection` (an enabled Amazon SNS connector), `topic_arn`
+   (string, Pro's `destination.topic_arn`), `per_item`, `subject` (template, default `Triage Engine:
+   {{ ctx.rule_name }}`; the brief asks for one, SNS uses it as the email subject), `message` (Pro's default) and
+   `digest_count` (1..`MAX_DIGEST_ITEMS`). Validation at save: connection, topic ARN, digest range, and in batch
+   mode a subject with ctx tokens only. `unavailable_nodes`: Downstream Connectors off, or no enabled Amazon SNS
+   connector. `egress.record` writes exact rows (`payload = {topic_arn, subject, message}`), one per finding with
+   One Message per Item (up to `MAX_ITEM_DELIVERIES`), else one digest. `egress.send` publishes from
+   `tasks.dispatch_delivery` (Celery): connector deleted or disabled, or Downstream Connectors off, is Skipped;
+   `VendorError` is Dead with a `record_event(source=INTEGRATOR, operation="sns_publish")`; `RetryLater` is a
+   retried failure with the same event. Read-only mode skips the task (`ProTask`). The email recipient
+   restriction applies to email only, so nothing restricts SNS topics beyond the connector the rule owner picks.
+6. Secrets: never in a response, a form value, a log line, a delivery row or a diagnostic event.
+
+**Done when.** `unittests/pro/test_connectors_sns.py` and `unittests/pro/test_rules_sns.py` pass: the SigV4 vectors;
+the Publish request shape under a fixed clock; success, throttling (retried), auth error (permanent), malformed
+answer; region/ARN validation and no host injection; the secret write-only and encrypted at rest; node save
+validation; deliveries recorded and sent; the read-only skip; downstream permissions with RBAC off and on; Opsgenie
+and PagerDuty still not available. ruff, `manage.py check` and `makemigrations --check` are clean.
+
+**Watch for.** Every HTTP call is faked at `requests.Session.request`; no test needs the network or a real AWS
+account. A fetched page that answers 200 without a MessageId may have published: never retry it.
 
 ## Messaging Alerts
 

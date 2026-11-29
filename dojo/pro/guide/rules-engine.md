@@ -1025,6 +1025,7 @@ user, 403 without; create/update need add/change; `test_secret_not_in_detail`, `
   (PRO-FEATURE-MAP.md §3 item 14):* `ticket.downstream` has since been built over the fork's downstream connectors,
   and Pro now has Messaging Connectors (`downstream_messaging`) with SNS in the Downstream catalog; the fork lists SNS
   as not available (`dojo/pro/connectors/downstream.py`). Owner answer Q14 approves building SNS (credentials encrypted
-  and write-only, sent from Celery), which also enables `notify.sns` (plan item 9.4). Both are absent
+  and write-only, sent from Celery), which also enables `notify.sns` (plan item 9.4). *Update (P9 9.4):* `notify.sns` is built over the Amazon SNS messaging
+  connector; see connectors-import.md "Amazon SNS messaging connector and `notify.sns` (P9 9.4)". Both are absent
   from the palette today; Slack and Microsoft Teams egress step 2 lists them greyed in
   `nodes.UNAVAILABLE_CATALOGUE`, as Pro shows them.
