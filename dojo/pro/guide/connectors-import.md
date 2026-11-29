@@ -2366,8 +2366,9 @@ Version 4 (https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-reques
 vectors `get-vanilla` and `post-x-www-form-urlencoded` of the AWS signing test suite
 (https://github.com/awslabs/aws-c-auth/tree/main/tests/aws-signing-test-suite/v4).
 
-**Current state.** `downstream.CATALOG` lists Amazon SNS as not available; `nodes.UNAVAILABLE_CATALOGUE` greys out
-`notify.sns`. Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
+**Current state.** Built (P9 9.4; PROGRESS.md row "Amazon SNS messaging connector and notify.sns"). Before it,
+`downstream.CATALOG` listed Amazon SNS as not available and `nodes.UNAVAILABLE_CATALOGUE` greyed out `notify.sns`.
+Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
 
 **Build (owner answer Q14: credentials encrypted and write-only, sent from Celery; Q18: no flag).**
 1. `downstream_registry.AMAZON_SNS`: key `amazon-sns`, integration type `AmazonSNS`, category Messaging,
