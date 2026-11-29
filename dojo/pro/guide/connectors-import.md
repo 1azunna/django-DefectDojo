@@ -1991,10 +1991,12 @@ Parser page and its Pro API. They are not registered with `dojo.tools.factory`, 
   path and are plain key walks: `a.b`, `tags[]` for a list's elements, `@id` for an XML attribute, a CSV header
   verbatim; nothing is evaluated, and a path never reaches attributes of a value. XML is read through defusedxml
   with DTDs, entities and external references forbidden, then turned into nested dictionaries (attributes `@name`,
-  repeated children as lists, `#text`). Limits: a 2 MB sample for inspection and preview ("The sample file is larger
+  repeated children as lists, `#text`), parsed incrementally so depth, element count and attributes per element
+  (256) are checked as each element starts. Limits: a 2 MB sample for inspection and preview ("The sample file is larger
   than 2 MB."); an import file up to the smaller of `DD_SCAN_FILE_MAX_SIZE` and 50 MB; nesting depth 64 (JSON checked
   by a bracket pre-scan before `json.loads`); 2,000,000 XML elements; 1000 CSV columns (excel dialect, strict, no
-  sniffing); 131,072 characters per CSV field; 100,000 records; 100 values per path; 100,000 characters per text
+  sniffing; data rows no wider, column names up to 1000 characters, 10,000,000 cells, only mapped columns kept for
+  preview and import); 131,072 characters per CSV field; 100,000 records (a records path reads all of them); 100 values per path; 100,000 characters per text
   value, model `max_length` for the others. Rules: severity is any case of Critical/High/Medium/Low/Info, otherwise
   Info; a multi field with several inputs heads each value with `### <scan_file_field>`; `cwe` takes the first
   number ("CWE-79" gives 79); CVSS vectors are kept only when `parse_cvss_data` reads the matching version;
@@ -2022,6 +2024,12 @@ Parser page and its Pro API. They are not registered with `dojo.tools.factory`, 
   status 400 (`custom_unauthorized_view`), not 403. The wizard is `dojo/static/dojo/js/pro/ingest.js` (DDPro
   fetch with CSRF, values rendered with `textContent`, chip multi-selects from `DDPro.select`, "Abandon Universal
   Parser Progress" dialog). Nav: Import › Universal Parser, unlocked, `visible` on `pro_ingest.view_universalparser`.
+- **Review fixes (P9 9.2 review):** linear JSON depth scan and string-list splitting (each value scanned up to 20,000
+  characters); a records path no longer stops at 100 records; an inactive parser is refused before the API looks up
+  the target and the import permission is checked first, so hidden and missing ids answer alike; archived targets
+  are refused after the permission check and left out of the import form and the impact count; NUL refused in paths;
+  deep JSON request bodies return 400; a pre-existing Test_Type with the parser's scan type name is refused, never
+  taken over; `unsaved_cwes` stop at 9,999,999; admin shows `active` and the tool flags read-only.
 - **Pro API** `/api/v2/pro_universal_parsers/`: list and retrieve (Pro's config contract plus `records_path`),
   create, `supported_fields`, `preview` (multipart), `{id}/mappings` (409 for an unacknowledged identity edit),
   `{id}/import` (multipart; a target the user cannot import into returns the same 403 whether or not it exists).
