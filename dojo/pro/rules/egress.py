@@ -1,5 +1,5 @@
 """
-Egress: In-App Alert, Email and Webhook deliveries.
+Egress: In-App Alert, Email, Webhook, Slack, Microsoft Teams, Jira, downstream ticket, Amazon SNS and report deliveries.
 
 Every outbound side effect is written to the RuleDelivery ledger first. In simulate mode the row is
 ``simulated`` and nothing is ever sent; in live mode it is ``pending`` and ``tasks.dispatch_delivery``
@@ -357,6 +357,9 @@ def record(node, findings, ctx, *, rule, run, mode):
                                  finding=first, finding_title=(first.title[:511] if first else ""),
                                  product=(first.test.engagement.product if first else None)))
         skipped = 0
+    elif type_ == "notify.sns":
+        rows = _record_sns(findings, config, ctx, common)
+        skipped = max(0, len(findings) - MAX_ITEM_DELIVERIES) if config.get("per_item") else 0
     elif type_ == "ticket.jira":
         seen_groups = set()
         skipped_already_ticketed = 0
@@ -576,6 +579,48 @@ def _record_reports(scopes, config, common):
     return rows
 
 
+def _sns_line(finding, ctx, config):
+    values = token_values(finding, ctx)
+    line = render_template(config.get("message") or "{{finding.severity}}: {{finding.title}} ({{product.name}})", values)
+    return line, settings.SITE_URL.rstrip("/") + reverse("view_finding", args=(finding.id,)), values
+
+
+def _record_sns(findings, config, ctx, common):
+    """
+    "Publish to an SNS Topic": exact rows whose payload is the Publish parameters (topic, subject, message). One row
+    per finding with One Message per Item (up to MAX_ITEM_DELIVERIES), else one digest listing ``digest_count``.
+    """
+    from dojo.pro.connectors.integrators.sns import clean_subject, clip_message  # noqa: PLC0415 -- requests, on use
+
+    topic_arn = (common["destination"] or {}).get("topic_arn", "")
+    rows = []
+    if config.get("per_item"):
+        for finding in findings[:MAX_ITEM_DELIVERIES]:
+            line, url, values = _sns_line(finding, ctx, config)
+            payload = {"topic_arn": topic_arn, "subject": clean_subject(render_template(config.get("subject", ""), values)),
+                       "message": clip_message(f"{line}\n{url}")}
+            rows.append(RuleDelivery(**common, title=line[:500], payload=payload, payload_fidelity=Fidelity.EXACT,
+                                     finding=finding, finding_title=finding.title[:511],
+                                     product=finding.test.engagement.product))
+        return rows
+    limit = min(int(config.get("digest_count") or 10), MAX_DIGEST_ITEMS)
+    title = _("%(n)s finding(s) from %(rule)s") % {"n": len(findings), "rule": ctx["rule_name"]}
+    lines = [title]
+    for finding in findings[:limit]:
+        line, url, _values = _sns_line(finding, ctx, config)
+        lines.extend((f"- {line}", f"  {url}"))
+    if len(findings) > limit:
+        lines.append(_("...and %(n)s more.") % {"n": len(findings) - limit})
+    subject = clean_subject(render_template(config.get("subject", ""), token_values(None, ctx)))
+    first = findings[0] if len(findings) == 1 else None
+    rows.append(RuleDelivery(**common, title=title[:500], payload={"topic_arn": topic_arn, "subject": subject,
+                                                                    "message": clip_message("\n".join(lines))},
+                             payload_fidelity=Fidelity.EXACT, finding=first,
+                             finding_title=(first.title[:511] if first else ""),
+                             product=(first.test.engagement.product if first else None)))
+    return rows
+
+
 def _record_downstream(findings, config, common, status):
     """One row per finding (one per finding group) for "Create a Downstream Ticket"; skips like ticket.jira."""
     from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
@@ -651,6 +696,16 @@ def _destination(type_, config, run_owner=None, system_settings=None):
         return {}, host or str(_("Microsoft Teams"))
     if type_ == "ticket.jira":
         return {}, str(_("Jira"))
+    if type_ == "notify.sns":
+        from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
+
+        topic_arn = str(config.get("topic_arn") or "").strip()
+        connector = DownstreamConnector.objects.filter(id=config.get("connection") or None).first() \
+            if str(config.get("connection") or "").isdigit() else None
+        name = topic_arn.rsplit(":", 1)[-1]
+        if connector is None:
+            return {"connector_id": None, "topic_arn": topic_arn}, f"{_('Deleted connector')} - {name}"
+        return {"connector_id": connector.id, "topic_arn": topic_arn}, f"Amazon SNS - {connector.label} - {name}"
     if type_ == "ticket.downstream":
         from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
@@ -687,6 +742,8 @@ def send(delivery, system_settings=None):
         return _send_downstream(delivery)
     if delivery.channel == Channel.REPORT:
         return _send_report(delivery)
+    if delivery.channel == Channel.SNS:
+        return _send_sns(delivery)
     return _send_webhook(delivery, system_settings)
 
 
@@ -1117,6 +1174,49 @@ def _send_downstream(delivery):
         delivery.external_ref = f"{owner}/{identifiers.get('repository_name', '')}#{ticket.external_id}"[:255]
         delivery.external_url = ticket.url
     return {"operation": result["operation"], "ticket": delivery.external_ref}
+
+
+def _send_sns(delivery):
+    """
+    Publish one "Publish to an SNS Topic" row (Celery only). A deleted or disabled connector, or Downstream Connectors
+    switched off, is Skipped. SNS refusing the request (credentials, topic, a malformed answer) is Dead; throttling,
+    a 5xx or a network error is retried with the delivery backoff. Each failure records a diagnostic event.
+    """
+    from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.connectors.integrators.base import RetryLater, VendorError  # noqa: PLC0415 -- lazy import
+    from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
+    from dojo.pro.diagnostics.constants import Source, Status  # noqa: PLC0415 -- lazy import
+    from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import
+
+    types = [spec.integration_type for spec in services_downstream.message_integrators()]
+    connector = DownstreamConnector.objects.filter(id=(delivery.destination or {}).get("connector_id"), enabled=True,
+                                                   integration_type__in=types).first()
+    if connector is None:
+        raise PermanentError(_("The connector was deleted or disabled."), skip=True)
+    if not services_downstream.downstream_enabled():
+        raise PermanentError(_("Downstream Connectors are turned off, so nothing was sent."), skip=True)
+    payload = delivery.payload or {}
+    topic_arn = payload.get("topic_arn", "")
+
+    def failed(exc, *, retry):
+        record_event(source=Source.INTEGRATOR, operation="sns_publish", status=Status.FAILED, provider="Amazon SNS",
+                     summary=f"Publishing Triage Engine delivery {delivery.id} to {topic_arn} over {connector.label} "
+                             f"failed: {exc.message}",
+                     detail={"delivery_id": delivery.id, "connector_id": connector.id, "topic_arn": topic_arn,
+                             "code": exc.code, "retry": retry},
+                     config_label=connector.label, config_id=connector.id)
+
+    try:
+        message_id = services_downstream.client_for(connector).publish(topic_arn, payload.get("message", ""),
+                                                                       payload.get("subject", ""))
+    except VendorError as exc:
+        failed(exc, retry=False)
+        raise PermanentError(str(exc.message)) from None
+    except RetryLater as exc:
+        failed(exc, retry=True)
+        raise RuntimeError(str(exc.message)) from None
+    delivery.external_ref = message_id[:255]
+    return {"message_id": message_id, "topic_arn": topic_arn}
 
 
 def store_secret(rule, node_id, value):

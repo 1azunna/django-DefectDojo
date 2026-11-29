@@ -125,6 +125,78 @@ class DownstreamConnectorForm(forms.Form):
         return cleaned
 
 
+ACCESS_KEY_ID_HELP = _("The access key ID of an IAM user or role allowed to publish to the target topics. It looks like "
+                       "AKIAIOSFODNN7EXAMPLE.")
+SECRET_ACCESS_KEY_HELP = _("The secret access key shown when that access key was created. AWS does not show it again, "
+                           "so create a new key if it was not saved.")
+
+
+class SNSConnectorForm(forms.Form):
+
+    """Pro's AmazonSNSAuthenticationFields. The secret access key is write-only: never rendered back."""
+
+    label = forms.CharField(label=_("Instance Label"), max_length=255, help_text=_(
+        "The label to identify this integration from another instance of the same type."))
+    location = forms.CharField(label=_("Location"), max_length=32, help_text=_(
+        "The AWS region Test Connection checks the access key in, for example us-east-1. Publishing always uses the "
+        "region in each topic ARN."))
+    access_key_id = forms.CharField(label=_("Access Key ID"), max_length=128, help_text=ACCESS_KEY_ID_HELP)
+    secret_access_key = forms.CharField(
+        label=_("Secret Access Key"), max_length=256, strip=True, required=False, help_text=SECRET_ACCESS_KEY_HELP,
+        widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}))
+
+    def __init__(self, *args, spec, connector: DownstreamConnector | None = None, **kwargs):
+        self.spec = spec
+        self.connector = connector
+        initial = kwargs.pop("initial", None) or {}
+        if connector is not None:
+            initial = {"label": connector.label, "location": connector.location,
+                       "access_key_id": (connector.vendor_details or {}).get("access_key_id", ""), **initial}
+        super().__init__(*args, initial=initial, **kwargs)
+        self.fields["location"].widget.attrs["placeholder"] = spec.location_placeholder
+        self.fields["access_key_id"].widget.attrs["placeholder"] = "AKIAIOSFODNN7EXAMPLE"
+        if connector is not None and connector.has_token:
+            self.fields["secret_access_key"].help_text = (
+                f"{SECRET_ACCESS_KEY_HELP} {_('Leave blank to keep the stored secret access key.')}")
+        style_widgets(self)
+
+    def clean_label(self):
+        return DownstreamConnectorForm.clean_label(self)
+
+    def clean_location(self):
+        from dojo.pro.connectors.integrators.sns import check_region  # noqa: PLC0415 -- requests, on use
+
+        try:
+            return check_region(self.cleaned_data["location"])
+        except VendorError as exc:
+            raise forms.ValidationError(exc.message) from None
+
+    def clean_access_key_id(self):
+        from dojo.pro.connectors.integrators.sns import ACCESS_KEY_ID_RE  # noqa: PLC0415 -- requests, on use
+
+        value = self.cleaned_data["access_key_id"].strip()
+        if not ACCESS_KEY_ID_RE.fullmatch(value):
+            raise forms.ValidationError(_("That does not look like an access key ID. It is uppercase letters and "
+                                          "digits, and it is not the secret half."))
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        cleaned["auth_type"] = DownstreamAuthType.TOKEN
+        cleaned["secret"] = cleaned.get("secret_access_key") or ""
+        if not cleaned["secret"]:
+            stored_key = (self.connector.vendor_details or {}).get("access_key_id") if self.connector else None
+            if self.connector is None or not self.connector.has_token:
+                self.add_error("secret_access_key", _("This field is required."))
+            elif cleaned.get("access_key_id") and cleaned["access_key_id"] != stored_key:
+                self.add_error("secret_access_key", _("Enter it again: the Access Key ID changed."))
+        return cleaned
+
+
+def connector_form_class(spec):
+    return SNSConnectorForm if spec.accepts_messages else DownstreamConnectorForm
+
+
 class IssueTrackerMappingForm(forms.Form):
     label = forms.CharField(label=_("Issue Tracker Mapping Label"), max_length=255,
                             help_text=_("The label to identify this issue tracker mapping."))

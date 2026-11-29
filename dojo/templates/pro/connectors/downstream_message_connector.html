@@ -1,0 +1,38 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static %}
+{% block pro_page_key %}connectors-downstream-message{% endblock %}
+{% block pro_icon %}fa-brands fa-aws{% endblock %}
+{% block pro_title %}{% blocktrans with name=spec.display_name label=connector.label %}{{ name }} Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% trans "Publishes Triage Engine messages to Amazon SNS topics." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+{% if not enabled %}
+<div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Downstream Connectors are turned off, so nothing is sent." %}</p></div>
+{% endif %}
+<section class="dd-card dd-card--small" aria-labelledby="pro-ds-connector-title">
+    <div class="flex flex-wrap items-center gap-4">
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+            <h2 class="text-base font-bold m-0" id="pro-ds-connector-title">{{ connector.label }}{% if not connector.enabled %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</h2>
+            <p class="text-sm m-0"><span class="text-text-muted">{% trans "Test Connection Region" %}:</span> <span class="font-mono">{{ connector.location }}</span></p>
+            <p class="text-sm m-0"><span class="text-text-muted">{% trans "Access Key ID" %}:</span> <span class="font-mono break-all">{{ access_key_id }}</span></p>
+            <p class="text-sm m-0">{% if connector.has_token %}<i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "Secret Access Key Stored" %}{% else %}<i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-danger);" aria-hidden="true"></i> {% trans "No Secret Access Key Stored" %}{% endif %}</p>
+            {% if last_test %}<p class="text-sm m-0 break-all" data-last-test>{% if last_test.ok %}<i class="fa-solid fa-circle-check" style="color: var(--dd-ok);" aria-hidden="true"></i> {% blocktrans with login=last_test.login %}Connected as {{ login }}.{% endblocktrans %}{% else %}<i class="fa-solid fa-circle-xmark" style="color: var(--dd-danger);" aria-hidden="true"></i> {{ last_test.message }}{% endif %}</p>{% endif %}
+        </div>
+        {% if can_change %}
+        <div class="ml-auto flex flex-wrap gap-2">
+            <form method="post" action="{% url 'pro_connectors_downstream_test' spec.key connector.id %}">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--outlined">{% trans "Test Connection" %}</button></form>
+            <form method="post" action="{% url 'pro_connectors_downstream_toggle' spec.key connector.id %}">{% csrf_token %}<input type="hidden" name="enabled" value="{% if connector.enabled %}false{% else %}true{% endif %}"><button type="submit" class="dd-btn dd-btn--outlined">{% if connector.enabled %}{% trans "Disable" %}{% else %}{% trans "Enable" %}{% endif %}</button></form>
+            <a class="dd-btn dd-btn--outlined" href="{% url 'pro_connectors_downstream_edit' spec.key connector.id %}">{% trans "Edit Connector" %}</a>
+        </div>
+        {% endif %}
+    </div>
+</section>
+<section class="dd-card" aria-labelledby="pro-ds-usage-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-ds-usage-title">{% trans "Where It Is Used" %}</h2></div>
+    <div class="dd-card__body">
+        <p class="m-0">{% blocktrans %}Add a <strong>Publish to an SNS Topic</strong> step to a Triage Engine rule and pick this connection. Each step names its topic ARN; the message is published in that topic's region.{% endblocktrans %} <a href="{% url 'pro_rules' %}">{% trans "Triage Engine Rules" %}</a></p>
+        <p class="m-0 mt-2 text-sm text-text-muted">{% trans "Deliveries and their errors are listed on the Triage Engine Deliveries page." %} <a href="{% url 'pro_rule_deliveries' %}">{% trans "Deliveries" %}</a></p>
+    </div>
+</section>
+</div>
+{% endblock %}

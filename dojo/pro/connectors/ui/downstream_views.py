@@ -45,9 +45,9 @@ from dojo.pro.connectors.models import (
     IssueTrackerMapping,
 )
 from dojo.pro.connectors.ui.downstream_forms import (
-    DownstreamConnectorForm,
     IssueTrackerAssignmentForm,
     IssueTrackerMappingForm,
+    connector_form_class,
 )
 from dojo.utils import add_breadcrumb
 
@@ -58,6 +58,14 @@ MAX_PUSH_FINDINGS = 500
 def _spec_or_404(type_):
     spec = get_integrator(type_)
     if spec is None:
+        raise Http404
+    return spec
+
+
+def _ticket_spec_or_404(type_):
+    """Mappings and assignments exist only for ticketing integrators (a messaging connector has neither)."""
+    spec = _spec_or_404(type_)
+    if not spec.accepts_tickets:
         raise Http404
     return spec
 
@@ -108,7 +116,7 @@ def instances(request, type_):
 
 
 def _connector_form(request, spec, connector=None):
-    form = DownstreamConnectorForm(request.POST or None, spec=spec, connector=connector)
+    form = connector_form_class(spec)(request.POST or None, spec=spec, connector=connector)
     if request.method == "POST" and form.is_valid():
         saved = services_downstream.save_connector(spec, form.cleaned_data, user=request.user, connector=connector)
         if connector is None:
@@ -119,7 +127,9 @@ def _connector_form(request, spec, connector=None):
     if request.method == "POST":
         messages.error(request, _("Some form data may be incorrect or incomplete."))
     _crumbs(request, spec, _("New Connector") if connector is None else _("Edit Connector"), connector)
-    return render(request, "pro/connectors/downstream_connector_form.html", {
+    template = ("pro/connectors/downstream_message_connector_form.html" if spec.accepts_messages
+                else "pro/connectors/downstream_connector_form.html")
+    return render(request, template, {
         "spec": spec, "form": form, "connector": connector,
         "has_token": bool(connector and connector.has_token),
         "stored_auth": connector.auth_type if connector else "",
@@ -185,6 +195,15 @@ def connector_test(request, type_, iid):
 def mappings(request, type_, iid):
     spec = _spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
+    if spec.accepts_messages:
+        _crumbs(request, spec, connector.label)
+        return render(request, "pro/connectors/downstream_message_connector.html", {
+            "spec": spec, "connector": connector, "enabled": services_downstream.downstream_enabled(),
+            "access_key_id": (connector.vendor_details or {}).get("access_key_id", ""),
+            "last_test": (connector.vendor_details or {}).get("last_test"),
+            "can_change": user_has_configuration_permission(request.user, DOWNSTREAM_CHANGE_PERMISSION),
+            "can_delete": user_has_configuration_permission(request.user, DOWNSTREAM_DELETE_PERMISSION),
+        })
     rows = (connector.mappings.annotate(
         n_assignments=Count("assignments", distinct=True),
         n_assets=Count("assignments", filter=Q(assignments__product__isnull=False), distinct=True),
@@ -226,14 +245,14 @@ def _mapping_form(request, spec, connector, mapping=None):
 @require_http_methods(["GET", "POST"])
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def mapping_new(request, type_, iid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     return _mapping_form(request, spec, _connector_or_404(spec, iid))
 
 
 @require_http_methods(["GET", "POST"])
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def mapping_edit(request, type_, iid, mid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
     return _mapping_form(request, spec, connector, get_object_or_404(IssueTrackerMapping, pk=mid, connector=connector))
 
@@ -241,7 +260,7 @@ def mapping_edit(request, type_, iid, mid):
 @require_POST
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def mapping_delete(request, type_, iid, mid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
     mapping = get_object_or_404(IssueTrackerMapping, pk=mid, connector=connector)
     if DownstreamTicket.objects.filter(mapping=mapping).exists():
@@ -276,7 +295,7 @@ def _assignment_form(request, spec, connector, assignment=None):
 @require_http_methods(["GET", "POST"])
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def assignment_new(request, type_, iid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
     if not connector.mappings.exists():
         messages.error(request, _("Create an issue tracker mapping first."))
@@ -292,7 +311,7 @@ def _assignment_or_404(connector, aid):
 @require_http_methods(["GET", "POST"])
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def assignment_edit(request, type_, iid, aid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
     return _assignment_form(request, spec, connector, _assignment_or_404(connector, aid))
 
@@ -300,7 +319,7 @@ def assignment_edit(request, type_, iid, aid):
 @require_POST
 @user_is_configuration_authorized(DOWNSTREAM_CHANGE_PERMISSION)
 def assignment_delete(request, type_, iid, aid):
-    spec = _spec_or_404(type_)
+    spec = _ticket_spec_or_404(type_)
     connector = _connector_or_404(spec, iid)
     assignment = _assignment_or_404(connector, aid)
     if not _can_edit_target(request.user, assignment.product, assignment.engagement):

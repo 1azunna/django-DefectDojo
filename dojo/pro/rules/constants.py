@@ -39,6 +39,7 @@ class Channel(models.TextChoices):
     JIRA = "jira", _("Jira")
     DOWNSTREAM = "downstream", _("Downstream Connector")
     REPORT = "report", _("Report")
+    SNS = "sns", _("Amazon SNS")
 
 
 class Fidelity(models.TextChoices):
@@ -141,6 +142,7 @@ CHANNEL_FOR_NODE = {
     "ticket.jira": Channel.JIRA,
     "ticket.downstream": Channel.DOWNSTREAM,
     "report.generate": Channel.REPORT,
+    "notify.sns": Channel.SNS,
 }
 
 REPORT_NODE = "report.generate"

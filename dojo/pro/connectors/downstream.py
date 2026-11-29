@@ -4,7 +4,7 @@ Downstream connectors: Pro's catalog of the services DefectDojo pushes to, backe
 Jira (``JIRA_Instance`` / ``JIRA_Project`` / ``JIRA_Issue``), the Slack, Microsoft Teams and email notification
 channels (System Settings) and notification webhooks (``Notification_Webhooks``) are live: their tiles show
 the real configuration and link to the OSS pages that change it. The integrators of ``downstream_registry``
-(GitHub) are Pro's own: their tiles list the configured ``DownstreamConnector`` rows and link to the Pro pages.
+(GitHub, Amazon SNS) are Pro's own: their tiles list the configured ``DownstreamConnector`` rows and link to the Pro pages.
 Every other service of Pro's catalog is listed as not available in this edition. Nothing here contacts a service or
 stores anything.
 """
@@ -69,7 +69,8 @@ CATALOG: tuple[Entry, ...] = (
     Entry("zendesk", "Zendesk", TICKETING),
     Entry("opsgenie", "Opsgenie", INCIDENT, "fa-solid fa-bell"),
     Entry("pagerduty", "PagerDuty", INCIDENT, "fa-solid fa-bell"),
-    Entry("sns", "Amazon SNS", MESSAGING, "fa-brands fa-aws"),
+    Entry("amazon-sns", "Amazon SNS", MESSAGING, "fa-brands fa-aws", configure_url_name="pro_connectors_downstream_new",
+          configure_args=("amazon-sns",)),
     Entry("email", "Email", MESSAGING, "fa-solid fa-envelope", configure_url_name="system_settings",
           superuser_only=True),
     Entry("msteams", "Microsoft Teams", MESSAGING, "fa-brands fa-microsoft", configure_url_name="system_settings",
@@ -249,6 +250,9 @@ def _integrators(user) -> list[Configured]:
     result = []
     for connector in connectors:
         spec = BY_TYPE[connector.integration_type]
+        if spec.accepts_messages:
+            result.append(_message_tile(spec, connector, switched_on=switched_on, can_edit=can_edit))
+            continue
         lines = [
             Line(_plural(connector.n_mappings, _("%(count)s Issue Tracker Mapping"),
                          _("%(count)s Issue Tracker Mappings")), "fa-solid fa-diagram-project",
@@ -282,6 +286,33 @@ def _integrators(user) -> list[Configured]:
                 "host": _host(connector.location), "name": spec.display_name},
             lines=lines, menu=menu))
     return result
+
+
+def _message_tile(spec, connector, *, switched_on, can_edit) -> Configured:
+    """An Amazon SNS connector: its key and region, its last connection test; no mappings (messages need none)."""
+    details = connector.vendor_details or {}
+    lines = [Line(_("Access Key %(key)s") % {"key": details.get("access_key_id", "")}, "fa-solid fa-key",
+                  "ok" if connector.has_token else "danger"),
+             Line(_("Test Connection Region: %(region)s") % {"region": connector.location}, "fa-solid fa-globe")]
+    last_test = details.get("last_test") or {}
+    if last_test:
+        lines.append(Line(_("Last Test Passed") if last_test.get("ok") else _("Last Test Failed"),
+                          "fa-solid fa-circle-check" if last_test.get("ok") else "fa-solid fa-circle-xmark",
+                          "ok" if last_test.get("ok") else "danger", last_test.get("message", "")))
+    if not connector.has_token:
+        lines.insert(0, Line(_("No Secret Access Key Stored"), "fa-solid fa-triangle-exclamation", "danger"))
+    if not connector.enabled:
+        lines.insert(0, Line(_("Connector Disabled"), "fa-solid fa-circle-pause", "warn"))
+    if not switched_on:
+        lines.insert(0, Line(_("Downstream Connectors Are Turned Off"), "fa-solid fa-triangle-exclamation", "warn",
+                             _("Nothing is sent to any downstream connector until they are turned on.")))
+    menu = [MenuItem(_("Open Connector"), reverse("pro_connectors_downstream_mappings", args=[spec.key, connector.id]),
+                     "fa-solid fa-plug")]
+    if can_edit:
+        menu.append(MenuItem(_("Edit Configuration"), reverse("pro_connectors_downstream_edit",
+                                                              args=[spec.key, connector.id]), "fa-solid fa-pencil"))
+    return Configured(entry=ENTRIES[spec.key], label=connector.label,
+                      description=_("Publishes Triage Engine messages to Amazon SNS topics."), lines=lines, menu=menu)
 
 
 def configured_connectors(user) -> list[Configured]:

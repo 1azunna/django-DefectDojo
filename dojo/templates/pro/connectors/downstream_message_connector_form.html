@@ -1,0 +1,38 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}connectors-downstream-form{% endblock %}
+{% block pro_icon %}fa-solid fa-cloud-arrow-up{% endblock %}
+{% block pro_title %}{% if connector %}{% trans "Edit Connector" %}{% else %}{% trans "New Connector" %}{% endif %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with name=spec.display_name %}{{ name }} Connector{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-ds-form-title">
+    <div class="dd-card__header">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-form-title"><i class="fa-brands fa-aws" aria-hidden="true"></i> {% if connector %}{% blocktrans with name=spec.display_name label=connector.label %}Edit {{ name }} Connector - {{ label }}{% endblocktrans %}{% else %}{% blocktrans with name=spec.display_name %}New {{ name }} Connector{% endblocktrans %}{% endif %}</h2>
+    </div>
+    <div class="dd-card__body">
+        <form method="post" novalidate class="flex flex-col gap-4" autocomplete="off">
+            {% csrf_token %}
+            {% if form.non_field_errors %}<div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>{% endif %}
+            {% with field=form.label %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.location %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% if spec.location_help %}<p class="text-sm text-text-muted m-0 -mt-2">{{ spec.location_help }}</p>{% endif %}
+            {% with field=form.access_key_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <div class="flex flex-col gap-1" data-field="secret_access_key">
+                <label class="font-semibold" for="{{ form.secret_access_key.id_for_label }}">{{ form.secret_access_key.label }}{% if not has_token %}<span style="color: var(--dd-danger);" aria-hidden="true">*</span>{% endif %}
+                    <i class="fa-regular fa-circle-question text-text-muted ml-1" title="{{ form.secret_access_key.help_text }}" aria-hidden="true"></i></label>
+                <div class="flex gap-2">
+                    {{ form.secret_access_key }}
+                    <button type="button" class="dd-btn dd-btn--outlined dd-btn--icon" data-pro-reveal="{{ form.secret_access_key.id_for_label }}" aria-pressed="false" aria-label="{% trans 'Show or hide the secret access key' %}"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                </div>
+                <p class="text-sm text-text-muted m-0" id="{{ form.secret_access_key.auto_id }}_helptext">{{ form.secret_access_key.help_text }}</p>
+                {% if has_token %}<p class="text-sm m-0" data-token-state><i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "A secret access key is stored." %}</p>{% endif %}
+                {% for error in form.secret_access_key.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
+            </div>
+            <div class="dd-alert dd-alert--info" data-sns-policy-note><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% blocktrans with action="<span class='font-semibold'>sns:Publish</span>" %}The key needs {{ action }} on each target topic. The region is taken from the topic ARN, so one connection can publish to topics in more than one region.{% endblocktrans %}</p></div>
+            <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Saving does not contact AWS. Use Test Connection on the connector's page to check the access key." %}</p></div>
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

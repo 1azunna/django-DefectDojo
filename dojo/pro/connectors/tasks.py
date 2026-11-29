@@ -199,7 +199,8 @@ def _test_app_connection(services_downstream, connector) -> dict:
 def test_downstream_connection(connector_id, **kwargs):
     """
     Pro's "Test connection": one authenticated GET as the token's user, or for a GitHub App its JWT-only checks (and
-    a token scoped to the first mapping's repository); the result is stored on the connector.
+    a token scoped to the first mapping's repository), or for Amazon SNS STS GetCallerIdentity; the result is stored
+    on the connector.
     """
     from django.utils import timezone  # noqa: PLC0415
 
@@ -210,8 +211,15 @@ def test_downstream_connection(connector_id, **kwargs):
     connector = DownstreamConnector.objects.filter(pk=connector_id).first()
     if connector is None:
         return None
+    from dojo.pro.connectors.downstream_registry import integrator_for  # noqa: PLC0415
+
+    spec = integrator_for(connector)
     try:
-        if connector.uses_app:
+        if spec is not None and spec.accepts_messages:
+            # Amazon SNS: STS GetCallerIdentity in the Location's region checks the key without publishing anything
+            client = services_downstream.client_for(connector)
+            result = {"ok": True, "login": client.caller_identity(connector.location)}
+        elif connector.uses_app:
             result = _test_app_connection(services_downstream, connector)
         else:
             result = {"ok": True, "login": services_downstream.client_for(connector).token_login()}

@@ -341,6 +341,30 @@ NODE_TYPES = {n["type"]: n for n in (
               {"key": "facts", "label": _("Card Facts"), "type": "chip_list", "default": [],
                "help": _("Keys from template tokens shown as facts on the card.")},
           ]),
+    # Amazon SNS (P9 9.4, owner answer Q14): Pro's fields, with the topic as a plain ARN field (Pro's
+    # destination.topic_arn) and a subject (SNS uses it for email subscriptions; Pro's node has none)
+    _node("notify.sns", _("Publish to an SNS Topic"), "Egress",
+          _("Publishes one message about the batch, or one per item, to an Amazon SNS topic, which fans it out to "
+            "whatever is subscribed."), config=[
+              {"key": "connection", "label": _("Connection"), "type": "connection", "default": "",
+               "messaging": True, "help": _("Which configured Amazon SNS connection to publish over.")},
+              {"key": "topic_arn", "label": _("Topic ARN"), "type": "string", "default": "",
+               "help": _("Which topic to publish to, as its ARN, for example "
+                         "arn:aws:sns:us-east-1:123456789012:security-alerts. Open the topic in the SNS console and "
+                         "copy its ARN from the top of the page. The credential needs sns:Publish on this topic.")},
+              {"key": "per_item", "label": _("One Message per Item"), "type": "boolean", "default": False,
+               "help": _("Off sends one message about the whole batch. On sends one message per item.")},
+              {"key": "subject", "label": _("Subject"), "type": "template", "default": "Triage Engine: {{ ctx.rule_name }}",
+               "help": _("The subject email subscribers see; at most 99 characters, on one line. With One Message per "
+                         "Item off it can use only ctx tokens.")},
+              {"key": "message", "label": _("Message"), "type": "template",
+               "default": "{{finding.severity}}: {{finding.title}} ({{product.name}})",
+               "help": _("Rendered per item.")},
+              {"key": "digest_count", "label": _("Items Listed in the Digest"), "type": "number", "default": 10,
+               "visible_when": {"field": "per_item", "equals": False},
+               "help": _("How many items a batch message lists before it says how many more there were (at most "
+                         "%(n)s).") % {"n": MAX_DIGEST_ITEMS}},
+          ]),
     _node("ticket.jira", _("Create a JIRA Issue"), "Egress",
           _("Creates or updates a Jira issue for each finding using the asset's Jira configuration."), config=[
               {"key": "skip_existing", "label": _("Skip Findings That Already Have an Issue"), "type": "boolean", "default": True},
@@ -404,7 +428,6 @@ UNAVAILABLE_CATALOGUE = (
     ("trigger.asset", _("On Asset Event"), "Triggers"),
     ("asset.add_tags", _("Add Asset Tags"), "Assets"),
     ("asset.set_sla_configuration", _("Set SLA Configuration"), "Assets"),
-    ("notify.sns", _("Publish to an SNS Topic"), "Egress"),
 )
 TRIGGERS = frozenset(t for t, n in NODE_TYPES.items() if n["category"] == "Triggers")
 # Egress nodes that can carry non-finding items (webhook payload items, asset items); the rest need findings.
@@ -451,9 +474,14 @@ def unavailable_nodes(system_settings=None):
     from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
     if not services_downstream.downstream_enabled():
         reasons["ticket.downstream"] = str(_("Downstream Connectors are turned off, so nothing is sent."))
-    elif not services_downstream.ticket_connectors().exists():
-        reasons["ticket.downstream"] = str(_("No ticketing connector is configured. Add one under Downstream "
-                                             "Connectors."))
+        reasons["notify.sns"] = reasons["ticket.downstream"]
+    else:
+        if not services_downstream.ticket_connectors().exists():
+            reasons["ticket.downstream"] = str(_("No ticketing connector is configured. Add one under Downstream "
+                                                 "Connectors."))
+        if not services_downstream.message_connectors().exists():
+            reasons["notify.sns"] = str(_("No Amazon SNS connector is configured and enabled. Add one under "
+                                          "Downstream Connectors."))
 
     return reasons
 
@@ -576,6 +604,21 @@ def validate_config(type_, config):
             errors.append(str(_("Limit must be between 1 and %(n)s.") % {"n": MAX_LOOKUP_MATCHES}))
     if type_ == "notify.webhook" and not clean.get("endpoint") and not clean.get("url"):
         errors.append(str(_("Pick an endpoint or give a URL.")))
+    if type_ == "notify.sns":
+        from dojo.pro.connectors.integrators.base import VendorError  # noqa: PLC0415 -- lazy import
+        from dojo.pro.connectors.integrators.sns import parse_topic_arn  # noqa: PLC0415 -- requests, on use
+
+        try:
+            parse_topic_arn(clean.get("topic_arn"))
+        except VendorError as exc:
+            errors.append(f"{schema['topic_arn']['label']}: {exc.message}")
+        if not 1 <= clean.get("digest_count", 10) <= MAX_DIGEST_ITEMS:
+            errors.append(str(_("Items Listed in the Digest must be between 1 and %(n)s.") % {"n": MAX_DIGEST_ITEMS}))
+        if not clean.get("per_item"):
+            try:
+                conditions.check_template(clean.get("subject", ""), allow_finding=False)
+            except conditions.ConditionError as exc:
+                errors.append(f"{schema['subject']['label']}: {exc}")
     if type_ in {"notify.slack", "notify.msteams"}:
         if not 1 <= clean.get("digest_count", 10) <= MAX_DIGEST_ITEMS:
             errors.append(str(_("Findings Listed in the Digest must be between 1 and %(n)s.") % {"n": MAX_DIGEST_ITEMS}))
@@ -595,10 +638,12 @@ def validate_config(type_, config):
 def _clean_value(kind, value, field):
     if kind == "connection":
         val = str(value).strip() if value is not None else ""
-        if field.get("downstream"):
+        if field.get("downstream") or field.get("messaging"):
             from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
 
-            allowed = {str(pk) for pk in services_downstream.ticket_connectors().values_list("id", flat=True)}
+            connectors = (services_downstream.message_connectors() if field.get("messaging")
+                          else services_downstream.ticket_connectors())
+            allowed = {str(pk) for pk in connectors.values_list("id", flat=True)}
         else:
             allowed = {o["value"] for o in field.get("options", ())} or {"system"}
         if not val or val not in allowed:

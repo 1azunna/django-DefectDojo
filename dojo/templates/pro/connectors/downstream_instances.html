@@ -3,7 +3,7 @@
 {% block pro_page_key %}connectors-downstream-instances{% endblock %}
 {% block pro_icon %}fa-solid fa-cloud-arrow-up{% endblock %}
 {% block pro_title %}{% blocktrans with name=spec.display_name %}{{ name }} Connectors{% endblocktrans %}{% endblock %}
-{% block pro_subtitle %}{% blocktrans with name=spec.display_name %}Send findings to {{ name }} as tickets.{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% if spec.accepts_messages %}{% blocktrans with name=spec.display_name %}Publish Triage Engine messages to {{ name }}.{% endblocktrans %}{% else %}{% blocktrans with name=spec.display_name %}Send findings to {{ name }} as tickets.{% endblocktrans %}{% endif %}{% endblock %}
 {% block pro_content %}
 <div class="flex flex-col gap-4">
 {% if not enabled %}
@@ -11,25 +11,26 @@
 {% endif %}
 <section class="dd-card" aria-labelledby="pro-ds-instances-title">
     <div class="dd-card__header items-center">
-        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-instances-title"><i class="fa-brands fa-github" aria-hidden="true"></i> {% trans "All Instances" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ connectors|length }}</span></h2>
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-ds-instances-title"><i class="{% if spec.accepts_messages %}fa-brands fa-aws{% else %}fa-brands fa-github{% endif %}" aria-hidden="true"></i> {% trans "All Instances" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ connectors|length }}</span></h2>
         {% if can_add %}<div class="dd-card__actions"><a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_downstream_new' spec.key %}"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "New Connector" %}</a></div>{% endif %}
     </div>
     <div class="dd-card__body">
         {% if connectors %}
         <div class="dd-table-wrap">
             <table class="dd-table">
-                <thead><tr><th scope="col">{% trans "Instance Label" %}</th><th scope="col">{% trans "Authentication Location" %}</th><th scope="col">{% trans "Total Mappings" %}</th><th scope="col">{% trans "Total Assignments" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+                <thead><tr><th scope="col">{% trans "Instance Label" %}</th>{% if spec.accepts_messages %}<th scope="col">{% trans "Test Connection Region" %}</th><th scope="col">{% trans "Access Key ID" %}</th>{% else %}<th scope="col">{% trans "Authentication Location" %}</th><th scope="col">{% trans "Total Mappings" %}</th><th scope="col">{% trans "Total Assignments" %}</th>{% endif %}<th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
                 <tbody>
                 {% for connector in connectors %}
                     <tr>
                         <td><a href="{% url 'pro_connectors_downstream_mappings' spec.key connector.id %}">{{ connector.label }}</a>{% if not connector.enabled %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
                         <td class="font-mono text-sm">{{ connector.location }}</td>
+                        {% if spec.accepts_messages %}<td class="font-mono text-sm break-all">{{ connector.vendor_details.access_key_id }}</td>{% else %}
                         <td>{{ connector.n_mappings }}</td>
-                        <td>{{ connector.n_assignments }}</td>
+                        <td>{{ connector.n_assignments }}</td>{% endif %}
                         <td class="text-right whitespace-nowrap">
                             {% if can_change %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{% url 'pro_connectors_downstream_edit' spec.key connector.id %}">{% trans "Edit" %}</a>{% endif %}
                             {% if can_delete %}
-                            <form method="post" action="{% url 'pro_connectors_downstream_delete' spec.key connector.id %}" class="inline" onsubmit="return confirm('{% trans "Delete this connector, its mappings and assignments?" %}');">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger dd-btn--sm">{% trans "Delete" %}</button></form>
+                            <form method="post" action="{% url 'pro_connectors_downstream_delete' spec.key connector.id %}" class="inline" onsubmit="return confirm('{% if spec.accepts_messages %}{% trans "Delete this connector? Rules that publish over it skip their messages." %}{% else %}{% trans "Delete this connector, its mappings and assignments?" %}{% endif %}');">{% csrf_token %}<button type="submit" class="dd-btn dd-btn--danger dd-btn--sm">{% trans "Delete" %}</button></form>
                             {% endif %}
                         </td>
                     </tr>

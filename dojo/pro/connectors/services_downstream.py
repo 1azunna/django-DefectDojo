@@ -37,7 +37,7 @@ from dojo.pro.connectors.constants import (
     TicketState,
     TicketStatus,
 )
-from dojo.pro.connectors.downstream_registry import integrator_for, ticket_integrators
+from dojo.pro.connectors.downstream_registry import integrator_for, message_integrators, ticket_integrators
 from dojo.pro.connectors.integrators.base import (
     RetryLater,
     StaleVendorIdsError,
@@ -78,6 +78,12 @@ def downstream_enabled() -> bool:
 def ticket_connectors():
     """The enabled connectors that accept tickets (the Triage Engine's "Create a Downstream Ticket" connections)."""
     types = [spec.integration_type for spec in ticket_integrators()]
+    return DownstreamConnector.objects.filter(enabled=True, integration_type__in=types).order_by("label", "id")
+
+
+def message_connectors():
+    """The enabled connectors that accept messages (the Triage Engine's "Publish to an SNS Topic" connections)."""
+    types = [spec.integration_type for spec in message_integrators()]
     return DownstreamConnector.objects.filter(enabled=True, integration_type__in=types).order_by("label", "id")
 
 
@@ -268,6 +274,9 @@ def client_for(connector: DownstreamConnector, *, repository: str = "", session=
                           error_type=DownstreamErrorType.DOJO)
     if not connector.secret:
         raise VendorError(code="no_token", message=_("No token is stored for this connector."), error_type=DownstreamErrorType.DOJO)
+    if spec.accepts_messages:
+        return spec.client_class()((connector.vendor_details or {}).get("access_key_id", ""),
+                                   prepare_for_view(connector.secret), session=session, location=connector.location)
     if connector.uses_app:
         app = AppCredential(app_id=connector.app_id, installation_id=connector.installation_id,
                             private_key=prepare_for_view(connector.secret))
@@ -495,6 +504,10 @@ def save_connector(spec, data: dict, *, user, connector: DownstreamConnector | N
     credentials_changed = connector.pk is not None and (
         connector.auth_type, connector.app_id, connector.installation_id) != (
         data["auth_type"], data.get("app_id", ""), data.get("installation_id", ""))
+    if "access_key_id" in data:  # Amazon SNS: the key's ID is an identifier, kept with the encrypted secret
+        credentials_changed = credentials_changed or (
+            connector.pk is not None and (connector.vendor_details or {}).get("access_key_id") != data["access_key_id"])
+        connector.vendor_details = {**(connector.vendor_details or {}), "access_key_id": data["access_key_id"]}
     connector.label = data["label"]
     connector.location = data["location"]
     connector.auth_type = data["auth_type"]

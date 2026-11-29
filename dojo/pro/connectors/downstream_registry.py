@@ -40,6 +40,10 @@ class IntegratorSpec:
     def accepts_tickets(self) -> bool:
         return "ticket" in self.payload_kinds
 
+    @property
+    def accepts_messages(self) -> bool:
+        return "message" in self.payload_kinds
+
     def client_class(self):
         from importlib import import_module  # noqa: PLC0415 -- the client modules import requests; load on use
 
@@ -70,7 +74,21 @@ GITHUB = IntegratorSpec(
     location_placeholder="https://github.com/your-organization",
 )
 
-INTEGRATORS: dict[str, IntegratorSpec] = {spec.key: spec for spec in (GITHUB,)}
+# Messaging (owner answer Q14): one message per publish, no mappings. The Location is the AWS region Test Connection
+# checks the key in; each topic is published in the region of its ARN.
+AMAZON_SNS = IntegratorSpec(
+    key="amazon-sns",
+    integration_type="AmazonSNS",
+    display_name="Amazon SNS",
+    category="Messaging",
+    payload_kinds=("message",),
+    client="dojo.pro.connectors.integrators.sns.SNSClient",
+    location_help=_("The AWS region Test Connection checks the access key in, for example us-east-1. Publishing "
+                    "always uses the region in each topic ARN."),
+    location_placeholder="us-east-1",
+)
+
+INTEGRATORS: dict[str, IntegratorSpec] = {spec.key: spec for spec in (GITHUB, AMAZON_SNS)}
 BY_TYPE: dict[str, IntegratorSpec] = {spec.integration_type: spec for spec in INTEGRATORS.values()}
 
 
@@ -85,3 +103,8 @@ def integrator_for(connector) -> IntegratorSpec | None:
 def ticket_integrators() -> list[IntegratorSpec]:
     """Pro's ``connectionsAcceptingKind("ticket")``."""
     return [spec for spec in INTEGRATORS.values() if spec.accepts_tickets]
+
+
+def message_integrators() -> list[IntegratorSpec]:
+    """Pro's ``connectionsAcceptingKind("message")`` among this edition's integrators (Amazon SNS)."""
+    return [spec for spec in INTEGRATORS.values() if spec.accepts_messages]

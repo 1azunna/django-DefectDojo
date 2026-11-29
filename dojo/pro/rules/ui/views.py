@@ -172,7 +172,10 @@ def _builder_context(request, rule):
 
     ticket_conns = [{"value": str(c.id), "label": f"{c.integration_type} - {c.label}"}
                     for c in services_downstream.ticket_connectors()]
-    connections = {"notify.slack": slack_conns, "notify.msteams": teams_conns, "ticket.downstream": ticket_conns}
+    sns_conns = [{"value": str(c.id), "label": f"Amazon SNS - {c.label}"}
+                 for c in services_downstream.message_connectors()]
+    connections = {"notify.slack": slack_conns, "notify.msteams": teams_conns, "ticket.downstream": ticket_conns,
+                   "notify.sns": sns_conns}
 
     data = {
         "rule": None if rule is None else {
