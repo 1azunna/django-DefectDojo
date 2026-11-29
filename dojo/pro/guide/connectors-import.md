@@ -2434,18 +2434,20 @@ title, description, date, severity, reporter, file, test_type, endpoints[{endpoi
   titled with the scan type (`reimport_scan(..., reimporter_class=IngestReImporter, close_old_findings=<the upload's
   option>)`) or imports a new one (`import_scan(..., importer_class=IngestImporter, test_title=scan_type)`), with the
   findings rebuilt from their payload through a `PreParsed` parser that otherwise behaves as the scan type's own.
-  Anything refused, failed or unmatched is stored as `UnassignedFinding` rows (bulk upsert on the fingerprint, which
-  excludes the finding date: uploading the same scan again stores nothing new, moves the rows to the newest upload
-  and restarts their retention).
+  A finding no asset took (unmatched, or refused or failed everywhere) is stored as `UnassignedFinding` rows (bulk
+  upsert on a per-uploader fingerprint, which excludes the finding date: the same user uploading the same scan again
+  stores nothing new, moves the rows to their newest upload and restarts their retention).
 - Event: one `record_event(source=import, operation="smart_upload")` per upload with the parsed, routed and
   unassigned counts, the number of refused targets and the names of parser attributes serialisation dropped
   (`unsaved_files`, request/response pairs); it names no asset.
 - Assign: `assign(ids, user, product=... | new_asset_name=..., organization=...)` needs
-  `pro_ingest.view_unassignedfinding`, at most 500 ids, and is all or nothing. An existing asset needs import
+  `pro_ingest.change_unassignedfinding` (since the review), at most 500 ids of the user's own rows, and is all or
+  nothing. An existing asset needs import
   permission (missing and hidden assets get one answer; archived is reported only once authorized); a new asset needs
   `Product_Type_Add_Product` on a live organization and a free name, and the import permission is re-checked on it.
-  It records the selected hosts as assignments of the asset, imports per scan type and upload with
-  `close_old_findings=False` (a selection is not a whole scan) and deletes the rows. Disregard needs
+  It records the selected hosts as rules of the asset where the user may (see "Review fixes" below), imports per scan
+  type and upload with that upload's options and `close_old_findings=False` (a selection is not a whole scan) and
+  deletes the rows. Disregard needs
   `pro_ingest.delete_unassignedfinding`.
 - Retention: `purge_unassigned_findings` (ProTask, beat `pro-ingest-purge-unassigned` at 03:15) deletes rows older
   than 30 days in batches of 1000, then uploads older than 30 days that no row refers to (with any file a failed run
@@ -2467,6 +2469,34 @@ title, description, date, severity, reporter, file, test_type, endpoints[{endpoi
   spec's Add Findings integration that 9.2 deferred is not part of this section and is not built. Compared with the
   Pro captures (light and dark) by eye only: same card, fields, columns, toolbar actions and rail position; Pro's Info
   tag is a grey pill, here the fork's `severity_css` style shared with the other Pro tables.
+- Review fixes (P9 9.1 review, Antigravity REQUEST CHANGES, 2026-11-29):
+  - Host rules: a rule decides where everyone's later scans of a host go, so recording one needs
+    `pro_ingest.add_hostassignment` and Product_Edit on the asset (built-in roles: Maintainer and Owner, not Writer or
+    API_Importer); a host another asset already holds is bound again only when the user may edit that asset too.
+    Without that, assigning imports the findings once and records no rule, and the page says how many hosts were not
+    recorded, without saying why. Rules are kept by pghistory (insert, delete; migration `0003_host_assignment_history`),
+    read-only in the admin, and listed and removed on `smart-upload/assignments` (`pro_host_assignments`,
+    `pro_host_assignment_remove`) for the assets the user may edit.
+  - Unassigned rows are the uploader's own (`visible_unassigned`): the list, its test-type filter, assign and disregard
+    see only them; superusers see everyone's. Another user's ids are answered as missing. The fingerprint includes the
+    uploader.
+  - Splitting: only Nmap's merged findings are split, because its text is one block per location, in location order;
+    each copy keeps only its own blocks, and a mismatch refuses the split. Tenable (plugin output appended per host),
+    Nexpose and OpenVAS v2 (merged across hosts) and Universal Parser records naming several hosts keep a multi-host
+    finding whole, with host "", unassigned (counted as `unsplit` in the event). The finding cap and a 200 MB JSON
+    payload budget are checked while items are built.
+  - Hosts: IP literals first (ipaddress, compressed IPv6, brackets and zone dropped, a bare IPv6 literal in a URL
+    included), then names lower-cased, without the trailing dot and IDNA-encoded (UTS #46); whitespace or control
+    characters give no host.
+  - Concurrency: routing locks the asset row before it finds or creates the Smart Upload engagement and test; assign
+    locks its rows, so a double assign or an assign and a disregard of the same rows import once.
+  - A copy refused by one asset is no longer stored when another asset imported the finding (the row would reveal a
+    hidden rule); it is kept only when no asset took it, which looks like an unmatched host. Ids are bounded, NUL in
+    options, names or filters is refused or dropped and removed from parsed values, the purge fails uploads stuck for 6
+    hours and deletes their file, and parsers with `get_tests` are refused (none of the eight types has one).
+  - Close Old Findings when a host moves: rules are per host, not per asset. A host moved from asset A to asset B
+    (rule removed from A, recorded for B) stops feeding A's Smart Upload test; A's findings for that host stay active
+    until someone closes them, because a later upload's Close Old Findings applies only to the tests it imports into.
 - Owner question (open): should hosts an asset already has as endpoints or locations count as assignments? Today
   they do not; the alternative seeds `HostAssignment` lookups from the asset's endpoint and location hosts the
   uploader can import into.
