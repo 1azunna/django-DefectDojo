@@ -35,6 +35,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Component Support Metadata from SBOMs (P7 7.7) | P7 | M | Attack Surface: Dependencies and Source Code | no (licence storage waits on 7.6 Q4) |
 | Asset Identity and Imports Follow Renames and Moves (P8 8.1, 8.2) | P8 | M + L | Asset Hierarchy (moves) | no (Q13 and Q18 answered) |
 | Location Map (P8 8.3) | P8 | L | Attack Surface: Locations and URLs, Dependencies and Source Code | no (Q18: no flag) |
+| Deeper Hierarchy Cleanup (P8 8.4) | P8 | L | Asset Hierarchy (phase 4 suggestions) | no (Q18: no flag) |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -771,6 +772,130 @@ an unviewable asset -> 404; GET writes nothing; query counts independent of the 
 asset locations; Domains and IP Addresses are the URL hosts, already the URL groups); hand-entered Dependency
 records without findings; New Location / Add Existing / Choose Locations (narrowing by a ticked list) and the
 relationship editor; Pro's per-location reference status (the status shown is derived from active findings).
+
+## Deeper Hierarchy Cleanup (P8 8.4)
+
+The 13 Advisor > Hierarchy routes that answered 404 `not_available` after phase 4 (`hierarchy/ui/urls.py`, the
+`NotBuiltView` block). Each is built where this fork has the data, or stays 404 with its reason.
+
+**Pro reference.** Captured read-only from the Pro demo (3.5.200-Pro, 2026-11-29, admin; every non-GET aborted, the
+sign-in excepted). Advisor > Hierarchy is now on there (`/ui/advisor/hierarchy`: 41 suggestions of h5, h5_empty, h6,
+h7, h10, h12 and h12_hosts; no h1 or h9 suggestion exists, so the placement flow and the pair page were not seen
+populated). Sources: GETs of every route under `/api/vue/hierarchy/` (the UI's prefix for the same views), Pro's v2
+schema (`/api/v2/oa3/schema/`, whose operation descriptions are quoted below), and the UI chunks
+`hierarchySuggestionRequests`, `HierarchySuggestions`, `HierarchySuggestionReview`, `DuplicateComparison`,
+`DuplicateClosedReview`, `HierarchyShadowNotice` and `hierarchyVocabulary`.
+- Answers seen: `label/` GET `{"label": null}`; `discovery/` GET 400 `{"detail": "This suggestion has no connector
+  setting.", "code": "refused"}` on every non-h1 suggestion; `placement/` and `prevention/` GET 405 (POST only);
+  `health/shadow/` `{"shadow_mode": false, "shadow_mode_changed_at": null}`; `health/precision/` `{sample_size: 50,
+  checks: [{check, version, registered, gate_percent, gate_kinds, labeled, right, wrong, unclear, right_percent,
+  needed, not_counted, status}]}` with gates 90 for h1 to h4 and 95 for h9 (`gate_kinds: ["duplicate_merge"]`), null
+  elsewhere (`status` `no_gate`); `health/telemetry/` event counts (shown, opened, applying, applied, dismissed,
+  snoozed, undone; by check; edits before apply; time to apply; measures with their first-100% times);
+  `health/organize/` `{can_start: false, refusal: {code: "not_licensed", ...}, quota, run, proposal}`.
+- Schema: `groups/{gid}/name/?name=` returns `lands_in` new / existing (`existing_id`) / existing_hidden / taken /
+  group ("another group of this review has that name, named only when you may see it"); `rows/{row}/name/?name=`
+  returns `status` free / same / taken ("never named") / in_review (`row`); `pairs/{pair}/` ("12-40", the lower id
+  first) shows both assets, what they share, the pair's place among the open pairs you can see (position, count,
+  previous, next) and the fixes, 404 for a pair you cannot see whole; `not_copies/` stops suggesting the pair ("with
+  no pair left open it is resolved") and `restore/` takes that back ("a suggestion it was the last open pair of opens
+  again"), both returning the suggestion detail; `label/` (superusers) GET and POST `{verdict: right|wrong|unclear,
+  note}`, replacing any earlier label and recording the check's version and the suggestion's kind, answered as
+  `{label: {verdict, note, check_version, kind, labeled_by {id, username}, labeled_at, counts, not_counted_reason}}`
+  (`earlier_version`, `kind_changed`, `outside_gate`); `health/shadow/` (superusers) GET and POST `{shadow_mode}`:
+  "While it is on, the checks run and store suggestions, only superusers see them (marked as shadow mode), everyone
+  else is answered as if the feature were off, and nobody is notified"; `prevention/` creates Pro's Keep It Tidy
+  Rules Engine rule ("acts on assets of the organization that have no parent, when one is created ... one whose name
+  is in the table goes under that group parent"); `placement/` and `discovery/` turn on a connector's placement
+  setting and run its discovery (h1); `organize/` starts an Advisor (AI) run.
+- UI: Pro's UI has no shadow-mode switch (the API only). While shadow mode is on, the list and the review show a
+  Shadow Mode notice ("Only superusers see these suggestions, and nobody is notified about them." / "Suggestions are
+  labeled here, not applied, until shadow mode is turned off."), Undo is hidden, and a **Labeling Precision** table
+  sits under the list (Check, Labeled, Right, Wrong, Unclear, Right Share, GA Gate, Status: Meets the Gate, Below the
+  Gate, Needs N More, No Gate; "A check with a gate needs 50 labels. Unclear labels count as not right, and labels
+  for an earlier version of a check are not counted."). The review page's **Label** card (superusers): Right "The fix
+  is what should happen here.", Wrong "The fix should not happen here.", Unclear "It cannot be told yet. Counts as not
+  right.", a note ("What made the suggestion right or wrong, for whoever tunes the check. Only superusers see it."),
+  "Labeled by %(user)s on %(when)s.", and after saving "The label counts toward the precision of this check." or the
+  reason it does not. Possible duplicates: **Compare One Pair**, "Pair %(position)s of %(count)s", Previous Pair /
+  Next Pair, per side Created, Connectors, Engagements, Active Findings, Deduplication Pools, then What They Share and
+  What Should Happen; a pair marked shows "Marked as not copies. This pair is not suggested again." with Undo; "Every
+  pair of this suggestion is reviewed." when none is left.
+
+**Routes.**
+
+| Route | This build | Data source |
+|---|---|---|
+| `suggestions/{id}/groups/{gid}/name/` GET | **Built**: `lands_in` new, taken, existing_hidden or group (never existing: a renamed group is always created by its plan, and a name an asset holds is refused) | the viewer's groups under their draft (`View.groups`); asset names (unique) |
+| `suggestions/{id}/rows/{row}/name/` GET | **Built**: `status` free, same or taken (never named); never in_review (no row of this build's lists is renamed in a review) | `rows_view` rows the viewer sees; asset names |
+| `suggestions/{id}/pairs/{pair}/` GET | **Built** with h9 Possible Duplicates (below) | h9's stored pairs; live engagement and active finding counts of the two assets |
+| `suggestions/{id}/pairs/{pair}/not_copies/` POST | **Built** | `HierarchyPairSuppression` (new side table, pghistory) |
+| `suggestions/{id}/pairs/{pair}/restore/` POST | **Built** | the same |
+| `suggestions/{id}/label/` GET, POST | **Built** (superusers) | `HierarchySuggestionLabel` (new side table, pghistory) |
+| `health/shadow/` GET, POST | **Built** (superusers) | `HierarchyHealthSettings.shadow_mode`, `shadow_mode_changed_at` (new columns on this app's table) |
+| `health/precision/` GET | **Built** (superusers) | labels grouped by check, verdict, version and kind |
+| `suggestions/{id}/placement/` POST | Not built: h1 needs connector placement options and a discovery that records where each asset belongs; this build's connectors have neither | — |
+| `suggestions/{id}/discovery/` GET, POST | Not built: the same (h1) | — |
+| `suggestions/{id}/prevention/` POST | Not built: Keep It Tidy is a Rules Engine rule over assets; this build's Rules Engine acts on findings only (no asset trigger, no action that places an asset under a parent) | — |
+| `health/organize/` GET, POST | Not built: Organize with Sensei is an Advisor (AI) run; AI Model Settings (#34) are not built | — |
+| `health/telemetry/` GET | Not built: it counts a log of shown, opened, applied, dismissed and undone events that this build does not record | — |
+
+**Build (app `pro_hierarchy`; migration `0007_hierarchy_cleanup`, rollback `migrate pro_hierarchy 0006_asset_identity`).**
+1. h9 Possible Duplicates (`checks.check_possible_duplicates`, available, organization scope, not structural):
+   - per Organization, each live asset's distinct hash codes of its active findings (live tests and engagements); a
+     pair is suggested when the two share at least `duplicate_min_shared_hashes` hash codes and the share of shared
+     codes over the union (Jaccard) is at least `duplicate_min_jaccard_percent`;
+   - a hash code held by more than `MAX_DUPLICATE_HASH_ASSETS` (50) assets of the Organization is not counted (a
+     common finding does not make two assets copies); at most `MAX_DUPLICATE_ROWS` (200,000) asset and hash rows are
+     read per Organization, else the check skips it (`too_many_findings`) and leaves its suggestion as it is; at most
+     `MAX_DUPLICATE_PAIRS` (500) pairs are stored, the highest share first; one fixed set of statements;
+   - pairs marked not copies are left out; one suggestion per Organization (kind `possible_duplicates`, target
+     `org:<id>:duplicates`), informational with confidence info: there is no fix to apply, since merging assets
+     (Pro's Merge) and deduplication pools (Keep Both) are not built.
+   - Viewer (D3): a pair is shown and counted only when the viewer sees both assets and it is not marked; with none
+     such in an Organization where they cannot see every asset, the suggestion is hidden from them.
+2. Pairs (`suggestions.pair_view`, `mark_not_copies`, `restore_pair`), same permission as dismiss (an editor of the
+   suggestion's Organization, or a superuser):
+   - `pairs/{pair}/`: `{pair, status (open | not_copies), position, count, previous, next, sides: [{id, name,
+     organization {id, name}, created, engagements, active_findings}], shared: {findings, jaccard_percent,
+     same_name}, fixes: [], marked: {by, at} | null}`; position and neighbours over the viewer's open pairs; 404 for
+     a pair that is not one of the suggestion's, or with an asset the viewer cannot see;
+   - `not_copies/`: on an open suggestion only (409 `not_open`); records the suppression once (a second call changes
+     nothing); with no stored pair left open, the suggestion is resolved; returns the detail;
+   - `restore/`: removes the suppression; a suggestion resolved with no pair open opens again unless the check has
+     opened another for that Organization since; returns the detail.
+3. Name checks (`suggestions.group_name_check`, `row_name_check`), read under the viewer's draft, `name` 1 to 255
+   characters (400 otherwise); a group or row the viewer cannot see is a 404; a suggestion with groups has no rows
+   (400 `no_rows`), and one without groups has no groups to name (404).
+4. Labels and precision (superusers; 403 `permission_denied` otherwise): `label/` GET and POST as Pro; `counts` is
+   true when the label's check version is the check's current version and its kind the suggestion's kind now
+   (`earlier_version`, `kind_changed`); `health/precision/` for every check of `checks.CHECKS` with Pro's gates (90
+   for h1 to h4, 95 for h9), `sample_size` 50. Deviation: `gate_kinds` is null for h9, since this build's h9 has one
+   kind (Pro counts only its Merge kind), so `outside_gate` is never answered.
+5. Shadow mode (superusers): GET and POST `{shadow_mode}`; `shadow_mode_changed_at` moves only when the value changes.
+   While it is on, the checks keep running; anyone but a superuser is answered as if the feature were off (no nav
+   item or Sensei Advisor link, the pages 403, the API 403 `permission_denied`, the MCP tool lists nothing); a
+   superuser's apply and undo answer 400 `shadow_mode`. This build sends no suggestion notifications, so nothing else
+   is held back.
+6. Pages: `/advisor/hierarchy` shows h9 in the Checks table, the Shadow Mode notice and the Labeling Precision table
+   (superusers, while shadow mode is on), and a **Not in This Build** list naming placement, Keep It Tidy, Organize
+   With Sensei and telemetry with their reasons; `/advisor/hierarchy/<id>` adds the Label card (superusers), the pair
+   comparison of an h9 suggestion (Previous Pair, Next Pair, These Are Not Copies, Undo) and a live name check under
+   each group rename. Shadow mode has no switch on the pages (as Pro: the API only).
+7. Audit: labels and pair suppressions are pghistory-tracked models, so the Audit Log lists them as it lists the
+   suggestion lifecycle. The shadow switch is a suggestion setting and, like `PATCH health/settings/`, is not audited
+   (`HierarchyHealthSettings` is untracked).
+
+**Done when.** `unittests/pro/test_hierarchy_cleanup.py`: each built route's response shape; hidden assets never
+suggested, shown or counted (pairs, name checks, precision counts no hidden data), with RBAC off and on; not copies
+and restore through their permissions, idempotent, resolving and reopening the suggestion; labels and precision for
+superusers only; shadow mode hiding suggestions from everyone else and refusing apply and undo; the not-built routes
+still 404 with their reason; GETs write nothing; query counts that do not grow with pairs or labels.
+
+**Not built.** Merge and Keep Both for pairs (no `merge_assets` operation, no deduplication pools); Pro's per-side
+connectors, records and pools and the shared identifiers and hosts (this build records none); the in_review status of
+a row name; telemetry, Organize with Sensei, Keep It Tidy, connector placement and discovery (table above); a
+shadow-mode switch on the pages (Pro has none either).
 
 ## Change Plans
 
