@@ -2,6 +2,8 @@
 from time import monotonic
 from unittest.mock import patch
 
+from dojo.pro.rules import signals as rules_signals
+
 
 class PinnedMfaClockMixin:
 
@@ -20,4 +22,23 @@ class PinnedMfaClockMixin:
 
     def _callSetUp(self):
         self.enterContext(patch("dojo.pro.identity.mfa.monotonic", return_value=monotonic()))
+        super()._callSetUp()
+
+
+class PinnedRulesListenerMixin:
+
+    """
+    Holds the Rules engine's per-request listener re-check for the test.
+
+    Every request_started runs dojo.pro.rules.signals.recheck_on_request, which re-reads the "is any On Finding Event
+    rule enabled" flag at most once per LISTENER_CACHE_SECONDS (60 s) per process; the flag is cached for the same
+    60 s, so the re-check is a query. The interval runs from the process's last check, not from the test's start, so
+    in a long run whichever counted request crosses it runs one more query, however short the test. With the
+    interval made endless and the last check stamped at set-up, no counted request re-checks. A rule saved in the
+    test still re-checks (sync_finding_listener(force=True) ignores the interval).
+    """
+
+    def _callSetUp(self):
+        self.enterContext(patch.object(rules_signals, "LISTENER_CACHE_SECONDS", float("inf")))
+        self.enterContext(patch.object(rules_signals, "_listener_checked_at", monotonic()))
         super()._callSetUp()

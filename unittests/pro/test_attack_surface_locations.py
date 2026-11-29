@@ -28,7 +28,7 @@ from dojo.models import (
 from dojo.pro.shell import services as shell_services
 from dojo.url.models import URL
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 # Unanchored: pghistory prefixes every write with its own "SELECT set_config(...)" in the same statement.
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
@@ -275,7 +275,7 @@ class AttackSurfaceListTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestCas
         self.assertEqual(4, len(self.get(self.owner, "pro_locations", data={"page": "2"}).context["rows"]))
 
 
-class AttackSurfaceDetailTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestCase):
+class AttackSurfaceDetailTest(AttackSurfaceWorld, PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):
