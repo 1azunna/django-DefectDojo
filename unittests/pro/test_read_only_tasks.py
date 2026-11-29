@@ -145,6 +145,7 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.workflow.tasks.rehash_tool": ((1, 1), {}),
             "dojo.pro.prioritization.tasks.recompute_sla_dates": (([1],), {}),
             "dojo.pro.identity.tasks.check_ldap_connection": ((), {}),
+            "dojo.pro.ingest.tasks.run_smart_upload": ((1,), {}),
         }
 
     def test_every_pro_task_uses_the_read_only_guard(self):
