@@ -23,7 +23,7 @@ from dojo.pro.attack_surface.models import (
 )
 from dojo.url.models import URL
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 
 # Unanchored: pghistory prefixes every write with its own "SELECT set_config(...)" in the same statement.
@@ -122,7 +122,7 @@ class LocationMapWorld:
         return {(node["location_type"], node["name"]): node for node in data["nodes"] if node["node_kind"] == kind}
 
 
-class LocationMapTest(LocationMapWorld, PinnedMfaClockMixin, DojoTestCase):
+class LocationMapTest(LocationMapWorld, PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):
