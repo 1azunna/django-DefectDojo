@@ -2494,6 +2494,15 @@ title, description, date, severity, reporter, file, test_type, endpoints[{endpoi
     hidden rule); it is kept only when no asset took it, which looks like an unmatched host. Ids are bounded, NUL in
     options, names or filters is refused or dropped and removed from parsed values, the purge fails uploads stuck for 6
     hours and deletes their file, and parsers with `get_tests` are refused (none of the eight types has one).
+  - Third review (2026-11-29): splitting is linear in the locations (one grouping pass per finding) and gets the
+    finding count and payload bytes the upload has left: more hosts than remain raise before a copy is built, and the
+    copies stop as soon as they pass the byte budget. Users without a primary key see no unassigned rows (never those
+    whose uploader was deleted). The host rules page deliberately lets a rule of an archived asset be removed.
+  - Known limits: IDNA (UTS #46) refuses host names with an underscore (allowed in some internal DNS), so findings
+    on such hosts get no host and stay unassigned, and they cannot be bound to an asset. Two privileged users who
+    record rules for the same new host at the same moment can both succeed (each sees no other asset holding it when
+    it checks), leaving the host bound to both assets; both needed the rule permission and Edit on their own asset,
+    the double binding shows on the host rules page, and either can remove it.
   - Close Old Findings when a host moves: rules are per host, not per asset. A host moved from asset A to asset B
     (rule removed from A, recorded for B) stops feeding A's Smart Upload test; A's findings for that host stay active
     until someone closes them, because a later upload's Close Old Findings applies only to the tests it imports into.
