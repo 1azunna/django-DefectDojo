@@ -53,6 +53,11 @@ def _text(request, name):
     return value
 
 
+# The largest offset or limit accepted: far past any asset's groups or locations. A larger one is a 400, never a value
+# the database cannot hold (a bigint overflow, 500).
+MAX_COUNT = 1_000_000
+
+
 def _count(request, name, default):
     raw = request.GET.get(name)
     if raw in {None, ""}:
@@ -63,6 +68,8 @@ def _count(request, name, default):
         raise BadParameterError(_("%(name)s must be a whole number.") % {"name": name}) from None
     if value < 0:
         raise BadParameterError(_("%(name)s must not be negative.") % {"name": name})
+    if value > MAX_COUNT:
+        raise BadParameterError(_("%(name)s must be at most %(max)s.") % {"name": name, "max": MAX_COUNT})
     return value
 
 

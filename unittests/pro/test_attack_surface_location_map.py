@@ -315,6 +315,20 @@ class LocationMapTest(LocationMapWorld, PinnedMfaClockMixin, DojoTestCase):
         stats = reverse("pro_asset_location_map_stats", args=[self.alpha.id])
         self.assertEqual(400, self.client.get(stats, {"type": "cloud"}).status_code)
 
+    def test_huge_counts_are_refused_not_a_database_error(self):
+        # A count past the cap is a 400 naming the parameter, never a 500 from the database (bigint overflow).
+        self.client.force_login(self.owner)
+        expand = reverse("pro_asset_location_map_expand", args=[self.alpha.id])
+        for name in ("offset", "limit"):
+            with self.subTest(parameter=name):
+                response = self.client.get(expand, {"type": "url", name: str(10 ** 30)})
+                self.assertEqual(400, response.status_code)
+                self.assertIn(name, response.json()["detail"])
+        self.assertEqual(400, self.client.get(expand, {"type": "url", "offset": "1000001"}).status_code)
+        at_cap = self.client.get(expand, {"type": "url", "offset": "1000000"})
+        self.assertEqual(200, at_cap.status_code)
+        self.assertEqual([], [node for node in at_cap.json()["nodes"] if node["node_kind"] != "summary"])
+
     def test_page_renders_the_canvas_config_and_asset_button(self):
         self.client.force_login(self.owner)
         response = self.client.get(reverse("pro_asset_location_map", args=[self.alpha.id]))
