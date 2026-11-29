@@ -564,7 +564,8 @@ class Executor:
                 trace.summary = {"would_record": min(len(egress.report_scopes(node["config"], findings=findings)),
                                                      MAX_REPORTS_PER_NODE)}
             else:
-                per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams"} and node["config"].get("per_item")
+                per_item = node["type"] in {"notify.webhook", "notify.slack", "notify.msteams", "notify.sns"} and \
+                    node["config"].get("per_item")
                 trace.summary = {"would_record": len(findings) if per_item else 1}
         else:
             _, summary = egress.record(node, findings, ctx, rule=self.rule, run=self.run, mode=self.mode)

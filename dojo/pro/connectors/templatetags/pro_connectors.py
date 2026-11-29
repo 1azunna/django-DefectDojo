@@ -23,6 +23,9 @@ def subtype_test(record, subtype_key):
 @register.simple_tag
 def pro_downstream_configured():
     """Whether any downstream ticketing connector exists, so OSS finding pages offer Push to Connector."""
+    from dojo.pro.connectors.downstream_registry import ticket_integrators  # noqa: PLC0415 -- app registry
     from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- app registry
 
-    return DownstreamConnector.objects.filter(enabled=True).exists()
+    # Messaging connectors (Amazon SNS) take no pushed findings: they alone never offer Push to Connector
+    types = [spec.integration_type for spec in ticket_integrators()]
+    return DownstreamConnector.objects.filter(enabled=True, integration_type__in=types).exists()

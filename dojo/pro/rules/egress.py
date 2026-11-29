@@ -1184,6 +1184,10 @@ def _send_sns(delivery):
     """
     from dojo.pro.connectors import services_downstream  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.connectors.integrators.base import RetryLater, VendorError  # noqa: PLC0415 -- lazy import
+    from dojo.pro.connectors.integrators.sns import (  # noqa: PLC0415 -- requests, on use
+        check_same_partition,
+        parse_topic_arn,
+    )
     from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import, avoids circular dependency
     from dojo.pro.diagnostics.constants import Source, Status  # noqa: PLC0415 -- lazy import
     from dojo.pro.diagnostics.services import record_event  # noqa: PLC0415 -- lazy import
@@ -1207,6 +1211,8 @@ def _send_sns(delivery):
                      config_label=connector.label, config_id=connector.id)
 
     try:
+        # The connector may have moved to another partition since the rule was saved: never send its key there
+        check_same_partition(parse_topic_arn(topic_arn), connector.location)
         message_id = services_downstream.client_for(connector).publish(topic_arn, payload.get("message", ""),
                                                                        payload.get("subject", ""))
     except VendorError as exc:

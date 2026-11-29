@@ -28,7 +28,7 @@
                 {% if has_token %}<p class="text-sm m-0" data-token-state><i class="fa-solid fa-key" style="color: var(--dd-ok);" aria-hidden="true"></i> {% trans "A secret access key is stored." %}</p>{% endif %}
                 {% for error in form.secret_access_key.errors %}<p class="text-sm m-0" style="color: var(--dd-danger);" role="alert">{{ error }}</p>{% endfor %}
             </div>
-            <div class="dd-alert dd-alert--info" data-sns-policy-note><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% blocktrans with action="<span class='font-semibold'>sns:Publish</span>" %}The key needs {{ action }} on each target topic. The region is taken from the topic ARN, so one connection can publish to topics in more than one region.{% endblocktrans %}</p></div>
+            <div class="dd-alert dd-alert--info" data-sns-policy-note><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "The key needs" %} <span class="font-semibold">sns:Publish</span> {% trans "on each target topic. The region is taken from the topic ARN, so one connection can publish to topics in more than one region." %} {% trans "Grant sns:Publish only on the specific topic ARNs this connection may use: Triage Engine rule authors choose the topic. A connection publishes only to topics in the AWS partition of its Location." %}</p></div>
             <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{% trans "Saving does not contact AWS. Use Test Connection on the connector's page to check the access key." %}</p></div>
             <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
         </form>

@@ -18,10 +18,12 @@ from django.db.models.functions import RowNumber
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
+from dojo.authorization.authorization import user_has_configuration_permission
 from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.archived import live
+from dojo.pro.connectors.constants import DOWNSTREAM_CHANGE_PERMISSION
 from dojo.pro.connectors.downstream_registry import BY_TYPE
 from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
 from dojo.product.queries import get_authorized_products
@@ -246,7 +248,8 @@ def _integrators(user) -> list[Configured]:
     if not connectors:
         return []
     switched_on = DownstreamSettings.load().enabled
-    can_edit = user.is_superuser or user.is_staff
+    # The same check as the edit page (pro_connectors_downstream_edit)
+    can_edit = user_has_configuration_permission(user, DOWNSTREAM_CHANGE_PERMISSION)
     result = []
     for connector in connectors:
         spec = BY_TYPE[connector.integration_type]

@@ -22,11 +22,13 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from dojo.models import Dojo_User
-from dojo.pro.connectors import downstream
+from dojo.pro.connectors import downstream, egress
 from dojo.pro.connectors.integrators import sns
 from dojo.pro.connectors.integrators.base import RetryLater, VendorError
 from dojo.pro.connectors.models import DownstreamConnector
+from dojo.pro.connectors.templatetags.pro_connectors import pro_downstream_configured
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
+from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro import sns_fakes as fake
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
@@ -191,6 +193,59 @@ class SNSClientTest(SimpleTestCase):
         transport.assert_complete(self)
         self.assertEqual("arn:aws:iam::123456789012:user/defectdojo-sns", arn)
 
+    def test_requests_go_through_the_egress_session_without_environment_proxies(self):
+        transport = fake.SnsTransport([fake.publish()])
+        with transport.installed():
+            sns.SNSClient(fake.ACCESS_KEY_ID, fake.SECRET_ACCESS_KEY).publish(fake.TOPIC_ARN, "x")
+        transport.assert_complete(self)
+        session = transport.requests[0]["session"]
+        self.assertFalse(session.trust_env)
+        self.assertIsInstance(session.get_adapter(fake.SNS_URL), egress._PinnedAdapter)
+
+    def test_cross_partition_topic_is_refused_before_any_request(self):
+        for location, arn in (("us-east-1", "arn:aws-cn:sns:cn-north-1:123456789012:t"),
+                              ("us-east-1", "arn:aws-us-gov:sns:us-gov-west-1:123456789012:t"),
+                              ("cn-north-1", fake.TOPIC_ARN)):
+            transport = fake.SnsTransport([])
+            with self.subTest(location=location, arn=arn):
+                with transport.installed(), self.assertRaises((RetryLater, VendorError)) as caught:
+                    client(location=location).publish(arn, "x")
+                self.assertEqual([], transport.requests)
+                self.assertEqual("partition_mismatch", getattr(caught.exception, "code", None))
+        transport = fake.SnsTransport([fake.publish({"TopicArn": "arn:aws:sns:eu-central-1:123456789012:alerts"},
+                                                    url="https://sns.eu-central-1.amazonaws.com/")])
+        with transport.installed():
+            client(location="us-east-1").publish("arn:aws:sns:eu-central-1:123456789012:alerts", "x")
+        transport.assert_complete(self)
+
+    def test_blocked_destination_is_permanent(self):
+        transport = fake.SnsTransport([fake.publish(error=SSRFError("resolves to a private address"))])
+        with transport.installed(), self.assertRaises((RetryLater, VendorError)) as caught:
+            client().publish(fake.TOPIC_ARN, "x")
+        transport.assert_complete(self)
+        self.assertIsInstance(caught.exception, VendorError)
+        self.assertEqual("blocked", caught.exception.code)
+
+    def test_redirect_is_permanent_and_not_followed(self):
+        transport = fake.SnsTransport([fake.publish(status=302, body=b"")])
+        with transport.installed(), self.assertRaises((RetryLater, VendorError)) as caught:
+            client().publish(fake.TOPIC_ARN, "x")
+        transport.assert_complete(self)
+        self.assertIsInstance(caught.exception, VendorError)
+        self.assertEqual("redirect", caught.exception.code)
+
+    def test_oversized_answer_is_refused_and_names_the_service(self):
+        big = b"<x>" + b"a" * (sns.MAX_RESPONSE_BYTES + 1) + b"</x>"
+        for name, call, entry in (("Amazon SNS", lambda c: c.publish(fake.TOPIC_ARN, "x"), fake.publish(body=big)),
+                                  ("Amazon STS", lambda c: c.caller_identity("us-east-1"),
+                                   fake.get_caller_identity("us-east-1", body=big))):
+            transport = fake.SnsTransport([entry])
+            with self.subTest(name), transport.installed(), self.assertRaises((RetryLater, VendorError)) as caught:
+                call(client())
+            self.assertIsInstance(caught.exception, VendorError)
+            self.assertEqual("too_large", caught.exception.code)
+            self.assertIn(name, caught.exception.message)
+
 
 class TopicValidationTest(SimpleTestCase):
     def test_topic_arn_and_region_validation(self):
@@ -231,6 +286,25 @@ class TopicValidationTest(SimpleTestCase):
                     client().caller_identity(bad)
                 self.assertEqual([], transport.requests)
                 self.assertIsInstance(caught.exception, VendorError)
+
+    def test_unicode_digits_and_overlong_segments_are_refused(self):
+        for bad in ("us-east-\u0661", "us-east-\uff11", "us-" + "a" * 17 + "-1", "us-east-123", "\u0661\u0662-east-1"):
+            with self.subTest(region=bad), self.assertRaises(VendorError):
+                sns.check_region(bad)
+        self.assertEqual("ap-southeast-2", sns.check_region("ap-southeast-2"))
+        unicode_account = "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662"
+        for bad in (f"arn:aws:sns:us-east-1:{unicode_account}:t", "arn:aws:sns:us-east-\u0661:123456789012:t",
+                    "arn:aws:sns:us-east-\uff11:123456789012:t",
+                    "arn:aws:sns:us-" + "a" * 17 + "-1:123456789012:t"):
+            transport = fake.SnsTransport([])
+            with self.subTest(arn=bad):
+                with transport.installed(), self.assertRaises((RetryLater, VendorError, UnicodeError)) as caught:
+                    client().publish(bad, "x")
+                self.assertEqual([], transport.requests)
+                self.assertIsInstance(caught.exception, VendorError)
+        for service in ("s3", "sns.evil.example.com", "sts/"):
+            with self.subTest(service=service), self.assertRaises(VendorError):
+                sns.endpoint(service, "us-east-1")
 
 
 class SNSWorld(ProWorldMixin, DojoTestCase):
@@ -277,6 +351,9 @@ class SNSConnectorPagesTest(SNSWorld):
             self.assertContains(response, text)
         for text in ("Personal Access Token", "GitHub App", "Private Key"):
             self.assertNotContains(response, text)
+        self.assertContains(response, '<span class="font-semibold">sns:Publish</span>', html=False)
+        self.assertNotContains(response, "&lt;span")
+        self.assertContains(response, "Grant sns:Publish only on the specific topic ARNs")
 
     def test_secret_is_encrypted_write_only_and_never_rendered(self):
         self.client.force_login(self.admin)
@@ -386,6 +463,47 @@ class SNSConnectorPagesTest(SNSWorld):
         self.assertNotIn("Mapping", texts)
         self.assertNotIn(fake.SECRET_ACCESS_KEY, response.content.decode())
 
+    def edit(self, **data):
+        return self.client.post(reverse("pro_connectors_downstream_edit", args=["amazon-sns", self.connector.id]),
+                                {"label": "Security alerts", "location": "us-east-1",
+                                 "access_key_id": fake.ACCESS_KEY_ID, "secret_access_key": "", **data})
+
+    def test_partition_change_requires_the_secret_again(self):
+        self.client.force_login(self.admin)
+        for region in ("cn-north-1", "us-gov-west-1"):
+            with self.subTest(region=region):
+                response = self.edit(location=region)
+                self.assertEqual(200, response.status_code)
+                self.assertIn("secret_access_key", response.context["form"].errors)
+                self.connector.refresh_from_db()
+                self.assertEqual("us-east-1", self.connector.location)
+        self.assertEqual(302, self.edit(location="eu-west-1").status_code)
+        self.connector.refresh_from_db()
+        self.assertEqual(("eu-west-1", fake.SECRET_ACCESS_KEY),
+                         (self.connector.location, prepare_for_view(self.connector.secret)))
+        self.assertEqual(302, self.edit(location="cn-north-1", secret_access_key="n" * 40).status_code)
+        self.connector.refresh_from_db()
+        self.assertEqual("cn-north-1", self.connector.location)
+
+    def test_location_change_clears_the_last_test(self):
+        DownstreamConnector.objects.filter(pk=self.connector.pk).update(vendor_details={
+            "access_key_id": fake.ACCESS_KEY_ID, "last_test": {"ok": True, "login": "arn:aws:iam::1:user/x"}})
+        self.client.force_login(self.admin)
+        self.assertEqual(302, self.edit(location="us-east-1").status_code)
+        self.connector.refresh_from_db()
+        self.assertIn("last_test", self.connector.vendor_details)
+        self.assertEqual(302, self.edit(location="eu-west-1").status_code)
+        self.connector.refresh_from_db()
+        self.assertNotIn("last_test", self.connector.vendor_details)
+        self.assertEqual(fake.ACCESS_KEY_ID, self.connector.vendor_details["access_key_id"])
+
+    def test_push_to_connector_is_offered_only_for_ticketing_connectors(self):
+        self.assertFalse(pro_downstream_configured())
+        DownstreamConnector.objects.create(integration_type="GitHub", label="Acme GitHub",
+                                           location="https://github.com/acme",
+                                           secret=dojo_crypto_encrypt("ghp_placeholder"))
+        self.assertTrue(pro_downstream_configured())
+
 
 class SNSPermissionTest(RbacShadowMixin, SNSWorld):
     def grant(self, user, *codenames):
@@ -417,6 +535,38 @@ class SNSPermissionTest(RbacShadowMixin, SNSWorld):
                 self.assertEqual(302, self.client.post(new, data).status_code)
                 DownstreamConnector.objects.filter(label="Reader made").delete()
         self.assertTrue(DownstreamConnector.objects.filter(pk=self.connector.pk).exists())
+
+    def test_change_and_delete_permissions_allow_edit_toggle_and_delete(self):
+        mark_switched_over()
+        data = {"label": "Renamed", "location": "us-west-2", "access_key_id": fake.ACCESS_KEY_ID,
+                "secret_access_key": ""}
+        for rbac in (False, True):
+            with override_settings(PRO_RBAC_ENABLED=rbac), self.subTest(rbac=rbac):
+                connector = DownstreamConnector.objects.create(
+                    integration_type="AmazonSNS", label=f"Perm {rbac}", location="us-east-1",
+                    secret=dojo_crypto_encrypt(fake.SECRET_ACCESS_KEY),
+                    vendor_details={"access_key_id": fake.ACCESS_KEY_ID})
+                edit = reverse("pro_connectors_downstream_edit", args=["amazon-sns", connector.id])
+                toggle = reverse("pro_connectors_downstream_toggle", args=["amazon-sns", connector.id])
+                delete = reverse("pro_connectors_downstream_delete", args=["amazon-sns", connector.id])
+                reader = Dojo_User.objects.get(pk=self.reader.pk)
+                reader.user_permissions.clear()
+                reader = self.grant(reader, "view_downstreamconnector")
+                tiles = [t for t in downstream.configured_connectors(reader) if t.label == connector.label]
+                self.assertNotIn("Edit Configuration", [str(m.label) for m in tiles[0].menu])
+                reader = self.grant(reader, "change_downstreamconnector")
+                tiles = [t for t in downstream.configured_connectors(reader) if t.label == connector.label]
+                self.assertIn("Edit Configuration", [str(m.label) for m in tiles[0].menu])
+                self.client.force_login(reader)
+                self.assertEqual(302, self.client.post(edit, {**data, "label": f"Renamed {rbac}"}).status_code)
+                self.assertEqual(302, self.client.post(toggle, {"enabled": "false"}).status_code)
+                connector.refresh_from_db()
+                self.assertEqual((f"Renamed {rbac}", "us-west-2", False),
+                                 (connector.label, connector.location, connector.enabled))
+                self.assertIn(self.client.post(delete).status_code, (400, 403))
+                self.client.force_login(self.grant(reader, "delete_downstreamconnector"))
+                self.assertEqual(302, self.client.post(delete).status_code)
+                self.assertFalse(DownstreamConnector.objects.filter(pk=connector.pk).exists())
 
 
 class SNSQueryCountTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, SNSWorld):

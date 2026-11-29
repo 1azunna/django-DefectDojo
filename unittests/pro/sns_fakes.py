@@ -71,7 +71,8 @@ class SnsTransport:
     def handle(self, session, method, url, data=None, headers=None, **kwargs):
         headers = dict(headers or {})
         body = data if isinstance(data, bytes) else (data or "").encode()
-        self.requests.append({"method": method, "url": url, "body": body, "headers": headers, "kwargs": kwargs})
+        self.requests.append({"method": method, "url": url, "body": body, "headers": headers, "kwargs": kwargs,
+                              "session": session})
         if self.expected and self.expected[0]["url"] == url and method == "POST":
             entry = self.expected.pop(0)
             self._check(entry, body, headers, kwargs)

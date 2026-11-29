@@ -15,7 +15,7 @@ from django.urls import reverse
 from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
 from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.models import DiagnosticEvent
-from dojo.pro.rules import nodes, tasks
+from dojo.pro.rules import nodes, services, tasks
 from dojo.pro.rules.constants import MAX_DIGEST_ITEMS, Channel, DeliveryStatus, Fidelity, Mode
 from dojo.pro.rules.models import RuleDelivery
 from dojo.pro.rules.services import RuleValidationError
@@ -23,7 +23,7 @@ from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro import sns_fakes as fake
 from unittests.pro.test_read_only_mcp import set_read_only_mode
-from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
+from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, manual
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
 
@@ -148,6 +148,46 @@ class SNSNodeTest(SNSNodeWorld):
             self.assertTrue(payload["message"].startswith(f"Critical: {finding.title} (Pro Asset A)\n"))
             self.assertIn(reverse("view_finding", args=(finding.id,)), payload["message"])
 
+    def test_cross_partition_topic_is_refused_at_save(self):
+        for arn in ("arn:aws-cn:sns:cn-north-1:123456789012:alerts",
+                    "arn:aws-us-gov:sns:us-gov-west-1:123456789012:alerts"):
+            with self.subTest(arn=arn):
+                with self.assertRaises(RuleValidationError) as caught:
+                    self.save(manual(), self.step(topic_arn=arn), name=f"Cross {arn}")
+                self.assertIn("partition", str(caught.exception))
+        self.save(manual(), self.step(topic_arn="arn:aws:sns:eu-west-1:123456789012:alerts"), name="Same partition")
+        china = DownstreamConnector.objects.create(
+            integration_type="AmazonSNS", label="China", location="cn-north-1",
+            secret=dojo_crypto_encrypt(fake.SECRET_ACCESS_KEY), vendor_details={"access_key_id": fake.ACCESS_KEY_ID})
+        self.save(manual(), self.step(connection=str(china.id), topic_arn="arn:aws-cn:sns:cn-north-1:123456789012:a"),
+                  name="China topic")
+        with self.assertRaises(RuleValidationError):
+            self.save(manual(), self.step(connection=str(china.id)), name="China connector, aws topic")
+
+    def test_owner_who_cannot_see_a_finding_never_publishes_it(self):
+        visible = self.make_finding(self.test_a, "Critical", title="Visible on A")
+        hidden = self.make_finding(self.test_b, "Critical", title="Hidden on B")
+        rule = self.save(manual(), self.step(), name="Reader SNS", user=self.reader, mode=Mode.SIMULATE)
+        run = self.run_rule(rule)
+        message = RuleDelivery.objects.get(run_id=run.id).payload["message"]
+        self.assertIn(visible.title, message)
+        self.assertNotIn(hidden.title, message)
+        self.assertNotIn(reverse("view_finding", args=(hidden.id,)), message)
+        self.assertTrue(message.startswith("1 finding(s) from Reader SNS"))
+
+    def test_preview_counts_one_delivery_per_finding_with_one_message_per_item(self):
+        for index in range(3):
+            self.make_finding(self.test_a, "High", title=f"Preview {index}")
+        result = services.preview(graph=chain(manual(), self.step(per_item=True,
+                                                                 subject="{{ finding.title }}")),
+                                  user=self.admin, name="P", limit=25)
+        self.assertEqual([], result["errors"])
+        trace = next(n for n in result["nodes"] if n["node_type"] == "notify.sns")
+        self.assertEqual({"would_record": 3}, trace["summary"])
+        result = services.preview(graph=chain(manual(), self.step()), user=self.admin, name="P", limit=25)
+        trace = next(n for n in result["nodes"] if n["node_type"] == "notify.sns")
+        self.assertEqual({"would_record": 1}, trace["summary"])
+
 
 class SNSDeliveryTest(SNSNodeWorld):
     def test_live_delivery_publishes_and_records_the_message_id(self):
@@ -195,6 +235,18 @@ class SNSDeliveryTest(SNSNodeWorld):
         event = DiagnosticEvent.objects.get(source=Source.INTEGRATOR, operation="sns_publish")
         self.assertEqual((Status.FAILED, False, "auth"), (event.status, event.detail["retry"], event.detail["code"]))
         self.assertEqual(self.connector.id, event.config_id)
+
+    def test_delivery_is_refused_when_the_connectors_partition_changed(self):
+        delivery = self.live_delivery()
+        DownstreamConnector.objects.filter(pk=self.connector.pk).update(location="cn-north-1")
+        transport = fake.SnsTransport([])
+        with transport.installed(), patch(TASKS_DISPATCH) as dispatch:
+            status = tasks.dispatch_delivery(delivery.id)
+        self.assertEqual([], transport.requests)
+        self.assertEqual(DeliveryStatus.DEAD, status)
+        dispatch.assert_not_called()
+        delivery.refresh_from_db()
+        self.assertIn("partition", delivery.last_error)
 
     def test_malformed_answer_is_dead_without_a_retry(self):
         delivery = self.live_delivery()

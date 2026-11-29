@@ -126,7 +126,8 @@ class DownstreamConnectorForm(forms.Form):
 
 
 ACCESS_KEY_ID_HELP = _("The access key ID of an IAM user or role allowed to publish to the target topics. It looks like "
-                       "AKIAIOSFODNN7EXAMPLE.")
+                       "AKIAIOSFODNN7EXAMPLE. Grant sns:Publish only on the specific topic ARNs this connection may "
+                       "use: Triage Engine rule authors choose the topic.")
 SECRET_ACCESS_KEY_HELP = _("The secret access key shown when that access key was created. AWS does not show it again, "
                            "so create a new key if it was not saved.")
 
@@ -185,11 +186,16 @@ class SNSConnectorForm(forms.Form):
         cleaned["auth_type"] = DownstreamAuthType.TOKEN
         cleaned["secret"] = cleaned.get("secret_access_key") or ""
         if not cleaned["secret"]:
+            from dojo.pro.connectors.integrators.sns import partition_of  # noqa: PLC0415 -- requests, on use
+
             stored_key = (self.connector.vendor_details or {}).get("access_key_id") if self.connector else None
             if self.connector is None or not self.connector.has_token:
                 self.add_error("secret_access_key", _("This field is required."))
             elif cleaned.get("access_key_id") and cleaned["access_key_id"] != stored_key:
                 self.add_error("secret_access_key", _("Enter it again: the Access Key ID changed."))
+            elif cleaned.get("location") and partition_of(cleaned["location"]) != partition_of(self.connector.location):
+                # a key belongs to one AWS partition: moving the connection to another needs that partition's key
+                self.add_error("secret_access_key", _("Enter it again: the Location is in another AWS partition."))
         return cleaned
 
 

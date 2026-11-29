@@ -606,10 +606,19 @@ def validate_config(type_, config):
         errors.append(str(_("Pick an endpoint or give a URL.")))
     if type_ == "notify.sns":
         from dojo.pro.connectors.integrators.base import VendorError  # noqa: PLC0415 -- lazy import
-        from dojo.pro.connectors.integrators.sns import parse_topic_arn  # noqa: PLC0415 -- requests, on use
+        from dojo.pro.connectors.integrators.sns import (  # noqa: PLC0415 -- requests, on use
+            check_same_partition,
+            parse_topic_arn,
+        )
+        from dojo.pro.connectors.models import DownstreamConnector  # noqa: PLC0415 -- lazy import
 
         try:
-            parse_topic_arn(clean.get("topic_arn"))
+            topic = parse_topic_arn(clean.get("topic_arn"))
+            location = DownstreamConnector.objects.filter(id=clean.get("connection") or None).values_list(
+                "location", flat=True).first() if str(clean.get("connection") or "").isdigit() else None
+            if location is not None:
+                # the chosen connector's key is sent only to its own partition (aws, aws-us-gov, aws-cn)
+                check_same_partition(topic, location)
         except VendorError as exc:
             errors.append(f"{schema['topic_arn']['label']}: {exc.message}")
         if not 1 <= clean.get("digest_count", 10) <= MAX_DIGEST_ITEMS:

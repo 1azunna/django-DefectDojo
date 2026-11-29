@@ -505,7 +505,8 @@ def save_connector(spec, data: dict, *, user, connector: DownstreamConnector | N
         connector.auth_type, connector.app_id, connector.installation_id) != (
         data["auth_type"], data.get("app_id", ""), data.get("installation_id", ""))
     if "access_key_id" in data:  # Amazon SNS: the key's ID is an identifier, kept with the encrypted secret
-        credentials_changed = credentials_changed or (
+        # Location is the region Test Connection checked: a new one makes the last result stale
+        credentials_changed = credentials_changed or location_changed or (
             connector.pk is not None and (connector.vendor_details or {}).get("access_key_id") != data["access_key_id"])
         connector.vendor_details = {**(connector.vendor_details or {}), "access_key_id": data["access_key_id"]}
     connector.label = data["label"]
