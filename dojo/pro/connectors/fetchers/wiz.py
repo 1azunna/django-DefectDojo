@@ -19,6 +19,7 @@ from dojo.pro.connectors.fetchers.base import (
     CheckResult,
     Fetcher,
     FetchError,
+    LocationInventory,
     Report,
     ReportBuffer,
     get_json,
@@ -155,12 +156,22 @@ def build_framework_tags_and_descriptions(security_subcategories: list[dict]) ->
 
 class WizFetcher(Fetcher):
 
-    """Wiz GraphQL API fetcher for projects, issues, and vulnerability findings."""
+    """
+    Wiz GraphQL API fetcher for projects, issues, and vulnerability findings.
+
+    Connector Location Inventory: each Issue's entitySnapshot and each Vulnerability Finding's vulnerableAsset is
+    recorded by its provider resource ID as the report is written, so the cloud resources of a record's open findings
+    come from the requests the sync already makes (no other query, no other scope).
+    """
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self._access_token: str | None = None
         self._token_expires_at: float = 0
+        self._inventory = LocationInventory()
+
+    def locations(self, record: RecordView):
+        return self._inventory.take(record.vendor_id)
 
     def get_token(self) -> str:
         """Fetch and cache Wiz OAuth2 token in memory."""
@@ -458,6 +469,9 @@ class WizFetcher(Fetcher):
             row_writer = csv.writer(csv_row)
             row_writer.writerow(row)
             buffer.add_row(csv_row.getvalue().encode("utf-8"))
+            self._inventory.add(record.vendor_id, entity.get("externalId"), name=entity.get("name"),
+                                resource_type=entity.get("type"), provider=entity.get("cloudPlatform"),
+                                region=entity.get("region"), account=entity.get("subscriptionExternalId"))
 
         return buffer.to_report(subtype.file_name)
 
@@ -581,5 +595,8 @@ class WizFetcher(Fetcher):
             row_writer = csv.writer(csv_row)
             row_writer.writerow(row)
             buffer.add_row(csv_row.getvalue().encode("utf-8"))
+            self._inventory.add(record.vendor_id, asset.get("providerUniqueId"), name=asset.get("name"),
+                                resource_type=asset.get("type"), provider=asset.get("cloudPlatform"),
+                                region=asset.get("region"), account=asset.get("subscriptionExternalId"))
 
         return buffer.to_report(subtype.file_name)

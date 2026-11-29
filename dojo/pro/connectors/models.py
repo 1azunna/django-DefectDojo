@@ -12,6 +12,9 @@ An upstream connector reuses the OSS integration models instead of duplicating t
                        into, so every sync after the first reimports into the same test.
 ``UpstreamOperation``  one discovery or sync run (queued, running, finished) with its errors.
 ``UpstreamOperationImport`` one record's import within a sync, linked to the OSS ``Test_Import`` it produced.
+``ConnectorLocation``  one cloud resource a connector reported for a record (Connector Location Inventory): it sits
+                       on the record's mapped asset, Active while the vendor reports it and Mitigated once a complete
+                       sync no longer does; never deleted by a sync.
 ``McpServiceSettings`` singleton: whether the MCP endpoint answers, and which MCP toolsets (and their write tools)
                        it offers.
 
@@ -26,6 +29,7 @@ Downstream ticketing (generic, so every ticketing integrator of ``downstream_reg
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import time
 
@@ -41,6 +45,7 @@ from dojo.pro.connectors.constants import (
     DownstreamAuthType,
     DownstreamErrorType,
     Engine,
+    LocationStatus,
     OperationStatus,
     OperationTrigger,
     OperationType,
@@ -217,6 +222,40 @@ class UpstreamRecordTest(models.Model):
 
     def __str__(self):
         return f"{self.record.display_name} [{self.subtype}]"
+
+
+class ConnectorLocation(models.Model):
+
+    """
+    One cloud resource (its provider resource ID) that a connector reported for a record (P8 8.5). The record is the
+    attribution (its connector is the source) and its current mapping is the asset, so a remap moves the location
+    with the record. Written only by the record's own syncs (``dojo.pro.connectors.locations.reconcile``).
+    """
+
+    record = models.ForeignKey(UpstreamRecord, on_delete=models.CASCADE, related_name="locations")
+    value = models.TextField(help_text=_("The provider resource ID, for example an AWS ARN or an Azure resource ID."))
+    value_hash = models.CharField(max_length=64, editable=False)
+    name = models.CharField(max_length=500, blank=True, default="")
+    resource_type = models.CharField(max_length=200, blank=True, default="")
+    provider = models.CharField(max_length=100, blank=True, default="")
+    region = models.CharField(max_length=200, blank=True, default="")
+    account = models.CharField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=16, choices=LocationStatus.choices, default=LocationStatus.ACTIVE)
+    first_seen = models.DateTimeField(default=timezone.now)
+    last_seen = models.DateTimeField(default=timezone.now)
+    mitigated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("record", "value_hash"), name="pro_connectors_location_unique_value"),
+        ]
+
+    def __str__(self):
+        return self.value
+
+    @staticmethod
+    def hash_value(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 class UpstreamOperation(models.Model):

@@ -46,7 +46,7 @@ from dojo.models import (
 )
 from dojo.pro import hooks
 from dojo.pro.archived import is_live, live, live_q
-from dojo.pro.connectors import egress
+from dojo.pro.connectors import egress, locations
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
     ATTRIBUTES_MAX_BYTES,
@@ -1096,6 +1096,23 @@ def _safe_error(exc: BaseException) -> str:
     return text[:MAX_ERROR_LENGTH]
 
 
+def _sync_locations(op: UpstreamOperation, record: UpstreamRecord, items, *, complete: bool) -> None:
+    """
+    Connector Location Inventory: reconcile the record's cloud resources after its fetches. A record over the ceiling
+    fails loudly (an operation error naming it) and changes nothing; the sync goes on with the next record.
+    """
+    try:
+        counts = locations.reconcile(record, items, complete=complete)
+    except locations.LocationLimitExceeded as exc:
+        op.errors.append(f"{record.display_name}: {exc}")
+        return
+    if op.summary is None:
+        op.summary = {}
+    total = op.summary.setdefault("locations", dict.fromkeys(counts, 0))
+    for key, value in counts.items():
+        total[key] = total.get(key, 0) + value
+
+
 def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
     user = op.requested_by or connector.created_by
     if user is None:
@@ -1139,6 +1156,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
         engagement = _connector_engagement(connector, spec, record, user)
         record_failed = False
         rate_limited = False
+        # Location inventory is complete only when every enabled subtype of the record was fetched in this run
+        wanted_subtypes, fetched_subtypes = set(), set()
 
         for row in record.tests.all().order_by("id"):
             subtype = subtypes_by_key.get(row.subtype)
@@ -1146,6 +1165,8 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 continue
 
             is_enabled = row.enabled and subtype_on(subtype, connector.options or {})
+            if is_enabled:
+                wanted_subtypes.add(subtype.key)
 
             if row.imported_at is not None and not row.test_id:
                 reason = "The underlying test was deleted. Re-map this record to re-enable."
@@ -1204,6 +1225,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
             existing_ids = set() if had_test else _tests_titled(engagement, title)
             try:
                 report = fetcher.fetch(view, subtype)
+                fetched_subtypes.add(subtype.key)
                 scan_file = ContentFile(report.content, name=report.file_name)
                 min_sev = _minimum_severity(row, connector)
 
@@ -1284,6 +1306,11 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 if not had_test:
                     _cleanup_empty_test_on_failure(engagement, title, existing_ids)
 
+        found_locations = fetcher.locations(view)
+        if found_locations is not None and not record_failed:
+            _sync_locations(op, record, found_locations,
+                            complete=bool(wanted_subtypes) and wanted_subtypes <= fetched_subtypes)
+
         if rate_limited:
             deferred.extend(records[idx + 1:])
             break
@@ -1314,6 +1341,7 @@ def _run_asset_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
         op.warnings.append(_("No user to attribute asset sync to: the connector's creator was deleted."))
         return
 
+    fetcher = None
     if spec.fetcher:
         fetcher_cls = import_string(spec.fetcher)
         ctx = fetch_context(connector, spec)
@@ -1356,6 +1384,12 @@ def _run_asset_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
             record.attributes = cleaned_attrs
             record.save(update_fields=["state", "last_seen", "last_synced_at", "vendor_name", "kind", "attributes"])
             apply_asset_record(record, item, user=user, op=op)
+            if fetcher is not None:
+                found_locations = fetcher.locations(RecordView(
+                    vendor_id=record.vendor_id, vendor_key_2=record.vendor_key_2, vendor_name=record.vendor_name,
+                    kind=record.kind, attributes=record.attributes or {}))
+                if found_locations is not None:  # discovery listed everything: the inventory is complete
+                    _sync_locations(op, record, found_locations, complete=True)
             processed += 1
         elif record.state == RecordState.GOOD:
             record.state = RecordState.MISSING

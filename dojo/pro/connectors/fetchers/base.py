@@ -12,7 +12,9 @@ from django.conf import settings
 from django.utils.translation import gettext as _
 
 from dojo.pro.connectors.constants import (
+    LOCATION_VALUE_MAX,
     MAX_FINDINGS_PER_REPORT,
+    MAX_LOCATIONS_PER_RECORD,
     MAX_REPORT_BYTES,
 )
 from dojo.pro.diagnostics.services import redact_text
@@ -57,6 +59,43 @@ class Report:
     content: bytes  # the parser's input
     file_name: str
     count: int | None = None
+
+
+@dataclass(frozen=True)
+class DiscoveredLocation:  # one cloud resource a connector reported for a record (Connector Location Inventory)
+    value: str  # the provider resource ID (AWS ARN, Azure resource ID, ...)
+    name: str = ""
+    resource_type: str = ""
+    provider: str = ""
+    region: str = ""
+    account: str = ""
+
+
+class LocationInventory:
+
+    """
+    The distinct locations a fetcher saw for each record while it fetched, keyed by the record's vendor ID.
+
+    A value that is blank or longer than LOCATION_VALUE_MAX is not a resource ID and is left out. At most
+    MAX_LOCATIONS_PER_RECORD + 1 are kept per record (read when each is added, so a test can patch it): one more than
+    the ceiling is enough for the sync to refuse the record, and memory stays bounded whatever the vendor returns.
+    """
+
+    def __init__(self):
+        self._by_record: dict[str, dict[str, DiscoveredLocation]] = {}
+
+    def add(self, record_key: str, value, **fields) -> None:
+        value = value.strip() if isinstance(value, str) else ""
+        if not value or len(value) > LOCATION_VALUE_MAX:
+            return
+        seen = self._by_record.setdefault(record_key, {})
+        if value in seen or len(seen) > MAX_LOCATIONS_PER_RECORD:
+            return
+        seen[value] = DiscoveredLocation(value=value, **{key: str(val or "") for key, val in fields.items()})
+
+    def take(self, record_key: str) -> list[DiscoveredLocation]:
+        """The record's locations, removed from the inventory."""
+        return list(self._by_record.pop(record_key, {}).values())
 
 
 class FetchError(Exception):
@@ -114,6 +153,13 @@ class Fetcher:
     def fetch(self, record: RecordView, subtype: SubtypeSpec) -> Report:
         """FETCH engines only: return one report for a record and subtype."""
         raise NotImplementedError
+
+    def locations(self, record: RecordView) -> list[DiscoveredLocation] | None:
+        """
+        The cloud resources the vendor reported for the record during this run, or None when the connector reports
+        no location inventory (the default). Called once per record after its fetches.
+        """
+        return None
 
 
 def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: str = "GET", json_body=None,

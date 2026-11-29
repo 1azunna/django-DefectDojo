@@ -876,14 +876,12 @@ def cloud_resources(request):
                             _("All Cloud Resources"))
     for row in context["page"].object_list:
         row["source_labels"] = [CLOUD_SOURCE_LABELS.get(key, key) for key in row["sources"].split(",") if key]
-    return render(request, "pro/attack_surface/cloud_resources.html", {
-        **context, "provider": queries.CLOUD_PROVIDER,
-    })
+    return render(request, "pro/attack_surface/cloud_resources.html", context)
 
 
-# The Google connectors' names, as the Upstream page shows them.
+# The connectors' names, as the Upstream page shows them.
 CLOUD_SOURCE_LABELS = {"google-cloud": "Google Cloud", "google-scc": "Google Cloud SCC",
-                       "gcp-artifact-analysis": "GCP Artifact Analysis"}
+                       "gcp-artifact-analysis": "GCP Artifact Analysis", "wiz": "Wiz"}
 
 
 @login_required

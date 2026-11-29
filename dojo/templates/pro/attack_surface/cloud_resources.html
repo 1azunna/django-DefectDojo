@@ -2,8 +2,9 @@
 {% load i18n static humanize display_tags %}
 {% comment %}
 All Cloud Resources (Pro's AllLocationCloud, the Locations table filtered to cloud locations): OSS has no cloud location
-type, so each row is a Google Cloud project that the Google connectors found and mapped to an asset the viewer can see,
-with the viewer's findings in the tests those connectors imported for it.
+type, so a row is either a Google Cloud project that the Google connectors found and mapped to an asset the viewer can
+see, with the viewer's findings in the tests those connectors imported for it, or a cloud resource a connector reported
+for a record mapped to such an asset (Connector Location Inventory), whose finding counts are unavailable.
 {% endcomment %}
 {% block pro_page_key %}attack-surface-cloud{% endblock %}
 {% block pro_icon %}fa-solid fa-cloud{% endblock %}
@@ -23,7 +24,7 @@ with the viewer's findings in the tests those connectors imported for it.
             {% include "pro/explorer/_table_tools.html" with table="as-cloud" %}
             <a class="dd-btn dd-btn--secondary dd-btn--icon{% if not filtered %} opacity-60{% endif %}" href="{{ request.path }}{% if request.GET.o %}?o={{ request.GET.o|urlencode }}{% endif %}" title="{% trans 'Clear Filters' %}" aria-label="{% trans 'Clear Filters' %}"><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i></a>
         </div>
-        <p class="m-0 text-sm text-text-muted">{% trans "Connector-managed: a Google Cloud project appears here when the Google Cloud, Google Cloud SCC or GCP Artifact Analysis connector maps it to one of your assets. Findings are the ones those connectors imported for the project." %}</p>
+        <p class="m-0 text-sm text-text-muted">{% trans "Connector-managed: a Google Cloud project appears here when the Google Cloud, Google Cloud SCC or GCP Artifact Analysis connector maps it to one of your assets, with the findings those connectors imported for the project. A cloud resource appears when the Wiz connector reports one of your mapped projects' findings against it; it is Mitigated once a full sync no longer reports it." %}</p>
 
         {% include "pro/explorer/_pager.html" with pager_id="as-cloud-top" %}
         <div class="dd-table-wrap" data-pro-table="as-cloud" data-pro-default-hidden="assets first_seen">
@@ -34,14 +35,21 @@ with the viewer's findings in the tests those connectors imported for it.
                         <tr>
                             <td data-col="type">{% trans "Cloud Resource" %}</td>
                             <td data-col="value" class="max-w-[24rem]"><code class="block truncate" title="{{ row.project }}">{{ row.project }}</code></td>
-                            <td data-col="provider">{{ provider }}</td>
-                            <td data-col="resource_type">{% trans "Project" %}</td>
+                            <td data-col="provider">{{ row.provider|default:"" }}</td>
+                            <td data-col="resource_type">{% if row.resource_type == "Project" and row.provider == "Google Cloud" %}{% trans "Project" %}{% else %}{{ row.resource_type }}{% endif %}</td>
                             <td data-col="sources"><span class="flex flex-wrap gap-1">{% for label in row.source_labels %}<span class="dd-tag dd-tag--sm">{{ label }}</span>{% endfor %}</span></td>
                             <td data-col="assets" class="max-w-[16rem]" hidden><span class="block truncate" title="{{ row.asset_names }}">{{ row.asset_names }}</span></td>
                             <td data-col="overall_status">{% if row.overall_status == "Active" %}<span class="dd-tag dd-tag--danger dd-tag--sm">{% trans "Active" %}</span>{% else %}<span class="dd-tag dd-tag--ok dd-tag--sm">{% trans "Mitigated" %}</span>{% endif %}</td>
+                            {% if row.total_findings is None %}
+                            {% trans "The connector reported this resource without tying findings to it." as no_findings %}
+                            <td data-col="active_findings"><span class="dd-unavailable" title="{{ no_findings }}"></span></td>
+                            <td data-col="total_findings"><span class="dd-unavailable" title="{{ no_findings }}"></span></td>
+                            <td data-col="mitigated_findings"><span class="dd-unavailable" title="{{ no_findings }}"></span></td>
+                            {% else %}
                             <td data-col="active_findings" class="tabular-nums">{{ row.active_findings|intcomma }}</td>
                             <td data-col="total_findings" class="tabular-nums">{{ row.total_findings|intcomma }}</td>
                             <td data-col="mitigated_findings" class="tabular-nums">{{ row.mitigated_findings|intcomma }}</td>
+                            {% endif %}
                             <td data-col="active_assets" class="tabular-nums">{{ row.active_assets|intcomma }}</td>
                             <td data-col="total_assets" class="tabular-nums">{{ row.total_assets|intcomma }}</td>
                             <td data-col="first_seen" class="whitespace-nowrap" hidden>{{ row.first_seen|date:"M. d, Y h:i A" }}</td>

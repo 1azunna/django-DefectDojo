@@ -68,6 +68,14 @@ class OperationType(models.TextChoices):
     SYNC = "SYNC", _("Sync")
 
 
+class LocationStatus(models.TextChoices):
+
+    """A connector location's reference to the record's asset: Active while the vendor reports it, else Mitigated."""
+
+    ACTIVE = "active", _("Active")
+    MITIGATED = "mitigated", _("Mitigated")
+
+
 class OperationStatus(models.TextChoices):
     QUEUED = "queued", _("Pending")
     RUNNING = "running", _("Running")
@@ -118,6 +126,10 @@ MAX_REPORT_BYTES = 50 * 1024 * 1024
 MAX_FINDINGS_PER_REPORT = 250_000
 OPERATION_BUDGET = timedelta(minutes=100)
 ATTRIBUTE_VALUE_MAX = 1000
+# Connector Location Inventory (P8 8.5): the most cloud resources one record may report in a sync (Pro's
+# DD_CONNECTORS_MAX_LOCATIONS_PER_RECORD default), and the longest provider resource ID recorded.
+MAX_LOCATIONS_PER_RECORD = 10_000
+LOCATION_VALUE_MAX = 2048
 ATTRIBUTES_MAX_BYTES = 16384
 
 # An operation still queued or running after this long never reported back ("Sync Stalled").

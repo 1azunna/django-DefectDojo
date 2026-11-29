@@ -175,10 +175,10 @@ def host_columns(placeholder):
 
 
 def cloud_columns():
-    """All Cloud Resources: Pro's Locations table over the Google Cloud projects on the viewer's assets."""
+    """All Cloud Resources: Pro's Locations table over the Google Cloud projects and connector-reported resources."""
     return [
         Column("type", _("Type")),
-        Column("value", _("Value"), sort="value", kind="text", placeholder=_("Project contains"), css="min-w-[14rem]"),
+        Column("value", _("Value"), sort="value", kind="text", placeholder=_("Value contains"), css="min-w-[14rem]"),
         Column("provider", _("Provider")),
         Column("resource_type", _("Resource Type")),
         Column("sources", _("Sources")),

@@ -11,7 +11,7 @@ the Dependencies list merged with the Pro ``Dependency`` records of the user's O
 Organization and package; see its section below). Container Images are the Pro ``ContainerImage`` records whose Runs
 In assets the user may view (see their section below), and Certificates the ``Certificate`` records the same way.
 Domains and IP Addresses are the hosts of the user's URL locations, Cloud Resources the Google Cloud projects the
-Google connectors mapped to the user's assets, and the AI Inventory the user's findings on a catalog AI package (each
+Google connectors mapped to the user's assets and the cloud resources connectors reported for them, and the AI Inventory the user's findings on a catalog AI package (each
 in its section below).
 
 Every list is paginated by its view and runs a fixed number of queries per page, whatever its length. The pages run
@@ -75,8 +75,8 @@ from dojo.pro.attack_surface.models import (
     DependencyFinding,
 )
 from dojo.pro.attack_surface.purl import GENERIC, finding_component_name
-from dojo.pro.connectors.constants import RecordKind, RecordState
-from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest
+from dojo.pro.connectors.constants import LocationStatus, RecordKind, RecordState
+from dojo.pro.connectors.models import ConnectorLocation, UpstreamRecord, UpstreamRecordTest
 from dojo.pro.explorer.constants import NUMERICAL_SEVERITY
 from dojo.pro.explorer.filtering import Condition, apply_conditions
 from dojo.pro.explorer.queries import order_expressions
@@ -1083,19 +1083,29 @@ def _distinct_count(queryset, field):
 
 
 # --------------------------------------------------------------------------------------------------
-# Cloud Resources (the Google Cloud projects the Google connectors found, on the user's assets)
+# Cloud Resources (the Google Cloud projects the Google connectors found, and the cloud resources connectors
+# reported, on the user's assets)
 # --------------------------------------------------------------------------------------------------
-# Pro's cloud locations are "the cloud accounts and services findings were reported against". The fork's connectors
-# know one such resource: the Google Cloud project. Google Cloud maps each project to an asset, and Google Cloud SCC
-# and Artifact Analysis import each project's findings into an asset. A row is one project (its PROJECT_ID attribute)
-# on the user's assets: only records mapped to an asset the user may view count, so a project mapped only to hidden
-# assets has no row, and its sources, seen dates, assets and findings come from the user's records only. Findings are
-# the user's findings in the tests those records imported; an asset reference is active while discovery still finds
-# the project there (the record is not Missing). Unmapped records are connector triage, not attack surface.
+# Pro's cloud locations are "the cloud accounts and services findings were reported against". Two kinds of row:
+#
+# - A Google Cloud project. Google Cloud maps each project to an asset, and Google Cloud SCC and Artifact Analysis
+#   import each project's findings into an asset. A row is one project (its PROJECT_ID attribute) on the user's
+#   assets: only records mapped to an asset the user may view count, so a project mapped only to hidden assets has no
+#   row, and its sources, seen dates, assets and findings come from the user's records only. Findings are the user's
+#   findings in the tests those records imported; an asset reference is active while discovery still finds the
+#   project there (the record is not Missing).
+# - A connector location (Connector Location Inventory, P8 8.5): a provider resource ID a connector reported for a
+#   record mapped to an asset the user may view. Its asset references are the user's records' locations, Active or
+#   Mitigated as the last complete sync left them. The fork does not tie a finding to the resource it was reported
+#   against, so its finding counts are NULL (shown as unavailable), never 0.
+#
+# Unmapped records are connector triage, not attack surface. Both kinds are filtered and searched on their own, then
+# unioned into one list, sorted and paginated as one.
 
 CLOUD_CONNECTORS = ("google-cloud", "google-scc", "gcp-artifact-analysis")
 CLOUD_RECORD_KINDS = (RecordKind.PROJECT, RecordKind.ASSET)
 CLOUD_PROVIDER = "Google Cloud"
+CLOUD_PROJECT_TYPE = "Project"
 
 CLOUD_FIELDS = {
     "value": "project",
@@ -1112,6 +1122,10 @@ CLOUD_FIELDS = {
 CLOUD_ORDERING = {**{key: (field, False) for key, field in CLOUD_FIELDS.items() if key not in {"first_seen", "last_seen"}},
                   "first_seen": ("first_seen", False), "last_seen": ("last_seen", True)}
 DEFAULT_CLOUD_ORDER = "value"
+# The columns of both kinds of row, in one order (a union matches columns by position).
+CLOUD_COLUMNS = ("project", "provider", "resource_type", "sources", "asset_names", "total_assets", "active_assets",
+                 "first_seen", "last_seen", "total_findings", "active_findings", "mitigated_findings",
+                 "overall_status")
 
 
 def _project(prefix=""):
@@ -1120,27 +1134,31 @@ def _project(prefix=""):
                     F(f"{prefix}vendor_name"), output_field=CharField())
 
 
+def _viewable_assets(user):
+    return live(get_authorized_products(Permissions.Location_View, user)).order_by().values("id")
+
+
 def cloud_records(user):
     """The Google connector records of a project mapped to an asset the user may view."""
     return (UpstreamRecord.objects.order_by()
             .filter(connector__connector_key__in=CLOUD_CONNECTORS, kind__in=CLOUD_RECORD_KINDS,
-                    product__in=live(get_authorized_products(Permissions.Location_View, user)).order_by().values("id"))
+                    product__in=_viewable_assets(user))
             .annotate(project=_project()).exclude(project=""))
 
 
-def cloud_rows(user, *, search="", conditions=(), order=None):
-    """All Cloud Resources. Returns ``(values queryset, effective_order)``."""
+def _project_rows(user, search, conditions):
     tests = (UpstreamRecordTest.objects.order_by()
              .filter(test__isnull=False, record__connector__connector_key__in=CLOUD_CONNECTORS,
-                     record__kind__in=CLOUD_RECORD_KINDS,
-                     record__product__in=live(get_authorized_products(Permissions.Location_View, user)).order_by().values("id"))
+                     record__kind__in=CLOUD_RECORD_KINDS, record__product__in=_viewable_assets(user))
              .annotate(project=_project("record__")).filter(project=OuterRef(OuterRef("project"))).values("test_id"))
     findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(test_id__in=tests)
     rows = cloud_records(user)
     if search:
         rows = rows.filter(project__icontains=search)
     rows = (rows.values("project")
-            .annotate(sources=StringAgg("connector__connector_key", delimiter=",", distinct=True, default=Value("")),
+            .annotate(provider=Value(CLOUD_PROVIDER, output_field=CharField()),
+                      resource_type=Value(CLOUD_PROJECT_TYPE, output_field=CharField()),
+                      sources=StringAgg("connector__connector_key", delimiter=",", distinct=True, default=Value("")),
                       asset_names=StringAgg("product__name", delimiter=", ", distinct=True, default=Value("")),
                       total_assets=Count("product_id", distinct=True),
                       active_assets=Count("product_id", distinct=True, filter=~Q(state=RecordState.MISSING)),
@@ -1149,9 +1167,40 @@ def cloud_rows(user, *, search="", conditions=(), order=None):
                       total_findings=_count_of(findings),
                       active_findings=_count_of(findings, Q(active=True)))
             .annotate(mitigated_findings=F("total_findings") - F("active_findings"), overall_status=_status()))
-    rows = apply_conditions(rows, conditions, CLOUD_FIELDS)
+    return apply_conditions(rows, conditions, CLOUD_FIELDS)
+
+
+def _location_rows(user, search, conditions):
+    unknown = Value(None, output_field=IntegerField())
+    rows = (ConnectorLocation.objects.order_by()
+            .filter(record__product__in=_viewable_assets(user))
+            .annotate(project=F("value")))
+    if search:
+        rows = rows.filter(value__icontains=search)
+    rows = (rows.values("project")
+            .annotate(provider=Max("provider"),
+                      resource_type=Max("resource_type"),
+                      sources=StringAgg("record__connector__connector_key", delimiter=",", distinct=True,
+                                        default=Value("")),
+                      asset_names=StringAgg("record__product__name", delimiter=", ", distinct=True, default=Value("")),
+                      total_assets=Count("record__product_id", distinct=True),
+                      active_assets=Count("record__product_id", distinct=True,
+                                          filter=Q(status=LocationStatus.ACTIVE)),
+                      first_seen=Min("first_seen"),
+                      last_seen=Max("last_seen"),
+                      total_findings=unknown,
+                      active_findings=unknown,
+                      mitigated_findings=unknown)
+            .annotate(overall_status=_status()))
+    return apply_conditions(rows, conditions, CLOUD_FIELDS)
+
+
+def cloud_rows(user, *, search="", conditions=(), order=None):
+    """All Cloud Resources. Returns ``(values queryset, effective_order)``."""
+    rows = (_project_rows(user, search, conditions).values(*CLOUD_COLUMNS)
+            .union(_location_rows(user, search, conditions).values(*CLOUD_COLUMNS), all=True))
     order, expressions = order_expressions(order, CLOUD_ORDERING, DEFAULT_CLOUD_ORDER, F("project").asc())
-    return rows.order_by(*expressions), order
+    return rows.order_by(*expressions, F("provider").asc()), order
 
 
 # --------------------------------------------------------------------------------------------------
