@@ -112,6 +112,12 @@ def _regulatory_profiles(ctx: NavContext) -> bool:
     return ctx.authenticated and ctx.compliance_settings.regulatory_profiles_enabled
 
 
+def _admin_locations(ctx: NavContext) -> bool:
+    # Asset Discovery's own checks: Locations on (404 when off) and the connector view permission, which the rail
+    # shows to superusers and staff as it does Upstream.
+    return _admin(ctx) and _locations(ctx)
+
+
 def _superuser_locations(ctx: NavContext) -> bool:
     return _superuser(ctx) and _locations(ctx)
 
@@ -413,6 +419,12 @@ def _explore() -> NavSection:
                     visible=_locations, keywords=("ips", "hosts", "network", "asset discovery", "easm")),
             NavItem("attack_surface.certificates", _("Certificates"), "fa-certificate", ("pro_certificates",),
                     visible=_locations, keywords=("tls", "ssl", "x509", "expiry", "asset discovery", "easm")),
+            # Pro's Asset Discovery (deviceDiscovery, ConnectorView): EDR-seen devices; Pro's empty state until an EDR
+            # connector exists (P8 8.6, Q10). The view's checks: Locations on and the connector view permission.
+            NavItem("attack_surface.asset_discovery", _("Asset Discovery"), "fa-laptop", ("pro_unmanaged_devices",),
+                    tag=TAG_NEW, visible=_admin_locations,
+                    keywords=("unmanaged devices", "rogue devices", "discovered devices", "no agent", "edr coverage",
+                              "shadow it")),
             NavItem("attack_surface.components", _("Components"), "fa-table-cells-large", ("pro_components",),
                     active_for=("components",), dom_id="product_component_view"),
             NavItem("attack_surface.migrate", _("Migrate Endpoints"), "fa-right-left", ("endpoint_migrate",), visible=_superuser),

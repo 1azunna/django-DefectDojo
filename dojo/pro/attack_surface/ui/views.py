@@ -21,9 +21,11 @@ from django.http import Http404, QueryDict
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy as _lazy
 from django.utils.translation import ngettext
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.labels import get_labels
 from dojo.location.feature import locations_enabled
@@ -31,6 +33,7 @@ from dojo.location.status import FindingLocationStatus
 from dojo.pro.attack_surface import ai, queries, services
 from dojo.pro.attack_surface.constants import (
     CLOSED_REFERENCE_STATUSES,
+    DEVICES_DOCUMENTATION_URL,
     DOCUMENTATION_URL,
     LOCATION_TYPE_LABELS,
     MAX_FORM_OPTIONS,
@@ -58,6 +61,7 @@ from dojo.pro.attack_surface.ui.filters import (
     url_columns,
 )
 from dojo.pro.attack_surface.ui.forms import DependencyForm, LinkRepositoryForm, SupportMetadataForm, URLForm
+from dojo.pro.connectors.constants import VIEW_PERMISSION as CONNECTOR_VIEW_PERMISSION
 from dojo.pro.explorer.filtering import filter_widget_context, parse_columns, query_without
 from dojo.url.models import URL
 from dojo.utils import add_breadcrumb
@@ -882,6 +886,24 @@ def cloud_resources(request):
 # The connectors' names, as the Upstream page shows them.
 CLOUD_SOURCE_LABELS = {"google-cloud": "Google Cloud", "google-scc": "Google Cloud SCC",
                        "gcp-artifact-analysis": "GCP Artifact Analysis", "wiz": "Wiz"}
+
+
+# Pro's Asset Discovery columns (AllUnmanagedDevices).
+DEVICE_COLUMNS = (_lazy("Name"), _lazy("IP Addresses"), _lazy("MAC Addresses"), _lazy("Operating System"),
+                  _lazy("Device Type"), _lazy("Manufacturer"), _lazy("Source"), _lazy("How Found"),
+                  _lazy("Confidence"), _lazy("Onboarding Status"), _lazy("Last Seen"), _lazy("State"))
+
+
+@login_required
+@require_GET
+@locations_feature
+@user_is_configuration_authorized(CONNECTOR_VIEW_PERMISSION)
+def unmanaged_devices(request):
+    """Asset Discovery (P8 8.6): Pro's empty state; no EDR connector reports devices in this edition (Q10)."""
+    add_breadcrumb(title=_("Asset Discovery"), top_level=True, request=request)
+    return render(request, "pro/attack_surface/unmanaged_devices.html", {
+        "columns": DEVICE_COLUMNS, "documentation_url": DEVICES_DOCUMENTATION_URL,
+    })
 
 
 @login_required

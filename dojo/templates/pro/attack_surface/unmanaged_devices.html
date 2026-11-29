@@ -1,0 +1,33 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% comment %}
+Asset Discovery (Pro's UnmanagedDevices, /ui/device/unmanaged): the devices an EDR connector sees on the network without
+its own agent. This edition has no EDR connector, so there is no device to list and nothing to count: the page shows
+Pro's columns and its empty state, and no tile, filter or number it cannot compute (P8 8.6, owner answer Q10).
+{% endcomment %}
+{% block pro_page_key %}asset-discovery-devices{% endblock %}
+{% block pro_icon %}fa-solid fa-laptop{% endblock %}
+{% block pro_title %}{% trans "Asset Discovery" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Devices an EDR connector sees on the network without its own agent, as candidates to review." %}{% endblock %}
+{% block pro_actions %}
+    <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-label="{% trans 'Asset Discovery' %}">
+    <div class="dd-card__body flex flex-col gap-3">
+        <p class="m-0 text-sm text-text-muted">{% trans "An EDR connector that reports unmanaged devices adds the devices each sync sees here. No such connector is available in this edition yet, so the list stays empty." %}</p>
+        <div class="dd-table-wrap">
+            <table class="dd-table">
+                <thead><tr>{% for label in columns %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+                <tbody>
+                    <tr><td colspan="{{ columns|length }}"><div class="dd-empty">
+                        <i class="fa-solid fa-laptop dd-empty__icon" aria-hidden="true"></i>
+                        <p class="dd-empty__title">{% trans "No devices found." %}</p>
+                        <a class="dd-btn dd-btn--secondary dd-btn--sm" href="{{ documentation_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
+                    </div></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+{% endblock %}

@@ -46,6 +46,7 @@ MAX_FORM_OPTIONS = 500
 MAX_MONTHS = 36
 
 DOCUMENTATION_URL = "https://docs.defectdojo.com/asset_modelling/locations/"
+DEVICES_DOCUMENTATION_URL = "https://docs.defectdojo.com/asset_modelling/pro__unmanaged_devices/"
 
 # Pro's dependency support levels (DependencyForm), in Pro's order, with the tag tone Pro gives each. A dependency
 # whose level was never set has none: it is shown as unavailable, never as Unknown.

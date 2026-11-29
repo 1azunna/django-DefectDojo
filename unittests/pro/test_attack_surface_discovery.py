@@ -478,11 +478,14 @@ class DiscoveryPagesTest(DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
         for user in (self.owner, self.outsider, self.admin):
             items = nav(user)
             self.client.force_login(user)
+            # Asset Discovery (P8 8.6) needs the connector view permission, as in Pro (unittests.pro.test_attack_surface_devices)
+            devices = ["attack_surface.asset_discovery"] if user is self.admin else []
             self.assertEqual(["agent_shield.ai_inventory", "attack_surface.locations", "attack_surface.urls",
                               "attack_surface.dependencies", "attack_surface.source_code",
                               "attack_surface.cloud_resources", "attack_surface.container_images",
                               "attack_surface.domains", "attack_surface.ip_addresses", "attack_surface.certificates",
-                              "attack_surface.components"], [key for key in items if key != "attack_surface.migrate"])
+                              *devices, "attack_surface.components"],
+                             [key for key in items if key != "attack_surface.migrate"])
             for key in new:
                 with self.subTest(user=user.username, item=key):
                     self.assertFalse(items[key]["locked"])

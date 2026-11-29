@@ -38,6 +38,8 @@ urlpatterns = [
     path("location/domains", views.domains, name="pro_domains"),
     path("location/ips", views.ip_addresses, name="pro_ip_addresses"),
     path("location/certificates", views.certificates, name="pro_certificates"),
+    # Asset Discovery (P8 8.6), Pro's /ui/device/unmanaged.
+    path("device/unmanaged", views.unmanaged_devices, name="pro_unmanaged_devices"),
     # AI Governance Policies (P7 7.4), Pro's /ui/settings/ai-governance-policies.
     path("settings/ai-governance-policies", governance.policies, name="pro_ai_governance_policies"),
     path("settings/ai-governance-policies/new", governance.policy_add, name="pro_ai_governance_policy_add"),
