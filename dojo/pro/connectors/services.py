@@ -1098,13 +1098,22 @@ def _safe_error(exc: BaseException) -> str:
 
 def _sync_locations(op: UpstreamOperation, record: UpstreamRecord, items, *, complete: bool) -> None:
     """
-    Connector Location Inventory: reconcile the record's cloud resources after its fetches. A record over the ceiling
-    fails loudly (an operation error naming it) and changes nothing; the sync goes on with the next record.
+    Connector Location Inventory: reconcile the record's cloud resources after its fetches. A record over the ceiling,
+    or whose locations cannot be written, fails loudly (an operation error naming it) and changes nothing; the sync
+    goes on with the next record.
     """
     try:
         counts = locations.reconcile(record, items, complete=complete)
     except locations.LocationLimitExceeded as exc:
         op.errors.append(f"{record.display_name}: {exc}")
+        return
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:
+        logger.warning("Upstream connector %s: locations of record %s could not be recorded", record.connector_id,
+                       record.id, exc_info=True)
+        op.errors.append(f"{record.display_name}: "
+                         + _("its cloud resources could not be recorded; they were left unchanged."))
         return
     if op.summary is None:
         op.summary = {}
@@ -1156,8 +1165,10 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
         engagement = _connector_engagement(connector, spec, record, user)
         record_failed = False
         rate_limited = False
-        # Location inventory is complete only when every enabled subtype of the record was fetched in this run
+        # Location inventory is complete only when every enabled subtype of the record was fetched in this run, and
+        # it is left unchanged when any subtype's fetch or import failed (what was read is not recorded either)
         wanted_subtypes, fetched_subtypes = set(), set()
+        subtype_failed = False
 
         for row in record.tests.all().order_by("id"):
             subtype = subtypes_by_key.get(row.subtype)
@@ -1214,6 +1225,7 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                         )
                         op.errors.append(f"{record.display_name} [{subtype.label}]: {error}")
                         record_failed = True
+                        subtype_failed = True
                 continue
 
             outcome = UpstreamOperationImport(
@@ -1303,11 +1315,12 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                 outcome.error = _safe_error(exc)
                 outcome.save()
                 op.errors.append(f"{record.display_name} [{subtype.label}]: {outcome.error}")
+                subtype_failed = True
                 if not had_test:
                     _cleanup_empty_test_on_failure(engagement, title, existing_ids)
 
         found_locations = fetcher.locations(view)
-        if found_locations is not None and not record_failed:
+        if found_locations is not None and not record_failed and not subtype_failed:
             _sync_locations(op, record, found_locations,
                             complete=bool(wanted_subtypes) and wanted_subtypes <= fetched_subtypes)
 

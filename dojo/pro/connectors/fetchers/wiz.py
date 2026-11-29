@@ -429,7 +429,7 @@ class WizFetcher(Fetcher):
             if other_frameworks:
                 desc = desc.rstrip() + "\n\n**Frameworks**:\n" + "\n".join(f"- {f}" for f in other_frameworks)
 
-            entity = issue.get("entitySnapshot") or {}
+            entity = issue.get("entitySnapshot") if isinstance(issue.get("entitySnapshot"), dict) else {}
             projects = issue.get("projects") or []
             project_ids = ", ".join(p["id"] for p in projects if isinstance(p, dict) and p.get("id"))
             project_names = ", ".join(p["name"] for p in projects if isinstance(p, dict) and p.get("name"))
@@ -553,7 +553,7 @@ class WizFetcher(Fetcher):
             if not isinstance(node, dict):
                 continue
 
-            asset = node.get("vulnerableAsset") or {}
+            asset = node.get("vulnerableAsset") if isinstance(node.get("vulnerableAsset"), dict) else {}
             projects = node.get("projects") or []
             project_names = ", ".join(p["name"] for p in projects if isinstance(p, dict) and p.get("name"))
 

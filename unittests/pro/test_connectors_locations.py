@@ -17,20 +17,22 @@ from pathlib import Path
 from unittest.mock import patch
 
 import requests
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Finding
-from dojo.pro.connectors import services
+from dojo.models import Finding, Product
+from dojo.pro.connectors import locations, services
 from dojo.pro.connectors.constants import (
+    LOCATION_VALUE_MAX,
     LocationStatus,
     OperationStatus,
     OperationType,
     RecordKind,
     RecordState,
 )
+from dojo.pro.connectors.fetchers.base import DiscoveredLocation, LocationInventory
 from dojo.pro.connectors.fetchers.wiz import WIZ_TOKEN_URL
 from dojo.pro.connectors.models import ConnectorLocation, UpstreamConnector, UpstreamRecord, UpstreamRecordTest
 from dojo.pro.connectors.registry import get_spec
@@ -67,6 +69,7 @@ AZURE_VM = {**VM, "id": "a-azvm", "name": "vm1", "region": "westeurope", "provid
             "cloudPlatform": "Azure", "subscriptionExternalId": "00000000-0000-0000-0000-000000000000"}
 AZURE_ISSUE = {**GROUP, "id": "e-azvm", "type": "VIRTUAL_MACHINE", "name": "vm1", "externalId": AZURE_ID,
                "region": "westeurope", "cloudPlatform": "Azure"}
+NEW_BUCKET = {**BUCKET, "id": "e-new", "name": "loc-new-bucket", "externalId": "arn:aws:s3:::loc-new-bucket"}
 # The same instance reported by an Issue as well: one location.
 VM_ISSUE = {"id": "e-vm", "type": "VIRTUAL_MACHINE", "name": "loc-vm", "externalId": VM_ARN, "region": "us-east-1",
             "cloudPlatform": "AWS", "status": "Active", "subscriptionExternalId": "111111111111",
@@ -254,7 +257,7 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
         self.assertIsNotNone(bucket.first_seen)
         self.assertEqual(bucket.first_seen, bucket.last_seen)
         self.assertIsNone(bucket.mitigated_at)
-        self.assertEqual({"added": 4, "seen": 0, "mitigated": 0, "reactivated": 0}, op.summary["locations"])
+        self.assertEqual({"added": 4, "seen": 0, "mitigated": 0, "reactivated": 0, "skipped": 0}, op.summary["locations"])
 
     def test_rerun_is_idempotent(self):
         connector = self.make_wiz()
@@ -270,7 +273,7 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
                          {value: (loc.id, loc.first_seen) for value, loc in again.items()})
         self.assertTrue(all(loc.last_seen > first[value][2] for value, loc in again.items()))
         self.assertEqual({LocationStatus.ACTIVE}, {loc.status for loc in again.values()})
-        self.assertEqual({"added": 0, "seen": 4, "mitigated": 0, "reactivated": 0}, op.summary["locations"])
+        self.assertEqual({"added": 0, "seen": 4, "mitigated": 0, "reactivated": 0, "skipped": 0}, op.summary["locations"])
 
     def test_resource_gone_from_a_complete_sync_is_mitigated_and_returns_active(self):
         connector = self.make_wiz()
@@ -287,13 +290,13 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
         self.assertIsNotNone(group.mitigated_at)
         self.assertEqual({LocationStatus.ACTIVE},
                          {loc.status for value, loc in found.items() if value != GROUP["externalId"]})
-        self.assertEqual({"added": 0, "seen": 3, "mitigated": 1, "reactivated": 0}, op.summary["locations"])
+        self.assertEqual({"added": 0, "seen": 3, "mitigated": 1, "reactivated": 0, "skipped": 0}, op.summary["locations"])
 
         op = self.full_sync(connector)
 
         group = self.locations(record)[GROUP["externalId"]]
         self.assertEqual((LocationStatus.ACTIVE, None), (group.status, group.mitigated_at))
-        self.assertEqual({"added": 0, "seen": 4, "mitigated": 0, "reactivated": 1}, op.summary["locations"])
+        self.assertEqual({"added": 0, "seen": 4, "mitigated": 0, "reactivated": 1, "skipped": 0}, op.summary["locations"])
 
     def test_empty_pages_mitigate_everything_the_record_had(self):
         connector = self.make_wiz()
@@ -307,19 +310,44 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
         self.assertEqual(4, len(found))
         self.assertEqual({LocationStatus.MITIGATED}, {loc.status for loc in found.values()})
 
-    def test_malformed_page_records_what_was_read_and_mitigates_nothing(self):
+    def test_malformed_page_records_nothing_and_mitigates_nothing(self):
         connector = self.make_wiz()
         record = self.wiz_record(connector)
         self.full_sync(connector)
+        before = {value: (loc.status, loc.last_seen) for value, loc in self.locations(record).items()}
         malformed = {"data": {"vulnerabilityFindings": {"nodes": []}}}  # no pageInfo
 
-        op = self.sync(connector, [token(), *issues([issue(0, BUCKET)]), *vulns([], response=malformed)])
+        # The Issues page read in full carries a resource never seen before; the Vulnerability page is malformed.
+        op = self.sync(connector, [token(), *issues([issue(0, NEW_BUCKET)]), *vulns([], response=malformed)])
 
+        self.assertEqual(before, {value: (loc.status, loc.last_seen) for value, loc in self.locations(record).items()})
         self.assertEqual(OperationStatus.FAILED, op.status)
         self.assertIn("missing pageInfo", " ".join(op.errors))
-        found = self.locations(record)
-        self.assertEqual({LocationStatus.ACTIVE}, {loc.status for loc in found.values()})
-        self.assertEqual(4, len(found))
+
+    def test_import_failure_after_the_fetch_changes_nothing(self):
+        connector = self.make_wiz()
+        record = self.wiz_record(connector)
+        self.full_sync(connector)
+        before = {value: (loc.status, loc.last_seen) for value, loc in self.locations(record).items()}
+        undated = vuln(7, {**VM, "id": "a-new", "providerUniqueId": "arn:aws:ec2:us-east-1:111111111111:instance/i-0new"})
+        undated["firstDetectedAt"] = "not-a-date"  # the OSS parser cannot read it
+
+        # Both subtypes are fetched in full (two resources gone, one new), then the Vulnerability import fails.
+        op = self.sync(connector, [token(), *issues([issue(0, BUCKET), issue(1, VM_ISSUE)]), *vulns([undated])])
+
+        self.assertEqual(before, {value: (loc.status, loc.last_seen) for value, loc in self.locations(record).items()})
+        self.assertEqual(OperationStatus.FAILED, op.status)
+        self.assertIn("Vulnerability Findings", " ".join(op.errors))
+
+    def test_resources_that_are_not_objects_are_ignored(self):
+        connector = self.make_wiz()
+        record = self.wiz_record(connector)
+
+        op = self.sync(connector, [token(), *issues([issue(0, "not-an-object"), issue(1, BUCKET)]),
+                                   *vulns([vuln(0, ["not", "an", "object"]), vuln(1, VM)])])
+
+        self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
+        self.assertEqual({BUCKET["externalId"], VM_ARN}, set(self.locations(record)))
 
     def test_subtype_turned_off_still_completes_the_inventory(self):
         connector = self.make_wiz()
@@ -384,6 +412,90 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
         # The findings themselves were imported for both records.
         self.assertTrue(Finding.objects.filter(unique_id_from_tool="loc-issue-2").exists())
         self.assertTrue(Finding.objects.filter(unique_id_from_tool="loc-issue-9").exists())
+
+    def test_a_record_whose_location_write_fails_does_not_stop_the_next_record(self):
+        connector = self.make_wiz(import_types=["issues"])
+        broken = self.wiz_record(connector, subtypes=("issues",))
+        calm = self.wiz_record(connector, vendor_id="proj-calm", product=self.asset_b, subtypes=("issues",))
+        calm_filter = {**ISSUE_FILTER, "project": ["proj-calm"]}
+        table = [token(), *issues([issue(0, BUCKET)]), *pages("Issues", "issuesV2", calm_filter, [[issue(9, AZURE_ISSUE)]])]
+        refused = []
+
+        def refuse_bucket(execute, sql, params, many, context):
+            if 'INSERT INTO "pro_connectors_connectorlocation"' in sql and "arn:aws:s3:::loc-bucket" in str(params):
+                refused.append(sql)
+                msg = "A string literal cannot contain NUL (0x00) characters."
+                raise ValueError(msg)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(refuse_bucket):
+            op = self.sync(connector, table)
+
+        self.assertTrue(refused)
+        self.assertEqual({AZURE_ID}, set(self.locations(calm)))
+        self.assertEqual({}, self.locations(broken))
+        self.assertEqual(OperationStatus.FAILED, op.status)
+        self.assertEqual([f"{broken.display_name}: its cloud resources could not be recorded; they were left unchanged."],
+                         op.errors)
+
+
+class LocationValuesAndLockingTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase):
+
+    """Untrusted vendor strings, and the record lock that serializes reconciles of one record."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world()
+
+    def test_inventory_drops_nul_and_overlong_values_and_cleans_metadata(self):
+        inventory = LocationInventory()
+        inventory.add("r", "arn:aws:s3:::nul\x00bucket", name="nul")
+        inventory.add("r", "arn:aws:s3:::" + "x" * LOCATION_VALUE_MAX, name="long")
+        inventory.add("r", "arn:aws:s3:::ok", name="n" * 700, resource_type="SECURITY\x00_GROUP", provider=None,
+                      region=42, account={"subscription": "1"})
+        items = inventory.take("r")
+        self.assertEqual(["arn:aws:s3:::ok"], [item.value for item in items])
+        item = items[0]
+        self.assertEqual(("n" * 500, "SECURITY_GROUP", "", "", ""),
+                         (item.name, item.resource_type, item.provider, item.region, item.account))
+        self.assertEqual(2, items.skipped)
+
+    def test_reconcile_drops_nul_and_overlong_values_and_cleans_metadata(self):
+        record = self.wiz_record(self.make_wiz())
+        try:
+            counts = locations.reconcile(record, [
+                DiscoveredLocation(value="arn:aws:s3:::nul\x00bucket"),
+                DiscoveredLocation(value="arn:aws:s3:::" + "x" * LOCATION_VALUE_MAX),
+                DiscoveredLocation(value="arn:aws:s3:::ok", name="n" * 700, resource_type="SECURITY\x00_GROUP",
+                                   provider=7, region="r" * 300, account="a\x00b"),
+            ], complete=True)
+        except DatabaseError as exc:  # PostgreSQL refuses NUL bytes: reconcile must never send one
+            self.fail(f"reconcile wrote a value PostgreSQL refuses: {exc}")
+        self.assertEqual({"added": 1, "seen": 0, "mitigated": 0, "reactivated": 0, "skipped": 2}, counts)
+        row = ConnectorLocation.objects.get(record=record)
+        self.assertEqual(("arn:aws:s3:::ok", "n" * 500, "SECURITY_GROUP", "", "r" * 200, "ab"),
+                         (row.value, row.name, row.resource_type, row.provider, row.region, row.account))
+
+    def test_reconcile_on_a_deleted_record_records_nothing(self):
+        record = self.wiz_record(self.make_wiz())
+        record_id = record.pk
+        UpstreamRecord.objects.filter(pk=record_id).delete()
+
+        counts = locations.reconcile(record, [DiscoveredLocation(value="arn:aws:s3:::gone")], complete=True)
+
+        self.assertEqual({"added": 0, "seen": 0, "mitigated": 0, "reactivated": 0, "skipped": 0}, counts)
+        self.assertFalse(ConnectorLocation.objects.filter(record_id=record_id).exists())
+
+    def test_reconcile_locks_the_record_before_reading_its_locations(self):
+        record = self.wiz_record(self.make_wiz())
+        with CaptureQueriesContext(connection) as ctx:
+            locations.reconcile(record, [DiscoveredLocation(value="arn:aws:s3:::locked")], complete=True)
+        sqls = [query["sql"] for query in ctx.captured_queries]
+        lock = next((i for i, sql in enumerate(sqls)
+                     if 'FROM "pro_connectors_upstreamrecord"' in sql and "FOR UPDATE" in sql), None)
+        first_read = next(i for i, sql in enumerate(sqls) if 'FROM "pro_connectors_connectorlocation"' in sql)
+        self.assertIsNotNone(lock, sqls)
+        self.assertLess(lock, first_read)
 
 
 class AssetConnectorsRecordNoLocationsTest(ConnectorWorldMixin, PinnedMfaClockMixin, DojoTestCase):
@@ -565,6 +677,43 @@ class CloudResourcesInventoryTest(DiscoveryWorld, PinnedMfaClockMixin, PinnedRul
             self.location(self.wiz_alpha, f"arn:aws:s3:::as85-many-{i}")
         self.assertEqual(before, queries())
         self.assertEqual(18, self.get(self.owner, "pro_cloud_resources").context["total"])
+
+    def test_archived_deleted_and_remapped_assets(self):
+        archived = Product.objects.create(name="AS85 Archived", prod_type=self.org1, description="x")
+        deleted = Product.objects.create(name="AS85 Deleted", prod_type=self.org1, description="x")
+        moving = Product.objects.create(name="AS85 Moving", prod_type=self.org1, description="x")
+        for product in (archived, deleted, moving):
+            product.authorized_users.add(self.owner)
+        self.location(self.wiz_record("as85-archived", archived), "arn:aws:s3:::as85-on-archived")
+        self.location(self.wiz_record("as85-deleted", deleted), "arn:aws:s3:::as85-on-deleted")
+        moved = self.wiz_record("as85-moving", moving)
+        self.location(moved, "arn:aws:s3:::as85-moved")
+        self.assertTrue({"arn:aws:s3:::as85-on-archived", "arn:aws:s3:::as85-on-deleted", "arn:aws:s3:::as85-moved"}
+                        <= set(self.cloud(self.owner)))
+
+        Product.objects.filter(pk=archived.pk).update(archived_at=timezone.now())
+        deleted.delete()
+        UpstreamRecord.objects.filter(pk=moved.pk).update(product=self.hidden)
+
+        owner, teammate, admin = self.cloud(self.owner), self.cloud(self.teammate), self.cloud(self.admin)
+        self.assertFalse({"arn:aws:s3:::as85-on-archived", "arn:aws:s3:::as85-on-deleted", "arn:aws:s3:::as85-moved"}
+                         & set(owner))
+        self.assertFalse({"arn:aws:s3:::as85-on-archived", "arn:aws:s3:::as85-on-deleted"} & set(admin))
+        self.assertEqual("AS4 Hidden Secret", teammate["arn:aws:s3:::as85-moved"]["asset_names"])
+
+    def test_vendor_strings_are_escaped(self):
+        script = "arn:aws:s3:::<script>alert(1)</script>"
+        row = self.location(self.wiz_alpha, script, resource_type="<b>bold</b>")
+        ConnectorLocation.objects.filter(pk=row.pk).update(provider="<img src=x onerror=alert(2)>")
+
+        content = self.get(self.owner, "pro_cloud_resources").content.decode()
+
+        self.assertIn("arn:aws:s3:::&lt;script&gt;alert(1)&lt;/script&gt;", content)
+        self.assertIn("&lt;b&gt;bold&lt;/b&gt;", content)
+        self.assertIn("&lt;img src=x onerror=alert(2)&gt;", content)
+        self.assertNotIn("<script>alert(1)", content)
+        self.assertNotIn("<b>bold</b>", content)
+        self.assertNotIn("<img src=x", content)
 
 
 class CloudResourcesInventoryRbacOnTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, RbacShadowMixin, RbacWorld,

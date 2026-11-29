@@ -15,18 +15,18 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
-from dojo.pro.connectors.constants import LocationStatus
+from dojo.pro.connectors.constants import LOCATION_METADATA_MAX, LocationStatus
 from dojo.pro.connectors.fetchers import base
-from dojo.pro.connectors.models import ConnectorLocation
+from dojo.pro.connectors.models import ConnectorLocation, UpstreamRecord
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from dojo.pro.connectors.fetchers.base import DiscoveredLocation
-    from dojo.pro.connectors.models import UpstreamRecord
 
 # Metadata a sync refreshes, with the model's lengths.
-FIELDS = {"name": 500, "resource_type": 200, "provider": 100, "region": 200, "account": 500}
+FIELDS = LOCATION_METADATA_MAX
+COUNTS = ("added", "seen", "mitigated", "reactivated", "skipped")
 
 
 class LocationLimitExceeded(Exception):  # noqa: N818
@@ -35,35 +35,49 @@ class LocationLimitExceeded(Exception):  # noqa: N818
 
 
 def _fields(item: DiscoveredLocation) -> dict:
-    return {field: (getattr(item, field) or "")[:length] for field, length in FIELDS.items()}
+    return {field: base.location_text(getattr(item, field, ""), length) for field, length in FIELDS.items()}
 
 
 def reconcile(record: UpstreamRecord, items: Sequence[DiscoveredLocation], *, complete: bool, now=None) -> dict:
     """
     Upsert ``items`` onto the record and, when ``complete``, mitigate its Active locations not among them.
 
-    Returns the counts ``added``, ``seen`` (already recorded, reactivated included), ``mitigated`` and
-    ``reactivated``. Raises LocationLimitExceeded, changing nothing, past ``MAX_LOCATIONS_PER_RECORD``. A fixed number
-    of queries plus one per 1,000 new and per 500 changed rows, all in one transaction.
+    Returns the counts ``added``, ``seen`` (already recorded, reactivated included), ``mitigated``, ``reactivated``
+    and ``skipped`` (values that cannot be a location: a NUL byte or longer than LOCATION_VALUE_MAX, here or already
+    refused by the fetcher's inventory). Vendor strings are cleaned again here, whoever built the items. Raises
+    LocationLimitExceeded, changing nothing, past ``MAX_LOCATIONS_PER_RECORD``.
+
+    The transaction first locks the record's row (SELECT ... FOR UPDATE), so two reconciles of one record run one
+    after the other and never lose a reactivation; a record deleted meanwhile records nothing (all counts 0). A fixed
+    number of queries plus one per 1,000 new and per 500 changed rows.
     """
     limit = base.MAX_LOCATIONS_PER_RECORD
-    wanted = {ConnectorLocation.hash_value(item.value): item for item in items}
+    skipped = getattr(items, "skipped", 0)
+    wanted = {}
+    for item in items:
+        value = base.location_value(item.value)
+        if value is None:
+            skipped += 1
+        elif value:
+            wanted.setdefault(ConnectorLocation.hash_value(value), (value, _fields(item)))
     if len(wanted) > limit:
         msg = _("reported more than %(max)s cloud resources; its locations were left unchanged.") % {"max": limit}
         raise LocationLimitExceeded(msg)
     now = now or timezone.now()
     with transaction.atomic():
+        if not UpstreamRecord.objects.select_for_update().filter(pk=record.pk).exists():
+            return dict.fromkeys(COUNTS, 0)
         found = {row.value_hash: row for row in ConnectorLocation.objects.filter(
             record=record, value_hash__in=list(wanted)).only("id", "value_hash", "status", *FIELDS)}
         ConnectorLocation.objects.bulk_create(
-            [ConnectorLocation(record=record, value=item.value, value_hash=key, status=LocationStatus.ACTIVE,
-                               first_seen=now, last_seen=now, **_fields(item))
-             for key, item in wanted.items() if key not in found],
+            [ConnectorLocation(record=record, value=value, value_hash=key, status=LocationStatus.ACTIVE,
+                               first_seen=now, last_seen=now, **fields)
+             for key, (value, fields) in wanted.items() if key not in found],
             batch_size=1000, ignore_conflicts=True)
         changed, reactivated = [], 0
         for key, row in found.items():
             reactivated += row.status != LocationStatus.ACTIVE
-            fields = _fields(wanted[key])
+            fields = wanted[key][1]
             if any(getattr(row, field) != value for field, value in fields.items()):
                 for field, value in fields.items():
                     setattr(row, field, value)
@@ -79,4 +93,4 @@ def reconcile(record: UpstreamRecord, items: Sequence[DiscoveredLocation], *, co
                          .exclude(value_hash__in=list(wanted))
                          .update(status=LocationStatus.MITIGATED, mitigated_at=now))
     return {"added": len(wanted) - len(found), "seen": len(found), "mitigated": mitigated,
-            "reactivated": reactivated}
+            "reactivated": reactivated, "skipped": skipped}

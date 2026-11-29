@@ -130,6 +130,8 @@ ATTRIBUTE_VALUE_MAX = 1000
 # DD_CONNECTORS_MAX_LOCATIONS_PER_RECORD default), and the longest provider resource ID recorded.
 MAX_LOCATIONS_PER_RECORD = 10_000
 LOCATION_VALUE_MAX = 2048
+# The longest each piece of a location's metadata may be (ConnectorLocation's max_length).
+LOCATION_METADATA_MAX = {"name": 500, "resource_type": 200, "provider": 100, "region": 200, "account": 500}
 ATTRIBUTES_MAX_BYTES = 16384
 
 # An operation still queued or running after this long never reported back ("Sync Stalled").

@@ -5,6 +5,7 @@ import json
 import tempfile
 import time
 import urllib.parse
+from collections import UserList
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ from django.conf import settings
 from django.utils.translation import gettext as _
 
 from dojo.pro.connectors.constants import (
+    LOCATION_METADATA_MAX,
     LOCATION_VALUE_MAX,
     MAX_FINDINGS_PER_REPORT,
     MAX_LOCATIONS_PER_RECORD,
@@ -71,31 +73,67 @@ class DiscoveredLocation:  # one cloud resource a connector reported for a recor
     account: str = ""
 
 
+def location_value(value) -> str | None:
+    """
+    A vendor string as a location value: "" when there is none (not a string, or blank), None when it cannot be one
+    (it holds a NUL byte, which PostgreSQL refuses, or is longer than LOCATION_VALUE_MAX), else the stripped string.
+    """
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if "\x00" in value or len(value) > LOCATION_VALUE_MAX:
+        return None
+    return value
+
+
+def location_text(value, limit: int) -> str:
+    """A vendor string as location metadata: strings only (anything else is ""), NUL bytes removed, cut to limit."""
+    if not isinstance(value, str):
+        return ""
+    return value.replace("\x00", "").strip()[:limit]
+
+
+class LocationList(UserList):
+
+    """The locations a fetcher hands over for a record, with how many it refused (``skipped``)."""
+
+    skipped = 0
+
+
 class LocationInventory:
 
     """
     The distinct locations a fetcher saw for each record while it fetched, keyed by the record's vendor ID.
 
-    A value that is blank or longer than LOCATION_VALUE_MAX is not a resource ID and is left out. At most
-    MAX_LOCATIONS_PER_RECORD + 1 are kept per record (read when each is added, so a test can patch it): one more than
-    the ceiling is enough for the sync to refuse the record, and memory stays bounded whatever the vendor returns.
+    Vendor strings are untrusted: a value that cannot be a location (``location_value`` returns None) is dropped and
+    counted as skipped, a blank one is ignored, and metadata keeps strings only, without NUL bytes, cut to the model's
+    lengths. At most MAX_LOCATIONS_PER_RECORD + 1 are kept per record (read when each is added, so a test can patch
+    it): one more than the ceiling is enough for the sync to refuse the record, and memory stays bounded whatever the
+    vendor returns.
     """
 
     def __init__(self):
         self._by_record: dict[str, dict[str, DiscoveredLocation]] = {}
+        self._skipped: dict[str, int] = {}
 
     def add(self, record_key: str, value, **fields) -> None:
-        value = value.strip() if isinstance(value, str) else ""
-        if not value or len(value) > LOCATION_VALUE_MAX:
+        value = location_value(value)
+        if value is None:
+            self._skipped[record_key] = self._skipped.get(record_key, 0) + 1
+            return
+        if not value:
             return
         seen = self._by_record.setdefault(record_key, {})
         if value in seen or len(seen) > MAX_LOCATIONS_PER_RECORD:
             return
-        seen[value] = DiscoveredLocation(value=value, **{key: str(val or "") for key, val in fields.items()})
+        seen[value] = DiscoveredLocation(value=value, **{
+            key: location_text(fields.get(key), limit) for key, limit in LOCATION_METADATA_MAX.items()})
 
-    def take(self, record_key: str) -> list[DiscoveredLocation]:
+    def take(self, record_key: str) -> LocationList:
         """The record's locations, removed from the inventory."""
-        return list(self._by_record.pop(record_key, {}).values())
+        items = LocationList(self._by_record.pop(record_key, {}).values())
+        items.skipped = self._skipped.pop(record_key, 0)
+        return items
 
 
 class FetchError(Exception):
