@@ -16,4 +16,7 @@ urlpatterns = [
     re_path(r"^smart-upload/findings/assign$", smart_upload_views.assign, name="pro_unassigned_findings_assign"),
     re_path(r"^smart-upload/findings/disregard$", smart_upload_views.disregard,
             name="pro_unassigned_findings_disregard"),
+    re_path(r"^smart-upload/assignments$", smart_upload_views.host_assignments, name="pro_host_assignments"),
+    re_path(r"^smart-upload/assignments/(?P<rid>\d+)/remove$", smart_upload_views.remove_host_assignment,
+            name="pro_host_assignment_remove"),
 ]

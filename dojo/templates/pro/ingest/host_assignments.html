@@ -1,0 +1,45 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n static display_tags %}
+{% block pro_page_key %}ingest-host-assignments{% endblock %}
+{% block pro_icon %}fa-solid fa-route{% endblock %}
+{% block pro_title %}{% trans "Host Rules" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Smart Upload sends findings on these hosts to these assets, whoever uploads the scan. Only rules of assets you may edit are listed." %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_unassigned_findings' %}"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Unassigned Findings" %}</a>{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-hr-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-hr-title">{% trans "Host Rules" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ page.paginator.count }}</span></h2></div>
+    <div class="dd-card__body flex flex-col gap-3">
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table" data-pro-table="host-rules">
+            <thead><tr>
+                <th scope="col">{% trans "Host" %}</th>
+                <th scope="col">{% trans "Asset" %}</th>
+                <th scope="col">{% trans "Created By" %}</th>
+                <th scope="col">{% trans "Created" %}</th>
+                <th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th>
+            </tr></thead>
+            <tbody>
+            {% for rule in page.object_list %}
+                <tr>
+                    <td class="font-mono text-sm">{{ rule.host }}</td>
+                    <td><a href="{% url 'view_product' rule.product_id %}">{{ rule.product.name }}</a></td>
+                    <td>{{ rule.created_by.username|default:"—" }}</td>
+                    <td class="whitespace-nowrap">{{ rule.created|date:"N d, Y" }}</td>
+                    <td>
+                        <form method="post" action="{% url 'pro_host_assignment_remove' rule.id %}" data-pro-confirm="{% trans 'Remove this host rule? Later scans of the host stay unassigned.' %}">
+                            {% csrf_token %}
+                            <button type="submit" class="dd-btn dd-btn--text dd-btn--danger dd-btn--sm"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Remove" %}</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with page=page param="page" extra="" %}
+        {% else %}
+        <div class="dd-empty"><p class="m-0">{% trans "No host rules for assets you may edit." %}</p></div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
+{% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script>{% endblock %}

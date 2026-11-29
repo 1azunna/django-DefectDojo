@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from dojo.models import Development_Environment, Dojo_User, Engagement, Finding, Product, Test, Test_Import
 from dojo.pro.diagnostics.models import DiagnosticEvent
+from dojo.tools.nmap.parser import NmapParser
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
@@ -72,13 +73,14 @@ def tenable_rows(*ips):
     return out.getvalue().encode()
 
 
-def nmap_xml(*hosts):
-    """A minimal Nmap -oX report: each host is (ip, ptr name or None, [open tcp ports])."""
+def nmap_xml(*hosts, banner=False):
+    """A minimal Nmap -oX report: each host is (ip, ptr name or None, [open tcp ports]); banner names the host."""
     parts = ['<?xml version="1.0"?><nmaprun scanner="nmap" start="1396104416">']
     for ip, ptr, ports in hosts:
         names = f'<hostname name="{ptr}" type="PTR"/>' if ptr else ""
-        port_xml = "".join(f'<port protocol="tcp" portid="{port}"><state state="open"/><service name="svc"/></port>'
-                           for port in ports)
+        product = f' product="Banner-{ip}"' if banner else ""
+        port_xml = "".join(f'<port protocol="tcp" portid="{port}"><state state="open"/><service name="svc"{product}/>'
+                           f'</port>' for port in ports)
         parts.append(f'<host><status state="up"/><address addr="{ip}" addrtype="ipv4"/><hostnames>{names}'
                      f"</hostnames><ports>{port_xml}</ports></host>")
     parts.append("</nmaprun>")
@@ -109,7 +111,7 @@ class SmartUploadWorld(ProWorldMixin):
         Development_Environment.objects.get_or_create(name="Development")
         # Holds the two configuration permissions only; imports into asset A through authorized_users
         cls.configurer = grant(Dojo_User.objects.create(username="su-configurer"), "add_smartupload",
-                               "view_unassignedfinding")
+                               "view_unassignedfinding", "change_unassignedfinding")
         cls.asset_a.authorized_users.add(cls.configurer)
 
     def run_upload(self, data, name, scan_type, *, user=None, run=True, **options):
@@ -198,6 +200,7 @@ class SmartUploadTest(SmartUploadWorld, DojoTestCase):
         self.assertEqual(products_before, Product.objects.count())
         self.assertEqual(13, self.unassigned().count())
         self.prod_type.authorized_users.add(self.configurer)  # the OSS membership that grants Add Product
+        self.configurer = grant(self.configurer, "add_hostassignment")  # recording the host rule needs it (B1)
         with self.captureOnCommitCallbacks(execute=True):
             result = smart().assign(ids, user=self.configurer, new_asset_name="Smart New",
                                     organization=self.prod_type.id)
@@ -352,16 +355,17 @@ class SmartUploadRoutingTest(SmartUploadWorld, DojoTestCase):
         self.assertEqual(2, smart_findings(self.asset_a).count())
         self.assertEqual(0, smart_findings(self.asset_b).count())
         self.assertFalse(Engagement.objects.filter(product=self.asset_b, name="Smart Upload").exists())
-        self.assertEqual({"10.1.1.1": 2, "10.2.1.1": 2},
+        # Imported into A, so the copy B refused is not kept: a row would tell the uploader a hidden rule exists
+        self.assertEqual({"10.1.1.1": 0, "10.2.1.1": 2},
                          {host: self.unassigned(host=host).count() for host in ("10.1.1.1", "10.2.1.1")})
-        self.assertEqual((2, 4), (upload.routed, upload.unassigned))
+        self.assertEqual((2, 2), (upload.routed, upload.unassigned))
         event = DiagnosticEvent.objects.get(operation="smart_upload")
         self.assertNotIn(self.asset_b.name, str(event.detail) + event.summary)
 
     def test_archived_target_is_refused_after_the_permission_check(self):
         models().HostAssignment.objects.create(host="10.1.1.1", product=self.asset_a, created_by=self.admin)
         Product.objects.filter(pk__in=(self.asset_a.pk, self.asset_b.pk)).update(archived_at=timezone.now())
-        upload = self.run_upload(TENABLE_CSV, "tenable.csv", "Tenable Scan")
+        upload = self.run_upload(TENABLE_CSV, "tenable.csv", "Tenable Scan", user=self.configurer)
         self.assertEqual((0, 4), (upload.routed, upload.unassigned))
         self.assertEqual(0, smart_findings(self.asset_a).count())
         ids = list(self.unassigned().values_list("id", flat=True))
@@ -649,19 +653,23 @@ class SmartUploadRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
     def setUpTestData(cls):
         cls.build_world("surbac")
         Development_Environment.objects.get_or_create(name="Development")
-        for user in (cls.direct["Reader"], cls.direct["Writer"]):
-            grant(user, "view_unassignedfinding", "add_smartupload")
+        for user in (cls.direct["Reader"], cls.direct["Writer"], cls.direct["API_Importer"], cls.direct["Maintainer"],
+                     cls.pt_writer, cls.global_group_maintainer):
+            grant(user, "view_unassignedfinding", "change_unassignedfinding", "add_smartupload")
 
-    def setUp(self):
-        super().setUp()
+    def upload_as(self, user, data=TENABLE_CSV):
         with patch("dojo.pro.ingest.smart_upload.dojo_dispatch_task") as dispatch, \
                 self.captureOnCommitCallbacks(execute=True):
-            smart().start_smart_upload(user=self.admin, scan_file=upload_file(TENABLE_CSV, "t.csv"),
-                                       scan_type="Tenable Scan", options={})
+            upload = smart().start_smart_upload(user=user, scan_file=upload_file(data, "t.csv"),
+                                                scan_type="Tenable Scan", options={})
         task, upload_id = dispatch.call_args.args
         with self.captureOnCommitCallbacks(execute=True):
             task(upload_id)
-        self.ids = list(models().UnassignedFinding.objects.values_list("id", flat=True))
+        return list(models().UnassignedFinding.objects.filter(upload=upload).values_list("id", flat=True))
+
+    def setUp(self):
+        super().setUp()
+        self.ids = self.upload_as(self.direct["Writer"])  # the Writer's own rows
 
     def test_rbac_pages_need_the_configuration_permission(self):
         for user in (self.outsider, self.direct["Owner"]):  # an asset Owner holds no configuration permission
@@ -672,10 +680,15 @@ class SmartUploadRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         response = self.client.get(reverse("pro_unassigned_findings"))
         self.assertEqual(200, response.status_code)
         self.assertNotContains(response, self.b1.name)
+        self.assertEqual([], list(response.context["page"].object_list))  # the Writer's rows are not the Reader's
 
     def test_rbac_assign_needs_the_import_role_on_the_target(self):
-        with self.assertRaises(smart().AssignDeniedError):
+        with self.assertRaises(smart().SmartUploadError) as raised:  # another user's rows: as if missing
             smart().assign(self.ids, user=self.direct["Reader"], product=self.a1.id)
+        self.assertNotIsInstance(raised.exception, smart().AssignDeniedError)
+        reader_ids = self.upload_as(self.direct["Reader"], tenable_rows("10.1.1.1"))
+        with self.assertRaises(smart().AssignDeniedError):
+            smart().assign(reader_ids, user=self.direct["Reader"], product=self.a1.id)
         with self.assertRaises(smart().AssignDeniedError):
             smart().assign(self.ids, user=self.direct["Writer"], product=self.b1.id)
         self.assertEqual(0, smart_findings(self.a1).count() + smart_findings(self.b1).count())
@@ -686,14 +699,32 @@ class SmartUploadRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
 
     def test_rbac_new_asset_needs_add_product_on_the_organization(self):
         """An organization Writer may import into its assets but not add one, so it cannot assign to a new asset."""
-        writer = grant(self.pt_writer, "view_unassignedfinding")
+        ids = self.upload_as(self.pt_writer)
         with self.assertRaises(smart().AssignDeniedError):
-            smart().assign(self.ids, user=writer, new_asset_name="Rbac New", organization=self.pt1.id)
+            smart().assign(ids, user=self.pt_writer, new_asset_name="Rbac New", organization=self.pt1.id)
         self.assertFalse(Product.objects.filter(name="Rbac New").exists())
-        maintainer = grant(self.global_group_maintainer, "view_unassignedfinding")
+        maintainer = self.global_group_maintainer
+        ids = self.upload_as(maintainer)
         with self.captureOnCommitCallbacks(execute=True):
-            result = smart().assign(self.ids, user=maintainer, new_asset_name="Rbac New", organization=self.pt1.id)
+            result = smart().assign(ids, user=maintainer, new_asset_name="Rbac New", organization=self.pt1.id)
         self.assertEqual((4, self.pt1), (smart_findings(result.product).count(), result.product.prod_type))
+
+    def test_rbac_writer_and_api_importer_cannot_bind_hosts(self):
+        """B1: a host rule needs Product_Edit on the asset (Maintainer and up) and pro_ingest.add_hostassignment."""
+        for name in ("Writer", "API_Importer"):
+            user = grant(self.direct[name], "add_hostassignment")
+            ids = self.ids if name == "Writer" else self.upload_as(user)
+            with self.captureOnCommitCallbacks(execute=True):
+                result = smart().assign(ids, user=user, product=self.a1.id)
+            self.assertEqual((4, 0, 2), (result.assigned, result.rules_created, result.rules_refused), name)
+        self.assertFalse(models().HostAssignment.objects.exists())
+        maintainer = grant(self.direct["Maintainer"], "add_hostassignment")
+        ids = self.upload_as(maintainer)
+        with self.captureOnCommitCallbacks(execute=True):
+            result = smart().assign(ids, user=maintainer, product=self.a1.id)
+        self.assertEqual((2, 0), (result.rules_created, result.rules_refused))
+        self.assertEqual({"10.1.1.1", "10.2.1.1"},
+                         set(models().HostAssignment.objects.filter(product=self.a1).values_list("host", flat=True)))
 
     def test_rbac_route_rechecks_the_uploader_role(self):
         models().HostAssignment.objects.create(host="10.1.1.1", product=self.b1, created_by=self.admin)
@@ -709,3 +740,350 @@ class SmartUploadRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         self.assertEqual(2, smart_findings(self.a1).count())
         self.assertEqual(0, smart_findings(self.b1).count())
         self.assertEqual({"10.1.1.1"}, set(models().UnassignedFinding.objects.values_list("host", flat=True)))
+
+
+class SmartUploadHostRuleTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, SmartUploadWorld, DojoTestCase):
+
+    """B1: host rules decide where other people's scans go, so creating one needs more than import permission."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    def test_binding_needs_the_rule_permission_and_edit_on_the_asset(self):
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan", user=self.configurer)
+        result = self.assign(self.asset_a, user=self.configurer)
+        self.assertEqual((2, 0, 1), (result.assigned, result.rules_created, result.rules_refused))
+        self.assertEqual(2, smart_findings(self.asset_a).count())  # imported once, no rule
+        self.assertFalse(models().HostAssignment.objects.exists())
+        configurer = grant(self.configurer, "add_hostassignment")
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan", user=configurer)
+        result = self.assign(self.asset_a, user=configurer)
+        self.assertEqual((1, 0), (result.rules_created, result.rules_refused))
+        self.assertTrue(models().HostAssignment.objects.filter(host="10.1.1.1", product=self.asset_a).exists())
+
+    def test_hostile_binding_never_captures_another_uploaders_scan(self):
+        # Without the rule permission: the findings go into A once, the host stays unbound
+        self.run_upload(tenable_rows("10.2.1.1"), "t.csv", "Tenable Scan", user=self.configurer)
+        self.assign(self.asset_a, user=self.configurer)
+        captured = smart_findings(self.asset_a).count()
+        self.run_upload(tenable_rows("10.2.1.1"), "admin.csv", "Tenable Scan")  # the admin's later scan
+        self.assertEqual(captured, smart_findings(self.asset_a).count())
+        self.assertEqual(2, self.unassigned(upload__uploaded_by=self.admin).count())
+        # With it, a host already bound to an asset the user cannot edit is not bound a second time
+        models().HostAssignment.objects.create(host="10.1.1.1", product=self.asset_b, created_by=self.admin)
+        configurer = grant(self.configurer, "add_hostassignment")
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan", user=configurer)
+        result = self.assign(self.asset_a, user=configurer, upload__uploaded_by=configurer)
+        self.assertEqual((0, 1), (result.rules_created, result.rules_refused))
+        self.assertEqual([self.asset_b.id], list(models().HostAssignment.objects.filter(host="10.1.1.1").values_list(
+            "product_id", flat=True)))
+        before_a = smart_findings(self.asset_a).count()
+        self.run_upload(tenable_rows("10.1.1.1"), "admin2.csv", "Tenable Scan")
+        self.assertEqual(before_a, smart_findings(self.asset_a).count())
+        self.assertEqual(2, smart_findings(self.asset_b).count())
+
+    def test_rules_page_lists_and_removes_only_editable_rules(self):
+        own = models().HostAssignment.objects.create(host="own.example.com", product=self.asset_a,
+                                                      created_by=self.admin)
+        other = models().HostAssignment.objects.create(host="other.example.com", product=self.asset_b,
+                                                        created_by=self.admin)
+        self.client.force_login(self.configurer)
+        page = self.client.get(reverse("pro_host_assignments"))
+        self.assertEqual(200, page.status_code)
+        self.assertContains(page, "own.example.com")
+        self.assertNotContains(page, "other.example.com")
+        self.assertNotContains(page, self.asset_b.name)
+        hidden = self.client.post(reverse("pro_host_assignment_remove", args=[other.id]), follow=True)
+        missing = self.client.post(reverse("pro_host_assignment_remove", args=[987654]), follow=True)
+        self.assertEqual([str(m) for m in hidden.context["messages"]], [str(m) for m in missing.context["messages"]])
+        self.assertTrue(models().HostAssignment.objects.filter(pk=other.pk).exists())
+        self.client.post(reverse("pro_host_assignment_remove", args=[own.id]))
+        self.assertFalse(models().HostAssignment.objects.filter(pk=own.pk).exists())
+        self.assertEqual(405, self.client.get(reverse("pro_host_assignment_remove", args=[other.id])).status_code)
+
+    def test_rules_are_audited_and_read_only_in_admin(self):
+        from django.contrib import admin as django_admin  # noqa: PLC0415 -- the admin site registry
+        from django.test import RequestFactory  # noqa: PLC0415 -- a request for the admin's permission hooks
+
+        rule = models().HostAssignment.objects.create(host="audit.example.com", product=self.asset_a,
+                                                       created_by=self.admin)
+        rule.delete()
+        events = models().HostAssignment.pgh_event_model.objects.filter(host="audit.example.com")
+        self.assertEqual({"insert", "delete"}, {e.pgh_label for e in events})
+        model_admin = django_admin.site._registry[models().HostAssignment]
+        request = RequestFactory().get("/")
+        request.user = self.admin
+        self.assertEqual((False, False), (model_admin.has_add_permission(request),
+                                          model_admin.has_change_permission(request)))
+
+
+class SmartUploadScopeTest(SmartUploadWorld, DojoTestCase):
+
+    """B2 and B3: unassigned rows belong to their uploader; superusers triage everyone's."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    def test_rows_are_scoped_to_the_uploader(self):
+        self.run_upload(NMAP_MULTIPLE, "admin.xml", "Nmap Scan")
+        self.run_upload(tenable_rows("10.1.1.1"), "mine.csv", "Tenable Scan", user=self.configurer)
+        admin_ids = list(self.unassigned(upload__uploaded_by=self.admin).values_list("id", flat=True))
+        self.client.force_login(self.configurer)
+        page = self.client.get(reverse("pro_unassigned_findings"))
+        self.assertEqual({"10.1.1.1"}, {row.host for row in page.context["page"].object_list})
+        self.assertEqual(["Tenable Scan"], page.context["scan_types"])
+        self.assertNotContains(page, "admin.xml")
+        with self.assertRaises(smart().SmartUploadError) as tampered:
+            smart().assign(admin_ids, user=self.configurer, product=self.asset_a.id)
+        with self.assertRaises(smart().SmartUploadError) as missing:
+            smart().assign([987654], user=self.configurer, product=self.asset_a.id)
+        self.assertEqual(str(missing.exception), str(tampered.exception))
+        configurer = grant(self.configurer, "delete_unassignedfinding")
+        self.assertEqual(0, smart().disregard(admin_ids, user=configurer))
+        self.assertEqual(13, self.unassigned(upload__uploaded_by=self.admin).count())
+        self.assertEqual(0, smart_findings(self.asset_a).count())
+        self.client.force_login(self.admin)
+        self.assertEqual(15, len(self.client.get(reverse("pro_unassigned_findings")).context["page"].object_list))
+
+    def test_assign_needs_the_write_permission(self):
+        viewer = grant(Dojo_User.objects.create(username="su-view-only"), "add_smartupload", "view_unassignedfinding")
+        self.asset_a.authorized_users.add(viewer)
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan", user=viewer)
+        ids = list(self.unassigned().values_list("id", flat=True))
+        with self.assertRaises(smart().SmartUploadDeniedError):
+            smart().assign(ids, user=viewer, product=self.asset_a.id)
+        self.client.force_login(viewer)
+        assert_denied(self, self.client.post(reverse("pro_unassigned_findings_assign"),
+                                             {"ids": ids, "mode": "existing", "product": self.asset_a.id}))
+        self.assertEqual(2, self.unassigned().count())
+
+    def test_fingerprint_is_per_uploader(self):
+        first = self.run_upload(tenable_rows("10.2.1.1"), "admin.csv", "Tenable Scan", close_old_findings=True)
+        mine = self.run_upload(tenable_rows("10.2.1.1"), "mine.csv", "Tenable Scan", user=self.configurer)
+        self.assertEqual({first.id: 2, mine.id: 2}, {upload.id: self.unassigned(upload=upload).count()
+                                                     for upload in (first, mine)})
+        row = self.unassigned(upload=first).first()
+        self.assertTrue(row.upload.options["close_old_findings"])
+
+
+class SmartUploadSplitTest(SmartUploadWorld, DojoTestCase):
+
+    """B4: a copy for one host carries no other host's text; splitting cannot amplify without limit."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    def test_split_copy_holds_only_its_own_host_text(self):
+        models().HostAssignment.objects.create(host="a.example.com", product=self.asset_a, created_by=self.admin)
+        report = nmap_xml(("10.0.0.1", "a.example.com", [22]), ("10.0.0.2", "b.example.com", [22]), banner=True)
+        self.run_upload(report, "scan.xml", "Nmap Scan")
+        imported = smart_findings(self.asset_a).get()
+        self.assertIn("10.0.0.1", imported.description)
+        for foreign in ("10.0.0.2", "b.example.com", "Banner-10.0.0.2"):
+            self.assertNotIn(foreign, imported.description)
+        stored = self.unassigned().get()
+        self.assertEqual("b.example.com", stored.host)
+        text = str(stored.payload["fields"])
+        self.assertIn("Banner-10.0.0.2", text)
+        for foreign in ("10.0.0.1", "a.example.com", "Banner-10.0.0.1"):
+            self.assertNotIn(foreign, text)
+
+    def test_unsplittable_multi_host_finding_stays_whole_and_unassigned(self):
+        """Tenable appends every host's plugin output to one description: it is never copied to an asset."""
+        rows = list(csv.reader(io.StringIO(tenable_rows("10.1.1.1").decode())))
+        header, first = [*rows[0], "Plugin Output"], [*rows[1], "output-of-10.1.1.1"]
+        second = list(first)  # the same plugin on another host: the parser merges it into the first finding
+        second[header.index("IP Address")] = "10.9.9.9"
+        second[header.index("Plugin Output")] = "secret-of-10.9.9.9"
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\n").writerows([header, first, second])
+        models().HostAssignment.objects.create(host="10.1.1.1", product=self.asset_a, created_by=self.admin)
+        upload = self.run_upload(out.getvalue().encode(), "merged.csv", "Tenable Scan")
+        self.assertFalse(Finding.objects.filter(description__contains="secret-of-10.9.9.9").exists())
+        merged = self.unassigned(payload__fields__description__icontains="secret-of-10.9.9.9").get()
+        self.assertEqual("", merged.host)
+        self.assertEqual(1, DiagnosticEvent.objects.get(operation="smart_upload").detail["unsplit"])
+        self.assertEqual("done", upload.status)
+
+    def test_split_amplification_stops_at_the_finding_cap(self):
+        report = nmap_xml(*[(f"10.8.0.{n}", None, [22]) for n in range(1, 31)])  # one merged finding, 30 hosts
+        with patch.object(smart(), "MAX_UPLOAD_FINDINGS", 10):
+            upload = self.run_upload(report, "wide.xml", "Nmap Scan")
+        self.assertEqual("failed", upload.status)
+        self.assertIn("more than 10 findings", upload.error)
+        self.assertFalse(self.unassigned().exists())
+
+    def test_payload_budget_stops_the_upload(self):
+        report = nmap_xml(*[(f"10.7.0.{n}", None, [22]) for n in range(1, 31)])
+        with patch.object(smart(), "MAX_UPLOAD_PAYLOAD_BYTES", 20_000):
+            upload = self.run_upload(report, "wide.xml", "Nmap Scan")
+        self.assertEqual("failed", upload.status)
+        self.assertIn("too large", upload.error)
+        self.assertFalse(self.unassigned().exists())
+
+
+class SmartUploadHostNormalisationTest(SmartUploadWorld, DojoTestCase):
+
+    """B5: one spelling per host."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    def test_hosts_are_canonical(self):
+        normalize = smart().normalize_host
+        self.assertEqual("2001:db8::1", normalize("[2001:DB8:0:0::1]"))
+        self.assertEqual("2001:db8::1", normalize("2001:db8:0000::1"))
+        self.assertEqual("10.0.0.1", normalize("10.0.0.1"))
+        self.assertEqual("web.example.com", normalize("WEB.Example.COM."))
+        self.assertEqual("xn--bcher-kva.example", normalize("Bücher.Example"))
+        self.assertEqual(normalize("xn--bcher-kva.example"), normalize("BÜCHER.example."))
+        for bad in ("bad host", "a\x01b", "tab\there", "", "   "):
+            self.assertEqual("", normalize(bad), repr(bad))
+        location = smart()._location_host
+        self.assertEqual("2001:db8::1", location({"type": "url", "data": {"url": "http://2001:db8::1/x"}}))
+        self.assertEqual("2001:db8::1", location({"type": "url", "data": {"url": "https://[2001:db8::1]:8443/x"}}))
+        self.assertEqual("xn--bcher-kva.example", location({"type": "url", "data": {"url": "//user@Bücher.example/"}}))
+
+    def test_routing_matches_across_spellings(self):
+        ingest = import_module("dojo.pro.ingest.services")
+        parser = ingest.create_parser(label="Spelling CSV", file_type="CSV", records_path="", flags={}, user=self.admin,
+                                      mappings=[
+                                          {"defectdojo_field": "title", "query_path": "title", "scan_file_field": "title"},
+                                          {"defectdojo_field": "severity", "query_path": "sev", "scan_file_field": "sev"},
+                                          {"defectdojo_field": "description", "query_path": "title",
+                                           "scan_file_field": "title"},
+                                          {"defectdojo_field": "unsaved_endpoints", "query_path": "host",
+                                           "scan_file_field": "host"},
+                                      ])
+        models().HostAssignment.objects.create(host="2001:db8::1", product=self.asset_a, created_by=self.admin)
+        models().HostAssignment.objects.create(host="xn--bcher-kva.example", product=self.asset_b,
+                                               created_by=self.admin)
+        report = "title,sev,host\r\nSix,High,https://[2001:DB8:0::1]/\r\nIdn,Low,https://BÜCHER.example/\r\n".encode()
+        upload = self.run_upload(report, "hosts.csv", parser.scan_type)
+        self.assertEqual((2, 0), (upload.routed, upload.unassigned))
+        self.assertEqual((1, 1), (smart_findings(self.asset_a).count(), smart_findings(self.asset_b).count()))
+
+
+class SmartUploadLockTest(SmartUploadWorld, DojoTestCase):
+
+    """B6: the asset row is locked before its Smart Upload engagement and test are found or made; assign locks rows."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    @staticmethod
+    def first(queries, *needles):
+        for index, query in enumerate(queries):
+            if all(needle in query["sql"] for needle in needles):
+                return index
+        return None
+
+    def test_route_locks_the_asset_before_the_engagement_lookup(self):
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan")
+        ids = list(self.unassigned().values_list("id", flat=True))
+        with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
+            smart().assign(ids, user=self.admin, product=self.asset_a.id)
+        lock = self.first(queries.captured_queries, 'FROM "dojo_product"', "FOR UPDATE")
+        engagement = self.first(queries.captured_queries, 'FROM "dojo_engagement"')
+        self.assertIsNotNone(lock)
+        self.assertLess(lock, engagement)
+
+    def test_assign_locks_the_rows_and_imports_once(self):
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan")
+        ids = list(self.unassigned().values_list("id", flat=True))
+        with CaptureQueriesContext(connection) as queries, self.captureOnCommitCallbacks(execute=True):
+            smart().assign(ids, user=self.admin, product=self.asset_a.id)
+        rows = self.first(queries.captured_queries, 'FROM "pro_ingest_unassignedfinding"', "FOR UPDATE")
+        insert = self.first(queries.captured_queries, 'INSERT INTO "dojo_test"')
+        self.assertIsNotNone(rows)
+        self.assertLess(rows, insert)
+        with self.assertRaises(smart().SmartUploadError):
+            smart().assign(ids, user=self.admin, product=self.asset_a.id)
+        self.assertEqual(0, smart().disregard(ids, user=self.admin))
+        self.assertEqual(2, smart_findings(self.asset_a).count())
+
+
+class SmartUploadInputTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, SmartUploadWorld, DojoTestCase):
+
+    """Non-blocking review items: clean refusals for out-of-range ids and NUL, the get_tests guard, stale uploads."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_smart()
+
+    def refused(self, call, expected=None):
+        """``call`` must refuse with a SmartUploadError (or ``expected``); a database error is a failure, not a pass."""
+        expected = expected or smart().SmartUploadError
+        try:
+            call()
+        except expected:
+            return
+        except Exception as exc:
+            self.fail(f"not a clean refusal: {exc!r}")
+        self.fail("not refused")
+
+    def answered(self, call):
+        try:
+            return call()
+        except Exception as exc:
+            self.fail(f"the page failed: {exc!r}")
+
+    def test_out_of_range_ids_and_nul_are_refused_cleanly(self):
+        self.run_upload(tenable_rows("10.1.1.1"), "t.csv", "Tenable Scan")
+        ids = list(self.unassigned().values_list("id", flat=True))
+        huge = str(2 ** 63)
+        self.refused(lambda: smart().assign([huge], user=self.admin, product=self.asset_a.id))
+        self.refused(lambda: smart().assign(ids, user=self.admin, product=huge), smart().AssignDeniedError)
+        self.refused(lambda: smart().assign(ids, user=self.admin, new_asset_name="X", organization=huge),
+                     smart().AssignDeniedError)
+        self.refused(lambda: smart().assign(ids, user=self.admin, new_asset_name="nul\x00name",
+                                            organization=self.prod_type.id))
+        self.refused(lambda: smart().start_smart_upload(
+            user=self.admin, scan_file=upload_file(NMAP_MULTIPLE, "n.xml"), scan_type="Nmap Scan",
+            options={"version": "1\x00", "tags": ["a\x00"]}))
+        self.client.force_login(self.admin)
+        for params in ({"q": "\x00"}, {"host": "a\x00"}, {"scan_type": "\x00"}, {"page": huge}):
+            response = self.answered(lambda params=params: self.client.get(reverse("pro_unassigned_findings"), params))
+            self.assertEqual(200, response.status_code)
+        response = self.answered(lambda: self.client.post(reverse("pro_unassigned_findings_assign"),
+                                                          {"ids": [huge, "x"], "mode": "existing", "product": huge}))
+        self.assertEqual(302, response.status_code)
+        response = self.answered(lambda: self.client.post(reverse("pro_unassigned_findings_assign"), {
+            "ids": ids, "mode": "new", "name": "a\x00", "organization": self.prod_type.id}))
+        self.assertEqual(302, response.status_code)
+        self.assertEqual(2, self.unassigned().count())
+        self.assertEqual(2, Product.objects.count())
+
+    def test_nul_in_parsed_values_is_removed(self):
+        line = ('{"template-id":"t1","info":{"name":"Bad\\u0000name","severity":"high"},"type":"http",'
+                '"host":"n.example.com","matched-at":"https://n.example.com/","matcher-name":"m"}\n')
+        upload = self.run_upload(line.encode(), "n.jsonl", "Nuclei Scan")
+        self.assertEqual("done", upload.status, upload.error)
+        self.assertEqual("Badname", self.unassigned().get().title)
+
+    def test_parser_with_get_tests_is_refused(self):
+        with patch.object(NmapParser, "get_tests", create=True, new=lambda *_args: []), \
+                self.assertRaises(smart().SmartUploadError):
+            smart().start_smart_upload(user=self.admin, scan_file=upload_file(NMAP_MULTIPLE, "n.xml"),
+                                       scan_type="Nmap Scan", options={})
+        self.assertFalse(models().SmartUpload.objects.exists())
+
+    def test_purge_fails_stale_uploads_and_deletes_their_files(self):
+        stuck = self.run_upload(NMAP_MULTIPLE, "stuck.xml", "Nmap Scan", run=False)
+        fresh = self.run_upload(NMAP_MULTIPLE, "fresh.xml", "Nmap Scan", run=False)
+        models().SmartUpload.objects.filter(pk=stuck.pk).update(status="running",
+                                                                created=timezone.now() - timedelta(hours=7))
+        stored = stuck.scan_file.name
+        tasks().purge_unassigned_findings()
+        stuck.refresh_from_db()
+        fresh.refresh_from_db()
+        self.assertEqual("failed", stuck.status)
+        self.assertFalse(default_storage.exists(stored))
+        self.assertFalse(stuck.scan_file)
+        self.assertEqual("queued", fresh.status)
+        self.assertTrue(default_storage.exists(fresh.scan_file.name))

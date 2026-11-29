@@ -61,3 +61,9 @@ MAX_HOST_CHARS = 500
 MAX_UPLOAD_FINDINGS = MAX_RECORDS
 MAX_SELECTED = 500
 UNASSIGNED_PAGE_SIZE = 50
+# Review fixes (P9 9.1 review): who may create host rules and assign, and the limits splitting and the purge use
+HOST_RULE_PERMISSION = "pro_ingest.add_hostassignment"
+UNASSIGNED_CHANGE_PERMISSION = "pro_ingest.change_unassignedfinding"
+MAX_UPLOAD_PAYLOAD_BYTES = 200 * 1024 * 1024
+STALE_UPLOAD_HOURS = 6
+MAX_DB_ID = 2**31 - 1

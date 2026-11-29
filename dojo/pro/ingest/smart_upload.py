@@ -17,6 +17,7 @@ proposal and Pro's behaviour; the owner question stays open).
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -50,16 +51,19 @@ from dojo.pro.diagnostics.constants import Source, Status
 from dojo.pro.diagnostics.services import record_event
 from dojo.pro.ingest import services as ingest_services
 from dojo.pro.ingest.constants import (
+    HOST_RULE_PERMISSION,
+    MAX_DB_ID,
     MAX_HOST_CHARS,
     MAX_SELECTED,
     SMART_UPLOAD_ENGAGEMENT,
     SMART_UPLOAD_PERMISSION,
     SMART_UPLOAD_SCAN_TYPES,
+    UNASSIGNED_CHANGE_PERMISSION,
     UNASSIGNED_DELETE_PERMISSION,
     UNASSIGNED_RETENTION_DAYS,  # noqa: F401 -- re-exported: the retention the purge task applies
-    UNASSIGNED_VIEW_PERMISSION,
 )
 from dojo.pro.ingest.constants import MAX_UPLOAD_FINDINGS as _MAX_UPLOAD_FINDINGS
+from dojo.pro.ingest.constants import MAX_UPLOAD_PAYLOAD_BYTES as _MAX_UPLOAD_PAYLOAD_BYTES
 from dojo.pro.ingest.importers import IngestImporter, IngestReImporter
 from dojo.pro.ingest.models import HostAssignment, SmartUpload, UnassignedFinding
 from dojo.pro.ingest.parsing import IngestFileError, MappedParser
@@ -70,6 +74,7 @@ from dojo.utils import get_last_object_or_none, get_system_setting
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_FINDINGS = _MAX_UPLOAD_FINDINGS
+MAX_UPLOAD_PAYLOAD_BYTES = _MAX_UPLOAD_PAYLOAD_BYTES
 OSS_SCAN_TYPES = frozenset(name for name, _label in SMART_UPLOAD_SCAN_TYPES)
 DENIED_TARGET = _lazy("Choose an asset you can import findings into.")
 DENIED_ORGANIZATION = _lazy("Choose an organization you can add assets to.")
@@ -79,6 +84,9 @@ EXTRAS = ("unsaved_files", "unsaved_request", "unsaved_response", "unsaved_req_r
 ENDPOINT_FIELDS = ("protocol", "userinfo", "host", "port", "path", "query", "fragment")
 SKIPPED_FIELDS = frozenset(("hash_code",))
 OPTION_TEXT = ("version", "branch_tag", "commit_hash", "build_id", "group_by")
+NUL = "\x00"
+NMAP_HOST_BLOCK = "### Host\n\n"
+NMAP_VULN_SEPARATOR = "\n-----\n\n"
 
 
 class SmartUploadError(Exception):
@@ -106,6 +114,16 @@ class Item:
 class AssignResult:
     assigned: int
     product: Product
+    rules_created: int = 0
+    rules_refused: int = 0
+
+
+def visible_unassigned(user):
+    """The unassigned rows ``user`` may see and act on: their own uploads'; a superuser triages everyone's."""
+    queryset = UnassignedFinding.objects.all()
+    if getattr(user, "is_superuser", False):
+        return queryset
+    return queryset.filter(upload__uploaded_by_id=getattr(user, "pk", None))
 
 
 # ---------------------------------------------------------------------------------------------------------------- scan types
@@ -121,7 +139,11 @@ def scan_type_choices() -> list[tuple[str, str]]:
 def _parser_for(scan_type):
     """The parser of an accepted scan type; refuses any other (an OSS type outside the list, an inactive definition)."""
     if scan_type in OSS_SCAN_TYPES:
-        return get_parser(scan_type)
+        parser = get_parser(scan_type)
+        # A parser that returns several tests would need a test per part; Smart Upload routes one test per scan type
+        if hasattr(parser, "get_tests"):
+            raise SmartUploadError(_("Smart Upload cannot read %(scan_type)s reports.") % {"scan_type": scan_type})
+        return parser
     definition = ingest_services.parser_for_scan_type(scan_type)
     if definition is None:
         raise SmartUploadError(_("Choose one of the listed scan types."))
@@ -154,7 +176,10 @@ def _file_name(scan_file) -> str:
 
 
 def clean_options(options: dict) -> dict:
-    """The upload's import options as JSON (Pro's form fields)."""
+    """The upload's import options as JSON (Pro's form fields). Raises SmartUploadError for a NUL character."""
+    texts = [str(tag) for tag in options.get("tags") or []] + [str(options.get(key) or "") for key in OPTION_TEXT]
+    if any(NUL in text for text in [*texts, str(options.get("minimum_severity") or "")]):
+        raise SmartUploadError(_("The import options contain a NUL character."))
     scan_date = options.get("scan_date")
     tags = []
     for tag in options.get("tags") or []:
@@ -182,9 +207,9 @@ def start_smart_upload(*, user, scan_file, scan_type: str, options: dict) -> Sma
     if not user_has_configuration_permission(user, SMART_UPLOAD_PERMISSION):
         raise SmartUploadDeniedError(_("You are not authorized to use Smart Upload."))
     _parser_for(scan_type)
+    cleaned = clean_options(options or {})
     data = _read_capped(scan_file)
-    upload = SmartUpload(uploaded_by=user, scan_type=scan_type, file_name=_file_name(scan_file),
-                         options=clean_options(options or {}))
+    upload = SmartUpload(uploaded_by=user, scan_type=scan_type, file_name=_file_name(scan_file), options=cleaned)
     # A random name: the user's file name is kept as text only (the Tenable parser reads its extension)
     upload.scan_file.save(f"{uuid4().hex}.scan", ContentFile(data), save=False)
     try:
@@ -203,6 +228,20 @@ def _model_fields() -> dict:
     return {field.name: field for field in Finding._meta.concrete_fields
             if not field.is_relation and not field.primary_key and field.name not in SKIPPED_FIELDS
             and not getattr(field, "auto_now", False) and not getattr(field, "auto_now_add", False)}
+
+
+def _no_nul(value, dropped: set):
+    """``value`` with NUL characters removed from every string in it (PostgreSQL text and jsonb refuse them)."""
+    if isinstance(value, str):
+        if NUL in value:
+            dropped.add("nul_characters")
+            return value.replace(NUL, "")
+        return value
+    if isinstance(value, list):
+        return [_no_nul(item, dropped) for item in value]
+    if isinstance(value, dict):
+        return {_no_nul(str(key), dropped): _no_nul(item, dropped) for key, item in value.items()}
+    return value
 
 
 def _jsonable(value):
@@ -267,9 +306,9 @@ def serialize(finding, dropped: set) -> dict:
     for extra in EXTRAS:
         if getattr(finding, extra, None):
             dropped.add(extra)
-    return {"fields": fields, "tags": _strings(getattr(finding, "unsaved_tags", None)),
-            "vulnerability_ids": _strings(getattr(finding, "unsaved_vulnerability_ids", None)), "cwes": cwes,
-            "locations": locations, "endpoints": endpoints}
+    return _no_nul({"fields": fields, "tags": _strings(getattr(finding, "unsaved_tags", None)),
+                    "vulnerability_ids": _strings(getattr(finding, "unsaved_vulnerability_ids", None)), "cwes": cwes,
+                    "locations": locations, "endpoints": endpoints}, dropped)
 
 
 def _endpoint_from_location(data: dict) -> Endpoint:
@@ -331,11 +370,51 @@ def build_finding(payload: dict) -> Finding:
 # ---------------------------------------------------------------------------------------------------------------- hosts
 
 
+def _idna(name: str) -> str:
+    try:
+        import idna  # noqa: PLC0415 -- optional: UTS #46 when the package is installed
+    except ImportError:  # pragma: no cover -- the image ships idna; encodings.idna (IDNA 2003) otherwise
+        return name.encode("idna").decode("ascii")
+    return idna.encode(name, uts46=True).decode("ascii")
+
+
 def normalize_host(host) -> str:
-    text = str(host or "").strip().lower().rstrip(".")
+    """
+    One spelling per host: IPv4 and IPv6 literals in their compressed form (brackets and zone dropped), names
+    lower-cased, without a trailing dot and IDNA-encoded to ASCII. Whitespace, control characters or a name IDNA
+    refuses give "" (no routing).
+    """
+    text = str(host or "").strip()
+    if not text or any(ch.isspace() or not ch.isprintable() for ch in text):
+        return ""
     if text.startswith("[") and text.endswith("]"):
         text = text[1:-1]
-    return text[:MAX_HOST_CHARS]
+    try:
+        return ipaddress.ip_address(text.split("%", 1)[0]).compressed[:MAX_HOST_CHARS]
+    except ValueError:
+        pass
+    text = text.rstrip(".")
+    if not text:
+        return ""
+    try:
+        text = _idna(text.lower())
+    except (UnicodeError, ValueError):
+        return ""
+    return text.lower()[:MAX_HOST_CHARS]
+
+
+def _url_host(url: str) -> str:
+    """The host of a URL; a bare IPv6 literal (``http://2001:db8::1/x``, which urlsplit reads as 2001) included."""
+    rest = url.split("://", 1)[1] if "://" in url else url.lstrip("/")
+    authority = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rsplit("@", 1)[-1]
+    try:
+        return ipaddress.ip_address(authority.strip("[]").split("%", 1)[0]).compressed
+    except ValueError:
+        pass
+    try:
+        return urlsplit(url if "://" in url else f"//{url.lstrip('/')}").hostname or ""
+    except ValueError:
+        return ""
 
 
 def _location_host(location: dict) -> str:
@@ -344,40 +423,81 @@ def _location_host(location: dict) -> str:
     data = location.get("data") or {}
     host = data.get("host")
     if not host and data.get("url"):
-        url = str(data["url"])
-        try:
-            host = urlsplit(url if "://" in url else f"//{url}").hostname
-        except ValueError:
-            host = ""
+        host = _url_host(str(data["url"]))
     return normalize_host(host)
 
 
-def split_by_host(payload: dict) -> list[Item]:
-    """One item per host the finding was found on; parts with no host go with every copy (or alone, host "")."""
-    by_host: dict[str, dict] = {}
-    hostless = {"locations": [], "endpoints": []}
-    for kind, entries, host_of in (("locations", payload["locations"], _location_host),
-                                   ("endpoints", payload["endpoints"], lambda ep: normalize_host(ep.get("host")))):
-        for entry in entries:
-            host = host_of(entry)
-            if host:
-                by_host.setdefault(host, {"locations": [], "endpoints": []})[kind].append(entry)
-            else:
-                hostless[kind].append(entry)
-    if len(by_host) <= 1:
-        return [Item(next(iter(by_host), ""), payload)]
+def _entries(payload: dict) -> list[tuple[str, dict, str]]:
+    """(list name, entry, host) for every location and endpoint, in the parser's order."""
+    entries = [("locations", entry, _location_host(entry)) for entry in payload["locations"]]
+    entries += [("endpoints", entry, normalize_host(entry.get("host"))) for entry in payload["endpoints"]]
+    return entries
+
+
+def _nmap_parts(payload: dict, entries) -> list[str] | None:
+    """
+    The Nmap parser appends one description block per location, in location order: "### Host" blocks for an open
+    port (each naming its host), parts joined by "-----" for a vulners result. None when the text and the locations
+    do not line up one to one, so nothing is attributed by guesswork.
+    """
+    if payload["locations"] and payload["endpoints"]:
+        return None
+    description = str(payload["fields"].get("description") or "")
+    if description.startswith(NMAP_HOST_BLOCK):
+        parts = [NMAP_HOST_BLOCK + part for part in description.split(NMAP_HOST_BLOCK)[1:]]
+        if len(parts) != len(entries):
+            return None
+        for part, (_kind, entry, _host) in zip(parts, entries, strict=True):
+            raw = (entry.get("data") or {}).get("host") if "data" in entry else entry.get("host")
+            raw = str(raw or "").lower()
+            if not raw or raw not in part.lower():
+                return None
+        return parts
+    if description.startswith("### Vulnerability"):
+        parts = description.split(NMAP_VULN_SEPARATOR)
+        return parts if len(parts) == len(entries) else None
+    return None
+
+
+# Scan types whose merged multi-host findings can be split back per host (their text is per location, in order).
+# Every other parser appends host output to one text (Tenable plugin output, Nexpose and OpenVAS v2 merges, a
+# Universal Parser record naming several hosts): such a finding is kept whole and unassigned, never copied.
+SPLITTERS = {"Nmap Scan": _nmap_parts}
+
+
+def split_by_host(payload: dict, scan_type: str = "") -> tuple[list[Item], bool]:
+    """
+    One item per host the finding was found on, each with that host's locations and, for a splittable scan type,
+    only that host's text. Returns (items, unsplit): a multi-host finding that cannot be split safely is one item
+    with host "" (it routes nowhere) and unsplit True.
+    """
+    entries = _entries(payload)
+    hosts = list(dict.fromkeys(host for _kind, _entry, host in entries if host))
+    if len(hosts) <= 1:
+        return [Item(hosts[0] if hosts else "", payload)], False
+    splitter = SPLITTERS.get(scan_type)
+    parts = splitter(payload, entries) if splitter else None
+    if parts is None or any(not host for _kind, _entry, host in entries):
+        return [Item("", payload)], True
+    joiner = "" if parts[0].startswith(NMAP_HOST_BLOCK) else NMAP_VULN_SEPARATOR
     items = []
-    for host, parts in by_host.items():
-        copy = dict(payload)
-        copy["locations"] = parts["locations"] + hostless["locations"]
-        copy["endpoints"] = parts["endpoints"] + hostless["endpoints"]
+    for host in hosts:
+        mine = [index for index, (_kind, _entry, entry_host) in enumerate(entries) if entry_host == host]
+        copy = {**payload, "fields": dict(payload["fields"])}
+        copy["locations"] = [entries[i][1] for i in mine if entries[i][0] == "locations"]
+        copy["endpoints"] = [entries[i][1] for i in mine if entries[i][0] == "endpoints"]
+        copy["fields"]["description"] = joiner.join(parts[i] for i in mine)
+        if "nb_occurences" in copy["fields"]:
+            copy["fields"]["nb_occurences"] = len(mine)
         items.append(Item(host, copy))
-    return items
+    return items, False
 
 
-def fingerprint(scan_type: str, item: Item) -> str:
+def fingerprint(scan_type: str, item: Item, uploader_id) -> str:
+    """Per uploader: another user's upload of the same scan never takes over, moves or re-dates these rows."""
     fields = {key: value for key, value in item.payload["fields"].items() if key != "date"}  # the date moves daily
-    canonical = json.dumps([scan_type, item.host, {**item.payload, "fields": fields}], sort_keys=True, default=str)
+    canonical = json.dumps([uploader_id, scan_type, item.host, {**item.payload, "fields": fields}], sort_keys=True,
+                           default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -403,7 +523,7 @@ def _meets(severity, minimum: str) -> bool:
     return Finding.SEVERITIES.get(str(severity), Finding.SEVERITIES["Info"]) <= Finding.SEVERITIES[minimum]
 
 
-def _parse(upload: SmartUpload, dropped: set) -> list[Item]:
+def _parse(upload: SmartUpload, dropped: set, stats: dict) -> list[Item]:
     limit = ingest_services.import_limit()
     with upload.scan_file.open("rb") as handle:
         data = handle.read(limit + 1)
@@ -413,13 +533,8 @@ def _parse(upload: SmartUpload, dropped: set) -> list[Item]:
     scan = ContentFile(data, name=upload.file_name)
     unreadable = _("The scan file could not be read as %(scan_type)s.") % {"scan_type": upload.scan_type}
     try:
-        if hasattr(parser, "get_tests"):
-            findings = [finding for test in parser.get_tests(upload.scan_type, scan) or []
-                        for finding in (test.findings or [])]
-        else:
-            test = Test(title=upload.scan_type, scan_type=upload.scan_type,
-                        test_type=Test_Type(name=upload.scan_type))
-            findings = list(parser.get_findings(scan, test) or [])
+        test = Test(title=upload.scan_type, scan_type=upload.scan_type, test_type=Test_Type(name=upload.scan_type))
+        findings = list(parser.get_findings(scan, test) or [])
     except IngestFileError as exc:
         raise SmartUploadError(str(exc)) from exc
     except Exception as exc:
@@ -428,12 +543,22 @@ def _parse(upload: SmartUpload, dropped: set) -> list[Item]:
     if len(findings) > MAX_UPLOAD_FINDINGS:
         raise SmartUploadError(_("The scan file holds more than %(count)s findings.") % {"count": MAX_UPLOAD_FINDINGS})
     minimum = upload.options.get("minimum_severity") or "Info"
-    items = []
+    items, size = [], 0
     for finding in findings:
-        if _meets(finding.severity, minimum):
-            items.extend(split_by_host(serialize(finding, dropped)))
-    if len(items) > MAX_UPLOAD_FINDINGS:
-        raise SmartUploadError(_("The scan file holds more than %(count)s findings.") % {"count": MAX_UPLOAD_FINDINGS})
+        if not _meets(finding.severity, minimum):
+            continue
+        parts, unsplit = split_by_host(serialize(finding, dropped), upload.scan_type)
+        stats["unsplit"] += int(unsplit)
+        # Both limits are checked as the items grow, so splitting a merged finding cannot build an unbounded list
+        for item in parts:
+            items.append(item)
+            if len(items) > MAX_UPLOAD_FINDINGS:
+                raise SmartUploadError(_("The scan file holds more than %(count)s findings.")
+                                       % {"count": MAX_UPLOAD_FINDINGS})
+            size += len(json.dumps(item.payload, default=str))
+            if size > MAX_UPLOAD_PAYLOAD_BYTES:
+                raise SmartUploadError(_("The parsed findings are too large to store (more than %(size)s MB).")
+                                       % {"size": max(1, MAX_UPLOAD_PAYLOAD_BYTES // (1024 * 1024))})
     return items
 
 
@@ -450,7 +575,7 @@ def _assignments(hosts: set[str]) -> dict[str, set[int]]:
 def _store_unassigned(upload: SmartUpload, items: list[Item]) -> None:
     rows, seen = [], set()
     for item in items:
-        key = fingerprint(upload.scan_type, item)
+        key = fingerprint(upload.scan_type, item, upload.uploaded_by_id)
         if key in seen:
             continue
         seen.add(key)
@@ -460,9 +585,11 @@ def _store_unassigned(upload: SmartUpload, items: list[Item]) -> None:
             upload=upload, scan_type=upload.scan_type, host=item.host, title=str(fields.get("title") or "")[:511],
             severity=severity[:20], severity_order=Finding.SEVERITIES.get(severity, Finding.SEVERITIES["Info"]),
             payload=item.payload, fingerprint=key))
-    # A finding seen again belongs to the newest upload and its retention starts over
-    UnassignedFinding.objects.bulk_create(rows, batch_size=1000, update_conflicts=True,
-                                          unique_fields=["fingerprint"], update_fields=["upload", "created"])
+    # A finding seen again belongs to the newest upload and its retention starts over. Its own savepoint: a refused
+    # insert fails the upload instead of leaving the caller's transaction unusable
+    with transaction.atomic():
+        UnassignedFinding.objects.bulk_create(rows, batch_size=1000, update_conflicts=True,
+                                              unique_fields=["fingerprint"], update_fields=["upload", "created"])
 
 
 def _distribute(upload: SmartUpload, items: list[Item], user) -> tuple[int, int, int]:
@@ -473,7 +600,7 @@ def _distribute(upload: SmartUpload, items: list[Item], user) -> tuple[int, int,
         for product_id in targets.get(item.host, ()):
             by_product[product_id].append(index)
     products = Product.objects.select_related("prod_type").in_bulk(list(by_product))
-    refused_items, refused_targets, routed = set(), 0, 0
+    imported, refused_targets, routed = set(), 0, 0
     for product_id in sorted(by_product):
         indexes = by_product[product_id]
         product = products.get(product_id)
@@ -484,15 +611,16 @@ def _distribute(upload: SmartUpload, items: list[Item], user) -> tuple[int, int,
                 route([items[i].payload for i in indexes], product, scan_type=upload.scan_type,
                       options=upload.options, user=user)
         except SmartUploadError:
-            refused_items.update(indexes)
             refused_targets += 1
         except Exception:
             logger.exception("Smart Upload %s: routing to asset %s failed", upload.pk, product_id)
-            refused_items.update(indexes)
             refused_targets += 1
         else:
             routed += len(indexes)
-    leftover = [item for index, item in enumerate(items) if index in refused_items or not targets.get(item.host)]
+            imported.update(indexes)
+    # Kept only when no asset took it: a copy refused by an asset the uploader cannot see, next to a copy imported
+    # elsewhere, would tell the uploader that a hidden rule exists
+    leftover = [item for index, item in enumerate(items) if index not in imported]
     _store_unassigned(upload, leftover)
     return routed, len(leftover), refused_targets
 
@@ -505,14 +633,14 @@ def run_smart_upload(upload_id: int) -> SmartUpload | None:
             return upload
         upload.status = SmartUpload.Status.RUNNING
         upload.save(update_fields=["status"])
-    started, dropped, refused_targets = timezone.now(), set(), 0
+    started, dropped, refused_targets, stats = timezone.now(), set(), 0, {"unsplit": 0}
     user = upload.uploaded_by
     try:
         if user is None or not user.is_active or not user_has_configuration_permission(user,
                                                                                          SMART_UPLOAD_PERMISSION):
             raise SmartUploadError(_("The uploader may no longer use Smart Upload."))
         with impersonate(user):
-            items = _parse(upload, dropped)
+            items = _parse(upload, dropped, stats)
             upload.parsed = len(items)
             upload.routed, upload.unassigned, refused_targets = _distribute(upload, items, user)
         upload.status = SmartUpload.Status.DONE
@@ -533,7 +661,7 @@ def run_smart_upload(upload_id: int) -> SmartUpload | None:
                  summary=summary, actor=upload.uploaded_by_id, related_object=upload, started_at=started,
                  detail={"upload_id": upload.id, "scan_type": upload.scan_type, "parsed": upload.parsed,
                          "routed": upload.routed, "unassigned": upload.unassigned,
-                         "refused_targets": refused_targets, "dropped": sorted(dropped)})
+                         "refused_targets": refused_targets, "unsplit": stats["unsplit"], "dropped": sorted(dropped)})
     return upload
 
 
@@ -551,6 +679,14 @@ def route(payloads: list[dict], product: Product, *, scan_type: str, options: di
         raise AssignDeniedError(DENIED_TARGET)
     if not is_live(product):
         raise SmartUploadError(ARCHIVED_TARGET)
+    with transaction.atomic():
+        # One upload or assign at a time per asset finds or makes its Smart Upload engagement and test
+        list(Product.objects.select_for_update().filter(pk=product.pk).values_list("pk", flat=True))
+        return _route_locked(payloads, product, scan_type=scan_type, options=options, user=user,
+                             close_old_findings=close_old_findings)
+
+
+def _route_locked(payloads, product, *, scan_type, options, user, close_old_findings) -> ImportResult:
     parser = _parser_for(scan_type)
     engagement = get_last_object_or_none(Engagement, product=product, name=SMART_UPLOAD_ENGAGEMENT)
     if engagement is None:
@@ -592,7 +728,7 @@ def _ids(ids) -> list[int]:
             number = int(value)
         except (TypeError, ValueError):
             continue
-        if number > 0 and number not in selected:
+        if 0 < number <= MAX_DB_ID and number not in selected:
             selected.append(number)
         if len(selected) >= MAX_SELECTED:
             break
@@ -602,9 +738,10 @@ def _ids(ids) -> list[int]:
 def _pk(value) -> int | None:
     value = getattr(value, "pk", value)
     try:
-        return int(value)
+        number = int(value)
     except (TypeError, ValueError):
         return None
+    return number if 0 < number <= MAX_DB_ID else None
 
 
 def _existing_asset(product, user) -> Product:
@@ -624,6 +761,8 @@ def _new_asset(name, organization, user) -> Product:
     if not is_live(org):
         raise SmartUploadError(_("This organization is archived. Restore it to add assets to it."))
     name = str(name or "").strip()
+    if any(not ch.isprintable() for ch in name):
+        raise SmartUploadError(_("The asset name contains a control or NUL character."))
     if not name or len(name) > 255:
         raise SmartUploadError(_("Enter an asset name of at most 255 characters."))
     taken = SmartUploadError(_("An asset with this name already exists."))
@@ -639,39 +778,62 @@ def _new_asset(name, organization, user) -> Product:
     return target
 
 
+def _record_rules(rows, target: Product, user) -> tuple[int, int]:
+    """
+    Record the selected hosts as rules of ``target``: needs pro_ingest.add_hostassignment and Product_Edit on it.
+    A host another asset already holds is bound again only when the user may edit that asset too, so nobody can
+    pull a host away from (or duplicate it next to) an asset they cannot manage. Returns (created, refused).
+    """
+    hosts = sorted({row.host for row in rows if row.host})
+    if not hosts:
+        return 0, 0
+    if not (user_has_configuration_permission(user, HOST_RULE_PERMISSION)
+            and user_has_permission(user, target, Permissions.Product_Edit)):
+        return 0, len(hosts)
+    held = HostAssignment.objects.filter(host__in=hosts).exclude(product=target).select_related("product")
+    blocked = {rule.host for rule in held if not user_has_permission(user, rule.product, Permissions.Product_Edit)}
+    existing = set(HostAssignment.objects.filter(host__in=hosts, product=target).values_list("host", flat=True))
+    new = [host for host in hosts if host not in blocked and host not in existing]
+    HostAssignment.objects.bulk_create([HostAssignment(host=host, product=target, created_by=user) for host in new],
+                                       ignore_conflicts=True)
+    return len(new), len(blocked)
+
+
 def assign(ids, *, user, product=None, new_asset_name=None, organization=None) -> AssignResult:
     """
-    Import the selected unassigned findings into an asset (an existing one, or a new one in ``organization``), record
-    their hosts as assignments of that asset and delete the rows; all or nothing. Raises SmartUploadError.
+    Import the selected unassigned findings (the user's own; a superuser's any) into an asset (an existing one, or a
+    new one in ``organization``), record their hosts as rules where the user may (``_record_rules``) and delete the
+    rows; all or nothing. Rows of other users count as missing. Raises SmartUploadError.
 
     Close Old Findings never applies here: a selection is not a whole scan.
     """
-    if not user_has_configuration_permission(user, UNASSIGNED_VIEW_PERMISSION):
+    if not user_has_configuration_permission(user, UNASSIGNED_CHANGE_PERMISSION):
         raise SmartUploadDeniedError(_("You are not authorized to assign unassigned findings."))
-    rows = list(UnassignedFinding.objects.filter(pk__in=_ids(ids)).select_related("upload").order_by("id"))
-    if not rows:
-        raise SmartUploadError(_("Select at least one unassigned finding."))
+    selected = _ids(ids)
     with transaction.atomic():
+        # Locked: a second assign or a disregard of the same rows waits, then finds them gone
+        rows = list(visible_unassigned(user).select_for_update(of=("self",)).filter(pk__in=selected)
+                    .select_related("upload").order_by("id"))
+        if not rows:
+            raise SmartUploadError(_("Select at least one unassigned finding."))
         if new_asset_name is not None:
             target = _new_asset(new_asset_name, organization, user)
         else:
             target = _existing_asset(product, user)
-        HostAssignment.objects.bulk_create(
-            [HostAssignment(host=host, product=target, created_by=user) for host in sorted({r.host for r in rows if r.host})],
-            ignore_conflicts=True)
+        created, refused = _record_rules(rows, target, user)
         groups: dict[tuple[str, int], list[UnassignedFinding]] = defaultdict(list)
         for row in rows:
             groups[row.scan_type, row.upload_id].append(row)
         for key in sorted(groups):
-            group = groups[key]
+            group = groups[key]  # each row's own upload options
             route([row.payload for row in group], target, scan_type=key[0], options=group[0].upload.options,
                   user=user, close_old_findings=False)
         UnassignedFinding.objects.filter(pk__in=[row.pk for row in rows]).delete()
-    return AssignResult(assigned=len(rows), product=target)
+    return AssignResult(assigned=len(rows), product=target, rules_created=created, rules_refused=refused)
 
 
 def disregard(ids, *, user) -> int:
     """Delete the selected rows; uploading the same scan again brings them back (Pro)."""
     if not user_has_configuration_permission(user, UNASSIGNED_DELETE_PERMISSION):
         raise SmartUploadDeniedError(_("You are not authorized to disregard unassigned findings."))
-    return UnassignedFinding.objects.filter(pk__in=_ids(ids)).delete()[0]
+    return visible_unassigned(user).filter(pk__in=_ids(ids)).delete()[0]

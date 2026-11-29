@@ -5,6 +5,7 @@ A parser owns one ``dojo.Test_Type`` named ``Universal Parser - <label>``; findi
 tests of that type. Mappings are rows (one per DefectDojo field and input path); every save of the mappings is kept
 as a revision.
 """
+import pghistory
 from django.conf import settings
 from django.db import models
 from django.utils.translation import gettext_lazy as _
@@ -147,9 +148,14 @@ class UnassignedFinding(models.Model):
         return self.title
 
 
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
 class HostAssignment(models.Model):
 
-    """An explicit routing rule: findings on ``host`` (normalized) go to ``product``. Created by assigning findings."""
+    """
+    An explicit routing rule: findings on ``host`` (normalized) go to ``product``, whoever uploads the scan. Created by
+    assigning findings (needs pro_ingest.add_hostassignment and Product_Edit on the asset), removed on the host rules
+    page; never edited, and every insert and delete is kept by pghistory.
+    """
 
     host = models.CharField(max_length=500, db_index=True)
     product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")

@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from dojo.celery import app
 from dojo.pro.ingest import smart_upload
-from dojo.pro.ingest.constants import PURGE_BATCH, UNASSIGNED_RETENTION_DAYS
+from dojo.pro.ingest.constants import PURGE_BATCH, STALE_UPLOAD_HOURS, UNASSIGNED_RETENTION_DAYS
 from dojo.pro.ingest.models import SmartUpload, UnassignedFinding
 from dojo.pro.read_only import ProTask
 
@@ -32,10 +32,26 @@ def run_smart_upload(upload_id, **kwargs):
 @app.task(base=ProTask)
 def purge_unassigned_findings(**kwargs):
     """
-    Delete unassigned findings older than the retention (owner decision 2026-11-29: 30 days) in batches, then the
-    uploads older than it that no row refers to any more (with any file a failed run left). Idempotent.
+    Fail uploads stuck queued or running for STALE_UPLOAD_HOURS (deleting their raw file), delete unassigned findings
+    older than the retention (owner decision 2026-11-29: 30 days) in batches, then the uploads older than it that no
+    row refers to any more (with any file a failed run left). Idempotent.
     """
-    cutoff = timezone.now() - timedelta(days=UNASSIGNED_RETENTION_DAYS)
+    now = timezone.now()
+    # An upload still queued or running after STALE_UPLOAD_HOURS lost its task: fail it and delete the raw file
+    stuck = SmartUpload.objects.filter(status__in=(SmartUpload.Status.QUEUED, SmartUpload.Status.RUNNING),
+                                       created__lt=now - timedelta(hours=STALE_UPLOAD_HOURS))
+    while True:
+        uploads = list(stuck.order_by("id")[:PURGE_BATCH])
+        if not uploads:
+            break
+        for upload in uploads:
+            if upload.scan_file:
+                upload.scan_file.delete(save=False)
+            upload.status = SmartUpload.Status.FAILED
+            upload.error = f"The upload did not finish within {STALE_UPLOAD_HOURS} hours."
+            upload.finished = now
+            upload.save(update_fields=["scan_file", "status", "error", "finished"])
+    cutoff = now - timedelta(days=UNASSIGNED_RETENTION_DAYS)
     deleted = 0
     while True:
         ids = list(UnassignedFinding.objects.filter(created__lt=cutoff).order_by().values_list("id", flat=True)[

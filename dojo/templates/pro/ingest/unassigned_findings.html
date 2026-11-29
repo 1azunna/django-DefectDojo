@@ -3,7 +3,8 @@
 {% block pro_page_key %}ingest-unassigned-findings{% endblock %}
 {% block pro_icon %}fa-solid fa-list-ul{% endblock %}
 {% block pro_title %}{% trans "Unassigned Findings" %}{% endblock %}
-{% block pro_subtitle %}{% blocktrans with days=retention_days %}Findings from Smart Upload that no asset took. Assign them to an asset, or disregard them. They are not findings yet: they appear nowhere else, and are deleted after {{ days }} days.{% endblocktrans %}{% endblock %}
+{% block pro_actions %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_host_assignments' %}"><i class="fa-solid fa-route" aria-hidden="true"></i> {% trans "Host Rules" %}</a>{% endblock %}
+{% block pro_subtitle %}{% blocktrans with days=retention_days %}Findings from your Smart Uploads that no asset took. Assign them to an asset, or disregard them. They are not findings yet: they appear nowhere else, and are deleted after {{ days }} days.{% endblocktrans %}{% endblock %}
 {% block pro_content %}
 <section class="dd-card" aria-labelledby="pro-uf-title" data-pro-unassigned>
     <div class="dd-card__header items-center">
@@ -24,8 +25,8 @@
         {% if page.object_list %}
         <div class="dd-alert dd-alert--info flex flex-wrap items-center gap-3" data-pro-selection-bar hidden>
             <strong data-pro-selection-count></strong>
-            <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-open-dialog="pro-assign-new"><i class="fa-solid fa-circle-plus" aria-hidden="true"></i> {% trans "Assign to New Asset" %}</button>
-            <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-open-dialog="pro-assign-existing"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "Assign to Existing Asset" %}</button>
+            {% if can_assign %}<button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-open-dialog="pro-assign-new"><i class="fa-solid fa-circle-plus" aria-hidden="true"></i> {% trans "Assign to New Asset" %}</button>
+            <button type="button" class="dd-btn dd-btn--outlined dd-btn--sm" data-pro-open-dialog="pro-assign-existing"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {% trans "Assign to Existing Asset" %}</button>{% endif %}
             {% if can_disregard %}<button type="button" class="dd-btn dd-btn--outlined dd-btn--danger dd-btn--sm" data-pro-open-dialog="pro-disregard"><i class="fa-solid fa-trash" aria-hidden="true"></i> {% trans "Disregard Selected Findings" %}</button>{% endif %}
         </div>
         <div class="dd-table-wrap"><table class="dd-table" data-pro-table="unassigned-findings">
@@ -67,7 +68,7 @@
     </div>
 </section>
 
-{% if page.object_list %}
+{% if page.object_list and can_assign %}
 <dialog class="dd-dialog m-auto" id="pro-assign-existing" aria-labelledby="pro-assign-existing-title">
     <form method="post" action="{% url 'pro_unassigned_findings_assign' %}" data-pro-selection-form>
         {% csrf_token %}<input type="hidden" name="mode" value="existing">
@@ -110,8 +111,9 @@
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary"{% if not organizations %} disabled{% endif %}>{% trans "Create Asset and Assign" %}</button></div>
     </form>
 </dialog>
+{% endif %}
 
-{% if can_disregard %}
+{% if page.object_list and can_disregard %}
 <dialog class="dd-dialog m-auto" id="pro-disregard" aria-labelledby="pro-disregard-title">
     <form method="post" action="{% url 'pro_unassigned_findings_disregard' %}" data-pro-selection-form>
         {% csrf_token %}
@@ -121,7 +123,6 @@
         <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--danger">{% trans "Disregard" %}</button></div>
     </form>
 </dialog>
-{% endif %}
 {% endif %}
 {% endblock %}
 {% block pro_scripts %}<script src="{% static 'dojo/js/pro/connectors.js' %}?v={% static_v 'dojo/js/pro/connectors.js' %}"></script><script src="{% static 'dojo/js/pro/smart_upload.js' %}?v={% static_v 'dojo/js/pro/smart_upload.js' %}"></script>{% endblock %}

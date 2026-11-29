@@ -4,23 +4,27 @@ Smart Upload and Unassigned Findings pages (connectors-import.md "Smart Upload a
 
 Uploading needs ``pro_ingest.add_smartupload``; the Unassigned Findings page and assigning need
 ``pro_ingest.view_unassignedfinding`` (unassigned findings belong to no asset yet, so this is a configuration
-permission), assigning also the import permission on the target asset, re-checked by the service; disregarding needs
-``pro_ingest.delete_unassignedfinding``. The asset choices are the assets the user can import into, so a hidden asset
-is never named.
+permission) and shows the user's own uploads' rows (a superuser's: everyone's). Assigning needs
+``pro_ingest.change_unassignedfinding`` and the import permission on the target asset, re-checked by the service;
+disregarding needs ``pro_ingest.delete_unassignedfinding``. The asset choices are the assets the user can import into,
+so a hidden asset is never named. The host rules page lists and removes the rules of assets the user may edit.
 """
 from urllib.parse import urlencode
 
+from crum import impersonate
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.db.models.fields.json import KT
 from django.db.models.functions import Left
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 from django.views.decorators.http import require_http_methods, require_POST
 
-from dojo.authorization.authorization import user_has_configuration_permission
+from dojo.authorization.authorization import user_has_configuration_permission, user_has_permission
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.pro.archived import live
@@ -28,17 +32,19 @@ from dojo.pro.ingest import smart_upload
 from dojo.pro.ingest.constants import (
     SMART_UPLOAD_PERMISSION,
     SMART_UPLOAD_STARTED,
+    UNASSIGNED_CHANGE_PERMISSION,
     UNASSIGNED_DELETE_PERMISSION,
     UNASSIGNED_PAGE_SIZE,
     UNASSIGNED_RETENTION_DAYS,
     UNASSIGNED_VIEW_PERMISSION,
 )
-from dojo.pro.ingest.models import UnassignedFinding
+from dojo.pro.ingest.models import HostAssignment
 from dojo.pro.ingest.ui.forms import SmartUploadForm
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
 
 FILTERS = ("q", "scan_type", "host")
+RULES_PAGE_SIZE = 50
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -65,7 +71,8 @@ def upload(request):
 
 
 def _filters(source) -> dict:
-    return {key: (source.get(key) or "").strip()[:200] for key in FILTERS}
+    # NUL never reaches a query (PostgreSQL refuses it in text)
+    return {key: (source.get(key) or "").replace("\x00", "").strip()[:200] for key in FILTERS}
 
 
 def _list_url(source) -> str:
@@ -80,7 +87,8 @@ def _list_url(source) -> str:
 @user_is_configuration_authorized(UNASSIGNED_VIEW_PERMISSION)
 def unassigned_findings(request):
     filters = _filters(request.GET)
-    queryset = UnassignedFinding.objects.select_related("upload__uploaded_by").only(
+    visible = smart_upload.visible_unassigned(request.user)
+    queryset = visible.select_related("upload__uploaded_by").only(
         "id", "title", "severity", "host", "scan_type", "created", "upload__file_name",
         "upload__uploaded_by__username").annotate(
         excerpt=Left(KT("payload__fields__description"), 160), active_flag=KT("payload__fields__active"))
@@ -94,19 +102,25 @@ def unassigned_findings(request):
     kept = {key: value for key, value in filters.items() if value}
     return render(request, "pro/ingest/unassigned_findings.html", {
         "page": page, "filters": filters, "extra": f"&{urlencode(kept)}" if kept else "",
-        "scan_types": list(UnassignedFinding.objects.order_by("scan_type").values_list("scan_type",
-                                                                                         flat=True).distinct()),
+        "scan_types": list(visible.order_by("scan_type").values_list("scan_type", flat=True).distinct()),
         "products": list(live(get_authorized_products(Permissions.Import_Scan_Result, user=request.user)).only(
             "id", "name").order_by("name")),
-        "organizations": list(live(get_authorized_product_types(Permissions.Product_Type_Add_Product)).only(
-            "id", "name").order_by("name")),
+        "organizations": _organizations(request.user),
+        "can_assign": user_has_configuration_permission(request.user, UNASSIGNED_CHANGE_PERMISSION),
         "can_disregard": user_has_configuration_permission(request.user, UNASSIGNED_DELETE_PERMISSION),
         "retention_days": UNASSIGNED_RETENTION_DAYS,
     })
 
 
+def _organizations(user) -> list:
+    # get_authorized_product_types reads the current user (crum); it is set to the user explicitly here
+    with impersonate(user):
+        return list(live(get_authorized_product_types(Permissions.Product_Type_Add_Product)).only(
+            "id", "name").order_by("name"))
+
+
 @require_POST
-@user_is_configuration_authorized(UNASSIGNED_VIEW_PERMISSION)
+@user_is_configuration_authorized(UNASSIGNED_CHANGE_PERMISSION)
 def assign(request):
     ids = request.POST.getlist("ids")
     try:
@@ -121,6 +135,14 @@ def assign(request):
         messages.success(request, ngettext("%(count)s finding assigned to %(asset)s.",
                                            "%(count)s findings assigned to %(asset)s.", result.assigned)
                          % {"count": result.assigned, "asset": result.product.name})
+        if result.rules_refused:
+            messages.warning(request, ngettext(
+                "%(count)s host was not recorded as a rule: recording rules needs the host rule permission and Edit "
+                "on the asset, and a host another asset holds needs Edit on that asset too. Later scans of it stay "
+                "unassigned.",
+                "%(count)s hosts were not recorded as rules: recording rules needs the host rule permission and Edit "
+                "on the asset, and a host another asset holds needs Edit on that asset too. Later scans of them stay "
+                "unassigned.", result.rules_refused) % {"count": result.rules_refused})
     return redirect(_list_url(request.POST))
 
 
@@ -135,3 +157,29 @@ def disregard(request):
         messages.success(request, ngettext("%(count)s finding disregarded.", "%(count)s findings disregarded.", count)
                          % {"count": count})
     return redirect(_list_url(request.POST))
+
+
+@login_required
+@require_http_methods(["GET", "HEAD"])
+def host_assignments(request):
+    """The host rules of the assets the user may edit (Product_Edit), newest first."""
+    editable = get_authorized_products(Permissions.Product_Edit, user=request.user)
+    queryset = HostAssignment.objects.filter(product__in=editable).select_related("product", "created_by").order_by(
+        "-id")
+    page = Paginator(queryset, RULES_PAGE_SIZE).get_page(request.GET.get("page"))
+    return render(request, "pro/ingest/host_assignments.html", {"page": page})
+
+
+@login_required
+@require_POST
+def remove_host_assignment(request, rid):
+    rule = HostAssignment.objects.select_related("product").filter(pk=rid).first()
+    # A rule of an asset the user cannot edit gets the answer of one that does not exist
+    if rule is None or not user_has_permission(request.user, rule.product, Permissions.Product_Edit):
+        messages.error(request, _("Host rule not found."))
+    else:
+        host = rule.host
+        rule.delete()
+        messages.success(request, _("Host rule %(host)s removed. Later scans of it are no longer routed to %(asset)s.")
+                         % {"host": host, "asset": rule.product.name})
+    return redirect("pro_host_assignments")
