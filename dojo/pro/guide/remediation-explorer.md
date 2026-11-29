@@ -852,9 +852,12 @@ schema (`/api/v2/oa3/schema/`, whose operation descriptions are quoted below), a
    - pairs marked not copies are left out; one suggestion per Organization (kind `possible_duplicates`, target
      `org:<id>:duplicates`), informational with confidence info: there is no fix to apply, since merging assets
      (Pro's Merge) and deduplication pools (Keep Both) are not built.
-   - Viewer (D3): a pair is shown and counted only when the viewer can view both assets and the findings of both (an
-     active finding of each among `get_authorized_findings`) and it is not marked; with no such pair, open or marked by
-     them, in an Organization where they cannot see every asset, the suggestion is hidden from them.
+   - Viewer (D3; deviation from Pro, review round 3): Possible Duplicates is shown only to people who can see every
+     asset and finding of the Organization (Product_View on every live asset, Finding_View on every active finding of
+     them; superusers always), because pairs are derived from findings. Anyone else never sees an h9 suggestion: it is
+     left out of every list tab, count and top list, and its detail, rows, pairs and actions answer 404, so nothing
+     they read depends on what they cannot see (`suggestions.View.blind_in`, two queries). A pair is kept only while
+     both assets are still in the suggestion's Organization.
    - Work caps: at most `MAX_DUPLICATE_ASSETS` (5,000) assets with hash codes and `MAX_DUPLICATE_CANDIDATES`
      (1,000,000) candidate pairs per Organization (else skipped, `too_many_assets` / `too_many_pairs`).
 2. Pairs (`suggestions.pair_view`, `mark_not_copies`, `restore_pair`), same permission as dismiss (an editor of the
@@ -867,10 +870,8 @@ schema (`/api/v2/oa3/schema/`, whose operation descriptions are quoted below), a
      `0008_pair_suppression_per_organization`); every pair route reads and writes only the suggestion's
      Organization's mark, and a pair whose two assets are not both in that Organization now is a 404;
    - `not_copies/`: on an open suggestion only (409 `not_open`); records the suppression once (a second call changes
-     nothing); with no stored pair left open the suggestion is resolved, but only when the one marking sees every
-     asset of the Organization: a partial viewer's mark never changes the status (whether pairs are left depends on
-     pairs hidden from them), so their answer is the same with or without hidden pairs, and the next check leaves the
-     marked pairs out; returns the detail (a partial viewer keeps the suggestion while it holds a pair they marked);
+     nothing); with no stored pair left open the suggestion is resolved (only viewers who see everything reach it);
+     returns the detail;
    - `restore/`: removes the suppression; a suggestion resolved with no pair open opens again unless the check has
      opened another for that Organization since; returns the detail.
 3. Name checks (`suggestions.group_name_check`, `row_name_check`), read under the viewer's draft, `name` 1 to 255
