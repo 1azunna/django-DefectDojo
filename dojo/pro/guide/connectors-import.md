@@ -1651,20 +1651,31 @@ runs; the Cloud Resources page shows them while Locations are on (`locations_ena
 2. Fetcher contract: `fetchers.base.DiscoveredLocation` and `Fetcher.locations(record) -> list | None` (None: the
    connector reports no inventory). `base.LocationInventory` collects per record while the fetch runs, keeping at
    most `MAX_LOCATIONS_PER_RECORD + 1` entries (`constants.MAX_LOCATIONS_PER_RECORD = 10_000`, read through
-   `fetchers.base` so a test can patch it). `WizFetcher` adds each Issue / Vulnerability Finding resource as it
-   writes the row, through the existing `graphql_pages` (bounded pages, `WIZ_MAX_PAGES`; rate limits raise
+   `fetchers.base` so a test can patch it). Vendor strings are untrusted (P8 8.5 review): `base.location_value`
+   refuses a value that is not a string, holds a NUL byte (PostgreSQL rejects it) or is longer than
+   `LOCATION_VALUE_MAX`, and the inventory counts it as skipped; `base.location_text` keeps metadata only when it is a
+   string, removes NUL bytes and cuts it to `LOCATION_METADATA_MAX` (the model's lengths). `WizFetcher` reads
+   `entitySnapshot` / `vulnerableAsset` only when they are objects, and adds each Issue / Vulnerability Finding
+   resource as it writes the row, through the existing `graphql_pages` (bounded pages, `WIZ_MAX_PAGES`; rate limits raise
    `RateLimited`, which defers the remaining records as before).
-3. `services._run_fetch_sync`, after a record's subtypes: when the record did not fail, `locations.reconcile(record,
-   items, complete=...)`. `complete` is True only when every enabled subtype of the record was fetched in this run.
+3. `services._run_fetch_sync`, after a record's subtypes: when no subtype of the record failed, `locations.reconcile(
+   record, items, complete=...)`. A record whose fetch or import failed in any subtype (malformed page, rate limit,
+   auth error, a parser or importer error after a complete fetch) changes nothing: it records nothing it read and
+   mitigates nothing. A subtype turned off, or that the vendor reports disabled, is not a failure: what was read is
+   recorded and nothing is mitigated. `complete` is True only when every enabled subtype of the record was fetched in
+   this run. Reconcile cleans every item again (defence in depth), then, in one transaction, locks the record's row
+   first (`SELECT ... FOR UPDATE`) so concurrent reconciles of one record run in turn, and records nothing (all
+   counts 0) when the record was deleted meanwhile.
    Reconcile upserts each item (new: Active, `first_seen = last_seen = now`; seen again: Active, `last_seen = now`,
    `mitigated_at` cleared, metadata refreshed) and, only when `complete`, sets the record's other Active rows to
    Mitigated (`mitigated_at = now`). Nothing is ever deleted (only a record's deletion cascades). Over the ceiling:
    nothing changes for that record, `op.errors` gets "<record>: reported more than <max> cloud resources; its
    locations were left unchanged." and the sync goes on with the next record. `_run_asset_sync` calls the same
    reconcile (`complete=True`, discovery listed everything) for each mapped record found, when the fetcher reports an
-   inventory; no asset fetcher does yet. A failed or rate-limited record, or
-   an auth error, changes nothing. Queries per record are a fixed number plus one per 1,000 new rows and per 500
-   changed rows. `op.summary["locations"]` counts added, seen, mitigated and reactivated.
+   inventory; no asset fetcher does yet. Any other error writing a record's locations becomes the operation error
+   "<record>: its cloud resources could not be recorded; they were left unchanged." and the sync goes on with the
+   next record. Queries per record are a fixed number plus one per 1,000 new rows and per 500 changed rows.
+   `op.summary["locations"]` counts added, seen, mitigated, reactivated and skipped.
 4. Cloud Resources (`pro_cloud_resources`): the Google project rows as before, plus one row per connector location
    value on the viewer's assets (`record.product` in `get_authorized_products(Location_View)`, live), unioned into
    the one paginated, sortable, filterable list. A location row's Provider is the vendor's cloud platform, its
@@ -1677,9 +1688,13 @@ runs; the Cloud Resources page shows them while Locations are on (`locations_ena
 table of expected requests (method, URL, auth header, body): Wiz Issue and Vulnerability resources recorded on the
 record's asset with source attribution; a re-run adds nothing; a resource missing from a complete sync is Mitigated
 and comes back Active; a sync with a subtype not fetched mitigates nothing; empty pages mitigate everything the
-record had; rate limit, auth error and malformed GraphQL change nothing; the ceiling fails only that record's
-location sync; Cloud Resources shows the rows only to viewers of the asset (RBAC off and on) with counts unavailable;
-the page's query count does not grow with the number of locations; GitHub and GitLab syncs record nothing.
+record had; rate limit, auth error, malformed GraphQL (with a new resource on the page read) and an import failure
+after a complete fetch change nothing; NUL bytes and overlong values are dropped and metadata is cleaned, in the
+inventory and in reconcile; a failed location write and the ceiling each fail only that record; reconcile locks the
+record first and records nothing for a deleted record; non-object resources are ignored; Cloud Resources shows the
+rows only to viewers of the asset (RBAC off and on, archived and deleted assets hidden, a remap followed) with counts
+unavailable and vendor strings escaped; the page's query count does not grow with the number of locations; GitHub and
+GitLab syncs record nothing.
 
 **Not built.** Pro's inventory of resources without findings (Wiz `cloudResources`, needs a new scope); location
 inventory for GitHub, GitLab and Google Cloud (see above); Pro's per-reference Location rows in the OSS Locations

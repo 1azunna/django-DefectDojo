@@ -928,8 +928,9 @@ sign-in excepted) at `/ui/device/unmanaged`, and from its chunks `appNav-*.js`, 
 
 **Owner answers.** Q10: make the page available with Pro's empty state until an EDR asset connector exists; no
 invented devices. Q18: no feature flag: gated like the other Locations pages by `locations_enabled()` (404 when off),
-and, as in Pro, by the connector view permission (`user_is_configuration_authorized(connectors VIEW_PERMISSION)`;
-nav: superusers and staff, like Upstream).
+and, as in Pro, by the connector view permission (`user_is_configuration_authorized(connectors VIEW_PERMISSION)`).
+The nav item uses exactly that check (`ctx.config(VIEW_PERMISSION)` and `locations_enabled()`), so a non-staff user
+granted the permission directly or through a group sees it too (P8 8.6 review).
 
 **Build (app `pro_attack_surface`, no model, no migration).** Page `device/unmanaged` (`pro_unmanaged_devices`, GET
 only), template `pro/attack_surface/unmanaged_devices.html` (extends `pro/base_pro.html`): the title, Documentation
@@ -939,7 +940,8 @@ Show Dismissed or filters: with no source there is nothing to count, and the pag
 Nav item `attack_surface.asset_discovery` with Pro's keywords.
 
 **Done when.** `unittests/pro/test_attack_surface_devices.py`: the page renders the empty state and Pro's columns for
-a connector viewer; a user without the permission is denied and does not see the item; the item sits between
+a connector viewer; a non-staff user granted the permission opens it and sees the item; a user without the permission
+is denied and does not see the item; the item sits between
 Certificates and Components; Locations off hides the item and 404s the page; POST is refused.
 
 **Not built.** Device records, the EDR connectors (CrowdStrike Falcon, Microsoft Defender for Endpoint) and their
