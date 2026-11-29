@@ -8,6 +8,8 @@
  *    draft's revision; Apply posts {draft_id, revision} to apply/; while applying the page reloads every 3 seconds.
  *  - Edge suggestions: Accept, Dismiss and Reopen post to /api/vue/edge_suggestions/<id>/<action> and reload; a
  *    refusal (for example a loop the edge would close) is shown in the banner.
+ *  - P8 8.4: These Are Not Copies and Undo post to pairs/<pair>/not_copies/ and restore/ and reload; Save Label posts
+ *    {verdict, note} to label/ (superusers); a group rename shows where it would land (groups/<gid>/name/).
  * Every text from the server is set with textContent.
  */
 (function () {
@@ -253,6 +255,71 @@
             DDPro.toast(cfg.i18n[EDGE_DONE[action]], 'success');
             reload();
         }).catch(function () { button.disabled = false; });
+    });
+
+    /* ---------------- P8 8.4: pairs, labels, the group name check ---------------- */
+
+    function pairUrl(name, pair) {
+        // Reversed as /suggestions/0/pairs/PAIR/<action>/: swap in the suggestion and the pair ("12-40").
+        return actionUrl(name, cfg.suggestion).replace('/pairs/PAIR/', '/pairs/' + encodeURIComponent(pair) + '/');
+    }
+
+    document.querySelectorAll('[data-advisor-pair-action]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            var action = button.getAttribute('data-advisor-pair-action');
+            var pair = button.getAttribute('data-pair') || '';
+            if ((action !== 'not_copies' && action !== 'restore') || !/^[0-9]+-[0-9]+$/.test(pair)) { return; }
+            button.disabled = true;
+            post(pairUrl(action === 'restore' ? 'pair_restore' : 'pair_not_copies', pair)).then(function () {
+                DDPro.toast(action === 'restore' ? cfg.i18n.pairRestored : cfg.i18n.notCopies, 'success');
+                reload();
+            }).catch(function () { button.disabled = false; });
+        });
+    });
+
+    var labelForm = document.querySelector('[data-advisor-label]');
+    if (labelForm) {
+        labelForm.addEventListener('submit', function (event) {
+            event.preventDefault();
+            var chosen = labelForm.querySelector('input[name="verdict"]:checked');
+            var error = labelForm.querySelector('[data-advisor-label-error]');
+            if (!chosen) {
+                error.textContent = cfg.i18n.required;
+                error.hidden = false;
+                return;
+            }
+            error.hidden = true;
+            var save = labelForm.querySelector('[data-advisor-label-save]');
+            save.disabled = true;
+            post(actionUrl('label', cfg.suggestion), { verdict: chosen.value,
+                                                       note: labelForm.querySelector('textarea[name="note"]').value })
+                .then(function () {
+                    DDPro.toast(cfg.i18n.labelSaved, 'success');
+                    reload();
+                }).catch(function () { save.disabled = false; });
+        });
+    }
+
+    // Where a renamed group would land (groups/<gid>/name/), checked a moment after typing stops.
+    document.querySelectorAll('[data-advisor-rename]').forEach(function (input) {
+        var gid = input.getAttribute('data-advisor-rename');
+        var hint = document.querySelector('[data-advisor-name-hint="' + gid + '"]');
+        if (!hint || !cfg.urls.group_name) { return; }
+        var timer = null;
+        input.addEventListener('input', function () {
+            window.clearTimeout(timer);
+            var name = input.value.trim();
+            if (!name || name === input.getAttribute('data-original')) { hint.textContent = ''; return; }
+            timer = window.setTimeout(function () {
+                var target = actionUrl('group_name', cfg.suggestion).replace('/groups/GID/', '/groups/' + encodeURIComponent(gid) + '/');
+                DDPro.fetchJSON(target + '?name=' + encodeURIComponent(name)).then(function (data) {
+                    if (input.value.trim() !== name) { return; }
+                    var text = cfg.i18n.landsIn[data.lands_in] || '';
+                    if (data.lands_in === 'group' && data.group) { text += ' (' + data.group.name + ')'; }
+                    hint.textContent = text;
+                }).catch(function (err) { hint.textContent = detailOf(err && err.data); });
+            }, 400);
+        });
     });
 
     if (document.querySelector('[data-advisor-applying]')) { window.setTimeout(reload, 3000); }

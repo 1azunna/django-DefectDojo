@@ -290,6 +290,9 @@ class HierarchyHealthSettings(models.Model):
     flat_structure_organizations = models.ManyToManyField("dojo.Product_Type", blank=True, related_name="+")
     notify = models.BooleanField(default=False)
     sensei_names = models.BooleanField(null=True, blank=True)
+    # Pro's shadow mode (P8 8.4): the checks run and store suggestions, only superusers see them, nothing is applied.
+    shadow_mode = models.BooleanField(default=False)
+    shadow_mode_changed_at = models.DateTimeField(null=True, blank=True)
     last_check_at = models.DateTimeField(null=True, blank=True)
     last_sweep_at = models.DateTimeField(null=True, blank=True)
     last_incremental_sweep_at = models.DateTimeField(null=True, blank=True)
@@ -304,6 +307,65 @@ class HierarchyHealthSettings(models.Model):
     @classmethod
     def load(cls):
         return cls.objects.get_or_create(pk=1)[0]
+
+
+class LabelVerdict(models.TextChoices):
+    RIGHT = "right", _("Right")
+    WRONG = "wrong", _("Wrong")
+    UNCLEAR = "unclear", _("Unclear")
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.UpdateEvent(), pghistory.DeleteEvent())
+class HierarchySuggestionLabel(models.Model):
+
+    """
+    A superuser's verdict on whether a check got one suggestion right (Pro's HierarchySuggestionLabel, P8 8.4), for the
+    check's precision. One per suggestion: a new label replaces it. ``check_version`` and ``kind`` are the check's and
+    the suggestion's when it was labeled; a label counts only while both still hold.
+    """
+
+    suggestion = models.OneToOneField(HierarchySuggestion, on_delete=models.CASCADE, related_name="pro_label")
+    verdict = models.CharField(max_length=8, choices=LabelVerdict.choices)
+    note = models.TextField(blank=True, default="")
+    check_version = models.PositiveSmallIntegerField()
+    kind = models.CharField(max_length=48)
+    labeled_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    labeled_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = _("hierarchy suggestion label")
+
+    def __str__(self):
+        return f"{self.suggestion_id} {self.verdict}"
+
+
+@pghistory.track(pghistory.InsertEvent(), pghistory.DeleteEvent())
+class HierarchyPairSuppression(models.Model):
+
+    """
+    "These are not copies" for one pair of assets (h9 Possible Duplicates, P8 8.4): the pair is not suggested again
+    until someone takes it back. ``low`` is the lower asset id.
+    """
+
+    organization = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="+")
+    low = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    high = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    suggestion = models.ForeignKey(HierarchySuggestion, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_by = models.ForeignKey("dojo.Dojo_User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = _("hierarchy pair marked not copies")
+        constraints = [
+            models.UniqueConstraint(fields=["low", "high"], name="pro_hier_pair_unique"),
+            models.CheckConstraint(condition=Q(low__lt=F("high")), name="pro_hier_pair_ordered"),
+        ]
+
+    def __str__(self):
+        return f"{self.low_id}-{self.high_id}"
 
 
 class CheckRunStatus(models.TextChoices):

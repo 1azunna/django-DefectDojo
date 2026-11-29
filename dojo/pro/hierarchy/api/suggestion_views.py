@@ -7,12 +7,13 @@ UI's edge suggestion endpoints (``/api/vue/edge_suggestions...``), mounted with 
 * a suggestion the caller may not see is a 404; reads run under the hierarchy statement timeout (503) and page with
   bounded limits;
 * a refused action is Pro's ``{detail, code}`` (400 / 409), a malformed request the v2 field map (400);
-* Pro endpoints this build has no data for (connector placement and discovery, possible duplicate pairs, labels and
-  precision, shadow mode, telemetry, Organize with Sensei, Keep It Tidy) answer 404 with the reason;
+* Pro endpoints this build has no data for (connector placement and discovery, Keep It Tidy, Organize with Sensei,
+  telemetry) answer 404 with the reason (P8 8.4 built the name checks, h9 pairs, labels, precision and shadow mode);
 * edge suggestions answer Pro's 403 ``feature_disabled`` (``container_images``) while no container image is recorded.
 """
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import exceptions, serializers, status
 from rest_framework.pagination import LimitOffsetPagination
@@ -452,17 +453,193 @@ class FlatStructureView(SettingsAPIView):
         return Response(body)
 
 
+# --------------------------------------------------------------------------------------------------
+# Deeper cleanup (P8 8.4): name checks, h9 pairs, labels and precision, shadow mode
+# --------------------------------------------------------------------------------------------------
+
+class SuggestionGroupNameView(SuggestionAPIView):
+    @extend_schema(
+        tags=[TAG], operation_id="hierarchy_suggestions_groups_name_retrieve",
+        parameters=[OpenApiParameter("name", str, required=True)],
+        responses={200: sapi.HierarchyGroupNameSerializer, 400: OpenApiResponse(description="{detail, code} or the "
+                                                                                            "v2 field map."),
+                   **NOT_FOUND, **READ_ERRORS},
+        description="Where a group would land under a new name, before the rename is previewed, read under your "
+                    "current draft's edits: lands_in is new (the plan creates it), taken (an asset you can see holds "
+                    "the name, so the create would be refused), existing_hidden (an asset you may not see holds it) or "
+                    "group (another group of this review has that name). A renamed group is always created, so a "
+                    "name an asset holds is never reused. 400 for a group that exists already.")
+    @timed
+    def get(self, request, id, gid):  # noqa: A002 -- Pro's path parameter name
+        suggestion = self.suggestion(id)
+        query = self.query(sapi.NameQuerySerializer)
+        try:
+            body = suggestions.group_name_check(suggestion, self.view, gid, query["name"], self.edits(suggestion))
+        except suggestions.SuggestionError as error:
+            return suggestion_error(error)
+        if body is None:
+            raise exceptions.NotFound
+        return Response(body)
+
+
+class SuggestionRowNameView(SuggestionAPIView):
+    @extend_schema(
+        tags=[TAG], operation_id="hierarchy_suggestions_rows_name_retrieve",
+        parameters=[OpenApiParameter("name", str, required=True)],
+        responses={200: sapi.HierarchyRowNameSerializer, 400: OpenApiResponse(description="{detail, code} or the v2 "
+                                                                                          "field map."),
+                   **NOT_FOUND, **READ_ERRORS},
+        description="Whether a name is free for one row (an asset) of the suggestion's own list: status is free, same "
+                    "(the row's name now) or taken (another asset holds it, never named). 404 for a row you cannot "
+                    "see; 400 no_rows for a suggestion whose fix has groups instead.")
+    @timed
+    def get(self, request, id, row):  # noqa: A002 -- Pro's path parameter name
+        suggestion = self.suggestion(id)
+        query = self.query(sapi.NameQuerySerializer)
+        try:
+            body = suggestions.row_name_check(suggestion, self.view, row, query["name"])
+        except suggestions.SuggestionError as error:
+            return suggestion_error(error)
+        if body is None:
+            raise exceptions.NotFound
+        return Response(body)
+
+
+class SuggestionPairView(SuggestionAPIView):
+    @extend_schema(
+        tags=[TAG], operation_id="hierarchy_suggestions_pairs_retrieve",
+        parameters=[OpenApiParameter("pair", str, OpenApiParameter.PATH,
+                                     description="Two asset ids, the lower first: 12-40.")],
+        responses={200: sapi.HierarchyPairSerializer, **NOT_FOUND, **READ_ERRORS},
+        description="Possible duplicates: one pair side by side. Both assets (names, organizations, when created, the "
+                    "engagements and active findings you can see), what they share (hash codes of active findings, "
+                    "their share, whether the names match once folded), and the pair's place among the open pairs you "
+                    "can see (position, count, previous, next). No fix is offered: merging assets and deduplication "
+                    "pools are not built. 404 for a pair you cannot see whole.")
+    @timed
+    def get(self, request, id, pair):  # noqa: A002 -- Pro's path parameter name
+        body = suggestions.pair_view(self.suggestion(id), self.view, pair)
+        if body is None:
+            raise exceptions.NotFound
+        return Response(body)
+
+
+class _PairActionView(SuggestionAPIView):
+    action = None
+
+    def post(self, request, id, pair):  # noqa: A002 -- Pro's path parameter name
+        suggestion = self.suggestion(id)
+        try:
+            suggestion = self.action(suggestion, request.user, pair, self.view)
+        except suggestions.SuggestionError as error:
+            return suggestion_error(error)
+        if suggestion is None:
+            raise exceptions.NotFound
+        self.view = suggestions.View(request.user)  # the counts after the change
+        return self.detail(suggestion)
+
+
+class SuggestionPairNotCopiesView(_PairActionView):
+    action = staticmethod(suggestions.mark_not_copies)
+
+    @lifecycle_schema("pairs_not_copies", None,
+                      "These are not copies: the pair is not suggested again. The suggestion's counts drop it at once; "
+                      "with no pair left open it is resolved. On an open suggestion; a pair already marked changes "
+                      "nothing. 404 for a pair you cannot see whole.")
+    def post(self, request, id, pair):  # noqa: A002 -- Pro's path parameter name
+        return super().post(request, id, pair)
+
+
+class SuggestionPairRestoreView(_PairActionView):
+    action = staticmethod(suggestions.restore_pair)
+
+    @lifecycle_schema("pairs_restore", None,
+                      'Take back "these are not copies" for a pair: it is open again, and a suggestion it was the '
+                      "last open pair of opens again. A pair not marked changes nothing.")
+    def post(self, request, id, pair):  # noqa: A002 -- Pro's path parameter name
+        return super().post(request, id, pair)
+
+
+class SuperuserSuggestionAPIView(SuggestionAPIView):
+
+    """Labels, precision and shadow mode: superusers only (403 permission_denied otherwise)."""
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not request.user.is_superuser:
+            raise exceptions.PermissionDenied(_("Only a superuser can label hierarchy suggestions or see their "
+                                                "precision and shadow mode."))
+
+
+class SuggestionLabelView(SuperuserSuggestionAPIView):
+    @extend_schema(tags=[TAG], operation_id="hierarchy_suggestions_label_retrieve",
+                   responses={200: sapi.HierarchySuggestionLabelResponseSerializer, **NOT_FOUND, **READ_ERRORS},
+                   description="Superusers: the label on this suggestion (right, wrong or unclear, with a note), or "
+                               "null, and whether it counts toward the check's precision.")
+    @timed
+    def get(self, request, id):  # noqa: A002 -- Pro's path parameter name
+        return Response({"label": suggestions.label_body(self.suggestion(id))})
+
+    @extend_schema(tags=[TAG], operation_id="hierarchy_suggestions_label_create",
+                   request=sapi.HierarchySuggestionLabelRequestSerializer,
+                   responses={200: sapi.HierarchySuggestionLabelResponseSerializer, **NOT_FOUND, **PRO_ERRORS},
+                   description="Superusers: say whether the check got this suggestion right, for its precision. "
+                               "Replaces any earlier label, and records the check's version and the suggestion's kind "
+                               "as they are now.")
+    def post(self, request, id):  # noqa: A002 -- Pro's path parameter name
+        suggestion = self.suggestion(id)
+        data = self.body(sapi.HierarchySuggestionLabelRequestSerializer)
+        suggestions.set_label(suggestion, request.user, verdict=data["verdict"], note=data["note"])
+        return Response({"label": suggestions.label_body(suggestion)})
+
+
+class HealthPrecisionView(SuperuserSuggestionAPIView):
+    @extend_schema(tags=[TAG], operation_id="hierarchy_health_precision_retrieve",
+                   responses={200: sapi.HierarchyPrecisionSerializer, **READ_ERRORS},
+                   description="Superusers: per check, how many suggestions are labeled right, wrong and unclear, and "
+                               "whether the share of right ones meets the check's GA gate (at least 90% for H1 to H4, "
+                               "95% for H9, each on at least sample_size labels). Only labels for the check's current "
+                               "version and the suggestion's current kind count; unclear counts as not right.")
+    @timed
+    def get(self, request):
+        return Response(suggestions.precision(request.user))
+
+
+class HealthShadowView(SuperuserSuggestionAPIView):
+    @extend_schema(tags=[TAG], operation_id="hierarchy_health_shadow_retrieve",
+                   responses={200: sapi.HierarchyShadowModeSerializer, **READ_ERRORS},
+                   description="Superusers: whether the instance is in shadow mode.")
+    @timed
+    def get(self, request):
+        return Response(suggestions.shadow_body())
+
+    @extend_schema(tags=[TAG], operation_id="hierarchy_health_shadow_create",
+                   request=sapi.HierarchyShadowModeSerializer,
+                   responses={200: sapi.HierarchyShadowModeSerializer, **PRO_ERRORS},
+                   description="Superusers: turn shadow mode on or off. While it is on, the checks run and store "
+                               "suggestions, only superusers see them, everyone else is answered as if the feature "
+                               "were off, and nothing is applied or undone (400 shadow_mode).")
+    def post(self, request):
+        data = self.body(sapi.HierarchyShadowModeSerializer)
+        return Response(suggestions.shadow_body(suggestions.set_shadow_mode(request.user, data["shadow_mode"])))
+
+
+# Pro hierarchy endpoints this build has no data for: (what, why). The 404 body and the Advisor page name both.
 NOT_BUILT = {
-    "name": _("Checking a group's new name"),
-    "placement": _("Connector placement (Connector Placement, h1)"),
-    "discovery": _("Connector discovery for placement (Connector Placement, h1)"),
-    "pairs": _("Possible duplicate pairs (Possible Duplicates, h9)"),
-    "label": _("Labelling suggestions for precision"),
-    "prevention": _("Keep It Tidy rules"),
-    "organize": _("Organize with Sensei (h16)"),
-    "shadow": _("Shadow mode"),
-    "precision": _("Check precision"),
-    "telemetry": _("Suggestion telemetry"),
+    "placement": (gettext_lazy("Connector placement (Connector Placement, h1)"),
+                  gettext_lazy("this build's connectors have no placement options and no discovery that records "
+                               "where each asset belongs")),
+    "discovery": (gettext_lazy("Connector discovery for placement (Connector Placement, h1)"),
+                  gettext_lazy("this build's connectors have no placement options and no discovery that records "
+                               "where each asset belongs")),
+    "prevention": (gettext_lazy("Keep It Tidy rules"),
+                   gettext_lazy("this build's Rules Engine acts on findings only, with no asset trigger and no action "
+                                "that places an asset under a parent")),
+    "organize": (gettext_lazy("Organize with Sensei (h16)"),
+                 gettext_lazy("it is an Advisor (AI) run, and AI Model Settings are not built")),
+    "telemetry": (gettext_lazy("Suggestion telemetry"),
+                  gettext_lazy("it needs a log of what people did with each suggestion, which this build does not "
+                               "record")),
 }
 
 
@@ -474,8 +651,9 @@ class NotBuiltView(HierarchyAPIView):
 
     @extend_schema(exclude=True)
     def get(self, request, *args, **kwargs):
-        return Response({"detail": _("%(feature)s is not available in this build.") % {
-            "feature": NOT_BUILT[self.feature]}, "code": "not_available"}, status=status.HTTP_404_NOT_FOUND)
+        feature, reason = NOT_BUILT[self.feature]
+        return Response({"detail": _("%(feature)s is not available in this build: %(reason)s.") % {
+            "feature": feature, "reason": reason}, "code": "not_available"}, status=status.HTTP_404_NOT_FOUND)
 
     post = patch = put = delete = get
 

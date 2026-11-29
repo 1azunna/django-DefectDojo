@@ -843,7 +843,8 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
         settings = self.get(self.admin, f"{API}health/settings/").json()
         self.assertEqual(SETTINGS_KEYS, set(settings))
         self.assertEqual([c.key for c in checks.CHECKS], [c["key"] for c in settings["checks"]])
-        self.assertEqual({"h2", "h3", "h5", "h6", "h10", "h17"}, {c["key"] for c in settings["checks"] if c["available"]})
+        self.assertEqual({"h2", "h3", "h5", "h6", "h9", "h10", "h17"},
+                         {c["key"] for c in settings["checks"] if c["available"]})
         self.assertTrue(all(c["reason"] for c in settings["checks"] if not c["available"]))
         response = self.api(self.editor).patch(f"{API}health/settings/", {"stale_days": 5}, format="json")
         self.assertEqual(403, response.status_code)
@@ -921,17 +922,15 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
 
     def test_endpoints_this_build_has_no_data_for(self):
         suggestion = self.flat_suggestion()
-        for method, path in (("get", f"{SUGGESTIONS}{suggestion.id}/pairs/1/"),
-                             ("post", f"{SUGGESTIONS}{suggestion.id}/placement/"),
+        # P8 8.4 built pairs, label, shadow and precision (unittests.pro.test_hierarchy_cleanup).
+        for method, path in (("post", f"{SUGGESTIONS}{suggestion.id}/placement/"),
                              ("get", f"{SUGGESTIONS}{suggestion.id}/discovery/"),
-                             ("post", f"{SUGGESTIONS}{suggestion.id}/label/"),
                              ("post", f"{SUGGESTIONS}{suggestion.id}/prevention/"),
-                             ("get", f"{API}health/organize/"), ("get", f"{API}health/shadow/"),
-                             ("get", f"{API}health/precision/"), ("get", f"{API}health/telemetry/")):
+                             ("get", f"{API}health/organize/"), ("get", f"{API}health/telemetry/")):
             with self.subTest(path=path):
                 client = self.api(self.admin)
                 response = client.get(path) if method == "get" else client.post(path, {}, format="json")
-                self.assertEqual((404, "not_available"), (response.status_code, response.json()["code"]))
+                self.assertEqual((404, "not_available"), (response.status_code, response.json().get("code")))
                 self.assertIn("not available in this build", response.json()["detail"])
 
     def test_schema_includes_the_routes_in_pros_shapes(self):
@@ -955,6 +954,18 @@ class SuggestionApiTest(SuggestionMixin, DojoTestCase):
             f"{API}suggestions/{{id}}/snooze/": {"post": "hierarchy_suggestions_snooze_create"},
             f"{API}suggestions/{{id}}/restore/": {"post": "hierarchy_suggestions_restore_create"},
             f"{API}suggestions/{{id}}/undo/": {"post": "hierarchy_suggestions_undo_create"},
+            # P8 8.4 (unittests.pro.test_hierarchy_cleanup).
+            f"{API}suggestions/{{id}}/groups/{{gid}}/name/": {"get": "hierarchy_suggestions_groups_name_retrieve"},
+            f"{API}suggestions/{{id}}/rows/{{row}}/name/": {"get": "hierarchy_suggestions_rows_name_retrieve"},
+            f"{API}suggestions/{{id}}/pairs/{{pair}}/": {"get": "hierarchy_suggestions_pairs_retrieve"},
+            f"{API}suggestions/{{id}}/pairs/{{pair}}/not_copies/": {
+                "post": "hierarchy_suggestions_pairs_not_copies_create"},
+            f"{API}suggestions/{{id}}/pairs/{{pair}}/restore/": {"post": "hierarchy_suggestions_pairs_restore_create"},
+            f"{API}suggestions/{{id}}/label/": {"get": "hierarchy_suggestions_label_retrieve",
+                                                "post": "hierarchy_suggestions_label_create"},
+            f"{API}health/precision/": {"get": "hierarchy_health_precision_retrieve"},
+            f"{API}health/shadow/": {"get": "hierarchy_health_shadow_retrieve",
+                                     "post": "hierarchy_health_shadow_create"},
             f"{API}health/": {"get": "hierarchy_health_retrieve"},
             f"{API}health/check/": {"post": "hierarchy_health_check_create"},
             f"{API}health/organizations/": {"get": "hierarchy_health_organizations_retrieve"},

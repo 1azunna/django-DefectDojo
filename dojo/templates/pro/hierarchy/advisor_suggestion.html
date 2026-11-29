@@ -5,7 +5,8 @@ One hierarchy suggestion (Pro's review page): what the check found, its fix as g
 reused, and the assets placed under it) or, for an informational check, its own list; the reviewer's draft (Preview
 builds the advisor change plan as a dry run, Apply applies that revision); the plans it made. Members and rows name only
 assets the viewer can see. hierarchy-advisor.js sends Preview, Apply, Dismiss, Not Now, Restore and Undo to the v2
-endpoints and fills the review with textContent only.
+endpoints and fills the review with textContent only. P8 8.4: an h9 suggestion's Compare One Pair (Previous Pair, Next
+Pair, These Are Not Copies, Undo), the Label card (superusers), and a live name check under each group rename.
 {% endcomment %}
 {% block pro_page_key %}advisor-hierarchy-suggestion{% endblock %}
 {% block pro_icon %}fa-solid fa-sitemap{% endblock %}
@@ -43,6 +44,60 @@ endpoints and fills the review with textContent only.
         <div class="dd-alert dd-alert--info" role="status" data-advisor-applying><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>{% trans "Applying the reviewed plan." %}</span></div>
     {% endif %}
     <div class="dd-alert" role="alert" data-advisor-banner hidden><i aria-hidden="true"></i><span data-advisor-banner-text></span></div>
+    {% if shadow_mode %}
+        <div class="dd-alert dd-alert--warn" role="status" data-advisor-shadow><i class="fa-solid fa-user-secret" aria-hidden="true"></i><span><strong>{% trans "Shadow Mode" %}</strong> {% trans "Suggestions are labeled here, not applied, until shadow mode is turned off." %}</span></div>
+    {% endif %}
+
+    {% if suggestion.kind == "possible_duplicates" %}
+        <section class="dd-card" aria-labelledby="advisor-pair-title" data-advisor-pair="{{ pair.pair|default:'' }}">
+            <div class="dd-card__header items-center">
+                <h2 class="dd-card__title" id="advisor-pair-title">{% trans "Compare One Pair" %}</h2>
+                {% if pair and pair.position %}<span class="dd-tag dd-tag--sm dd-tag--neutral tabular-nums">{% blocktrans with position=pair.position count=pair.count %}Pair {{ position }} of {{ count }}{% endblocktrans %}</span>{% endif %}
+            </div>
+            {% if pair %}
+                <div class="dd-card__body flex flex-col gap-3">
+                    {% if pair.status == "not_copies" %}
+                        <div class="dd-alert dd-alert--info m-0" role="status" data-advisor-pair-marked><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span>{% trans "Marked as not copies. This pair is not suggested again." %}{% if pair.marked.by %} {% blocktrans with user=pair.marked.by when=pair.marked.at|date:"N d, Y" %}By {{ user }} on {{ when }}.{% endblocktrans %}{% endif %}</span></div>
+                    {% endif %}
+                    <div class="dd-table-wrap">
+                        <table class="dd-table" data-advisor-pair-sides>
+                            <thead><tr><th scope="col"><span class="sr-only">{% trans "Field" %}</span></th>{% for side in pair.sides %}<th scope="col"><a href="{% url 'view_product' side.id %}" style="color: var(--dd-link);">{{ side.name }}</a></th>{% endfor %}</tr></thead>
+                            <tbody>
+                                <tr><th scope="row">{% trans "Organization" %}</th>{% for side in pair.sides %}<td>{{ side.organization.name }}</td>{% endfor %}</tr>
+                                <tr><th scope="row">{% trans "Created" %}</th>{% for side in pair.sides %}<td class="whitespace-nowrap">{{ side.created|date:"N d, Y"|default:"—" }}</td>{% endfor %}</tr>
+                                <tr><th scope="row">{% trans "Engagements" %}</th>{% for side in pair.sides %}<td class="tabular-nums">{{ side.engagements|intcomma }}</td>{% endfor %}</tr>
+                                <tr><th scope="row">{% trans "Active Findings" %}</th>{% for side in pair.sides %}<td class="tabular-nums">{{ side.active_findings|intcomma }}</td>{% endfor %}</tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <h3 class="m-0 text-base font-semibold">{% trans "What They Share" %}</h3>
+                    <p class="m-0">{% blocktrans with n=pair.shared.findings|intcomma share=pair.shared.jaccard_percent %}{{ n }} active findings (by hash code), {{ share }}% of the findings the two hold together.{% endblocktrans %}{% if pair.shared.same_name %} {% trans "Their names are the same once spaces, case and punctuation are ignored." %}{% endif %}</p>
+                    <h3 class="m-0 text-base font-semibold">{% trans "What Should Happen" %}</h3>
+                    <p class="m-0 text-sm text-text-muted">{% trans "This suggestion is informational: there is nothing to apply. Merging assets and deduplication pools are not available in this build." %}</p>
+                    <div class="flex flex-wrap items-center gap-2">
+                        {% if pair.previous %}<a class="dd-btn dd-btn--secondary" href="?pair={{ pair.previous|urlencode }}" data-advisor-pair-previous><i class="fa-solid fa-angle-left" aria-hidden="true"></i> {% trans "Previous Pair" %}</a>{% endif %}
+                        {% if pair.next %}<a class="dd-btn dd-btn--secondary" href="?pair={{ pair.next|urlencode }}" data-advisor-pair-next>{% trans "Next Pair" %} <i class="fa-solid fa-angle-right" aria-hidden="true"></i></a>{% endif %}
+                        {% if pair.status == "open" and suggestion.status == "open" %}
+                            <button type="button" class="dd-btn dd-btn--primary" data-advisor-pair-action="not_copies" data-pair="{{ pair.pair }}">{% trans "These Are Not Copies" %}</button>
+                        {% elif pair.status == "not_copies" and suggestion.status == "open" or pair.status == "not_copies" and suggestion.status == "resolved" %}
+                            <button type="button" class="dd-btn dd-btn--secondary" data-advisor-pair-action="restore" data-pair="{{ pair.pair }}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Undo" %}</button>
+                        {% endif %}
+                    </div>
+                </div>
+            {% else %}
+                <div class="dd-card__body"><p class="m-0 text-sm text-text-muted" data-advisor-pairs-done>{% trans "Every pair of this suggestion is reviewed." %}</p></div>
+            {% endif %}
+            {% if pair_rows and pair_rows.results %}
+                <div class="dd-card__body border-t flex flex-col gap-2">
+                    <h3 class="m-0 text-base font-semibold">{% trans "Pairs" %}</h3>
+                    <ul class="m-0 pl-4 text-sm" data-advisor-pair-list>
+                        {% for entry in pair_rows.results %}<li><a href="?pair={{ entry.id|urlencode }}" style="color: var(--dd-link);"{% if pair and entry.id == pair.pair %} aria-current="true"{% endif %}>{{ entry.name }}</a></li>{% endfor %}
+                    </ul>
+                    {% if pair_rows.count > pair_rows.results|length %}<p class="m-0 text-sm text-text-muted">{% blocktrans with n=pair_rows.results|length total=pair_rows.count %}The first {{ n }} of {{ total }} are listed; Next Pair moves through them all.{% endblocktrans %}</p>{% endif %}
+                </div>
+            {% endif %}
+        </section>
+    {% endif %}
 
     {% if groups %}
         <section class="dd-card" aria-labelledby="advisor-groups-title">
@@ -62,7 +117,8 @@ endpoints and fills the review with textContent only.
                                 {% if view.previewable %}<td><input type="checkbox" class="dd-checkbox" data-advisor-include="{{ group.gid }}" aria-label="{% blocktrans with name=group.name %}Include {{ name }}{% endblocktrans %}"{% if not group.excluded %} checked{% endif %}></td>{% endif %}
                                 <td>
                                     {% if view.previewable and group.lands_in == "new" and group.name %}
-                                        <input type="text" class="dd-input dd-input--sm" value="{{ group.name }}" maxlength="255" data-advisor-rename="{{ group.gid }}" data-original="{{ group.name }}" aria-label="{% trans 'Group parent name' %}">
+                                        <input type="text" class="dd-input dd-input--sm" value="{{ group.name }}" maxlength="255" data-advisor-rename="{{ group.gid }}" data-original="{{ group.name }}" aria-label="{% trans 'Group parent name' %}" aria-describedby="advisor-name-{{ group.gid }}">
+                                        <small class="block text-text-muted" id="advisor-name-{{ group.gid }}" data-advisor-name-hint="{{ group.gid }}" aria-live="polite"></small>
                                     {% else %}{{ group.name|default:_("Hidden") }}{% endif %}
                                 </td>
                                 <td>{% if group.lands_in == "new" %}<span class="dd-tag dd-tag--sm dd-plan-status--blue">{% trans "New" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Existing" %}</span>{% endif %}</td>
@@ -120,6 +176,29 @@ endpoints and fills the review with textContent only.
             {% else %}
                 <div class="dd-card__body"><p class="m-0 text-sm text-text-muted">{% if suggestion.kind == "empty_organization" %}{% trans "This organization holds no assets." %}{% else %}{% trans "Nothing you can see is listed here now." %}{% endif %}</p></div>
             {% endif %}
+        </section>
+    {% endif %}
+
+    {% if can_label %}
+        <section class="dd-card" aria-labelledby="advisor-label-title" data-advisor-label-card>
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-label-title">{% trans "Label" %}</h2>{% if label %}<span class="dd-tag dd-tag--sm {% if label.counts %}dd-tag--ok{% else %}dd-tag--neutral{% endif %}">{{ label.verdict|title }}</span>{% endif %}</div>
+            <form class="dd-card__body m-0 flex flex-col gap-3" data-advisor-label novalidate>
+                <fieldset class="m-0 p-0 border-0 flex flex-col gap-2">
+                    <legend class="font-semibold mb-1">{% trans "Did the check get this suggestion right?" %}</legend>
+                    {% for verdict in label_verdicts %}
+                        <label class="flex items-start gap-2"><input type="radio" class="dd-radio" name="verdict" value="{{ verdict.value }}"{% if label and label.verdict == verdict.value %} checked{% endif %}><span><span class="font-medium">{{ verdict.label }}</span> <span class="text-sm text-text-muted">{{ verdict.meaning }}</span></span></label>
+                    {% endfor %}
+                </fieldset>
+                <label class="font-semibold" for="advisor-label-note">{% trans "Note" %}</label>
+                <textarea id="advisor-label-note" class="dd-input" name="note" rows="2" maxlength="2000" aria-describedby="advisor-label-note-help">{{ label.note|default:"" }}</textarea>
+                <small class="text-text-muted" id="advisor-label-note-help">{% trans "What made the suggestion right or wrong, for whoever tunes the check. Only superusers see it." %}</small>
+                {% if label %}
+                    <p class="m-0 text-sm text-text-muted" data-advisor-label-state>{% if label.labeled_by %}{% blocktrans with user=label.labeled_by.username when=label.labeled_at|date:"N d, Y h:i A" %}Labeled by {{ user }} on {{ when }}.{% endblocktrans %}{% else %}{% blocktrans with when=label.labeled_at|date:"N d, Y h:i A" %}Labeled on {{ when }}.{% endblocktrans %}{% endif %}
+                    {% if label.counts %}{% trans "The label counts toward the precision of this check." %}{% else %}{% for key, text in not_counted_reasons.items %}{% if key == label.not_counted_reason %}{{ text }}{% endif %}{% endfor %}{% endif %}</p>
+                {% endif %}
+                <span class="dd-field-error" data-advisor-label-error hidden></span>
+                <div><button type="submit" class="dd-btn dd-btn--primary" data-advisor-label-save>{% trans "Save Label" %}</button></div>
+            </form>
         </section>
     {% endif %}
 

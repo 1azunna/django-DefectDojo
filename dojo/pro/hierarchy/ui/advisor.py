@@ -13,11 +13,13 @@ from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy, ngettext
 from django.views.decorators.http import require_GET, require_http_methods
 
 from dojo.pro.explorer.constants import PAGE_SIZES
 from dojo.pro.hierarchy import checks, edges, plans, suggestions
-from dojo.pro.hierarchy.models import Confidence, DismissReason, SuggestionStatus
+from dojo.pro.hierarchy.api.suggestion_views import NOT_BUILT
+from dojo.pro.hierarchy.models import Confidence, DismissReason, LabelVerdict, SuggestionStatus
 from dojo.pro.hierarchy.ui.views import _int, bounded_page
 from dojo.utils import add_breadcrumb
 
@@ -52,6 +54,39 @@ def dismiss_reasons():
     return [{"value": reason.value, "label": labels[reason], "meaning": meanings[reason]} for reason in DismissReason]
 
 
+def label_verdicts():
+    """Pro's label verdicts and their meanings (the bundle's vocabulary)."""
+    meanings = {LabelVerdict.RIGHT: _("The fix is what should happen here."),
+                LabelVerdict.WRONG: _("The fix should not happen here."),
+                LabelVerdict.UNCLEAR: _("It cannot be told yet. Counts as not right.")}
+    return [{"value": verdict.value, "label": verdict.label, "meaning": meanings[verdict]} for verdict in LabelVerdict]
+
+
+def not_counted_reasons():
+    return {"earlier_version": _("This label was given for an earlier version of the check, so it does not count. "
+                                 "Label it again to count it."),
+            "kind_changed": _("The check has classified this suggestion differently since it was labeled, so the "
+                              "label does not count. Label it again to count it.")}
+
+
+PRECISION_STATUS = {"meets": ("dd-tag--ok", gettext_lazy("Meets the Gate")),
+                    "below": ("dd-tag--danger", gettext_lazy("Below the Gate")),
+                    "collecting": ("dd-plan-status--blue", gettext_lazy("Needs More Labels")),
+                    "no_gate": ("dd-tag--neutral", gettext_lazy("No Gate"))}
+
+
+def precision_rows(user):
+    """The Labeling Precision table (superusers, shown while shadow mode is on, as Pro does)."""
+    body = suggestions.precision(user)
+    for row in body["checks"]:
+        row["title"] = str(getattr(checks.BY_KEY.get(row["check"]), "title", row["check"]))
+        row["status_tag"], label = PRECISION_STATUS[row["status"]]
+        row["status_label"] = (ngettext("Needs %(count)s More", "Needs %(count)s More", row["needed"])
+                               % {"count": row["needed"]}) if row["status"] == "collecting" and row["needed"] \
+            else str(label)
+    return body
+
+
 def percent(part, whole):
     return round(part * 100 / whole) if whole else None
 
@@ -75,8 +110,11 @@ def row_labels():
 def page_config(request, suggestion=None):
     urls = {"check": reverse("pro_api_hierarchy_health_check"), "health": reverse("pro_api_hierarchy_health"),
             "list": reverse("pro_advisor_hierarchy")}
-    for action in ("dismiss", "snooze", "restore", "preview", "apply", "undo"):
+    for action in ("dismiss", "snooze", "restore", "preview", "apply", "undo", "label"):
         urls[action] = reverse(f"pro_api_hierarchy_suggestion_{action}", args=[0])
+    for action in ("pair_not_copies", "pair_restore"):
+        urls[action] = reverse(f"pro_api_hierarchy_suggestion_{action}", args=[0, "PAIR"])
+    urls["group_name"] = reverse("pro_api_hierarchy_suggestion_group_name", args=[0, "GID"])
     urls["plan"] = reverse("pro_hierarchy_plan", args=[0])
     for action in ("accept", "dismiss", "reopen"):
         urls[f"edge_{action}"] = reverse(f"pro_api_edge_suggestion_{action}", args=[0])
@@ -86,7 +124,14 @@ def page_config(request, suggestion=None):
                      "snoozed": _("Suggestion snoozed for 30 days."), "restored": _("Suggestion restored."),
                      "applying": _("Applying the reviewed plan."), "undo": _("An undo plan was created for review."),
                      "required": _("Value is required"), "edgeAccepted": _("Edge drawn."),
-                     "edgeDismissed": _("Edge suggestion dismissed."), "edgeReopened": _("Edge suggestion reopened.")}}
+                     "edgeDismissed": _("Edge suggestion dismissed."), "edgeReopened": _("Edge suggestion reopened."),
+                     "labelSaved": _("Label Saved"), "notCopies": _("Marked as not copies. This pair is not suggested "
+                                                                     "again."),
+                     "pairRestored": _("The pair is open again."),
+                     "landsIn": {"new": _("New: the plan creates it."),
+                                 "taken": _("Taken: an asset holds this name, so the plan cannot create it."),
+                                 "existing_hidden": _("Taken: an asset you cannot see holds this name."),
+                                 "group": _("Another group of this review has this name.")}}}
 
 
 @login_required
@@ -152,6 +197,12 @@ def hierarchy(request):
         "dismiss_reasons": dismiss_reasons(),
         "documentation_url": DOCUMENTATION_URL,
         "advisor_config": page_config(request),
+        # P8 8.4: shadow mode and its Labeling Precision table (superusers; Pro shows both only while it is on), and
+        # the Pro checks this build has no data for.
+        "shadow_mode": user.is_superuser and config.shadow_mode,
+        "precision": precision_rows(user) if user.is_superuser and config.shadow_mode else None,
+        "not_built": [{"key": key, "label": str(label), "reason": str(reason)}
+                      for key, (label, reason) in NOT_BUILT.items()],
     })
 
 
@@ -168,7 +219,14 @@ def suggestion(request, suggestion_id):
     draft = suggestions.present_draft(suggestions.draft_of(item, user), item, view)
     edits = draft["edits"] if draft is not None else {}
     groups = suggestions.groups_view(item, view, edits, limit=50) if item.groups else None
-    rows = suggestions.rows_view(item, view, limit=50) if not item.groups else None
+    duplicates = item.kind == "possible_duplicates"
+    rows = suggestions.rows_view(item, view, limit=50) if not item.groups and not duplicates else None
+    pair, pair_rows = None, None
+    if duplicates:
+        # Pro's Compare One Pair: the pair asked for (?pair=), else the first open pair the viewer sees whole.
+        pair_rows = suggestions.rows_view(item, view, limit=50)
+        wanted = request.GET.get("pair") or (pair_rows["results"][0]["id"] if pair_rows["results"] else "")
+        pair = suggestions.pair_view(item, view, wanted) if wanted else None
     item_plans = list(plans.visible_plans(user).filter(suggestion=item).defer("ops", "diff", "result")
                       .order_by("-created_at", "-id")[:20])
     add_breadcrumb(title=_("Advisor"), top_level=True, request=request)
@@ -183,6 +241,13 @@ def suggestion(request, suggestion_id):
         "row_columns": [(key, row_labels().get(key, key)) for key in rows["results"][0] if key != "id"]
         if rows and rows["results"] else [],
         "plans": item_plans,
+        "pair": pair,
+        "pair_rows": pair_rows,
+        "can_label": user.is_superuser,
+        "label": suggestions.label_body(item) if user.is_superuser else None,
+        "label_verdicts": label_verdicts(),
+        "not_counted_reasons": not_counted_reasons(),
+        "shadow_mode": user.is_superuser and view.config.shadow_mode,
         "dismiss_reasons": dismiss_reasons(),
         "documentation_url": DOCUMENTATION_URL,
         "advisor_config": page_config(request, item),
@@ -200,8 +265,9 @@ def threshold_labels():
         "stale_days": _("Stale assets: days without a test"),
         "stale_min_age_days": _("Stale assets: at least this many days old"),
         "sprawl_min_engagements": _("CI engagement sprawl: CI/CD engagements per asset"),
-        "duplicate_min_jaccard_percent": _("Possible duplicates: finding overlap (percent; not used here)"),
-        "duplicate_min_shared_hashes": _("Possible duplicates: shared findings (not used here)"),
+        "duplicate_min_jaccard_percent": _("Possible duplicates: share of their findings the two hold together "
+                                           "(percent)"),
+        "duplicate_min_shared_hashes": _("Possible duplicates: fewest findings the two share"),
         "phone_apply_max_assets": _("Most assets applied from a phone"),
         "left_out_blocking_percent": _("Review: share left out before it warns (percent)"),
         "debounce_minutes": _("Minutes between checks after connector syncs"),

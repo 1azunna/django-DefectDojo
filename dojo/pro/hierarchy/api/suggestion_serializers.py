@@ -2,7 +2,7 @@
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from dojo.pro.hierarchy.models import Confidence, DismissReason, ScopeType, SuggestionStatus
+from dojo.pro.hierarchy.models import Confidence, DismissReason, LabelVerdict, ScopeType, SuggestionStatus
 
 
 class HierarchySuggestionPlanRefSerializer(serializers.Serializer):
@@ -357,3 +357,102 @@ class EdgeSuggestionQuerySerializer(serializers.Serializer):
 
 class EdgeSuggestionDismissSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
+
+
+# ---- Deeper cleanup (P8 8.4) ----------------------------------------------------------------------------------------
+
+class NameQuerySerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=255, help_text="The name to check.")
+
+
+class HierarchyGroupNameSerializer(serializers.Serializer):
+    lands_in = serializers.ChoiceField(choices=["new", "existing_hidden", "taken", "group"],
+                                       help_text="new (the plan creates it), existing_hidden (an asset you may not see "
+                                                 "holds the name), taken (an asset you see holds it, so the create "
+                                                 "would be refused) or group (another group of this review has it).")
+    group = serializers.DictField(required=False, help_text="{gid, name}: the group of this review with that name.")
+
+
+class HierarchyRowNameSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=["free", "same", "taken"],
+                                     help_text="free, same (the row's name now) or taken (another asset holds it, never "
+                                               "named).")
+
+
+class HierarchyPairSideSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    organization = HierarchyOrganizationRefSerializer()
+    created = serializers.DateTimeField(allow_null=True)
+    engagements = serializers.IntegerField(help_text="Engagements you can see.")
+    active_findings = serializers.IntegerField(help_text="Active findings you can see.")
+
+
+class HierarchyPairSerializer(serializers.Serializer):
+    pair = serializers.CharField(help_text="Two asset ids, the lower first: 12-40.")
+    status = serializers.ChoiceField(choices=["open", "not_copies"])
+    position = serializers.IntegerField(allow_null=True, help_text="Among the open pairs you can see; null when marked.")
+    count = serializers.IntegerField(help_text="Open pairs you can see.")
+    previous = serializers.CharField(allow_null=True)
+    next = serializers.CharField(allow_null=True)
+    sides = HierarchyPairSideSerializer(many=True)
+    shared = serializers.DictField(help_text="{findings, jaccard_percent, same_name}: hash codes of active findings "
+                                             "you can see that both hold, their share of the two together, and "
+                                             "whether the names match once folded.")
+    fixes = serializers.ListField(child=serializers.DictField(), help_text="Empty: merging assets and deduplication "
+                                                                           "pools are not built.")
+    marked = serializers.DictField(allow_null=True, help_text="{by, at} when marked not copies.")
+
+
+class HierarchyUserRefSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+
+
+class HierarchySuggestionLabelSerializer(serializers.Serializer):
+    verdict = serializers.ChoiceField(choices=LabelVerdict.choices, read_only=True)
+    note = serializers.CharField(read_only=True)
+    check_version = serializers.IntegerField(read_only=True)
+    kind = serializers.CharField(read_only=True)
+    labeled_by = HierarchyUserRefSerializer(read_only=True, allow_null=True)
+    labeled_at = serializers.DateTimeField(read_only=True)
+    counts = serializers.BooleanField(read_only=True, help_text="Whether the label counts toward its check's precision.")
+    not_counted_reason = serializers.ChoiceField(choices=["earlier_version", "kind_changed"], read_only=True,
+                                                 allow_null=True)
+
+
+class HierarchySuggestionLabelResponseSerializer(serializers.Serializer):
+    label = HierarchySuggestionLabelSerializer(allow_null=True, help_text="Null until someone labels it.")
+
+
+class HierarchySuggestionLabelRequestSerializer(serializers.Serializer):
+    verdict = serializers.ChoiceField(choices=LabelVerdict.choices)
+    note = serializers.CharField(max_length=2000, required=False, allow_blank=True, default="")
+
+
+class HierarchyPrecisionRowSerializer(serializers.Serializer):
+    check = serializers.CharField()
+    version = serializers.IntegerField(allow_null=True, help_text="The check's current version; null if not built.")
+    registered = serializers.BooleanField()
+    gate_percent = serializers.IntegerField(allow_null=True, help_text="The share of right labels GA needs.")
+    gate_kinds = serializers.ListField(child=serializers.CharField(), allow_null=True,
+                                       help_text="Null: every kind counts.")
+    labeled = serializers.IntegerField()
+    right = serializers.IntegerField()
+    wrong = serializers.IntegerField()
+    unclear = serializers.IntegerField()
+    right_percent = serializers.FloatField(allow_null=True)
+    needed = serializers.IntegerField(allow_null=True)
+    not_counted = serializers.IntegerField()
+    status = serializers.ChoiceField(choices=["meets", "below", "collecting", "no_gate"])
+
+
+class HierarchyPrecisionSerializer(serializers.Serializer):
+    sample_size = serializers.IntegerField(help_text="Labeled suggestions a check needs.")
+    checks = HierarchyPrecisionRowSerializer(many=True)
+
+
+class HierarchyShadowModeSerializer(serializers.Serializer):
+    shadow_mode = serializers.BooleanField(help_text="True: the checks run and store suggestions, and only superusers "
+                                                     "see them; nothing is applied.")
+    shadow_mode_changed_at = serializers.DateTimeField(read_only=True, allow_null=True)

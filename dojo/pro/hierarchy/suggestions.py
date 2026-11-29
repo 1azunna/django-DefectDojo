@@ -21,23 +21,29 @@ from datetime import timedelta
 from crum import impersonate
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import BooleanField, Case, Count, Exists, F, Q, Value, When
 from django.utils import timezone
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 
 from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
+from dojo.engagement.queries import get_authorized_engagements
+from dojo.finding.queries import get_authorized_findings
 from dojo.models import Product, Product_Type
 from dojo.pro.archived import live
 from dojo.pro.hierarchy import checks, plans, queries
 from dojo.pro.hierarchy.models import (
+    ACTIVE_SUGGESTION_STATUSES,
     ChangePlan,
     CheckRunStatus,
     CheckRunTrigger,
     DismissReason,
     HierarchyCheckRun,
     HierarchyHealthSettings,
+    HierarchyPairSuppression,
     HierarchySuggestion,
+    HierarchySuggestionLabel,
     PlanSource,
     PlanStatus,
     ScopeType,
@@ -94,11 +100,20 @@ def editable_organizations(user):
         return live(get_authorized_product_types(Permissions.Product_Type_Edit))
 
 
+def shadow_rows():
+    """The settings row while shadow mode is on (empty otherwise), for an EXISTS."""
+    return HierarchyHealthSettings.objects.filter(pk=1, shadow_mode=True)
+
+
 def can_use(user) -> bool:
-    """The Advisor > Hierarchy page and its nav item: superusers, and anyone who can edit an Organization."""
+    """
+    The Advisor > Hierarchy page and its nav item: superusers, and anyone who can edit an Organization while shadow
+    mode is off (in shadow mode only superusers see suggestions; everyone else is answered as if the feature were off).
+    One query.
+    """
     if not _authenticated(user):
         return False
-    return user.is_superuser or editable_organizations(user).exists()
+    return user.is_superuser or editable_organizations(user).filter(~Exists(shadow_rows())).exists()
 
 
 def load_settings():
@@ -124,6 +139,8 @@ def visible(user, config=None):
         rows = rows.exclude(check_key__in=checks.STRUCTURAL, organization_id__in=flat, status__in=HIDDEN_WHILE_OFF)
     if user.is_superuser:
         return rows
+    if config.shadow_mode:
+        return HierarchySuggestion.objects.none()
     return rows.filter(scope_type=ScopeType.ORGANIZATION,
                        organization_id__in=editable_organizations(user).order_by().values("id"))
 
@@ -154,6 +171,7 @@ class View:
         self.assets = Product.objects.filter(id__in=self.visible_ids)
         self._partial: dict[int, bool] = {}
         self._presented: dict[int, dict | None] = {}
+        self._pairs: dict[int, tuple[list, list]] = {}
 
     # ---- whose assets the viewer cannot all see ------------------------------------------------------
 
@@ -174,6 +192,20 @@ class View:
     def seen(self, ids):
         ids = [i for i in ids if i is not None]
         return set(self.viewable.filter(id__in=ids).values_list("id", flat=True)) if ids else set()
+
+    def pairs(self, suggestion):
+        """
+        h9's stored pairs the viewer sees whole (both assets), in the check's order, as ``(open, marked)``: marked are
+        the pairs marked not copies since. A pair with an asset they cannot see is in neither.
+        """
+        if suggestion.id not in self._pairs:
+            stored = [p for p in (suggestion.params.get("pairs") or []) if isinstance(p, dict)]
+            seen = self.seen([i for p in stored for i in (p["low"], p["high"])])
+            whole = [p for p in stored if p["low"] in seen and p["high"] in seen]
+            marked = checks.suppressed_pairs(suggestion.organization_id) if whole else set()
+            self._pairs[suggestion.id] = ([p for p in whole if (p["low"], p["high"]) not in marked],
+                                          [p for p in whole if (p["low"], p["high"]) in marked])
+        return self._pairs[suggestion.id]
 
     # ---- the fix ---------------------------------------------------------------------------------------
 
@@ -268,6 +300,16 @@ class View:
         elif kind == "engagement_sprawl":
             affected = checks.sprawling_assets(organization, config, assets=self.assets).count()
             params = {"organization": ref, "count": affected, "min_engagements": config.sprawl_min_engagements}
+        elif kind == "possible_duplicates":
+            pairs, _marked = self.pairs(suggestion)
+            if partial and not pairs:
+                return None
+            involved = {p["low"] for p in pairs} | {p["high"] for p in pairs}
+            thresholds = {"min_shared": suggestion.params.get("min_shared", config.duplicate_min_shared_hashes),
+                          "min_jaccard": suggestion.params.get("min_jaccard", config.duplicate_min_jaccard_percent)}
+            params = {"organization": ref, "count": len(pairs), "assets": len(involved), **thresholds}
+            facts = [{"key": "duplicate_thresholds", "params": thresholds}]
+            affected = len(involved)
         else:  # unmapped_records: connector records, not assets (superusers only)
             params, affected = suggestion.params, suggestion.assets_affected
         if partial and kind in {"stale_assets", "priority_data", "engagement_sprawl"} and not affected:
@@ -605,8 +647,10 @@ def apply(suggestion, user, *, draft_id, revision):
     """
     Apply the reviewer's draft at the revision they reviewed (Pro): 400 draft_expired when it is not their current
     draft and revision; 409 not_open when the suggestion is no longer open; then ``plans.apply`` (400 refused, 409
-    stale or locked). The suggestion is applying until its plan ends (``on_plan_finished``). Returns the plan.
+    stale or locked). The suggestion is applying until its plan ends (``on_plan_finished``). Returns the plan. In
+    shadow mode nothing is applied (400 shadow_mode).
     """
+    refuse_in_shadow_mode()
     with transaction.atomic():
         suggestion = _locked(suggestion)
         draft = SuggestionDraft.objects.select_related("plan").filter(id=draft_id, suggestion=suggestion,
@@ -662,6 +706,7 @@ def on_plan_finished(plan):
 
 def undo(suggestion, user):
     """A new draft change plan (source undo) reversing what the suggestion applied, reviewed on its plan page."""
+    refuse_in_shadow_mode()
     if suggestion.status not in {SuggestionStatus.APPLIED, SuggestionStatus.PARTLY_APPLIED}:
         raise _not_open(suggestion)
     plan = (ChangePlan.objects.filter(suggestion=suggestion, source=PlanSource.ADVISOR, status=PlanStatus.APPLIED)
@@ -714,6 +759,30 @@ def members_view(suggestion, view, group_id, edits=None, *, search="", limit=50,
 
 
 ROW_FILTERS = {"priority_data": tuple(checks.PRIORITY_MISSING)}
+ROW_ASSET_KINDS = ("stale_assets", "priority_data", "engagement_sprawl")
+
+
+def row_assets(suggestion, view):
+    """The assets an informational suggestion's own list holds that the viewer can see (None for another kind)."""
+    config, org = view.config, suggestion.organization_id
+    if suggestion.kind == "stale_assets":
+        return checks.stale_assets(org, config, assets=view.assets)
+    if suggestion.kind == "priority_data":
+        return view.assets.filter(prod_type_id=org).filter(checks.priority_missing())
+    if suggestion.kind == "engagement_sprawl":
+        return checks.sprawling_assets(org, config, assets=view.assets)
+    return None
+
+
+def _pair_rows(suggestion, view, search, limit, offset):
+    """h9's list: the open pairs the viewer sees whole, by the check's order, each named by its two assets."""
+    pairs, _marked = view.pairs(suggestion)
+    ids = {i for p in pairs for i in (p["low"], p["high"])}
+    names = dict(view.viewable.filter(id__in=list(ids)).values_list("id", "name")) if ids else {}
+    rows = [{"id": p["pair"], "name": f"{names[p['low']]} / {names[p['high']]}"} for p in pairs]
+    if search:
+        rows = [row for row in rows if search.lower() in row["name"].lower()]
+    return {"count": len(rows), "filters": {}, "results": rows[offset:offset + limit]}
 
 
 def rows_view(suggestion, view, *, row_filter="", search="", limit=50, offset=0):
@@ -725,7 +794,9 @@ def rows_view(suggestion, view, *, row_filter="", search="", limit=50, offset=0)
     from dojo.pro.connectors.constants import RecordState  # noqa: PLC0415 -- app registry
     from dojo.pro.connectors.models import UpstreamRecord  # noqa: PLC0415 -- app registry
 
-    config, org, filters = view.config, suggestion.organization_id, {}
+    filters = {}
+    if suggestion.kind == "possible_duplicates":
+        return _pair_rows(suggestion, view, search, limit, offset)
     if suggestion.kind == "unmapped_records":
         records = UpstreamRecord.objects.filter(connector_id=suggestion.scope_id, state=RecordState.NEW)
         if search:
@@ -736,17 +807,14 @@ def rows_view(suggestion, view, *, row_filter="", search="", limit=50, offset=0)
                 "id", "vendor_name", "vendor_id", "first_seen")[offset:offset + limit]]}
     if suggestion.kind == "empty_organization":
         shown = view.assets.none()
-    elif suggestion.kind == "stale_assets":
-        shown = checks.stale_assets(org, config, assets=view.assets)
-    elif suggestion.kind == "priority_data":
-        shown = view.assets.filter(prod_type_id=org).filter(checks.priority_missing())
+    else:
+        shown = row_assets(suggestion, view)
+        if shown is None:
+            return None
+    if suggestion.kind == "priority_data":
         filters = {key: shown.filter(condition).count() for key, condition in checks.PRIORITY_MISSING.items()}
         if row_filter in checks.PRIORITY_MISSING:
             shown = shown.filter(checks.PRIORITY_MISSING[row_filter])
-    elif suggestion.kind == "engagement_sprawl":
-        shown = checks.sprawling_assets(org, config, assets=view.assets)
-    else:
-        return None
     if search:
         shown = shown.filter(name__icontains=search)
     columns = ["id", "name"]
@@ -992,3 +1060,263 @@ def set_flat_structure(user, organization_id, flat):
         else:
             config.flat_structure_organizations.remove(organization_id)
     return {"organization": organization_id, "flat": flat}
+
+
+# --------------------------------------------------------------------------------------------------
+# Deeper cleanup (P8 8.4): name checks, h9 pairs, labels and precision, shadow mode
+# --------------------------------------------------------------------------------------------------
+
+SHADOW_REFUSAL = gettext_lazy("Suggestions are labeled here, not applied, until shadow mode is turned off.")
+PRECISION_SAMPLE_SIZE = 50  # Pro: the labels a gated check needs
+PRECISION_GATES = {"h1": 90, "h2": 90, "h3": 90, "h4": 90, "h9": 95}  # Pro's GA gates (percent right)
+
+
+def refuse_in_shadow_mode():
+    if load_settings().shadow_mode:
+        raise SuggestionError(str(SHADOW_REFUSAL), "shadow_mode")
+
+
+def _require_superuser(user, message):
+    if not (_authenticated(user) and user.is_superuser):
+        raise PermissionDenied(message)
+
+
+def _clean_name(name):
+    name = (name or "").strip()
+    if not name or len(name) > 255:
+        raise SuggestionError(_("A name needs 1 to 255 characters."), "invalid", field="name")
+    return name
+
+
+def group_name_check(suggestion, view, group_id, name, edits=None):
+    """
+    Where a group of the fix would land under ``name`` (Pro's groups/{gid}/name/), read under the viewer's draft
+    edits: ``group`` when another group of this review has that name (named: the viewer sees every group listed),
+    ``taken`` when an asset they can see holds it, ``existing_hidden`` when one they cannot see does, else ``new``.
+    A renamed group is always created by its plan, so a held name is never reused (Pro's ``existing``). None for a
+    group the viewer does not see; SuggestionError for an existing group or a bad name.
+    """
+    groups = view.groups(suggestion, edits)
+    group = next((g for g in groups if g["gid"] == group_id), None)
+    if group is None:
+        return None
+    if group["existing_id"] is not None:
+        raise SuggestionError(_("%(name)s exists already: a suggestion never renames an existing asset.")
+                              % {"name": group["name"]}, "invalid")
+    name = _clean_name(name)
+    other = next((g for g in groups if g["gid"] != group_id and g["name"].lower() == name.lower()), None)
+    if other is not None:
+        return {"lands_in": "group", "group": {"gid": other["gid"], "name": other["name"]}}
+    holder = Product.objects.filter(name=name).values_list("id", flat=True).first()
+    if holder is None:
+        return {"lands_in": "new"}
+    return {"lands_in": "taken" if holder in view.seen([holder]) else "existing_hidden"}
+
+
+def row_name_check(suggestion, view, row_id, name):
+    """
+    Whether ``name`` is free for one row (an asset) of the suggestion's own list (Pro's rows/{row}/name/): ``same``
+    (its name now), ``taken`` (another asset holds it; never named) or ``free``. No row of this build's lists is
+    renamed in a review, so ``in_review`` is never answered. None for a row the viewer does not see or a list of no
+    assets; SuggestionError for a suggestion with groups or a bad name.
+    """
+    if suggestion.groups:
+        raise SuggestionError(_("This suggestion has no list of its own: see its groups."), "no_rows")
+    assets = row_assets(suggestion, view)
+    current = assets.filter(id=row_id).values_list("name", flat=True).first() if assets is not None else None
+    if current is None:
+        return None
+    name = _clean_name(name)
+    if name == current:
+        return {"status": "same"}
+    return {"status": "taken" if Product.objects.filter(name=name).exclude(id=row_id).exists() else "free"}
+
+
+def _folded(name):
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _pair_entry(suggestion, view, key):
+    """The stored pair ``key`` when the viewer sees both its assets (whether open or marked), else None."""
+    parsed = checks.parse_pair(key)
+    if parsed is None or suggestion.kind != "possible_duplicates":
+        return None
+    open_pairs, marked = view.pairs(suggestion)
+    return next((p for p in [*open_pairs, *marked] if (p["low"], p["high"]) == parsed), None)
+
+
+def pair_view(suggestion, view, key):
+    """
+    One h9 pair side by side (Pro's pairs/{pair}/), or None when it is not one of the suggestion's pairs or the
+    viewer cannot see both assets. Its place (position, count, previous, next) is among the open pairs they see;
+    every count is read now from their authorized engagements and findings.
+    """
+    entry = _pair_entry(suggestion, view, key)
+    if entry is None:
+        return None
+    user, low, high = view.user, entry["low"], entry["high"]
+    open_pairs, _marked = view.pairs(suggestion)
+    order = [p["pair"] for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)]
+    keys = [p["pair"] for p in open_pairs]
+    suppression = HierarchyPairSuppression.objects.select_related("created_by").filter(low_id=low,
+                                                                                         high_id=high).first()
+    if entry["pair"] in keys:
+        index = keys.index(entry["pair"])
+        position, before, after = index + 1, keys[:index], keys[index + 1:]
+    else:
+        here = order.index(entry["pair"])
+        position = None
+        before = [k for k in keys if order.index(k) < here]
+        after = [k for k in keys if order.index(k) > here]
+    sides = {row["id"]: row for row in view.viewable.filter(id__in=[low, high]).values(
+        "id", "name", "created", "prod_type_id", "prod_type__name")}
+    with impersonate(user):
+        engagements = dict(live(get_authorized_engagements(Permissions.Engagement_View)).filter(
+            product_id__in=[low, high]).order_by().values_list("product_id").annotate(n=Count("id")))
+    findings = queries.direct_counts(user, [low, high])
+    hashes = (live(get_authorized_findings(Permissions.Finding_View, user)).filter(
+        active=True, test__engagement__product_id__in=[low, high]).exclude(hash_code__isnull=True)
+        .exclude(hash_code="").order_by().values("hash_code").annotate(
+            low=Count("id", filter=Q(test__engagement__product_id=low)),
+            high=Count("id", filter=Q(test__engagement__product_id=high))))
+    union = hashes.count()
+    shared = hashes.filter(low__gt=0, high__gt=0).count()
+    return {
+        "pair": entry["pair"], "status": "not_copies" if suppression is not None else "open",
+        "position": position, "count": len(keys),
+        "previous": before[-1] if before else None, "next": after[0] if after else None,
+        "sides": [{"id": pid, "name": sides[pid]["name"],
+                   "organization": {"id": sides[pid]["prod_type_id"], "name": sides[pid]["prod_type__name"]},
+                   "created": sides[pid]["created"], "engagements": engagements.get(pid, 0),
+                   "active_findings": findings.get(pid, 0)} for pid in (low, high)],
+        "shared": {"findings": shared, "jaccard_percent": round(shared * 100 / union, 1) if union else 0.0,
+                   "same_name": _folded(sides[low]["name"]) == _folded(sides[high]["name"])},
+        "fixes": [],
+        "marked": {"by": suppression.created_by.username if suppression.created_by_id else None,
+                   "at": suppression.created_at} if suppression is not None else None,
+    }
+
+
+def mark_not_copies(suggestion, user, key, view):
+    """
+    "These are not copies" (Pro's pairs/{pair}/not_copies/): the pair is not suggested again. On an open suggestion
+    only (409 not_open); a pair already marked changes nothing. With no stored pair left open the suggestion is
+    resolved. Returns the suggestion, or None for a pair the viewer cannot see whole.
+    """
+    entry = _pair_entry(suggestion, view, key)
+    if entry is None:
+        return None
+    with transaction.atomic():
+        suggestion = _locked(suggestion)
+        if suggestion.status != SuggestionStatus.OPEN:
+            raise _not_open(suggestion)
+        HierarchyPairSuppression.objects.get_or_create(
+            low_id=entry["low"], high_id=entry["high"],
+            defaults={"organization_id": suggestion.organization_id, "suggestion": suggestion, "created_by": user})
+        marked = checks.suppressed_pairs(suggestion.organization_id)
+        if all((p["low"], p["high"]) in marked for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)):
+            checks._discard_drafts(suggestion)
+            _set_status(suggestion, SuggestionStatus.RESOLVED, user)
+    return suggestion
+
+
+def restore_pair(suggestion, user, key, view):
+    """
+    Take back "these are not copies" (Pro's pairs/{pair}/restore/): the pair is open again, and a suggestion resolved
+    with no pair left open opens again (unless the checks opened another for that Organization since). On an open or
+    resolved suggestion (409 not_open otherwise); a pair not marked changes nothing. Returns the suggestion, or None
+    for a pair the viewer cannot see whole.
+    """
+    entry = _pair_entry(suggestion, view, key)
+    if entry is None:
+        return None
+    with transaction.atomic():
+        suggestion = _locked(suggestion)
+        if suggestion.status not in {SuggestionStatus.OPEN, SuggestionStatus.RESOLVED}:
+            raise _not_open(suggestion)
+        removed, _rows = HierarchyPairSuppression.objects.filter(low_id=entry["low"], high_id=entry["high"]).delete()
+        if removed and suggestion.status == SuggestionStatus.RESOLVED and not HierarchySuggestion.objects.filter(
+                check_key=suggestion.check_key, target_key=suggestion.target_key,
+                status__in=ACTIVE_SUGGESTION_STATUSES).exists():
+            _set_status(suggestion, SuggestionStatus.OPEN, user)
+    return suggestion
+
+
+def label_body(suggestion):
+    """Pro's HierarchySuggestionLabelResponse ``label``: the suggestion's label and whether it counts, or None."""
+    label = HierarchySuggestionLabel.objects.select_related("labeled_by").filter(suggestion=suggestion).first()
+    if label is None:
+        return None
+    check = checks.BY_KEY.get(suggestion.check_key)
+    reason = None
+    if check is None or label.check_version != check.version:
+        reason = "earlier_version"
+    elif label.kind != suggestion.kind:
+        reason = "kind_changed"
+    return {"verdict": label.verdict, "note": label.note, "check_version": label.check_version, "kind": label.kind,
+            "labeled_by": {"id": label.labeled_by_id, "username": label.labeled_by.username}
+            if label.labeled_by_id else None,
+            "labeled_at": label.labeled_at, "counts": reason is None, "not_counted_reason": reason}
+
+
+def set_label(suggestion, user, *, verdict, note=""):
+    """Superusers: label the suggestion right, wrong or unclear, replacing any earlier label (Pro's label/ POST)."""
+    _require_superuser(user, _("Only a superuser can label hierarchy suggestions."))
+    check = checks.BY_KEY.get(suggestion.check_key)
+    HierarchySuggestionLabel.objects.update_or_create(suggestion=suggestion, defaults={
+        "verdict": verdict, "note": (note or "")[:MAX_NOTE], "check_version": check.version if check else 0,
+        "kind": suggestion.kind, "labeled_by": user, "labeled_at": timezone.now()})
+
+
+def precision(user):
+    """
+    Superusers: per check, the labels that count (the check's current version and the suggestion's kind unchanged)
+    by verdict, the share right, and Pro's GA gate (Pro's health/precision/). One grouped query. A check this build
+    does not run is not registered and has no version.
+    """
+    _require_superuser(user, _("Only a superuser can see the labeling precision."))
+    rows = (HierarchySuggestionLabel.objects.order_by()
+            .annotate(changed=Case(When(kind=F("suggestion__kind"), then=Value(value=False)), default=Value(value=True),
+                                   output_field=BooleanField()))
+            .values_list("suggestion__check_key", "check_version", "changed", "verdict").annotate(n=Count("id")))
+    tally = {check.key: {"right": 0, "wrong": 0, "unclear": 0, "not_counted": 0} for check in checks.CHECKS}
+    for key, version, changed, verdict, count in rows:
+        check = checks.BY_KEY.get(key)
+        if check is None:
+            continue
+        tally[key]["not_counted" if changed or version != check.version else verdict] += count
+    results = []
+    for check in checks.CHECKS:
+        counts = tally[check.key]
+        labeled = counts["right"] + counts["wrong"] + counts["unclear"]
+        gate = PRECISION_GATES.get(check.key)
+        right_percent = round(counts["right"] * 100 / labeled, 1) if labeled else None
+        if gate is None:
+            state = "no_gate"
+        elif labeled < PRECISION_SAMPLE_SIZE:
+            state = "collecting"
+        else:
+            state = "meets" if right_percent >= gate else "below"
+        results.append({"check": check.key, "version": check.version if check.available else None,
+                        "registered": check.available, "gate_percent": gate, "gate_kinds": None,
+                        "labeled": labeled, **counts, "right_percent": right_percent,
+                        "needed": max(PRECISION_SAMPLE_SIZE - labeled, 0) if gate is not None else None,
+                        "status": state})
+    return {"sample_size": PRECISION_SAMPLE_SIZE, "checks": results}
+
+
+def shadow_body(config=None):
+    config = config or load_settings()
+    return {"shadow_mode": config.shadow_mode, "shadow_mode_changed_at": config.shadow_mode_changed_at}
+
+
+def set_shadow_mode(user, shadow_mode):
+    """Superusers: shadow mode on or off; ``shadow_mode_changed_at`` moves only when the value changes."""
+    _require_superuser(user, _("Only a superuser can see or change shadow mode."))
+    with transaction.atomic():
+        config = HierarchyHealthSettings.objects.select_for_update().get_or_create(pk=1)[0]
+        if config.shadow_mode != shadow_mode:
+            config.shadow_mode = shadow_mode
+            config.shadow_mode_changed_at = timezone.now()
+            config.save(update_fields=["shadow_mode", "shadow_mode_changed_at"])
+    return config

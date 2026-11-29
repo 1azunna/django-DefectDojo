@@ -6,7 +6,9 @@ Advisor > Hierarchy (Pro's /ui/advisor/hierarchy): the two measures, Check Now, 
 pairs from the Attack Surface's container images; unavailable while the Locations feature is off). Pro's page is
 behind a flag that is off on the demo, so it is built from Pro's docs and API (not checked against a demo).
 hierarchy-advisor.js sends Check Now, Dismiss, Snooze and Restore to the v2 endpoints, and Accept, Dismiss and Reopen
-of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints.
+of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints. P8 8.4 (seen on the Pro demo, 2026-11-29): the
+Shadow Mode notice and the Labeling Precision table (superusers, only while shadow mode is on, as Pro), and the Pro
+checks this build has no data for, with the reason.
 {% endcomment %}
 {% block pro_page_key %}advisor-hierarchy{% endblock %}
 {% block pro_icon %}fa-solid fa-sitemap{% endblock %}
@@ -48,6 +50,9 @@ of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints.
         </div>
     {% endif %}
     <div class="dd-alert" role="alert" data-advisor-banner hidden><i aria-hidden="true"></i><span data-advisor-banner-text></span></div>
+    {% if shadow_mode %}
+        <div class="dd-alert dd-alert--warn" role="status" data-advisor-shadow><i class="fa-solid fa-user-secret" aria-hidden="true"></i><span><strong>{% trans "Shadow Mode" %}</strong> {% trans "Only superusers see these suggestions, and nobody is notified about them." %} {% trans "Suggestions are labeled here, not applied, until shadow mode is turned off." %}</span></div>
+    {% endif %}
 
     <section class="dd-card" aria-labelledby="advisor-suggestions-title">
         <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-suggestions-title">{% trans "Suggestions" %}</h2></div>
@@ -106,6 +111,32 @@ of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints.
             {% include "pro/explorer/_pager.html" with pager_id="advisor-bottom" %}
         </div>
     </section>
+
+    {% if precision %}
+        <section class="dd-card" aria-labelledby="advisor-precision-title" data-advisor-precision>
+            <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-precision-title">{% trans "Labeling Precision" %}</h2></div>
+            <div class="dd-table-wrap">
+                <table class="dd-table">
+                    <thead><tr><th scope="col">{% trans "Check" %}</th><th scope="col">{% trans "Labeled" %}</th><th scope="col">{% trans "Right" %}</th><th scope="col">{% trans "Wrong" %}</th><th scope="col">{% trans "Unclear" %}</th><th scope="col">{% trans "Right Share" %}</th><th scope="col">{% trans "GA Gate" %}</th><th scope="col">{% trans "Status" %}</th></tr></thead>
+                    <tbody>
+                        {% for row in precision.checks %}
+                            <tr data-precision-check="{{ row.check }}">
+                                <td><span class="font-medium">{{ row.title }}</span><small class="block text-text-muted">{{ row.check|upper }}{% if row.version %}, {% blocktrans with version=row.version %}version {{ version }}{% endblocktrans %}{% endif %}</small></td>
+                                <td class="tabular-nums">{{ row.labeled|intcomma }}</td>
+                                <td class="tabular-nums">{{ row.right|intcomma }}</td>
+                                <td class="tabular-nums">{{ row.wrong|intcomma }}</td>
+                                <td class="tabular-nums">{{ row.unclear|intcomma }}</td>
+                                <td class="tabular-nums">{% if row.right_percent is not None %}{{ row.right_percent }}%{% endif %}</td>
+                                <td class="tabular-nums">{% if row.gate_percent is not None %}{{ row.gate_percent }}%{% endif %}</td>
+                                <td><span class="dd-tag dd-tag--sm {{ row.status_tag }}">{{ row.status_label }}</span></td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <p class="m-0 p-3 text-sm text-text-muted">{% blocktrans count n=precision.sample_size %}A check with a gate needs {{ n }} label. Unclear labels count as not right, and labels for an earlier version of a check are not counted.{% plural %}A check with a gate needs {{ n }} labels. Unclear labels count as not right, and labels for an earlier version of a check are not counted.{% endblocktrans %}</p>
+        </section>
+    {% endif %}
 
     <section class="dd-card" aria-labelledby="advisor-edges-title" data-advisor-edges>
         <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-edges-title">{% trans "Suggested Hierarchy Edges" %}</h2>{% if not edges_available %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral tabular-nums" data-advisor-edges-total>{{ edge_total|intcomma }}</span>{% endif %}</div>
@@ -174,6 +205,13 @@ of an edge suggestion to Pro's /api/vue/edge_suggestions endpoints.
                 </tbody>
             </table>
         </div>
+    </section>
+
+    <section class="dd-card" aria-labelledby="advisor-not-built-title" data-advisor-not-built>
+        <div class="dd-card__header items-center"><h2 class="dd-card__title" id="advisor-not-built-title">{% trans "Not in This Build" %}</h2><span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Unavailable" %}</span></div>
+        <ul class="dd-card__body m-0 flex flex-col gap-2 list-none">
+            {% for item in not_built %}<li data-not-built="{{ item.key }}"><span class="font-medium">{{ item.label }}</span><span class="text-sm text-text-muted">: {{ item.reason }}.</span></li>{% endfor %}
+        </ul>
     </section>
 </div>
 

@@ -13,6 +13,9 @@ the others as unavailable with the reason (``Check.reason``):
 * h5 Empty and Stale Containers (informational): Organizations with no assets; assets older than
   ``stale_min_age_days`` with no test imported or updated for ``stale_days``.
 * h6 Priority Data (informational): assets without business criticality, user records or revenue.
+* h9 Possible Duplicates (informational, P8 8.4): pairs of assets of one Organization whose active findings share at
+  least ``duplicate_min_shared_hashes`` hash codes and ``duplicate_min_jaccard_percent`` of their hash codes together;
+  a pair can be marked "not copies" (``HierarchyPairSuppression``). Nothing to apply: merging assets is not built.
 * h10 CI Engagement Sprawl (informational): assets with at least ``sprawl_min_engagements`` CI/CD engagements.
 * h17 Unmapped Records (informational, per connector): connector records discovered and not mapped yet.
 
@@ -31,8 +34,10 @@ import hashlib
 import logging
 import re
 import time
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
+from itertools import combinations
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -41,7 +46,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
-from dojo.models import Engagement, Product, Product_Type, Test
+from dojo.models import Engagement, Finding, Product, Product_Type, Test
 from dojo.pro.archived import live, live_q
 from dojo.pro.hierarchy import queries
 from dojo.pro.hierarchy.models import (
@@ -52,6 +57,7 @@ from dojo.pro.hierarchy.models import (
     Confidence,
     HierarchyCheckRun,
     HierarchyHealthSettings,
+    HierarchyPairSuppression,
     HierarchySuggestion,
     PlanStatus,
     Relationship,
@@ -76,6 +82,12 @@ RUN_STALL_MINUTES = 30
 # statement_timeout of at most the run time left, lowered in steps of this many milliseconds; with less than one step
 # left the scope stops (code "deadline") and the run ends partial.
 DEADLINE_STEP_MS = 250
+# h9 Possible Duplicates: a hash code more assets of one Organization hold is not counted (a common finding does not
+# make two assets copies); the (asset, hash code) rows read per Organization (else the check skips it); pairs stored.
+MAX_DUPLICATE_HASH_ASSETS = 50
+MAX_DUPLICATE_ROWS = 200_000
+MAX_DUPLICATE_PAIRS = 500
+PAIR = re.compile(r"^(?P<low>[1-9]\d{0,9})-(?P<high>[1-9]\d{0,9})$")
 
 SEPARATORS = re.compile(r"[-_. /:]+")
 ENVIRONMENTS = frozenset({"prod", "production", "prd", "live", "staging", "stage", "stg", "preprod", "uat", "qa",
@@ -120,8 +132,7 @@ CHECKS = (
     Check("h6", gettext_lazy("Priority Data"), precedence=6),
     Check("h7", gettext_lazy("Access Gaps"), reason=UNKNOWN_RULES),
     Check("h8", gettext_lazy("Readiness"), reason=UNKNOWN_RULES),
-    Check("h9", gettext_lazy("Possible Duplicates"),
-          reason=gettext_lazy("Its fix merges assets (merge_assets), which this build's change plans do not support.")),
+    Check("h9", gettext_lazy("Possible Duplicates"), precedence=9),
     Check("h10", gettext_lazy("CI Engagement Sprawl"), precedence=10),
     Check("h11", gettext_lazy("Grain at the Source"), ScopeType.CONNECTOR_CONFIG,
           reason=gettext_lazy("It needs the hosts connector records report; this build records no hosts.")),
@@ -220,6 +231,10 @@ def render(kind, params):
                                 "engagements"),
                               _("Each CI run that opens its own engagement splits the asset's history. Nothing to "
                                 "apply here: reuse one engagement per pipeline.")),
+        "possible_duplicates": (_("%(count)s pairs of assets in %(organization)s may be copies of each other"),
+                                _("Each pair shares at least %(min_shared)s active findings, %(min_jaccard)s%% or more of "
+                                  "their findings together. Nothing to apply here: merging assets is not built. Compare "
+                                  "each pair, and mark the ones that are not copies.")),
         "unmapped_records": (_("%(count)s records from %(connector_name)s are not mapped"),
                              _("Nothing to apply here. Map them, or ignore the ones you do not need, on the "
                                "connector's page.")),
@@ -502,8 +517,83 @@ def check_engagement_sprawl(organization, config, claimed):
         scope_id=organization.id, assets_affected=count, params=params, **render("engagement_sprawl", params))]
 
 
+def pair_key(low, high):
+    return f"{low}-{high}"
+
+
+def parse_pair(value):
+    """``(low, high)`` from Pro's pair id ("12-40", the lower asset id first), or None."""
+    match = PAIR.match(value or "")
+    if match is None or int(match["low"]) >= int(match["high"]):
+        return None
+    return int(match["low"]), int(match["high"])
+
+
+def suppressed_pairs(organization_id):
+    """The pairs of the Organization marked not copies, as ``{(low, high)}`` (one query)."""
+    return set(HierarchyPairSuppression.objects.filter(organization_id=organization_id)
+               .values_list("low_id", "high_id"))
+
+
+def duplicate_pairs(organization_id, config):
+    """
+    h9's pairs of one Organization: ``[{pair, low, high, shared, jaccard_percent}]``, the highest share first, at most
+    MAX_DUPLICATE_PAIRS. Two statements: the (asset, hash code) rows of the live assets' active findings (at most
+    MAX_DUPLICATE_ROWS, else CheckSkippedError) and the pairs marked not copies.
+    """
+    assets = live(Product.objects.filter(prod_type_id=organization_id)).order_by().values("id")
+    findings = live(Finding.objects.filter(active=True, test__engagement__product_id__in=assets)).exclude(
+        hash_code__isnull=True).exclude(hash_code="")
+    rows = list(findings.order_by("test__engagement__product_id", "hash_code")
+                .values_list("test__engagement__product_id", "hash_code").distinct()[:MAX_DUPLICATE_ROWS + 1])
+    if len(rows) > MAX_DUPLICATE_ROWS:
+        code = "too_many_findings"
+        raise CheckSkippedError(code)
+    held: dict[int, set] = defaultdict(set)
+    holders: dict[str, list] = defaultdict(list)
+    for asset_id, hash_code in rows:
+        held[asset_id].add(hash_code)
+        holders[hash_code].append(asset_id)
+    shared: Counter = Counter()
+    for asset_ids in holders.values():
+        if 2 <= len(asset_ids) <= MAX_DUPLICATE_HASH_ASSETS:
+            shared.update(combinations(sorted(asset_ids), 2))
+    marked = suppressed_pairs(organization_id) if shared else set()
+    pairs = []
+    for (low, high), count in shared.items():
+        if (low, high) in marked or count < max(config.duplicate_min_shared_hashes, 1):
+            continue
+        percent = count * 100 / (len(held[low]) + len(held[high]) - count)
+        if percent < config.duplicate_min_jaccard_percent:
+            continue
+        pairs.append({"pair": pair_key(low, high), "low": low, "high": high, "shared": count,
+                      "jaccard_percent": round(percent, 1)})
+    pairs.sort(key=lambda p: (-p["jaccard_percent"], -p["shared"], p["low"], p["high"]))
+    return pairs
+
+
+def check_possible_duplicates(organization, config, claimed):
+    """h9: pairs of assets whose findings are mostly the same (informational: merging assets is not built)."""
+    pairs = duplicate_pairs(organization.id, config)
+    if not pairs:
+        return []
+    kept = pairs[:MAX_DUPLICATE_PAIRS]
+    assets = {p["low"] for p in kept} | {p["high"] for p in kept}
+    params = {"organization": organization_ref(organization.id, organization.name), "count": len(kept),
+              "assets": len(assets), "min_shared": config.duplicate_min_shared_hashes,
+              "min_jaccard": config.duplicate_min_jaccard_percent, "pairs": kept}
+    facts = [{"key": "duplicate_thresholds", "params": {"min_shared": config.duplicate_min_shared_hashes,
+                                                        "min_jaccard": config.duplicate_min_jaccard_percent}}]
+    if len(pairs) > len(kept):
+        facts.append({"key": "pairs_left_out", "params": {"count": len(pairs) - len(kept)}})
+    return [Found(
+        check="h9", kind="possible_duplicates", target_key=f"org:{organization.id}:duplicates",
+        organization_id=organization.id, scope_id=organization.id, assets_affected=len(assets), params=params,
+        facts=facts, **render("possible_duplicates", params))]
+
+
 ORGANIZATION_CHECKS = {"h3": check_name_families, "h2": check_flat_organization, "h5": check_empty_and_stale,
-                       "h6": check_priority_data, "h10": check_engagement_sprawl}
+                       "h6": check_priority_data, "h9": check_possible_duplicates, "h10": check_engagement_sprawl}
 
 
 def check_unmapped_records(connector, config):
