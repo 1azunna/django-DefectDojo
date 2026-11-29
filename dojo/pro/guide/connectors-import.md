@@ -2383,8 +2383,8 @@ Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
    `celery[sqs]`), `parse_topic_arn` (Pro's pattern, partition `aws`, `aws-us-gov` or `aws-cn` matching the region,
    region `^(?:[a-z]{2}|us-gov)-[a-z]+-\d{1,2}$`, no `.fifo`), endpoint `https://sns.<region>.amazonaws.com`
    (`.amazonaws.com.cn` for `cn-` regions) built only from the validated region, so no host comes from user input.
-   `SNSClient.publish(topic_arn, message, subject)` POSTs the form body through `make_ssrf_safe_session()`
-   (`dojo/utils_ssrf.py`), timeout (10, 30), redirects not followed. Message cut to 262,144 UTF-8 bytes on a
+   `SNSClient.publish(topic_arn, message, subject)` POSTs the form body through the connectors' egress session
+   (see step 7; `dojo/utils_ssrf.SSRFError` on a refused address), timeout (10, 30), redirects not followed. Message cut to 262,144 UTF-8 bytes on a
    character boundary; Subject stripped of control characters and cut to 99 characters. Answers: 2xx with a
    MessageId is sent; HTTP 429, 5xx and the throttling codes are `RetryLater`; 401/403 and the credential codes are
    a permanent `VendorError(code="auth")`; any other 4xx is a permanent `VendorError`; a 2xx without a MessageId is
@@ -2409,6 +2409,16 @@ Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
    retried failure with the same event. Read-only mode skips the task (`ProTask`). The email recipient
    restriction applies to email only, so nothing restricts SNS topics beyond the connector the rule owner picks.
 6. Secrets: never in a response, a form value, a log line, a delivery row or a diagnostic event.
+7. Review fixes (P9 9.4 review): a connection publishes only to topics in the AWS partition (`aws`, `aws-us-gov`,
+   `aws-cn`) of its Location's region (`sns.check_same_partition`), checked when a rule is saved (against the chosen
+   connector), when a delivery is sent (a connector moved to another partition after the save makes the delivery
+   Dead, with no request) and in `SNSClient.publish`; the form asks for the secret again when the Location moves to
+   another partition. Regions and topic ARNs are ASCII-only with bounded segments; `endpoint()` builds only `sns`
+   and `sts` hosts. Requests use the connectors' egress session (`egress.session(EgressPolicy.from_settings())`,
+   `trust_env` off) rather than `make_ssrf_safe_session`, so environment proxies cannot bypass the address pinning.
+   A Location change clears the last connection test. Push to Connector is offered only when a ticketing connector
+   exists. The form recommends granting `sns:Publish` only on the specific topic ARNs the connection may use, since
+   rule authors choose the topic; an allowed list of topic ARNs per connector is an open owner question.
 
 **Done when.** `unittests/pro/test_connectors_sns.py` and `unittests/pro/test_rules_sns.py` pass: the SigV4 vectors;
 the Publish request shape under a fixed clock; success, throttling (retried), auth error (permanent), malformed
