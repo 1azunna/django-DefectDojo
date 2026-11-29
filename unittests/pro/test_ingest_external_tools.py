@@ -185,7 +185,12 @@ class ExternalToolsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestC
         keys = [child["key"] for child in import_group["children"]]
         # Pro's position: after Smart Upload (and Unassigned Findings), before Universal Parser
         self.assertLess(keys.index("import.smart_upload"), keys.index("import.external_tools"))
-        self.assertLess(keys.index("import.external_tools"), keys.index("import.universal_parser"))
+        # Universal Parser shows only with pro_ingest.view_universalparser (P9 9.2): its place is read in a superuser's rail
+        superuser = Dojo_User.objects.create(username="ext-tools-superuser", is_superuser=True, is_staff=True)
+        admin_group = next(node for section in shell_services.build_nav(user=superuser)["sections"]
+                           for node in section["items"] if node["key"] == "import")
+        admin_keys = [child["key"] for child in admin_group["children"]]
+        self.assertLess(admin_keys.index("import.external_tools"), admin_keys.index("import.universal_parser"))
         node = import_group["children"][keys.index("import.external_tools")]
         self.assertFalse(node["locked"])
         self.assertEqual(reverse("pro_external_tools"), node["href"])

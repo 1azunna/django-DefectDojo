@@ -10,7 +10,7 @@ import json
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.utils.translation import gettext as _
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.utils import extend_schema, extend_schema_field, inline_serializer
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -43,7 +43,7 @@ class UniversalParserSerializer(serializers.ModelSerializer):
                   "dynamic_tool", "soc", "created_at", "mappings")
         read_only_fields = fields
 
-    @extend_schema(responses=MappingSerializer(many=True))
+    @extend_schema_field(MappingSerializer(many=True))
     def get_mappings(self, obj):
         return [mapping.as_dict() for mapping in obj.mappings.all()]
 
