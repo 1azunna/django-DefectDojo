@@ -1851,7 +1851,7 @@ Discover button with "The open-source <Tool> client cannot list projects, so rec
   `POST universal_parser`, `universal_parser/{id}`, `/{id}/impact`, `/{id}/revisions`,
   `universal_parser_configs/{id}`. Permissions: Universal Parser View / Edit.
 
-**Current state.** Not built. The sidebar item exists as a locked entry (`dojo/pro/shell/navigation.py`,
+**Current state.** Part 1 built (P9 9.2, 2026-11-29); see "Built as" at the end of this section. Before it: the sidebar item existed as a locked entry (`dojo/pro/shell/navigation.py`,
 `_connect()`, `NavItem("import.universal_parser", ..., locked=True)`). The importer facade already accepts
 `importer_class` / `reimporter_class` (`dojo/importers/services.py`, `import_scan`, `reimport_scan`), and
 `BaseImporter.get_parser()` (`dojo/importers/base_importer.py:357`) is the single place a parser is looked up. The
@@ -1963,6 +1963,77 @@ builds its Scan Type choices from the OSS form.
 - Never `exec`/`eval` a mapping or use a JSONPath library that evaluates expressions; paths are plain key walks.
 - Parse CSV and JSON only from the uploaded file in memory; XML is out of v1 (the file type select offers CSV and
   JSON).
+
+**Built as (P9 9.2 part 1, 2026-11-29).** Owner decision 2026-11-29 (IMPLEMENTATION_GUIDE.md row "Universal Parser";
+PRO-FEATURE-MAP.md "Owner answers (2026-11-29)"): Universal Parser scan types import only through the Pro Universal
+Parser page and its Pro API. They are not registered with `dojo.tools.factory`, the OSS import pages or
+`/api/v2/import-scan/` (which refuses them as an unknown scan type), so Build step 7 is not built and Build step 6
+(Add Findings) is left to Smart Upload (9.1), which depends on this.
+- **Pro reference** (captured read-only on 2026-11-29 in the demo's Spanish locale; every non-GET request was
+  aborted, only the sign-in POST was sent): `/ui/universal-parser/all` card "All Universal Parsers" with "+ New
+  Universal Parser", Keyword Search, a saved-view select, Columns, density and clear-filters, 10 per page, columns ID,
+  LABEL, ACTIVE, FILE TYPE, SCAN TYPE, CREATED, row kebab "Edit Field Mappings" / "Deactivate Universal Parser";
+  `/ui/universal-parser/new` stepper "File Upload & Inspection", "Field Mapping", "Import Preview" (Scan File*, Parser
+  Name*, Static Tool, Dynamic Tool, SOC Alerts); `/ui/universal-parser/<id>/edit` stepper "Sample File", "Field
+  Mapping", "Review Impact", whose step 1 says nothing of the creating file is kept, so a current sample rebuilds the
+  choices. API: `universal_parser_configs` (as in the list contract above; a JSON parser's `query_path` is absolute,
+  e.g. `findings[*].name`, and several inputs are joined by ", "), `universal_parser/<id>` (`mappings[].queries`,
+  `revision`, `identity_revision`), `universal_parser/supported_fields` (the contract above, with `kwargs` such as
+  `default_value`, `min_value`/`max_value`, `csv_max_length: 25`). The demo shows the primary buttons in blue
+  because of its theme.
+- **App** `dojo/pro/ingest/` (label `pro_ingest`, migration `0001_initial`): `UniversalParser`,
+  `UniversalParserMapping`, `UniversalParserRevision` as in Build step 2, with `file_type` CSV, JSON **or XML**.
+  **OSS touch, the only line:** `"dojo.pro.ingest",  # Pro: Universal Parser (pro_ingest side tables, P9 9.2)` in
+  `INSTALLED_APPS` (`dojo/settings/settings.dist.py`), after `dojo.pro.reporting`.
+- **Mapping engine** (`parsing.py`): Pro's supported-fields contract in Pro's order; `unsaved_fix_available_date` and
+  `unsaved_exposure` render disabled with "OSS findings have no field for this value."; `unsaved_reachability` is
+  available, because this fork's `record_parser_extras` hook (#28) reads it. Query paths are relative to the records
+  path and are plain key walks: `a.b`, `tags[]` for a list's elements, `@id` for an XML attribute, a CSV header
+  verbatim; nothing is evaluated, and a path never reaches attributes of a value. XML is read through defusedxml
+  with DTDs, entities and external references forbidden, then turned into nested dictionaries (attributes `@name`,
+  repeated children as lists, `#text`). Limits: a 2 MB sample for inspection and preview ("The sample file is larger
+  than 2 MB."); an import file up to the smaller of `DD_SCAN_FILE_MAX_SIZE` and 50 MB; nesting depth 64 (JSON checked
+  by a bracket pre-scan before `json.loads`); 2,000,000 XML elements; 1000 CSV columns (excel dialect, strict, no
+  sniffing); 131,072 characters per CSV field; 100,000 records; 100 values per path; 100,000 characters per text
+  value, model `max_length` for the others. Rules: severity is any case of Critical/High/Medium/Low/Info, otherwise
+  Info; a multi field with several inputs heads each value with `### <scan_file_field>`; `cwe` takes the first
+  number ("CWE-79" gives 79); CVSS vectors are kept only when `parse_cvss_data` reads the matching version;
+  endpoints go through `Endpoint.from_uri`, or `LocationData.url` when Locations are on.
+- **Import** (`services.import_file`): the target is an engagement (new test) or an existing test of the parser's
+  Test_Type (reimport, Close Old Findings on by default). It re-checks `Import_Scan_Result` on the target, refuses an
+  inactive parser, and parses the file before the importer runs, so a broken file leaves no test. It then calls
+  `import_scan` / `reimport_scan` with `importer_class=IngestImporter` / `reimporter_class=IngestReImporter` and
+  `parser=MappedParser(...)` (`ParserOverrideMixin`). When the definition maps `unique_id_from_tool`, the importers
+  match on `unique_id_from_tool_or_hash_code` through `determine_deduplication_algorithm`, as Supply Chain Security
+  does; without it, the scan type keeps the OSS legacy algorithm. No OSS setting changes.
+- **Definitions** (`services`): `create_parser` (Test_Type `get_or_create`, flags, revision 1, case-insensitive
+  unique label, imports nothing), `update_mappings` (identity fields: title, severity, description,
+  unique_id_from_tool, cwe, line and file_path, a superset of the spec's list because the legacy hash also reads cwe,
+  line and file path; an identity edit needs acknowledgment, bumps `identity_generation` and warns "Findings
+  imported before this change will not match on reimport."), `impact` (count from `get_authorized_findings`),
+  `set_active` (also `Test_Type.active`), `preview` (first 25 and the total).
+- **Pages** (`ui/`, `pro_ingest` configuration permissions): `universal-parser/all` (view; `?q=` on label and
+  file type, `?o=` sort, 10 per page, a constant number of queries), `/new` (add; 3-step wizard; JSON submit returns
+  201), `/<id>` (change; the edit wizard with "Sample File", "Field Mapping", "Review Impact" and a Revisions card;
+  without a sample the stored paths are offered as they are), `/inspect` and `/preview` (view; POST, write nothing,
+  the file is not stored), `/<id>/impact` and `/<id>/toggle` (change, POST), `/<id>/import` (view, plus the import
+  permission on the target: the engagement and test lists come from `get_authorized_engagements` /
+  `get_authorized_tests(Import_Scan_Result)` and the service checks again). `PermissionDenied` renders with OSS's
+  status 400 (`custom_unauthorized_view`), not 403. The wizard is `dojo/static/dojo/js/pro/ingest.js` (DDPro
+  fetch with CSRF, values rendered with `textContent`, chip multi-selects from `DDPro.select`, "Abandon Universal
+  Parser Progress" dialog). Nav: Import › Universal Parser, unlocked, `visible` on `pro_ingest.view_universalparser`.
+- **Pro API** `/api/v2/pro_universal_parsers/`: list and retrieve (Pro's config contract plus `records_path`),
+  create, `supported_fields`, `preview` (multipart), `{id}/mappings` (409 for an unacknowledged identity edit),
+  `{id}/import` (multipart; a target the user cannot import into returns the same 403 whether or not it exists).
+- **Remaining parts (not built):** Add Findings integration (Build step 6; goes to Smart Upload 9.1); Pro's
+  Columns picker, density toggle and saved views on the list; Pro's tree select with type icons (step 2 uses this
+  fork's chip multi-select over flat paths); Markdown rendering in the preview's View Details (plain text); a
+  revisions endpoint (`/{id}/revisions`) and a revision diff view; editing the label, file type or records path
+  (immutable here); Pro's per-Test_Type hash editing and identity transition window (as Watch for says).
+- **Tests:** `unittests/pro/test_ingest_universal_parser.py` (52 tests); the spec's
+  `test_import_through_add_findings_dedupes_on_reimport` is replaced by
+  `test_import_through_the_parser_dedupes_on_reimport`, because the owner decision keeps these scan types out of
+  Add Findings. Browser check: light and dark on the dev stack, with one throwaway parser deleted afterwards.
 
 ## Ticket Routing: Jira connectors, mappings and assignments
 
