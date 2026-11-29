@@ -14,15 +14,18 @@ import json
 import re
 from unittest.mock import patch
 
+import pghistory
 import requests
+from django.contrib import admin as django_admin
 from django.contrib.auth.models import Permission
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.db.models.signals import pre_save
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
 from django.utils import timezone
 
+from dojo.authorization.roles_permissions import Permissions
 from dojo.jira import helper as jira_helper
 from dojo.jira import services as jira_services
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
@@ -39,6 +42,7 @@ from dojo.models import (
     Test_Type,
 )
 from dojo.pro import hooks
+from dojo.pro.rbac.models import Product_Member, Role, RolePermission
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
@@ -245,6 +249,123 @@ class JiraPushErrorRecordingTest(JiraErrorsWorld, DojoTestCase):
         self.push(finding)
         self.assertEqual(1, push_error_model().objects.count())
 
+    def test_webhook_save_keeps_the_errors(self):
+        finding = self.finding(self.asset_a, "Still failing")
+        self.push(finding)
+        # An inbound Jira webhook saves the JIRA_Issue (status sync, comments) without any outbound push
+        for name in ("jira_web_hook", "web_hook"):
+            with self.subTest(route=name), pghistory.context(url=reverse(name)):
+                issue, _ = JIRA_Issue.objects.get_or_create(jira_project=self.project_a, jira_id="20001",
+                                                            jira_key="SEC-20", finding_id=finding.id)
+                issue.save()
+        self.assertEqual(1, push_error_model().objects.filter(finding=finding).count())
+
+    def test_reassignment_keeps_the_errors(self):
+        old = self.finding(self.asset_a, "Old owner")
+        new = self.finding(self.asset_a, "New owner")
+        issue = JIRA_Issue.objects.create(jira_project=self.project_a, jira_id="20002", jira_key="SEC-21",
+                                          finding_id=old.id)
+        hooks.jira_push_failed("JiraError HTTP 400", new, kind="push_failed")
+        jira_helper.reassign_jira_issue_to_finding(issue, new)
+        self.assertEqual(1, push_error_model().objects.filter(finding=new).count())
+
+    def test_rows_no_page_can_show_are_not_stored(self):
+        prod_type = Product_Type.objects.get(name="Jira Errors Org")
+        unconfigured = Product.objects.create(name="No Jira", prod_type=prod_type, description="c")
+        engagement = Engagement.objects.create(name="E", product=unconfigured, target_start=timezone.now(),
+                                               target_end=timezone.now())
+        test = Test.objects.create(engagement=engagement, test_type=Test_Type.objects.get(name="Jira Errors Scan"),
+                                   target_start=timezone.now(), target_end=timezone.now())
+        finding = Finding.objects.create(title="No project", test=test, severity="High", reporter=self.admin)
+        hooks.jira_push_failed("Object cannot be pushed to JIRA as there is no JIRA configuration", finding,
+                               kind="push_failed")
+        self.assertFalse(push_error_model().objects.exists())
+
+    def test_a_concurrent_duplicate_is_merged_not_doubled(self):
+        finding = self.finding(self.asset_a, "Raced")
+        state = {"raced": False}
+
+        def other_worker(execute, sql, params, many, context):
+            # Another worker inserts the same error right after this worker's UPDATE found no row to bump, and
+            # before this worker's INSERT (outside the INSERT's savepoint, as a committed row from elsewhere is)
+            result = execute(sql, params, many, context)
+            if not state["raced"] and 'UPDATE "pro_connectors_jirapusherror"' in sql:
+                state["raced"] = True
+                push_error_model().objects.create(
+                    finding=finding, jira_instance=self.instance, jira_project=self.project_a, project_key="SEC",
+                    operation="create", error_type="vendor", code="400", user_message="other worker")
+            return result
+
+        with connection.execute_wrapper(other_worker):
+            hooks.jira_push_failed("JiraError HTTP 400 url: https://acme.example.com/rest/api/2/issue", finding,
+                                   kind="push_failed")
+        self.assertTrue(state["raced"])
+        self.assertEqual(1, push_error_model().objects.count())
+        row = push_error_model().objects.get()
+        self.assertEqual((2, "JiraError HTTP 400 url: https://acme.example.com/rest/api/2/issue"),
+                         (row.attempts, row.user_message))
+
+    def test_duplicate_open_rows_are_refused_by_the_database(self):
+        finding = self.finding(self.asset_a, "Unique")
+        values = {"finding": finding, "jira_instance": self.instance, "project_key": "SEC", "operation": "create",
+                  "error_type": "vendor", "code": "400"}
+        push_error_model().objects.create(**values)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            push_error_model().objects.create(**values)
+
+    def test_admin_lists_the_errors_read_only(self):
+        model_admin = django_admin.site._registry.get(push_error_model())
+        self.assertIsNotNone(model_admin)
+        request = RequestFactory().get("/admin/")
+        request.user = self.admin
+        self.assertEqual((False, False), (model_admin.has_add_permission(request),
+                                          model_admin.has_change_permission(request)))
+
+
+class SanitizeTest(DojoTestCase):
+
+    """What the recorder keeps of a failure's text (jira_errors.sanitize)."""
+
+    def sanitize(self, text, secrets=()):
+        from dojo.pro.connectors import jira_errors  # noqa: PLC0415 -- the function under test
+
+        return jira_errors.sanitize(text, secrets)
+
+    def test_secrets_are_redacted_wherever_they_appear(self):
+        cases = {
+            "json token": ('{"token": "s3cr3t-json-value", "ok": 1}', "s3cr3t-json-value"),
+            "json password": ('{"password":"pw-json-0001"}', "pw-json-0001"),
+            "single-quoted api_key": ("{'api_key': 'ak-quoted-0002'}", "ak-quoted-0002"),
+            "unquoted secret": ("client_secret=cs-plain-0003&x=1", "cs-plain-0003"),
+            "apiKey camel json": ('{"apiKey": "camel-0004"}', "camel-0004"),
+            "authorization header": ("Authorization: Bearer abc.def.ghi-0005", "abc.def.ghi-0005"),
+            "authorization basic short": ("'Authorization': 'Basic Zm9vOmJhcg=='", "Zm9vOmJhcg=="),
+            "proxy authorization": ("Proxy-Authorization: Negotiate prox-0006", "prox-0006"),
+            "cookie": ("Cookie: atlassian.xsrf.token=xsrf-0007; other=1", "xsrf-0007"),
+            "set-cookie": ("Set-Cookie: tenant.session.token=sess-0008; Path=/", "sess-0008"),
+            "jsessionid anywhere": ("redirected to /login;JSESSIONID=jsess-0009 after", "jsess-0009"),
+            "phpsessid": ("Location: /sso?PHPSESSID=php-0014", "php-0014"),
+            "connect.sid": ("redirect carried connect.sid=s%3Asid-0013 back", "s%3Asid-0013"),
+            "token userinfo": ("https://tok-0010@acme.example.com/rest", "tok-0010"),
+            "user and password userinfo": ("https://bot:pw-0011@acme.example.com/rest", "pw-0011"),
+        }
+        for reason, (text, secret) in cases.items():
+            with self.subTest(reason):
+                clean = self.sanitize(text)
+                self.assertNotIn(secret, clean)
+                self.assertIn("[redacted]", clean)
+
+    @override_settings(ADDITIONAL_HEADERS={"X-Gateway-Key": "gw-header-value-0012"})
+    def test_additional_headers_values_are_redacted_without_an_instance(self):
+        clean = self.sanitize("proxy said: gw-header-value-0012 is not allowed")
+        self.assertNotIn("gw-header-value-0012", clean)
+        self.assertIn("[redacted]", clean)
+
+    def test_nul_bytes_are_stripped_and_plain_text_is_kept(self):
+        # Compared as repr: a raw NUL in a failure message would make the test runner's log look binary
+        clean = self.sanitize("JiraError HTTP 400\x00 url: https://acme.example.com/rest/api/2/issue")
+        self.assertEqual(repr("JiraError HTTP 400 url: https://acme.example.com/rest/api/2/issue"), repr(clean))
+
 
 class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, JiraErrorsWorld, DojoTestCase):
     @classmethod
@@ -289,9 +410,86 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
         self.assertEqual((None, None, None, self.instance.id, "SEC", "503"),
                          (row.finding_id, row.finding_group_id, row.engagement_id, row.jira_instance_id,
                           row.project_key, row.code))
-        # A user who may open the page but sees no asset
-        self.client.force_login(self.page_only)
+        # Visible to who may view the project's asset; a user who may open the page but sees no asset gets 404
+        self.client.force_login(self.reader)
         self.assertEqual([row.id], self.row_ids(self.client.get(self.errors_url())))
+        self.client.force_login(self.page_only)
+        self.assertEqual(404, self.client.get(self.errors_url()).status_code)
+
+    def test_other_assets_project_error_is_never_counted_or_listed(self):
+        # Asset B's project shares the key SEC with asset A's: its project-level error is B's alone
+        hooks.jira_push_failed("JiraError HTTP 503", self.project_b, kind="push_failed")
+        visible = self.finding(self.asset_a, "Visible")
+        self.record(visible)
+        self.client.force_login(self.reader)
+        self.assertEqual([push_error_model().objects.get(finding=visible).id],
+                         self.row_ids(self.client.get(self.errors_url())))
+        self.assertEqual("1", self.total_errors_cell(self.client.get(reverse("pro_connectors_downstream"))))
+        self.client.force_login(self.admin)
+        self.assertEqual(2, len(self.row_ids(self.client.get(self.errors_url()))))
+
+    def test_tampered_or_unauthorized_key_is_404(self):
+        JIRA_Project.objects.create(jira_instance=self.instance, project_key="OPS", product=self.asset_b, enabled=True)
+        hooks.jira_push_failed("JiraError HTTP 503", JIRA_Project.objects.get(project_key="OPS"), kind="push_failed")
+        self.client.force_login(self.reader)
+        for key in ("OPS", "NOPE", "X" * 201):
+            with self.subTest(key=key[:10]):
+                self.assertEqual(404, self.client.get(self.errors_url(key)).status_code)
+        self.assertEqual(200, self.client.get(self.errors_url()).status_code)
+        self.client.force_login(self.admin)
+        self.assertEqual(200, self.client.get(self.errors_url("OPS")).status_code)
+
+    def test_project_row_without_its_project_is_superuser_only(self):
+        hooks.jira_push_failed("JiraError HTTP 503", self.project_a, kind="push_failed")
+        JIRA_Project.objects.filter(id=self.project_b.id).update(product=self.asset_a)  # the reader keeps a SEC project
+        self.project_a.delete()
+        row = push_error_model().objects.get()
+        self.assertIsNone(row.jira_project_id)
+        self.client.force_login(self.reader)
+        self.assertEqual([], self.row_ids(self.client.get(self.errors_url())))
+        self.client.force_login(self.admin)
+        self.assertEqual([row.id], self.row_ids(self.client.get(self.errors_url())))
+
+    def test_archived_targets_are_hidden(self):
+        archived = self.finding(self.asset_a, "Archived")
+        kept = self.finding(self.asset_a, "Kept")
+        engagement = self.tests[self.asset_a.pk].engagement
+        self.record(archived)
+        self.record(kept)
+        hooks.jira_push_failed("JiraError HTTP 400", engagement, kind="push_failed")
+        rows = push_error_model().objects
+        self.client.force_login(self.admin)
+        Finding.objects.filter(id=archived.id).update(archived_at=timezone.now())
+        self.assertEqual({rows.get(finding=kept).id, rows.get(engagement=engagement).id},
+                         set(self.row_ids(self.client.get(self.errors_url()))))
+        self.assertEqual("2", self.total_errors_cell(self.client.get(reverse("pro_connectors_downstream"))))
+        # Archiving the engagement hides its own row and its findings' rows
+        Engagement.objects.filter(id=engagement.id).update(archived_at=timezone.now())
+        self.assertEqual([], self.row_ids(self.client.get(self.errors_url())))
+        self.assertEqual(3, rows.count())
+
+    def test_messages_are_escaped(self):
+        self.record(self.finding(self.asset_a, "Hostile"), message="JiraError HTTP 400 <script>alert(1)</script>")
+        self.client.force_login(self.reader)
+        response = self.client.get(self.errors_url())
+        self.assertNotContains(response, "<script>alert(1)</script>")
+        self.assertContains(response, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+    def test_downstream_nav_follows_the_jira_view_permission(self):
+        def leaves(user):
+            request = RequestFactory().get(self.errors_url())
+            request.user, request.session, request.resolver_match = user, {}, resolve(self.errors_url())
+            nav = shell_services.build_nav(request)
+            nodes = [node for section in nav["sections"] for node in section["items"]]
+            while any(node.get("children") for node in nodes):
+                nodes = [child for node in nodes for child in (node.get("children") or [node])]
+            return {node["key"]: node for node in nodes}
+
+        self.assertFalse(self.reader.is_staff)
+        reader_nav = leaves(self.reader)
+        self.assertIn("downstream", reader_nav)  # a non-staff user holding dojo.view_jira_instance
+        self.assertTrue(reader_nav["downstream"]["active"])
+        self.assertNotIn("downstream", leaves(self.no_page))
 
     def test_total_errors_matches_the_table(self):
         for index in range(3):
@@ -397,3 +595,20 @@ class JiraPushErrorRbacTest(RbacShadowMixin, JiraErrorsWorld, RbacWorld, DojoTes
         self.assertEqual([push_error_model().objects.get(finding=visible).id], self.row_ids(response))
         self.client.force_login(self.outsider)
         assert_denied(self, self.client.get(self.errors_url()))
+
+    def test_engagement_rows_need_engagement_view_not_product_view(self):
+        engagement = self.engagements[self.a1.pk]
+        hooks.jira_push_failed("JiraError HTTP 400", engagement, kind="push_failed")
+        row = push_error_model().objects.get(engagement=engagement)
+        # A custom role granting Product_View on A1 but not Engagement_View
+        asset_only = Role.objects.create(name="jerr Asset Viewer Only")
+        RolePermission.objects.create(role=asset_only, permission=Permissions.Product_View)
+        viewer = Dojo_User.objects.create(username="jerrrbac-asset-only")
+        viewer.user_permissions.add(Permission.objects.get(codename="view_jira_instance"))
+        Product_Member.objects.create(product=self.a1, user=viewer, role=asset_only)
+        self.client.force_login(viewer)
+        response = self.client.get(self.errors_url())
+        self.assertEqual(200, response.status_code)  # the asset's Jira project is viewable
+        self.assertEqual([], self.row_ids(response))
+        self.client.force_login(self.viewer)  # the built-in Reader grants Engagement_View
+        self.assertEqual([row.id], self.row_ids(self.client.get(self.errors_url())))

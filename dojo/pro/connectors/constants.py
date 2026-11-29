@@ -192,6 +192,8 @@ class JiraPushOperation(models.TextChoices):
 JIRA_ERROR_USER_MESSAGE_MAX = 500
 JIRA_ERROR_ORIGINAL_MESSAGE_MAX = 4000
 JIRA_ERRORS_PER_PAGE = 25
+# JIRA_Project.project_key's max_length
+JIRA_PROJECT_KEY_MAX = 200
 
 
 class TicketState(models.TextChoices):

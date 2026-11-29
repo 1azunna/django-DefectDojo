@@ -2195,6 +2195,18 @@ Jira receiver (two-way sync) are not part of it and stay unbuilt.
   `log_jira_generic_alert`) are not recorded; any `JIRA_Issue` save, including a webhook update, clears the target's
   rows. No retry action (Pro has none).
 - **Tests:** `unittests/pro/test_connectors_jira_errors.py` (the six named tests and the extras listed in PROGRESS.md).
+- **Review fixes (2026-11-29):** rows tied only to a Jira project are visible to who may view that project's asset
+  (`Product_View`) or engagement (`Engagement_View`), and to superusers once the project is deleted; the errors page
+  answers 404 unless the viewer may see a live `JIRA_Project` of that instance and key. Engagement rows need
+  `Engagement_View`, finding groups `Finding_Group_View`; archived targets are hidden (`dojo.pro.archived`). The rail's
+  Downstream item follows `dojo.view_jira_instance`. Sanitizing also strips NUL and redacts Authorization /
+  Proxy-Authorization / Cookie / Set-Cookie values, session cookies, credential-named keys quoted or not, any URL
+  userinfo and `settings.ADDITIONAL_HEADERS` values, with or without an instance. Clearing rule: a `JIRA_Issue` save
+  clears its target's rows unless it was made while handling the inbound Jira webhook (pghistory context url, else the
+  current request) or is a reassignment (`update_fields` within finding, finding_group, engagement); a manual link
+  still clears. Failures without an instance or project key are not stored; `pro_conn_jira_err_unique` (nulls equal,
+  migration `pro_connectors.0013_jira_push_error_unique`) keeps one row per target and error under concurrency; the
+  model is in the Pro admin, read-only. No retention purge (owner question open).
 
 ## Smart Upload and Unassigned Findings
 

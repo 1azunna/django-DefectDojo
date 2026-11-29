@@ -280,7 +280,9 @@ def _connect() -> NavSection:
         NavItem("upstream", _("Upstream"), "fa-cloud-arrow-down", ("pro_connectors_upstream",), visible=_admin,
                 hub_label=_("Upstream Connectors"), hub_elsewhere=True,
                 description=_("The scanners and tools findings are pulled in from.")),
-        NavItem("downstream", _("Downstream"), "fa-cloud-arrow-up", ("pro_connectors_downstream",), visible=_admin,
+        # The Downstream page's own check (dojo.pro.connectors.downstream.VIEW_PERMISSION)
+        NavItem("downstream", _("Downstream"), "fa-cloud-arrow-up", ("pro_connectors_downstream",),
+                visible=lambda ctx: ctx.config("dojo.view_jira_instance"),
                 active_for=("pro_connectors_downstream_jira_errors",),
                 hub_label=_("Downstream Connectors"), hub_elsewhere=True,
                 description=_("The issue trackers findings are pushed out to.")),

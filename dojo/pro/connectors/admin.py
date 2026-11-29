@@ -7,6 +7,7 @@ from dojo.pro.connectors.models import (
     DownstreamTicket,
     IssueTrackerAssignment,
     IssueTrackerMapping,
+    JiraPushError,
     McpServiceSettings,
     UpstreamConnector,
     UpstreamOperation,
@@ -97,3 +98,20 @@ class DownstreamErrorAdmin(admin.ModelAdmin):
     list_display = ("id", "mapping", "error_type", "code", "timestamp")
     list_filter = ("error_type", "code")
     raw_id_fields = ("mapping", "finding", "finding_group")
+
+
+@admin.register(JiraPushError)
+class JiraPushErrorAdmin(admin.ModelAdmin):
+    # Read-only: rows are written by the OSS Jira helper's hook and cleared by successful pushes
+    list_display = ("id", "jira_instance", "project_key", "operation", "error_type", "code", "attempts", "timestamp")
+    list_filter = ("error_type", "operation")
+    raw_id_fields = ("finding", "finding_group", "engagement", "jira_instance", "jira_project")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

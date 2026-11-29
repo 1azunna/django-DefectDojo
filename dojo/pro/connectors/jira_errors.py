@@ -4,28 +4,41 @@ Jira push errors: OSS Jira push failures, kept where Pro shows them (connectors-
 Recording. ``dojo.jira.helper.log_jira_alert`` and ``log_jira_cannot_be_pushed_reason`` each carry one ``Pro:`` line
 (owner decision 2026-11-29) that calls ``dojo.pro.hooks.jira_push_failed``; the connectors app registers
 ``record_push_failure`` there. One ``JiraPushError`` row is kept per target (finding, finding group or engagement),
-Jira instance and project key, operation, error type and code: a repeat raises its attempt count and refreshes its
-message and timestamp instead of adding a row, so an ineligible finding that is pushed on every save does not flood
-the table. The message is stripped of credentials (the instance's password and its Basic header, header dumps, and
-everything Diagnostics' ``redact_text`` masks) and bounded before it is stored.
+Jira instance and project key, operation, error type and code (a database constraint, nulls equal): a repeat raises
+its attempt count and refreshes its message and timestamp instead of adding a row, so an ineligible finding that is
+pushed on every save does not flood the table, and two workers recording the same error at once end with one row.
+A failure with no Jira instance or project key is not stored: no page could show it. The message is sanitized (see
+``sanitize``) and bounded before it is stored.
 
-Clearing. When the OSS helper saves a ``JIRA_Issue`` (it does so once Jira created or updated the issue),
-``clear_for_issue`` deletes the rows of that issue's finding, finding group or engagement.
+Clearing. A ``JIRA_Issue`` save clears the rows of its finding, finding group or engagement only when it reflects a
+successful outbound push: the OSS helper saves the issue after Jira created or updated it (and when a user links an
+existing issue). Two saves are not that and clear nothing: saves made while handling the inbound Jira webhook (the
+pghistory context, or the current request, is a ``web_hook`` / ``jira_web_hook`` route), and reassignments
+(``update_fields`` limited to finding, finding_group and engagement).
 
-Reading. ``authorized_errors(user)`` holds the rows of the findings, finding groups and engagements the user may view,
-plus the rows tied to no target (a failure of the project itself), which anyone who may open the page sees.
+Reading. ``authorized_errors(user)`` holds the rows of live findings (``Finding_View``), finding groups
+(``Finding_Group_View``) and engagements (``Engagement_View``) the user may view, and the rows tied only to a Jira
+project whose asset (``Product_View``) or engagement (``Engagement_View``) the user may view; archived targets are
+hidden (``dojo.pro.archived``). A project row whose ``JIRA_Project`` was deleted is visible to superusers only.
+``authorized_projects`` is the page's own gate: the errors page answers 404 unless the viewer may see a
+``JIRA_Project`` of that instance and key.
 """
 from __future__ import annotations
 
 import base64
 import logging
 import re
+from urllib.parse import urlsplit
 
-from django.db import transaction
+import crum
+from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Q
+from django.urls import Resolver404, resolve
 from django.utils import timezone
 
 from dojo.authorization.roles_permissions import Permissions
+from dojo.pro.archived import live, live_q
 from dojo.pro.connectors.constants import (
     JIRA_ERROR_ORIGINAL_MESSAGE_MAX,
     JIRA_ERROR_USER_MESSAGE_MAX,
@@ -54,15 +67,42 @@ _KNOWN = (
     ("jira instance could not be connected", DownstreamErrorType.VENDOR, "error_connection"),
     ("Failed to find a jira issue template", DownstreamErrorType.INTERNAL, "error_template"),
 )
+# Header values, wherever they appear (a dict repr, a quoted proxy echo, a raw header line): everything up to the next
+# quote or line end
+_HEADER_VALUE = re.compile(r"(?i)\b(proxy-authorization|authorization|set-cookie|cookie)([\"']?\s*[:=]\s*)([\"']?)"
+                           r"([^\"'\r\n]*)")
+# Session cookies (JSESSIONID, PHPSESSID, ASP.NET_SessionId, connect.sid, Atlassian's session and XSRF tokens)
+_SESSION_COOKIE = re.compile(r"(?i)\b(jsessionid|phpsessid|asp\.net_sessionid|connect\.sid|"
+                             r"[a-z0-9_.\-]{0,40}session[a-z0-9_.\-]{0,40}|atlassian\.xsrf\.token)=([^;\s\"',&]+)")
+# A credential-named key, quoted or not, then : or = and a quoted or bare value (JSON, Python reprs, query strings)
+_CREDENTIAL_NAME_PATTERN = (r"[a-z0-9_.\-]{0,40}(?:password|passwd|passphrase|pwd|secret|token|api[_\-]?key|access[_\-]?key|"
+               r"private[_\-]?key|session[_\-]?id|credentials?)[a-z0-9_.\-]{0,40}")
+_KEY_VALUE = re.compile(r"(?i)([\"']?)\b(" + _CREDENTIAL_NAME_PATTERN + r")\1(\s*[:=]\s*)"
+                        r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s,;&}\])]+)")
+# Any userinfo in a URL: user:password@ and a single token@
+_USERINFO = re.compile(r"(?<=://)[^/\s@]+(?=@)")
+# Webhook routes (dojo/jira/urls.py): a JIRA_Issue saved while handling one reflects Jira's change, not a push
+WEBHOOK_URL_NAMES = frozenset({"web_hook", "web_hook_secret", "jira_web_hook", "jira_web_hook_secret"})
+REASSIGNMENT_FIELDS = frozenset({"finding", "finding_group", "engagement"})
 
 
 def sanitize(text, secrets=()) -> str:
-    """The text without header dumps, the given secrets or anything credential-shaped; not yet truncated."""
-    lines = [line for line in str(text or "")[:MAX_INPUT].splitlines() if not _HEADER_LINE.search(line)]
-    clean = "\n".join(lines)
-    for secret in secrets:
+    """
+    The text without NUL characters, the jira client's header dumps, the given secrets and the values of
+    ``settings.ADDITIONAL_HEADERS``, header values (Authorization, Proxy-Authorization, Cookie, Set-Cookie), session
+    cookies, credential-named key/value pairs (quoted or not), URL userinfo, and whatever Diagnostics'
+    ``redact_text`` masks; not yet truncated. Works without a Jira instance.
+    """
+    raw = str(text or "")[:MAX_INPUT].replace("\x00", "")
+    clean = "\n".join(line for line in raw.splitlines() if not _HEADER_LINE.search(line))
+    extra = tuple(str(value) for value in (getattr(settings, "ADDITIONAL_HEADERS", None) or {}).values())
+    for secret in (*secrets, *extra):
         if secret and len(secret) >= 4:
             clean = clean.replace(secret, REDACTED)
+    clean = _HEADER_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{REDACTED}", clean)
+    clean = _SESSION_COOKIE.sub(lambda m: f"{m.group(1)}={REDACTED}", clean)
+    clean = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}{REDACTED}", clean)
+    clean = _USERINFO.sub(REDACTED, clean)
     clean, _ = redact_text(clean)
     return clean.strip()
 
@@ -151,16 +191,48 @@ def record_push_failure(error, obj, *, kind: str) -> None:
         "project_key": (project.project_key or "")[:200] if project is not None else "",
         "operation": _operation(obj, finding, group, engagement), "error_type": error_type, "code": code[:64],
     }
+    if instance is None or not key["project_key"]:
+        return  # no page could show it: the errors page is per Jira instance and project key
     now = timezone.now()
     if JiraPushError.objects.filter(**key).update(attempts=F("attempts") + 1, timestamp=now, **values):
         return
-    JiraPushError.objects.create(**key, **values, first_seen=now, timestamp=now)
+    try:
+        with transaction.atomic():
+            JiraPushError.objects.create(**key, **values, first_seen=now, timestamp=now)
+    except IntegrityError:
+        # Another worker inserted the same error since the update above (pro_conn_jira_err_unique)
+        JiraPushError.objects.filter(**key).update(attempts=F("attempts") + 1, timestamp=now, **values)
 
 
-def clear_for_issue(sender, instance, *, raw=False, **kwargs) -> None:
-    """post_save of JIRA_Issue: the target's push went through, so its errors are cleared. Never raises."""
+def _from_jira_webhook() -> bool:
+    """Whether the current save happens while handling the inbound Jira webhook (pghistory context, else request)."""
+    url = ""
+    try:
+        from pghistory import runtime  # noqa: PLC0415 -- the context of the request or task being run
+
+        context = getattr(runtime._tracker, "value", None)  # pghistory has no public getter
+        url = str((getattr(context, "metadata", None) or {}).get("url") or "")
+    except Exception:  # a pghistory change must not break the save
+        url = ""
+    if not url:
+        url = getattr(crum.get_current_request(), "path_info", "") or ""
+    if not url:
+        return False
+    try:
+        return resolve(urlsplit(url).path).url_name in WEBHOOK_URL_NAMES
+    except Resolver404:
+        return False
+
+
+def clear_for_issue(sender, instance, *, raw=False, update_fields=None, **kwargs) -> None:
+    """
+    post_save of JIRA_Issue: clears the target's errors when the save reflects a successful outbound push (see the
+    module docstring: inbound webhook saves and reassignments clear nothing). Never raises.
+    """
     if raw:
         return
+    if update_fields is not None and set(update_fields) <= REASSIGNMENT_FIELDS:
+        return  # reassign_jira_issue_to_finding: the issue moved, nothing was pushed
     target = Q()
     if instance.finding_id:
         target |= Q(finding_id=instance.finding_id)
@@ -173,29 +245,56 @@ def clear_for_issue(sender, instance, *, raw=False, **kwargs) -> None:
     from dojo.pro.connectors.models import JiraPushError  # noqa: PLC0415 -- app registry
 
     try:
+        if _from_jira_webhook():
+            return  # Jira told us about its issue; whether our pushes work is unknown
         with transaction.atomic():
             JiraPushError.objects.filter(target).delete()
     except Exception:
         log_error(logger, "Pro could not clear the Jira push errors of JIRA_Issue %s", instance.pk)
 
 
-def authorized_errors(user):
-    """The rows ``user`` may see: their finding, finding group or engagement is viewable, or they have no target."""
+def _visible(user):
+    """(finding ids, finding group ids, viewable asset ids, engagement ids) ``user`` may see, all live."""
     from dojo.finding.queries import get_authorized_findings  # noqa: PLC0415 -- app registry
     from dojo.finding_group.queries import get_authorized_finding_groups  # noqa: PLC0415 -- app registry
-    from dojo.pro.connectors.models import JiraPushError  # noqa: PLC0415 -- app registry
+    from dojo.models import Engagement, Test  # noqa: PLC0415 -- app registry
     from dojo.product.queries import get_authorized_products  # noqa: PLC0415 -- app registry
 
-    findings = get_authorized_findings(Permissions.Finding_View, user=user).order_by().values("id")
-    groups = get_authorized_finding_groups(Permissions.Finding_Group_View, user=user).order_by().values("id")
-    products = get_authorized_products(Permissions.Product_View, user).order_by().values("id")
-    no_finding = Q(finding__isnull=True)
-    no_group = Q(finding_group__isnull=True)
-    return JiraPushError.objects.filter(
-        Q(finding__in=findings)
-        | (no_finding & Q(finding_group__in=groups))
-        | (no_finding & no_group & Q(engagement__product__in=products))
-        | (no_finding & no_group & Q(engagement__isnull=True)))
+    findings = live(get_authorized_findings(Permissions.Finding_View, user=user)).order_by().values("id")
+    groups = (get_authorized_finding_groups(Permissions.Finding_Group_View, user=user)
+              .filter(live_q(Test, "test__")).order_by().values("id"))
+    products = live(get_authorized_products(Permissions.Product_View, user)).order_by().values("id")
+    # Engagement_View, not Product_View: an RBAC role can grant one without the other
+    engagement_products = live(get_authorized_products(Permissions.Engagement_View, user)).order_by().values("id")
+    engagements = live(Engagement.objects.filter(product__in=engagement_products)).order_by().values("id")
+    return findings, groups, products, engagements
+
+
+def authorized_errors(user):
+    """The rows ``user`` may see (see the module docstring)."""
+    from dojo.pro.connectors.models import JiraPushError  # noqa: PLC0415 -- app registry
+
+    findings, groups, products, engagements = _visible(user)
+    no_finding, no_group, no_engagement = (Q(finding__isnull=True), Q(finding_group__isnull=True),
+                                           Q(engagement__isnull=True))
+    project_only = no_finding & no_group & no_engagement
+    condition = (Q(finding__in=findings)
+                 | (no_finding & Q(finding_group__in=groups))
+                 | (no_finding & no_group & Q(engagement__in=engagements))
+                 | (project_only & (Q(jira_project__product__in=products)
+                                    | Q(jira_project__engagement__in=engagements))))
+    if getattr(user, "is_superuser", False):
+        condition |= project_only & Q(jira_project__isnull=True)
+    return JiraPushError.objects.filter(condition)
+
+
+def authorized_projects(user, instance, project_key: str):
+    """The live ``JIRA_Project`` rows of ``instance`` and ``project_key`` whose asset or engagement ``user`` sees."""
+    from dojo.jira.models import JIRA_Project  # noqa: PLC0415 -- app registry
+
+    _findings, _groups, products, engagements = _visible(user)
+    return JIRA_Project.objects.filter(jira_instance=instance, project_key=project_key).filter(
+        Q(product__in=products) | Q(engagement__in=engagements))
 
 
 def errors_for(instance, project_key: str, user):

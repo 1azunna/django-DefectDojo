@@ -546,6 +546,13 @@ class JiraPushError(models.Model):
         indexes = [
             models.Index(fields=("jira_instance", "project_key", "-timestamp"), name="pro_conn_jira_err_idx"),
         ]
+        # One open row per target and error, nulls equal, so concurrent workers merge into it (record_push_failure)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("finding", "finding_group", "engagement", "jira_instance", "project_key", "operation",
+                        "error_type", "code"),
+                nulls_distinct=False, name="pro_conn_jira_err_unique"),
+        ]
 
     def __str__(self):
         return f"{self.code}: {self.user_message[:60]}"

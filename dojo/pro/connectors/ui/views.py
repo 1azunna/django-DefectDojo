@@ -38,6 +38,7 @@ from dojo.pro.connectors.constants import (
     DELETE_PERMISSION,
     DOWNSTREAM_CHANGE_PERMISSION,
     JIRA_ERRORS_PER_PAGE,
+    JIRA_PROJECT_KEY_MAX,
     MINIMUM_SEVERITY_CHOICES,
     OPERATION_STATUS_TAGS,
     RECORD_STATE_DESCRIPTIONS,
@@ -468,6 +469,9 @@ def downstream_jira_errors(request, iid, key):
     for the findings, finding groups and engagements the viewer may see; paginated, GET only, writes nothing.
     """
     instance = get_object_or_404(JIRA_Instance, id=iid)
+    # Only a key the viewer may see a Jira project for: a tampered or another asset's key answers 404
+    if len(key) > JIRA_PROJECT_KEY_MAX or not jira_errors.authorized_projects(request.user, instance, key).exists():
+        raise Http404
     rows = jira_errors.errors_for(instance, key, request.user)
     search = (request.GET.get("q") or "").strip()[:200]
     if search:
