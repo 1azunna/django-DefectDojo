@@ -2317,12 +2317,7 @@ Jira receiver (two-way sync) are not part of it and stay unbuilt.
   (hierarchy, reports, filters, metrics). Disregarded findings are removed, not remembered: uploading the same scan
   again brings them back.
 
-**Current state.** Not built. Sidebar: `NavItem("import.smart_upload", ..., locked=True)` in
-`dojo/pro/shell/navigation.py`; no Unassigned Findings item. The OSS scan types are `Nexpose Scan`, `Nuclei Scan`,
-`Nmap Scan`, `OpenVAS Parser`, `OpenVAS Parser v2`, `Qualys Scan`, `Tenable Scan` and `Qualys Infrastructure Scan
-(WebGUI XML)` (`dojo/tools/*/parser.py`). The importer override (`IngestImporter`, `IngestReImporter`) arrives
-with [Universal Parser](#universal-parser) in `dojo/pro/ingest/importers.py`, on the `ParserOverrideMixin` of
-`dojo/pro/connectors/importers.py`.
+**Current state.** Built (P9 9.1, 2026-11-29); see "Built as" below.
 
 **Build.**
 1. `dojo/pro/ingest/models.py`:
@@ -2395,6 +2390,86 @@ with [Universal Parser](#universal-parser) in `dojo/pro/ingest/importers.py`, on
   closes the asset's other Smart Upload findings.
 - Serialisation drops parser extras that are not model fields (request/response pairs, attached files); list the
   dropped attributes in the upload's `record_event` detail rather than losing them silently.
+
+
+**Owner decision (2026-11-29).** Unrouted (unassigned) findings are kept 30 days, then purged by a nightly beat task in
+the single Pro `CELERY_BEAT_SCHEDULE.update` block (idempotent, bounded batches, skipped in read-only mode). This
+replaces Build step 6's 90-day proposal. Build step 7 (do existing asset endpoints or locations count as assignments?)
+has no owner answer: the conservative option is built (explicit assignments only, the spec's proposal and Pro's
+behaviour) and the question stays open.
+
+**Pro reference, captured read-only on 2026-11-29** (Pro demo 3.5.200, `/ui/smart-upload/import` and
+`/ui/smart-upload/findings`; every non-GET request aborted except the sign-in POST; the demo admin's language was
+Spanish): the import page is one card, "Smart Upload for Infrastructure Scans", with Scan File*, Scan Date, Scan Type*
+("Select a scan type"), Tags, Minimum Severity* (Info), Version, Branch Tag, Commit Hash, Build ID, Group By ("Select
+grouping"), Active and Verified (checked), Close Old Findings (unchecked) and a full-width Submit. Unassigned Findings
+is a table (keyword search, saved views, Columns, 10 per page) with columns ID, Severity, Unassigned Finding, Date,
+Reporter, File, Test Type, Endpoints, Status, Description, fed by `GET /api/vue/unassigned_findings/` (fields id,
+title, description, date, severity, reporter, file, test_type, endpoints[{endpoint}], status). Selecting rows shows
+"N selected" with Assign to a new Asset, Assign to an existing Asset and Disregard selected findings. The rail item
+"Unassigned Findings" has a list icon and sits between Smart Upload and Universal Importer.
+
+**Built as (P9 9.1).**
+- App: the existing `pro_ingest` (migration `0002_smart_upload`), no new `INSTALLED_APPS` line. Models
+  `SmartUpload`, `UnassignedFinding` (adds `severity_order` and a unique `fingerprint`), `HostAssignment` as in Build
+  step 1. The business logic is `dojo/pro/ingest/smart_upload.py` (kept apart from the Universal Parser's
+  `services.py`), the tasks `dojo/pro/ingest/tasks.py`.
+- Upload: `start_smart_upload` needs `pro_ingest.add_smartupload` and accepts Pro's eight OSS scan types or an active
+  Universal Parser definition (Pro-only, owner decision 9.2). It refuses a file over the import limit (the smaller of
+  `DD_SCAN_FILE_MAX_SIZE` and 50 MB), an empty file and any NUL byte (text reports only, so UTF-16 files are refused),
+  stores the file under `pro_smart_upload/` with a random name (the user's file name is kept as text; the Tenable
+  parser reads its extension), and dispatches `run_smart_upload(id, force_async=True)` on commit.
+- Task (ProTask): claims a queued upload once under a row lock (a re-delivered task does nothing), re-checks that the
+  uploader is active and still holds `add_smartupload`, re-reads the file with the same caps, parses it with the OSS
+  parser and a transient unsaved Test (or the Universal Parser's `MappedParser` and its caps), refuses more than
+  100,000 findings, drops findings below Minimum Severity, and deletes the stored file in every outcome.
+- Host and splitting: a finding's host is the host of its URL locations or endpoints (the name the parser chose,
+  else its IP address), lower-cased, without a trailing dot or IPv6 brackets. A finding found on several hosts (Nmap
+  merges one open port across hosts) is split into one part per host, each with that host's locations; parts with no
+  host travel with every copy, or alone with host "".
+- Routing: every asset with a `HostAssignment` for the host gets a copy. Per asset, inside its own transaction,
+  `route` re-checks the uploader's `Import_Scan_Result`, refuses an archived asset, Smart Upload engagement or test
+  (after the permission check), finds or creates the engagement "Smart Upload" through
+  `AutoCreateContextManager.get_or_create_engagement` (CI/CD, locked per product), and reimports into the newest test
+  titled with the scan type (`reimport_scan(..., reimporter_class=IngestReImporter, close_old_findings=<the upload's
+  option>)`) or imports a new one (`import_scan(..., importer_class=IngestImporter, test_title=scan_type)`), with the
+  findings rebuilt from their payload through a `PreParsed` parser that otherwise behaves as the scan type's own.
+  Anything refused, failed or unmatched is stored as `UnassignedFinding` rows (bulk upsert on the fingerprint, which
+  excludes the finding date: uploading the same scan again stores nothing new, moves the rows to the newest upload
+  and restarts their retention).
+- Event: one `record_event(source=import, operation="smart_upload")` per upload with the parsed, routed and
+  unassigned counts, the number of refused targets and the names of parser attributes serialisation dropped
+  (`unsaved_files`, request/response pairs); it names no asset.
+- Assign: `assign(ids, user, product=... | new_asset_name=..., organization=...)` needs
+  `pro_ingest.view_unassignedfinding`, at most 500 ids, and is all or nothing. An existing asset needs import
+  permission (missing and hidden assets get one answer; archived is reported only once authorized); a new asset needs
+  `Product_Type_Add_Product` on a live organization and a free name, and the import permission is re-checked on it.
+  It records the selected hosts as assignments of the asset, imports per scan type and upload with
+  `close_old_findings=False` (a selection is not a whole scan) and deletes the rows. Disregard needs
+  `pro_ingest.delete_unassignedfinding`.
+- Retention: `purge_unassigned_findings` (ProTask, beat `pro-ingest-purge-unassigned` at 03:15) deletes rows older
+  than 30 days in batches of 1000, then uploads older than 30 days that no row refers to (with any file a failed run
+  left).
+- Pages: `smart-upload/import` (`pro_smart_upload`), `smart-upload/findings` (`pro_unassigned_findings`, 50 per
+  page, keyword, test type and host filters, Pro's columns with Host in place of Endpoints, the selection toolbar and
+  the three dialogs), `smart-upload/findings/assign` and `smart-upload/findings/disregard` (POST only). The asset and
+  organization choices come from `get_authorized_products(Import_Scan_Result)` and
+  `get_authorized_product_types(Product_Type_Add_Product)`, live only, so a hidden asset is never named. Templates
+  `pro/ingest/smart_upload.html` and `pro/ingest/unassigned_findings.html`, script `dojo/js/pro/smart_upload.js`.
+- Navigation: `import.smart_upload` unlocked (gated on `pro_ingest.add_smartupload`) and `import.unassigned`
+  ("Unassigned Findings", `fa-list-ul`, Pro's list icon rather than the spec's `fa-inbox`, gated on
+  `pro_ingest.view_unassignedfinding`) right after it.
+- Tests: `unittests/pro/test_ingest_smart_upload.py`, the eleven Done-when tests plus routing and precedence,
+  splitting, per-target permission and archive re-checks, idempotency, caps, the task's own checks, purge, views,
+  navigation and RBAC mode.
+- Deviations: Smart Upload has no API (the spec asks for none); Pro's saved views, Columns picker and 10/25/50 page
+  sizes are not built; Status shows the finding's Active flag; the Host column replaces Pro's Endpoints list; the
+  spec's Add Findings integration that 9.2 deferred is not part of this section and is not built. Compared with the
+  Pro captures (light and dark) by eye only: same card, fields, columns, toolbar actions and rail position; Pro's Info
+  tag is a grey pill, here the fork's `severity_css` style shared with the other Pro tables.
+- Owner question (open): should hosts an asset already has as endpoints or locations count as assignments? Today
+  they do not; the alternative seeds `HostAssignment` lookups from the asset's endpoint and location hosts the
+  uploader can import into.
 
 ## Connector Field Mappings
 
@@ -2756,7 +2831,7 @@ against a Pro-licensed instance, so neither is offered here.
   distributed with the open-source build." and the import, reimport and findings-export curl examples. The user's
   token is never rendered.
 - Navigation: `NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",))`
-  after Smart Upload and before Universal Parser (this fork has no Unassigned Findings item). Deviation: the item is
+  after Smart Upload and Unassigned Findings (since P9 9.1) and before Universal Parser. Deviation: the item is
   labelled "External Tools", the page's own title, not Pro's "Universal Importer", because the Universal Importer is
   not on the page; "universal importer" is a palette keyword. Pro's account-menu link is not added: that menu is in the
   OSS `base.html`.
