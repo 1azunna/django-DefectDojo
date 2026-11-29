@@ -18,7 +18,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from rest_framework.authtoken.models import Token
@@ -30,6 +30,7 @@ from dojo.engagement.queries import get_authorized_engagements
 from dojo.models import Development_Environment, Engagement
 from dojo.pro.archived import live
 from dojo.pro.connectors import downstream, egress, imports, services
+from dojo.pro.connectors import external_tools as tool_registry
 from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
     CHANGE_PERMISSION,
@@ -524,6 +525,31 @@ def add_findings_options(request):
                  .values_list("name", flat=True)[:NAME_LIST_LIMIT])
         return JsonResponse({"assets": list(names)})
     return JsonResponse({"error": _("Pass organization or asset.")}, status=400)
+
+
+# --------------------------------------------------------------------------------------------------
+# External Tools
+# --------------------------------------------------------------------------------------------------
+
+def _optional_url(name):
+    # api_v2_key is routed only while DD_API_TOKENS_ENABLED is on
+    try:
+        return reverse(name)
+    except NoReverseMatch:
+        return None
+
+
+@login_required
+@require_GET
+def external_tools(request):
+    """DefectDojo-maintained tools for this instance, from a static registry; no outbound request, no token shown."""
+    return render(request, "pro/connectors/external_tools.html", {
+        "tools": tool_registry.registered_tools(),
+        "api_key_url": _optional_url("api_v2_key"),
+        "api_docs_url": _optional_url("swagger-ui_oa3"),
+        "placeholder_token": tool_registry.PLACEHOLDER_TOKEN,
+        "placeholder_url": tool_registry.PLACEHOLDER_URL,
+    })
 
 
 # --------------------------------------------------------------------------------------------------

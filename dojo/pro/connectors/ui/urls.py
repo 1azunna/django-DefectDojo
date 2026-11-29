@@ -52,6 +52,7 @@ urlpatterns = [
          downstream_views.assignment_delete, name="pro_connectors_downstream_assignment_delete"),
     path("import", views.add_findings, name="pro_add_findings"),
     path("import/options", views.add_findings_options, name="pro_add_findings_options"),
+    path("external-tools", views.external_tools, name="pro_external_tools"),
     path("ai/mcp-service", views.mcp_service, name="pro_mcp_service"),
     # Token-authenticated (no session). <base>/mcp is the anchored Pro: LOGIN_EXEMPT_URLS line in settings.dist.py;
     # both slash forms are routed because APPEND_SLASH would redirect a POST to the missing one.

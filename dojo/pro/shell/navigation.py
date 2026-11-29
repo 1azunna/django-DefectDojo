@@ -298,6 +298,10 @@ def _connect() -> NavSection:
         NavItem("import", _("Import"), "fa-upload", children=(
             NavItem("import.add_findings", _("Add Findings"), "fa-upload", ("pro_add_findings",), keywords=("import", "scan", "upload")),
             NavItem("import.smart_upload", _("Smart Upload"), "fa-wand-magic-sparkles", locked=True),
+            # Pro's "Universal Importer" item opens its External Tools page; this fork lists only DefectDojo-maintained
+            # tools there (Pro's binaries are not distributed), so the item carries the page's own name.
+            NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",),
+                    keywords=("universal importer", "cli", "ci/cd", "github action", "mcp", "api")),
             NavItem("import.universal_parser", _("Universal Parser"), "fa-globe", locked=True),
         )),
     ))

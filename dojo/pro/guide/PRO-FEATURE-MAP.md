@@ -98,7 +98,7 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Connect | Diagnostics | `/ui/diagnostics/all` | — | Built with deviations | diagnostics `pro_diagnostics` (diagnostics/ui/urls.py:6); nav (nav:199) | prioritization.md:569 | It is unclear whether failed imports are covered (`diagnostics.tasks.record_import_event` exists). |
 | Connect | Import › Add Findings | `/ui/import` | — | Built with deviations | `pro_add_findings` (connectors/ui/urls.py:53-54); nav (nav:201) | connectors-import.md:2279 | Asynchronous Add Findings is missing (decision IG:186). |
 | Connect | Import › Smart Upload and Unassigned Findings | `/ui/smart-upload/import`, `/ui/smart-upload/findings` | `smart_upload` | Locked/stub in fork | nav `import.smart_upload` locked (nav:202) | connectors-import.md:2036; IG:184 (open) | — |
-| Connect | Import › Universal Importer (External Tools) | `/ui/external-tools` | — | Missing | — | connectors-import.md:2317; IG:187 (open) | It is also linked from Pro's account menu. |
+| Connect | Import › Universal Importer (External Tools) | `/ui/external-tools` | — | Built with deviations (P9 9.3) | `external-tools` (`pro_external_tools`), `dojo/pro/connectors/external_tools.py`, `pro/connectors/external_tools.html`, nav `import.external_tools` | connectors-import.md "External Tools page"; IG:187 (decided 2026-11-29) | Lists only DefectDojo-maintained, openly available tools (REST API import/export, GitHub Action, MCP Server), never Pro's binaries. The rail item is labelled "External Tools", not "Universal Importer"; Pro's account-menu link is not added (OSS `base.html`). |
 | Connect | Import › Universal Parser (list and 3-step wizard) | `/ui/universal-parser/all`, `/new` | `universal_parser` | Locked/stub in fork | nav `import.universal_parser` locked (nav:203) | connectors-import.md:1703; IG:182 (open) | — |
 
 ### 1.5 Act
@@ -501,7 +501,7 @@ P8 is complete: 8.1-8.6 are all built, each with the deviations its PROGRESS row
 |---|---|---|---|
 | 9.1 | Smart Upload and Unassigned Findings (connectors-import.md:2036) | L | IG:184 |
 | 9.2 | Universal Parser (connectors-import.md:1703) | XL | IG:182 |
-| 9.3 | External Tools page (connectors-import.md:2317) | S | IG:187 |
+| 9.3 | External Tools page (connectors-import.md "External Tools page"). **Done with deviations**: DefectDojo-maintained tools only (REST API import/export, GitHub Action, MCP Server) from a static registry; no versions or downloads; rail item "External Tools" after Smart Upload | S | IG:187 (decided 2026-11-29) |
 | 9.4 | Messaging connectors beyond OSS channels: SNS, Opsgenie, PagerDuty, and the `notify.sns` node (connectors-import.md:2224). **Done with deviations** for SNS (connectors-import.md "Amazon SNS messaging connector and `notify.sns` (P9 9.4)"): access keys only (no role or instance credentials), Location is the Test Connection region, the node's topic is a plain Topic ARN field and it has a Subject; Opsgenie and PagerDuty stay not available (Q14: later, on demand) | M | Q14 |
 | 9.5 | Ticket Routing via Jira, Jira push errors, Two-Way Sync (connectors-import.md:1860-1991) | M | IG:183 |
 
@@ -717,3 +717,11 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
 - **Stale pre-0268 membership rows:** snapshot all, delete those `authorized_users` does not back, cap any kept row
   at Reader. Switch-over runs from the initializer after `migrate` and by hand through a management command, never in
   `ready()`; until it has run, only superusers have object access (fails closed).
+
+## Owner answers (2026-11-29)
+
+- **External Tools page (P9 9.3, IG:187): DefectDojo-maintained tools only.** The page lists only clients and tools
+  DefectDojo itself maintains and that are openly available, with no third-party community import clients, so the
+  page never vouches for third-party code. Pro's binaries (Universal Importer, DefectDojo CLI) are proprietary Pro
+  artifacts and are never shipped or linked. Each listed tool was checked against its public repository; the sources
+  and dates are in connectors-import.md "External Tools page".

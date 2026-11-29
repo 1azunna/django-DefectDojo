@@ -84,7 +84,7 @@ from the vendors' public API references; each fetcher is checked against a recor
 | [Amazon SNS messaging connector and `notify.sns` (P9 9.4)](#amazon-sns-messaging-connector-and-notifysns-p9-94) | P9 | M | Connector framework (downstream integrators); Triage Engine egress | no (Q14, Q18) |
 | [Messaging Alerts](#messaging-alerts) | P3 | M | `dojo/pro/rules`; Slack and Teams destinations need "Slack and Microsoft Teams egress" (`rules-engine.md`, P1, no owner decision) | no |
 | [Asynchronous Add Findings](#asynchronous-add-findings) | P3 | M | — | yes: where queued scan files are stored and for how long |
-| [External Tools page](#external-tools-page) | P3 | S | — | yes: whether to list third-party OSS import clients |
+| [External Tools page](#external-tools-page) | P3 | S | — | answered 2026-11-29: DefectDojo-maintained tools only |
 
 Shared vocabulary used below: **connector user** = `op.requested_by or connector.created_by` (scheduled runs act
 as the creator, exactly as `services._run_sync` does today); **configuration permission** = the model permissions
@@ -2534,7 +2534,7 @@ darwin/arm64, linux/386, linux/amd64, linux/arm64, windows/386, windows/amd64, w
 priority: int, versions: [{version, release_notes: str|null, release_date: ISO, platforms: [{id: int, platform:
 str}]}]}]}`. Empty state: "No external tools available to download." The binaries are proprietary Pro artifacts.
 
-**Current state.** Not built; no sidebar item.
+**Current state.** Built (P9 9.3, 2026-11-29); see "Built as" below.
 
 **Build.**
 1. `dojo/pro/ingest/ui/views.py` `external_tools` (login required, GET) at `external-tools` →
@@ -2556,6 +2556,56 @@ str}]}]}]}`. Empty state: "No external tools available to download." The binarie
 
 **Watch for.**
 - Do not link to or mirror Pro's binaries or their download endpoint.
+
+**Owner decision (2026-11-29).** The page lists only tools DefectDojo itself maintains and that are openly available,
+so it never vouches for third-party code: no third-party community import clients (Build step 2 is answered "no"),
+and never Pro's proprietary binaries or downloads.
+
+**Pro reference, captured read-only on 2026-11-29** (`/ui/external-tools` on the Pro demo, 3.5.200; every non-GET
+request aborted except the sign-in POST): breadcrumb "External Tools"; two cards, Universal Importer
+(`fa-file-arrow-up`) and DefectDojo CLI (terminal icon), each with its description and a versions accordion (0.0.16
+"Released on Apr. 21, 2026" open, eight platform links; 0.0.15 back to 0.0.9 collapsed); sidebar Import › Universal
+Importer between Unassigned Findings and Universal Parser. This repository's own docs
+(`docs/content/import_data/pro/specialized_import/external_tools.md`) say both binaries are Pro-only and work only
+against a Pro-licensed instance, so neither is offered here.
+
+**Tools checked (2026-11-29, against the public GitHub organization `DefectDojo` and each repository):**
+
+| Tool | Source | Listed | Why |
+|---|---|---|---|
+| REST API import/export (this application) | https://github.com/DefectDojo/django-DefectDojo (BSD-3-Clause); docs https://docs.defectdojo.com/automation/api/api-v2-docs/ | yes | The open-source way to do the Universal Importer's and CLI's jobs (Build step 1). |
+| DefectDojo GitHub Action | https://github.com/DefectDojo/defectdojo-action (BSD-3-Clause; release v1.0.0 published 2026-10-26, tag `v1.0.0` → commit `19cdb2252df096dde1757c6c4e13158dda922311`) | yes | README: "The official GitHub Action for DefectDojo", works with Pro or Community Edition. |
+| DefectDojo MCP Server | https://github.com/DefectDojo/defectdojo-mcp (BSD-3-Clause; release v0.1.0 published 2026-11-11; PyPI package `defectdojo-mcp-server`, author DefectDojo Inc) | yes | README: "official open-source MCP server", works with open-source DefectDojo 2.x and 3.x. |
+| Universal Importer, DefectDojo CLI | Pro downloads | no | Proprietary Pro binaries (see above). |
+| `DefectDojo/agent-skills` | GitHub | no | "Requires DefectDojo Pro". |
+| `DefectDojo/defectdojo_api` | GitHub (MIT) | no | Not maintained: last push 2023-02-24. |
+| `DefectDojo/defectdojo-java-client` | GitHub | no | No licence; last push 2021-08-30. |
+| `DefectDojo/Burp-Plugin` | GitHub | no | Archived. |
+| `DefectDojo/godojo`, `DefectDojo/earlylight`, `DefectDojo/homebrew-tap` | GitHub | no | An installer and a detector engine (and its Homebrew tap), not clients for getting findings in or out. |
+
+**Built as (P9 9.3).**
+- Registry: `dojo/pro/connectors/external_tools.py`, a static tuple (`TOOLS`) checked by `validate_tools` on every
+  render: maintainer must be DefectDojo, the repository must be `https://github.com/DefectDojo/<repo>`, and every link
+  plain https with no credentials; anything else raises. No outbound request and no release lookup: versions are not
+  shown.
+- View: `external_tools` in `dojo/pro/connectors/ui/views.py` (login required, GET only) at `external-tools` →
+  `pro_external_tools`, template `pro/connectors/external_tools.html`. It lives in the connectors app (next to Add
+  Findings) instead of a new `dojo/pro/ingest` app, which would need an `INSTALLED_APPS` line in an OSS file.
+- Page: an info callout that the examples use the placeholders `YOUR_API_KEY` and `https://defectdojo.example.com`,
+  with links to the user's API key page (`api_v2_key`, omitted while API tokens are disabled) and the API docs
+  (`swagger-ui_oa3`); then one card per tool with Pro's card header (icon and name), our own description, Maintained
+  by DefectDojo, licence, what it works with, Repository and Documentation links, and an accordion of setup snippets
+  (first open) in place of Pro's versions accordion. The REST API card carries the callout "Pro CLI binaries are not
+  distributed with the open-source build." and the import, reimport and findings-export curl examples. The user's
+  token is never rendered.
+- Navigation: `NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",))`
+  after Smart Upload and before Universal Parser (this fork has no Unassigned Findings item). Deviation: the item is
+  labelled "External Tools", the page's own title, not Pro's "Universal Importer", because the Universal Importer is
+  not on the page; "universal importer" is a palette keyword. Pro's account-menu link is not added: that menu is in the
+  OSS `base.html`.
+- Tests: `unittests/pro/test_ingest_external_tools.py` (the four named tests plus POST refused, https-only links, the
+  registry's DefectDojo-only rule and its refusals, escaping, the nav item, and a query count that does not grow with
+  data).
 
 ## Deliberately not planned
 

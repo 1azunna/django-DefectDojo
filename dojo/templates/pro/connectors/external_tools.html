@@ -1,0 +1,48 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}connectors-external-tools{% endblock %}
+{% block pro_icon %}fa-solid fa-file-arrow-up{% endblock %}
+{% block pro_title %}{% trans "External Tools" %}{% endblock %}
+{% block pro_subtitle %}{% trans "DefectDojo-maintained tools that send scan results to this instance and read findings back." %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+    <div class="dd-alert dd-alert--info" id="pro-external-tools-token">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <p class="m-0">{% blocktrans with token=placeholder_token url=placeholder_url %}Every example uses {{ token }} and {{ url }} as placeholders: replace them with your API key and this instance's address.{% endblocktrans %}
+            {% if api_key_url %}<a href="{{ api_key_url }}">{% trans "Get your API key" %}</a>.{% else %}{% trans "REST API tokens are disabled on this instance (DD_API_TOKENS_ENABLED), so these tools cannot authenticate." %}{% endif %}
+            {% if api_docs_url %}<a href="{{ api_docs_url }}">{% trans "Browse the API documentation" %}</a>.{% endif %}</p>
+    </div>
+    {% for tool in tools %}
+    <section class="dd-card" id="pro-external-tool-{{ tool.key }}" aria-labelledby="pro-external-tool-{{ tool.key }}-title">
+        <div class="dd-card__header items-center">
+            <h2 class="dd-card__title flex items-center gap-2" id="pro-external-tool-{{ tool.key }}-title"><i class="{{ tool.icon }} text-[color:var(--dd-link)]" aria-hidden="true"></i> {{ tool.name }}</h2>
+        </div>
+        <div class="dd-card__body flex flex-col gap-3">
+            <p class="m-0">{{ tool.description }}</p>
+            <div class="flex flex-wrap items-center gap-2 text-sm">
+                <span class="dd-tag dd-tag--blue">{% trans "Maintained by" %} {{ tool.maintainer }}</span>
+                <span class="dd-tag dd-tag--neutral">{{ tool.license }}</span>
+                <span class="text-text-muted">{{ tool.works_with }}</span>
+            </div>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                <a href="{{ tool.repository_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-github" aria-hidden="true"></i> {% trans "Repository" %} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>
+                <a href="{{ tool.docs_url }}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book" aria-hidden="true"></i> {% trans "Documentation" %} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>
+            </div>
+            {% if tool.note %}<div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><p class="m-0">{{ tool.note }}</p></div>{% endif %}
+            <div class="flex flex-col rounded-lg border border-border">
+                {% for snippet in tool.snippets %}
+                <details class="pro-external-tools__item{% if not forloop.last %} border-b border-border{% endif %}"{% if forloop.first %} open{% endif %}>
+                    <summary class="cursor-pointer px-4 py-3 font-semibold text-sm">{{ snippet.label }}</summary>
+                    <div class="px-4 pb-4">
+                        <pre class="pro-external-tools__code font-mono text-sm m-0 p-3 rounded-lg border border-border overflow-x-auto">{{ snippet.code }}</pre>
+                    </div>
+                </details>
+                {% endfor %}
+            </div>
+        </div>
+    </section>
+    {% empty %}
+    <div class="dd-empty"><p class="dd-empty__text">{% trans "No external tools available." %}</p></div>
+    {% endfor %}
+</div>
+{% endblock %}
