@@ -23,6 +23,12 @@ own evidence.
 ``record_scan_report`` is the third: for a scan type an app registered (``register_scan_report_types``), it keeps the
 uploaded report's bytes (at most MAX_SCAN_REPORT_BYTES) for the event, which the importer does not keep otherwise.
 
+``jira_push_failed`` is called from the two ``Pro:`` lines in ``dojo/jira/helper.py`` (``log_jira_alert`` and
+``log_jira_cannot_be_pushed_reason``, owner decision 2026-11-29): the handler an app registered
+(``register_jira_push_failed``; the connectors app's ``jira_errors.record_push_failure``) records the failure for the
+Jira push errors view. It returns None and never raises, so the OSS helper's return values and exceptions are
+unchanged; with no handler registered it returns at once.
+
 ``follow_renames_and_moves`` is the call site in ``AutoCreateContextManager.process_import_meta_data_from_dict``
 (Imports Follow Renames and Moves): the resolver an app registered (``register_import_name_resolver``; the hierarchy
 app's ``identity.follow_renames_and_moves``) may rewrite the import's names to current ones before any lookup.
@@ -36,6 +42,8 @@ from datetime import datetime
 
 import crum
 from django.db import transaction
+
+from dojo.pro.safe_logging import log_error
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +320,30 @@ def _run_risk_handlers(product_ids: list[int]) -> None:
                 handler(product_ids)
         except Exception:
             logger.exception("Pro risk-recalculated handler %r failed for %d product(s)", handler, len(product_ids))
+
+
+_jira_push_failed_handlers: list[Callable[..., None]] = []
+
+
+def register_jira_push_failed(handler: Callable[..., None]) -> None:
+    if handler not in _jira_push_failed_handlers:
+        _jira_push_failed_handlers.append(handler)
+
+
+def jira_push_failed(error, obj, *, kind: str) -> None:
+    """
+    Report a failed OSS Jira push of ``obj`` (``kind`` "push_failed" or "cannot_be_pushed") to the registered
+    handlers. Each runs inline, in its own savepoint, so a failing handler is rolled back alone, logged without the
+    exception's text (it may carry the message being recorded), and never reaches the OSS caller.
+    """
+    if not _jira_push_failed_handlers:
+        return
+    for handler in tuple(_jira_push_failed_handlers):
+        try:
+            with transaction.atomic():
+                handler(error, obj, kind=kind)
+        except Exception:
+            log_error(logger, "Pro Jira push failure handler %r failed", handler)
 
 
 _import_name_resolver: Callable[[dict], None] | None = None

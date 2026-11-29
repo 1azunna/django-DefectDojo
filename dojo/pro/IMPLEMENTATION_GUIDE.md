@@ -180,7 +180,7 @@ feature becomes buildable once its row has an answer; build exactly what the ans
 | [GitLab security reports (fork-only)](guide/connectors-import.md#gitlab-security-reports-fork-only) | P2 | build a fork-only GitLab findings connector (Pro's catalog has none) | |
 | [Later connectors](guide/connectors-import.md#later-connectors) | P3 | which catalog entries come next, and in what order | |
 | [Universal Parser](guide/connectors-import.md#universal-parser) | P2 | whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types | |
-| [Jira push errors](guide/connectors-import.md#jira-push-errors) | P2 | approve two `Pro:` lines in `dojo/jira/helper.py` | |
+| [Jira push errors](guide/connectors-import.md#jira-push-errors) | P2 | approve two `Pro:` lines in `dojo/jira/helper.py` | Approved (2026-11-29): two marked `Pro:` lines in `dojo/jira/helper.py`, the first lines of `log_jira_alert` and `log_jira_cannot_be_pushed_reason`, record failed Jira pushes for the Pro error view; OSS behaviour off that path is unchanged. Scope: Jira push errors only; Ticket Routing via Jira and the Jira receiver (two-way sync) have no decision and are not built. Built in P9 9.5 (connectors-import.md "Jira push errors", "Built as"). |
 | [Smart Upload and Unassigned Findings](guide/connectors-import.md#smart-upload-and-unassigned-findings) | P2 | retention of unrouted findings; whether existing asset endpoints count as assignment rules | |
 | [Connector Field Mappings](guide/connectors-import.md#connector-field-mappings) | P3 | apply to connector syncs only, or to every import of the scan type | |
 | [Asynchronous Add Findings](guide/connectors-import.md#asynchronous-add-findings) | P3 | where queued scan files are stored and for how long | |

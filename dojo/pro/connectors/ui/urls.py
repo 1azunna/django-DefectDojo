@@ -24,6 +24,8 @@ urlpatterns = [
     path("connections/downstream", views.downstream_view, name="pro_connectors_downstream"),
     path("connections/downstream/settings", downstream_views.settings_toggle, name="pro_connectors_downstream_settings"),
     path("connections/downstream/push", downstream_views.push, name="pro_connectors_downstream_push"),
+    path("connections/downstream/jira/<int:iid>/mapping/<str:key>/errors", views.downstream_jira_errors,
+         name="pro_connectors_downstream_jira_errors"),
     path("connections/downstream/<slug:type_>/all", downstream_views.instances,
          name="pro_connectors_downstream_instances"),
     path("connections/downstream/<slug:type_>/new", downstream_views.connector_new,

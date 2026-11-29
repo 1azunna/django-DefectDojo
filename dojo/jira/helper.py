@@ -672,6 +672,7 @@ def log_jira_generic_alert(title, description):
 
 def log_jira_alert(error, obj):
     """Creates a notification for JIRA errors when handling a specific (finding/group/epic) object"""
+    importlib.import_module("dojo.pro.hooks").jira_push_failed(error, obj, kind="push_failed")  # Pro: Jira push errors view
     create_notification(
         event="jira_update",
         title="Error pushing to JIRA " + "(" + truncate_with_dots(prod_name(obj), 25) + ")",
@@ -684,6 +685,7 @@ def log_jira_alert(error, obj):
 
 def log_jira_cannot_be_pushed_reason(error, obj):
     """Creates an Alert for GUI display  when handling a specific (finding/group/epic) object"""
+    importlib.import_module("dojo.pro.hooks").jira_push_failed(error, obj, kind="cannot_be_pushed")  # Pro: Jira push errors view
     create_notification(
         event="jira_update",
         title="Error pushing to JIRA " + "(" + truncate_with_dots(prod_name(obj), 25) + ")",

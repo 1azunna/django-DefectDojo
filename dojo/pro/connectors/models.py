@@ -26,6 +26,12 @@ Downstream ticketing (generic, so every ticketing integrator of ``downstream_reg
 ``IssueTrackerAssignment``  which asset or engagement a mapping serves, and whether pushes are automatic.
 ``DownstreamTicket``        the link between a finding (or finding group) and its vendor ticket.
 ``DownstreamError``         one failed push, shown in the mapping's errors table.
+
+OSS Jira (``dojo.jira``) keeps its own configuration; only its failures are recorded here:
+
+``JiraPushError``           one OSS Jira push failure per target (finding, finding group or engagement) and error,
+                            with its attempt count; recorded through ``dojo.pro.hooks.jira_push_failed`` (the two
+                            ``Pro:`` lines in ``dojo/jira/helper.py``) and deleted once the target's push succeeds.
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ from dojo.pro.connectors.constants import (
     DownstreamAuthType,
     DownstreamErrorType,
     Engine,
+    JiraPushOperation,
     LocationStatus,
     OperationStatus,
     OperationTrigger,
@@ -506,6 +513,39 @@ class DownstreamError(models.Model):
     class Meta:
         ordering = ("-timestamp", "-id")
         indexes = [models.Index(fields=("mapping", "-timestamp"), name="pro_conn_ds_error_idx")]
+
+    def __str__(self):
+        return f"{self.code}: {self.user_message[:60]}"
+
+
+class JiraPushError(models.Model):
+    # The target: a finding, a finding group or an engagement (an epic); none for a failure tied only to the project
+    finding = models.ForeignKey("dojo.Finding", null=True, blank=True, on_delete=models.CASCADE, related_name="+")
+    finding_group = models.ForeignKey("dojo.Finding_Group", null=True, blank=True, on_delete=models.CASCADE,
+                                      related_name="+")
+    engagement = models.ForeignKey("dojo.Engagement", null=True, blank=True, on_delete=models.CASCADE,
+                                   related_name="+")
+    jira_instance = models.ForeignKey("dojo.JIRA_Instance", null=True, blank=True, on_delete=models.CASCADE,
+                                      related_name="+")
+    jira_project = models.ForeignKey("dojo.JIRA_Project", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+")
+    # Kept apart from jira_project: the errors page groups by instance and project key, as Pro's mappings do
+    project_key = models.CharField(max_length=200, blank=True, default="")
+    operation = models.CharField(max_length=16, choices=JiraPushOperation.choices, default=JiraPushOperation.PUSH)
+    error_type = models.CharField(max_length=16, choices=DownstreamErrorType.choices, blank=True, default="")
+    code = models.CharField(max_length=64, blank=True, default="")
+    # Credentials removed and bounded (JIRA_ERROR_USER_MESSAGE_MAX / JIRA_ERROR_ORIGINAL_MESSAGE_MAX)
+    user_message = models.CharField(max_length=500, blank=True, default="")
+    original_message = models.TextField(blank=True, default="")
+    attempts = models.PositiveIntegerField(default=1)
+    first_seen = models.DateTimeField(default=timezone.now)
+    timestamp = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ("-timestamp", "-id")
+        indexes = [
+            models.Index(fields=("jira_instance", "project_key", "-timestamp"), name="pro_conn_jira_err_idx"),
+        ]
 
     def __str__(self):
         return f"{self.code}: {self.user_message[:60]}"

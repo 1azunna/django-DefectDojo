@@ -1,0 +1,44 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}connectors-downstream-jira-errors{% endblock %}
+{% block pro_icon %}fa-brands fa-jira{% endblock %}
+{% block pro_title %}{% blocktrans with name=project_key %}{{ name }} Issue Tracker Mapping Errors{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with label=instance_label %}Failed pushes to the Jira connector {{ label }}. Each row is one finding, finding group or engagement and error; a push that later succeeds clears it.{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<section class="dd-card" aria-labelledby="pro-jira-errors-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-jira-errors-title"><i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-warn);" aria-hidden="true"></i> {% trans "Total Errors" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ page.paginator.count }}</span></h2>
+        <form method="get" class="dd-card__actions" role="search">
+            {% if error_type %}<input type="hidden" name="error_type" value="{{ error_type }}">{% endif %}
+            <label class="dd-input-icon" style="width: 16rem;"><span class="sr-only">{% trans "Search by message" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" name="q" value="{{ search }}" class="dd-input dd-input--sm" placeholder="{% trans 'Search by message' %}"></label>
+        </form>
+    </div>
+    <div class="dd-card__body flex flex-col gap-3">
+        <nav class="flex flex-wrap items-center gap-2 text-sm" aria-label="{% trans 'Error Type' %}">
+            <span class="text-text-muted">{% trans "Error Type" %}:</span>
+            <a class="dd-tag {% if not error_type %}dd-tag--blue{% else %}dd-tag--neutral{% endif %}" href="?{% if search %}q={{ search|urlencode }}{% endif %}"{% if not error_type %} aria-current="true"{% endif %}>{% trans "Any" %}</a>
+            {% for value, name in error_types %}<a class="dd-tag {% if error_type == value %}dd-tag--blue{% else %}dd-tag--neutral{% endif %}" href="?error_type={{ value }}{% if search %}&q={{ search|urlencode }}{% endif %}"{% if error_type == value %} aria-current="true"{% endif %}>{{ name }}</a>{% endfor %}
+        </nav>
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Finding" %}</th><th scope="col">{% trans "Finding Group" %}</th><th scope="col">{% trans "Error Type" %}</th><th scope="col">{% trans "Error Code" %}</th><th scope="col">{% trans "Message" %}</th><th scope="col">{% trans "Timestamp" %}</th></tr></thead>
+            <tbody>
+            {% for error in page.object_list %}
+                <tr>
+                    <td>{% if error.finding %}<a href="{% url 'view_finding' error.finding.id %}">{{ error.finding.title }}</a>{% elif error.engagement %}<span class="text-text-muted">{% trans "Engagement" %}:</span> <a href="{% url 'view_engagement' error.engagement.id %}">{{ error.engagement.product.name }} / {{ error.engagement.name }}</a>{% endif %}</td>
+                    <td>{% if error.finding_group %}<a href="{% url 'view_finding_group' error.finding_group.id %}">{{ error.finding_group.name }}</a>{% endif %}</td>
+                    <td>{{ error.get_error_type_display }}</td>
+                    <td class="font-mono text-sm">{{ error.code }}</td>
+                    <td>{{ error.user_message }}{% if error.original_message and error.original_message != error.user_message %}<details class="text-xs text-text-muted"><summary class="cursor-pointer">{% trans "Details" %}</summary><pre class="whitespace-pre-wrap m-0">{{ error.original_message }}</pre></details>{% endif %}</td>
+                    <td class="whitespace-nowrap">{{ error.timestamp|date:"DATETIME_FORMAT" }}{% if error.attempts > 1 %}<div class="text-xs text-text-muted" title="{% blocktrans with first=error.first_seen|date:'DATETIME_FORMAT' %}First failed {{ first }}{% endblocktrans %}">{% blocktrans count count=error.attempts %}{{ count }} attempt{% plural %}{{ count }} attempts{% endblocktrans %}</div>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with page=page param="page" extra=extra %}
+        {% else %}<p class="m-0 text-text-muted">{% trans "No integrator errors found." %}</p>{% endif %}
+    </div>
+</section>
+</div>
+{% endblock %}

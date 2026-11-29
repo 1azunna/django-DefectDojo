@@ -23,6 +23,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
 from dojo.pro.archived import live
+from dojo.pro.connectors import jira_errors
 from dojo.pro.connectors.constants import DOWNSTREAM_CHANGE_PERMISSION
 from dojo.pro.connectors.downstream_registry import BY_TYPE
 from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
@@ -144,6 +145,8 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
              .filter(Q(product__in=visible) | Q(engagement__product__in=visible))
              .annotate(position=Window(RowNumber(), partition_by=[F("jira_instance_id")], order_by=F("id").asc()))
              .filter(position__lte=MAPPINGS_SHOWN))
+    # Total Errors: the push errors the viewer may see, per instance and project key (Pro's mapping), in one query
+    error_counts = jira_errors.counts_by_project(user, [instance.id for instance in instances])
     for project in shown.select_related("product", "engagement__product").order_by("jira_instance_id", "id"):
         rows = mappings.setdefault(project.jira_instance_id, [])
         if len(rows) >= MAPPINGS_SHOWN:
@@ -159,7 +162,11 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
         else:
             continue
         rows.append({"kind": kind, "name": name, "url": url, "project_key": project.project_key,
-                     "push_all": project.push_all_issues, "enabled": project.enabled, "target": target})
+                     "push_all": project.push_all_issues, "enabled": project.enabled, "target": target,
+                     "errors": error_counts.get((project.jira_instance_id, project.project_key), 0),
+                     "errors_url": reverse("pro_connectors_downstream_jira_errors",
+                                           args=[project.jira_instance_id, project.project_key])
+                     if project.project_key else ""})
     result = []
     can_edit = user.is_superuser or user.is_staff
     for instance in instances:
@@ -171,6 +178,11 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
                                          "on an asset or an engagement to start pushing.")),
             Line(_plural(n_tickets, _("%(count)s Linked Ticket"), _("%(count)s Linked Tickets")), "fa-solid fa-ticket"),
         ]
+        n_errors = sum(n for (instance_id, _key), n in error_counts.items() if instance_id == instance.id)
+        if n_errors:
+            lines.append(Line(_plural(n_errors, _("%(count)s Error"), _("%(count)s Errors")),
+                              "fa-solid fa-triangle-exclamation", "danger",
+                              _("Pushes to this Jira instance failed. Total Errors on each mapping opens them.")))
         if not settings.enable_jira:
             lines.insert(0, Line(_("Jira Integration Is Turned Off"), "fa-solid fa-triangle-exclamation", "warn",
                                  _("Enable JIRA integration in System Settings: until then nothing is pushed to "

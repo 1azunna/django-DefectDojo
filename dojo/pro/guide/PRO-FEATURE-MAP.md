@@ -503,7 +503,7 @@ P8 is complete: 8.1-8.6 are all built, each with the deviations its PROGRESS row
 | 9.2 | Universal Parser (connectors-import.md:1703) | XL | IG:182 |
 | 9.3 | External Tools page (connectors-import.md "External Tools page"). **Done with deviations**: DefectDojo-maintained tools only (REST API import/export, GitHub Action, MCP Server) from a static registry; no versions or downloads; rail item "External Tools" after Smart Upload | S | IG:187 (decided 2026-11-29) |
 | 9.4 | Messaging connectors beyond OSS channels: SNS, Opsgenie, PagerDuty, and the `notify.sns` node (connectors-import.md:2224). **Done with deviations** for SNS (connectors-import.md "Amazon SNS messaging connector and `notify.sns` (P9 9.4)"): access keys only (no role or instance credentials), Location is the Test Connection region, the node's topic is a plain Topic ARN field and it has a Subject; Opsgenie and PagerDuty stay not available (Q14: later, on demand) | M | Q14 |
-| 9.5 | Ticket Routing via Jira, Jira push errors, Two-Way Sync (connectors-import.md:1860-1991) | M | IG:183 |
+| 9.5 | Ticket Routing via Jira, Jira push errors, Two-Way Sync (connectors-import.md:1860-1991). **Jira push errors done with deviations** (connectors-import.md "Jira push errors", "Built as"): two `Pro:` lines in `dojo/jira/helper.py` record OSS push failures in `pro_connectors.JiraPushError` (one row per target and error, with attempts; cleared when the push succeeds); Total Errors per Jira project key on Downstream Connectors and the errors page `connections/downstream/jira/<iid>/mapping/<key>/errors`, scoped to viewable findings; no retry (Pro has none); migration `pro_connectors.0012_jira_push_errors`. **Ticket Routing via Jira and Two-Way Sync: not built** (no owner decision; IG:201 for the receiver) | M | IG:183 (decided 2026-11-29 for push errors only) |
 
 ### Keep locked, or not applicable
 
@@ -719,6 +719,12 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
   `ready()`; until it has run, only superusers have object access (fails closed).
 
 ## Owner answers (2026-11-29)
+
+- **Jira push errors (P9 9.5, IG:183): two `Pro:` lines approved.** Two marked `Pro:` lines in OSS `dojo/jira/helper.py`
+  (the first lines of `log_jira_alert` and `log_jira_cannot_be_pushed_reason`) record failed Jira pushes for the Pro
+  error view; OSS behaviour off that path is unchanged. The decision covers Jira push errors only: Ticket Routing via
+  Jira (Pro's Jira connectors, mappings and assignments) and the Jira receiver / two-way sync (IG:201, "coexist with
+  or retire OSS `jira_web_hook`") still have no decision and are not built.
 
 - **External Tools page (P9 9.3, IG:187): DefectDojo-maintained tools only.** The page lists only clients and tools
   DefectDojo itself maintains and that are openly available, with no third-party community import clients, so the

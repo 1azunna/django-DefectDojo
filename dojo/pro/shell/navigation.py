@@ -281,6 +281,7 @@ def _connect() -> NavSection:
                 hub_label=_("Upstream Connectors"), hub_elsewhere=True,
                 description=_("The scanners and tools findings are pulled in from.")),
         NavItem("downstream", _("Downstream"), "fa-cloud-arrow-up", ("pro_connectors_downstream",), visible=_admin,
+                active_for=("pro_connectors_downstream_jira_errors",),
                 hub_label=_("Downstream Connectors"), hub_elsewhere=True,
                 description=_("The issue trackers findings are pushed out to.")),
         NavItem("authorization", _("Authorization"), "fa-key", children=(

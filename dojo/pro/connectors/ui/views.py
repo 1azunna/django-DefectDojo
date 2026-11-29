@@ -27,20 +27,23 @@ from dojo.authorization.authorization import user_has_configuration_permission, 
 from dojo.authorization.authorization_decorators import user_is_configuration_authorized
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
+from dojo.jira.models import JIRA_Instance
 from dojo.models import Development_Environment, Engagement
 from dojo.pro.archived import live
-from dojo.pro.connectors import downstream, egress, imports, services
+from dojo.pro.connectors import downstream, egress, imports, jira_errors, services
 from dojo.pro.connectors import external_tools as tool_registry
 from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
     CHANGE_PERMISSION,
     DELETE_PERMISSION,
     DOWNSTREAM_CHANGE_PERMISSION,
+    JIRA_ERRORS_PER_PAGE,
     MINIMUM_SEVERITY_CHOICES,
     OPERATION_STATUS_TAGS,
     RECORD_STATE_DESCRIPTIONS,
     RECORD_STATE_TAGS,
     VIEW_PERMISSION,
+    DownstreamErrorType,
     Engine,
     OperationType,
     RecordState,
@@ -454,6 +457,37 @@ def downstream_view(request):
         "can_switch": user_has_configuration_permission(request.user, DOWNSTREAM_CHANGE_PERMISSION),
         "groups": downstream.catalog_groups(request.user),
         "available_count": downstream.catalog_size(),
+    })
+
+
+@require_GET
+@user_is_configuration_authorized(downstream.VIEW_PERMISSION)
+def downstream_jira_errors(request, iid, key):
+    """
+    The push errors of one OSS Jira instance and project key (Pro's "<mapping> Issue Tracker Mapping Errors"), only
+    for the findings, finding groups and engagements the viewer may see; paginated, GET only, writes nothing.
+    """
+    instance = get_object_or_404(JIRA_Instance, id=iid)
+    rows = jira_errors.errors_for(instance, key, request.user)
+    search = (request.GET.get("q") or "").strip()[:200]
+    if search:
+        rows = rows.filter(user_message__icontains=search)
+    error_type = request.GET.get("error_type") or ""
+    if error_type and error_type in DownstreamErrorType.values:
+        rows = rows.filter(error_type=error_type)
+    else:
+        error_type = ""
+    rows = rows.select_related("finding", "finding_group", "engagement__product").order_by("-timestamp", "-id")
+    page = Paginator(rows, JIRA_ERRORS_PER_PAGE).get_page(request.GET.get("page"))
+    label = instance.configuration_name or str(instance.id)
+    add_breadcrumb(title=_("Downstream Connectors"), url=reverse("pro_connectors_downstream"), top_level=True,
+                   request=request)
+    add_breadcrumb(title=_("%(key)s Errors") % {"key": key}, request=request)
+    extra = "".join(f"&{name}={quote(value)}" for name, value in (("q", search), ("error_type", error_type)) if value)
+    return render(request, "pro/connectors/downstream_jira_errors.html", {
+        "instance": instance, "instance_label": label, "project_key": key, "page": page, "search": search,
+        "error_type": error_type, "extra": extra,
+        "error_types": [(value, name) for value, name in DownstreamErrorType.choices if value],
     })
 
 

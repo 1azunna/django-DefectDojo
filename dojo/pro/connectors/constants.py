@@ -178,6 +178,22 @@ class DownstreamErrorType(models.TextChoices):
     EMPTY = "", _("Empty")
 
 
+class JiraPushOperation(models.TextChoices):
+
+    """What the failed OSS Jira push was doing (Jira push errors)."""
+
+    CREATE = "create", _("Create Issue")
+    UPDATE = "update", _("Update Issue")
+    EPIC = "epic", _("Epic")
+    PUSH = "push", _("Push")
+
+
+# Bounds of a recorded Jira push error: the one-line message shown in the table, and the full sanitized text
+JIRA_ERROR_USER_MESSAGE_MAX = 500
+JIRA_ERROR_ORIGINAL_MESSAGE_MAX = 4000
+JIRA_ERRORS_PER_PAGE = 25
+
+
 class TicketState(models.TextChoices):
     OPEN = "open", _("Open")
     CLOSED = "closed", _("Closed")

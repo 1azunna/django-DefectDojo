@@ -1966,6 +1966,9 @@ builds its Scan Type choices from the OSS form.
 
 ## Ticket Routing: Jira connectors, mappings and assignments
 
+**Status (2026-11-29): pending owner decision, not built.** P9 9.5 built only [Jira push errors](#jira-push-errors);
+this section has no owner decision yet (PRO-FEATURE-MAP.md "Owner answers (2026-11-29)").
+
 **Pro reference.** Concepts: an Integration Instance (connector: label, location, credentials) has Issue Tracker
 Mappings (a vendor project plus severity and status mappings), each with Issue Tracker Assignments (one asset or one
 engagement each, saying how its findings are pushed).
@@ -2055,6 +2058,9 @@ when enforced) findings.
 
 ## Two-Way Sync card
 
+**Status (2026-11-29): pending owner decision, not built.** It depends on Ticket Routing and on the Jira receiver
+decision (IMPLEMENTATION_GUIDE.md "Jira receiver (two-way sync)": coexist with or retire OSS `jira_web_hook`).
+
 **Pro reference.** On the mappings page: card "Two-Way Sync" with an On/Off toggle and the text "Changes made to
 tickets in <Vendor> (closed, reopened, commented) come back to their Findings.", an "Open Receiver" link and a
 "Turn On Two-Way Sync" button. Turning it on needs the permission to add Triage Engine rules.
@@ -2139,6 +2145,56 @@ Nothing queryable records them. `dojo/pro/diagnostics` has `Source.JIRA`, `recor
 **Watch for.**
 - `log_jira_cannot_be_pushed_reason` runs on every push attempt of an ineligible finding; record one event per
   finding and code per hour (look up the latest matching event first) so the table does not flood.
+
+**Built as (P9 9.5, 2026-11-29).** Owner decision 2026-11-29 (IMPLEMENTATION_GUIDE.md row "Jira push errors";
+PRO-FEATURE-MAP.md "Owner answers (2026-11-29)"): the two `Pro:` lines are approved; Ticket Routing via Jira and the
+Jira receiver (two-way sync) are not part of it and stay unbuilt.
+- **Pro reference** (captured read-only on 2026-11-29; every non-GET request was aborted, only the sign-in POST was
+  sent): the demo has no Jira connector (`downstream/connectors/?integration_type=Jira` and
+  `downstream/issue_tracker_mappings/?integration=1` return `count: 0`), so the errors table was read from Pro's
+  bundle (`IntegratorErrorsList` in `AllIntegrationInstanceChildren-*.js`): dialog "%(name)s Issue Tracker Mapping
+  Errors" opened from a yellow `fa-triangle-exclamation` in the mapping's Total Errors cell (shown when the count is
+  above 0); columns Finding, Finding Group, Error Type, Error Code, Message, Timestamp; endpoint `downstream/errors`
+  (fields `finding`, `finding_group`, `error_type`, `code`, `user_message`, `original_message`, `timestamp`); error
+  types Broker, DefectDojo, Internal, Vendor, Empty; column filters per field; empty text "No integrator errors
+  found."; no retry action.
+- **OSS touch (the only two lines):** the first line of `log_jira_alert` and of `log_jira_cannot_be_pushed_reason` in
+  `dojo/jira/helper.py`: `importlib.import_module("dojo.pro.hooks").jira_push_failed(error, obj, kind="push_failed" |
+  "cannot_be_pushed")  # Pro: Jira push errors view` (the import is on the same line; `importlib` was already
+  imported). `dojo.pro.hooks.jira_push_failed` returns at once when no handler is registered, runs each handler in its
+  own savepoint, logs a failure without the exception's text and never raises, so the helper's return values,
+  exceptions and notifications are unchanged.
+- **Storage:** a side table instead of Diagnostics events: `pro_connectors.JiraPushError` (migration
+  `pro_connectors.0012_jira_push_errors`) with `finding` / `finding_group` / `engagement` (CASCADE), `jira_instance`
+  (CASCADE), `jira_project` (SET_NULL), `project_key`, `operation` (create, update, epic, push), `error_type` (Pro's
+  five), `code`, `user_message` (first line, at most 500 characters), `original_message` (at most 4,000),
+  `attempts`, `first_seen`, `timestamp`. A repeat of the same target, instance, project key, operation, type and code
+  adds an attempt and refreshes the message and timestamp instead of a row (this replaces "one event per finding
+  and code per hour"). When the OSS helper saves a `JIRA_Issue` (after Jira created or updated the issue), a
+  `post_save` receiver deletes the rows of its finding, finding group or engagement.
+- **Classification:** `cannot_be_pushed` is DefectDojo with the `can_be_pushed_to_jira` code (or
+  `error_in_finding_group` for the bulk edit's "already pushed as part of Finding Group"); a push failure is Vendor
+  with the HTTP status from `JiraError HTTP <status>`, else the code of a known OSS message
+  (`error_no_jira_configuration`, `error_no_jira_instance`, `error_connection`, `error_template`), else Empty.
+- **Sanitizing:** the jira client's `request headers =` / `response headers =` lines are dropped, the instance's
+  password and its Basic `user:password` value are replaced, and Diagnostics' `redact_text` masks the rest, before
+  truncation.
+- **Pages:** the Jira tile on Downstream Connectors gets an "N Errors" line and a Total Errors column on its mapping
+  rows (per instance and project key, the yellow triangle and the count link to the errors page, 0 otherwise); GET
+  `connections/downstream/jira/<int:iid>/mapping/<str:key>/errors` (`pro_connectors_downstream_jira_errors`,
+  `dojo.view_jira_instance` as the Downstream page) titled "<key> Issue Tracker Mapping Errors", Pro's six columns,
+  25 per page, a message search and Error Type chips. Rows are those of findings (`Finding_View`), finding groups
+  (`Finding_Group_View`) and engagements (asset `Product_View`) the viewer may see, plus rows tied to no target;
+  Total Errors counts the same set in one query. The rail keeps Downstream current on the errors page.
+- **Deviations:** a full page instead of Pro's dialog; open errors only (a success deletes them) instead of every
+  event within `RETENTION_DAYS`, and Diagnostics does not list them; attempts and first failure shown under the
+  timestamp; filters are a message search and Error Type chips instead of per-column menus; mapping rows are OSS
+  `JIRA_Project` rows (one per asset or engagement), so rows that share a project key show the same total; a
+  `log_jira_alert` from `get_jira_issue_from_jira` (a status read, not a push) and from attachments is recorded
+  too, since the hook sees only `(error, obj)`; epic failures (`add_epic` / `update_epic` use
+  `log_jira_generic_alert`) are not recorded; any `JIRA_Issue` save, including a webhook update, clears the target's
+  rows. No retry action (Pro has none).
+- **Tests:** `unittests/pro/test_connectors_jira_errors.py` (the six named tests and the extras listed in PROGRESS.md).
 
 ## Smart Upload and Unassigned Findings
 
