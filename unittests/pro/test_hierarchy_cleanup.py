@@ -3,8 +3,10 @@ Deeper Hierarchy Cleanup (P8 8.4; remediation-explorer.md "Deeper Hierarchy Clea
 that answered 404 not_available. h9 Possible Duplicates with its pairs, not copies and restore; the group and row name
 checks; labels and precision; shadow mode; the routes still not built.
 """
+import json
 from unittest.mock import patch
 
+from crum import get_current_user
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -12,9 +14,11 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from dojo.authorization import query_filters
 from dojo.models import Dojo_User, Engagement, Finding, Product, Product_Type, Test
 from dojo.pro.hierarchy import checks
 from dojo.pro.hierarchy.models import HierarchyCheckRun, HierarchyHealthSettings, HierarchySuggestion
+from dojo.pro.hierarchy.tasks import run_hierarchy_checks
 from dojo.pro.rbac.models import Product_Type_Member
 from dojo.pro.shell import services as shell
 from unittests.dojo_test_case import DojoTestCase
@@ -89,6 +93,93 @@ class DuplicateWorld(SuggestionMixin):
 
     def mark(self, user, suggestion, key, action="not_copies"):
         return self.post(user, f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/{action}/")
+
+    def hide_findings(self, user, *products):
+        """The findings of ``products`` are hidden from ``user`` (the assets stay visible), as an RBAC plugin."""
+        key = "finding.get_authorized_findings"
+        original = query_filters.get_auth_filter(key)
+        hidden = [p.id for p in products]
+
+        def restricted(permission, user=None, _original=original):
+            rows = _original(permission, user=user) if _original else Finding.objects.all().order_by("id")
+            acting = user if user is not None else get_current_user()
+            if acting is not None and acting.pk == hidden_from:
+                return rows.exclude(test__engagement__product_id__in=hidden)
+            return rows
+
+        hidden_from = user.pk
+        query_filters.register_auth_filter(key, restricted, override=True)
+        self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
+
+    def check_task(self):
+        """Check Now's task, run directly (Celery RULES: the dispatched function called by the test)."""
+        run = HierarchyCheckRun.objects.create(scope_type="organization", scope_id=self.dup.id)
+        return run_hierarchy_checks(run.id)
+
+    def reads(self, user, suggestion):
+        """Everything ``user`` reads about suggestions: each tab, the h9 detail, rows and a-b pair, the counts."""
+        found = {}
+        for tab in ("open", "applied", "dismissed"):
+            body = self.get(user, SUGGESTIONS, tab=tab, limit=100).json()
+            found[tab] = (body["count"], [(r["id"], r["check"], r["kind"], r["status"], r["assets_affected"],
+                                           json.dumps(r["params"], sort_keys=True)) for r in body["results"]])
+        base = f"{SUGGESTIONS}{suggestion.id}/"
+        for name, path in (("detail", base), ("rows", f"{base}rows/"),
+                           ("pair", f"{base}pairs/{self.key('dup-a', 'dup-b')}/")):
+            response = self.get(user, path)
+            body = response.json()
+            if isinstance(body, dict):
+                body = {k: v for k, v in body.items() if k not in {"updated_at", "last_seen_at", "status_changed_at"}}
+            found[name] = (response.status_code, json.dumps(body, sort_keys=True, default=str))
+        health = self.get(user, f"{API}health/").json()
+        found["health"] = (health["tabs"], health["open"], [s["id"] for s in health["top"]])
+        page = self.client_for(user).get(reverse("pro_advisor_hierarchy")).context
+        found["page"] = ([(t["key"], t["count"]) for t in page["tabs"]], page["open_count"], page["total"])
+        return found
+
+    def scenario(self, viewer, suggestion):
+        """Reads, a not_copies, Check Now, reads, a restore, Check Now, reads: what ``viewer`` gets back."""
+        ab = self.key("dup-a", "dup-b")
+        steps = [self.reads(viewer, suggestion)]
+        marked = self.mark(viewer, suggestion, ab)
+        steps.append((marked.status_code, json.dumps(self.shown(marked.json()), sort_keys=True)))
+        self.check_task()
+        steps.append(self.reads(viewer, suggestion))
+        restored = self.mark(viewer, suggestion, ab, "restore")
+        steps.append((restored.status_code, json.dumps(self.shown(restored.json()), sort_keys=True)))
+        self.check_task()
+        steps.append(self.reads(viewer, suggestion))
+        return steps
+
+    SHOWN = ("status", "params", "facts", "assets_affected", "confidence", "informational", "previewable",
+             "fallback_title", "fallback_rationale")
+
+    def shown(self, body):
+        return {key: body.get(key) for key in self.SHOWN} if isinstance(body, dict) and "status" in body else body
+
+    def assert_answers_do_not_depend_on_hidden_pairs(self, hide):
+        """
+        ``hide`` makes dup-e (asset or findings) hidden from the editor. Their answers are the same with the hidden
+        pairs a-e and b-e and without them (dup-e keeping one finding of its own); the admin's are not.
+        """
+        hide(self.editor, self.d["dup-e"])
+        self.check_task()
+        suggestion = self.one("h9", self.dup)
+        with_hidden = self.scenario(self.editor, suggestion)
+        admin_with = self.get(self.admin, f"{SUGGESTIONS}{suggestion.id}/").json()["params"]["count"]
+        model("HierarchyPairSuppression").objects.all().delete()
+        add_findings(self, self.d["dup-e"], ["only-e"])
+        Finding.objects.filter(test__engagement__product=self.d["dup-e"], hash_code__in=COMMON).update(active=False)
+        without_hidden = self.scenario(self.editor, suggestion)
+        self.assertEqual(len(with_hidden), len(without_hidden))
+        for step, (first, second) in enumerate(zip(with_hidden, without_hidden, strict=True)):
+            with self.subTest(step=step):
+                self.assertEqual(first, second)
+        # Nothing about the h9 suggestion reaches this viewer; the admin sees it change.
+        self.assertEqual(404, with_hidden[0]["detail"][0])
+        self.assertNotIn(suggestion.id, [row[0] for row in with_hidden[0]["open"][1]])
+        admin_without = self.get(self.admin, f"{SUGGESTIONS}{suggestion.id}/").json()["params"]["count"]
+        self.assertEqual((3, 1), (admin_with, admin_without))
 
 
 class DuplicateCheckTest(DuplicateWorld, DojoTestCase):
@@ -187,58 +278,30 @@ class DuplicateCheckTest(DuplicateWorld, DojoTestCase):
 
     def test_viewers_see_and_count_only_pairs_they_see_whole(self):
         suggestion = self.dup_suggestion()
+        hidden_pair, visible_pair = self.key("dup-a", "dup-e"), self.key("dup-a", "dup-b")
+        # A viewer who sees every asset and finding of the Organization sees all three pairs.
+        self.assertEqual(3, self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").json()["params"]["count"])
+        # Round 3 (review): missing one asset, the editor sees no h9 suggestion at all, not even the pair they see.
         self.hide(self.editor, self.d["dup-e"])
-        body = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").json()
-        self.assertEqual((1, 2), (body["params"]["count"], body["assets_affected"]))
-        self.assertEqual("1 pairs of assets in AH Dup Org may be copies of each other", body["fallback_title"])
-        rows = self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/rows/").json()
-        self.assertEqual([(self.key("dup-a", "dup-b"), "dup-a / dup-b")], [(r["id"], r["name"]) for r in rows["results"]])
-        self.assertNotIn("dup-e", str(rows))
-        hidden_pair = self.key("dup-a", "dup-e")
-        self.assertEqual(404, self.pair(self.editor, suggestion, hidden_pair).status_code)
-        self.assertEqual(404, self.mark(self.editor, suggestion, hidden_pair).status_code)
+        base = f"{SUGGESTIONS}{suggestion.id}/"
+        for path in (base, f"{base}rows/", f"{base}pairs/{hidden_pair}/", f"{base}pairs/{visible_pair}/"):
+            with self.subTest(path=path):
+                self.assertEqual(404, self.get(self.editor, path).status_code)
+        self.assertEqual(404, self.mark(self.editor, suggestion, visible_pair).status_code)
         self.assertFalse(model("HierarchyPairSuppression").objects.exists())
-        visible = self.pair(self.editor, suggestion, self.key("dup-a", "dup-b")).json()
-        self.assertEqual((1, 1, None, None), (visible["position"], visible["count"], visible["previous"],
-                                              visible["next"]))
-        # The admin sees all three.
-        self.assertEqual(3, self.get(self.admin, f"{SUGGESTIONS}{suggestion.id}/").json()["params"]["count"])
-        # Seeing no pair whole in an organization where they cannot see every asset, the suggestion is not theirs.
-        self.hide(self.editor, self.d["dup-e"], self.d["dup-a"])
-        self.assertEqual(404, self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").status_code)
         self.assertNotIn(suggestion.id, [s["id"] for s in self.get(self.editor, SUGGESTIONS, limit=100).json()["results"]])
+        self.assertEqual(3, self.get(self.admin, f"{SUGGESTIONS}{suggestion.id}/").json()["params"]["count"])
 
-    # ---- review fixes (P8 8.4 round 2) ------------------------------------------------------------------------
-
-    SHOWN = ("status", "params", "facts", "assets_affected", "confidence", "informational", "previewable",
-             "fallback_title", "fallback_rationale")
-
-    def shown(self, body):
-        return {key: body.get(key) for key in self.SHOWN}
+    # ---- review fixes (P8 8.4 rounds 2 and 3) ---------------------------------------------------------------
 
     def test_a_partial_viewer_learns_nothing_from_hidden_pairs_and_can_restore_what_they_marked(self):
-        # The editor cannot see dup-e: of the three pairs only a-b is theirs.
-        self.hide(self.editor, self.d["dup-e"])
-        suggestion = self.dup_suggestion()
-        ab = self.key("dup-a", "dup-b")
-        with_hidden = self.mark(self.editor, suggestion, ab)
-        self.assertEqual(200, with_hidden.status_code, with_hidden.content)
-        self.assertEqual(200, self.mark(self.admin, suggestion, ab, "restore").status_code)
-        # The same Organization with no hidden pair left (dup-e's findings closed): marking a-b answers the same.
-        Finding.objects.filter(test__engagement__product=self.d["dup-e"]).update(active=False)
-        self.run_checks("organization", self.dup.id)
-        self.assertEqual([ab], [p for p, _s, _j in self.stored_pairs(suggestion)])
-        without_hidden = self.mark(self.editor, suggestion, ab)
-        self.assertEqual(200, without_hidden.status_code, without_hidden.content)
-        self.assertEqual(self.shown(with_hidden.json()), self.shown(without_hidden.json()))
-        self.assertEqual(("open", 0), (without_hidden.json()["status"],
-                                       (without_hidden.json()["params"] or {}).get("count")))
-        # The pair they marked stays theirs: the suggestion, the pair and its restore.
-        self.assertEqual(200, self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").status_code)
-        self.assertEqual("not_copies", self.pair(self.editor, suggestion, ab).json()["status"])
-        restored = self.mark(self.editor, suggestion, ab, "restore")
-        self.assertEqual((200, "open", 1), (restored.status_code, restored.json()["status"],
-                                            restored.json()["params"]["count"]))
+        # Round 3 (review): h9 is shown only to viewers who see every asset and finding of the Organization, so a
+        # viewer missing one asset gets the same answers (none about h9) with or without hidden pairs, before and
+        # after Check Now; they cannot mark, so there is nothing of theirs to restore.
+        self.assert_answers_do_not_depend_on_hidden_pairs(self.hide)
+
+    def test_a_viewer_missing_findings_of_one_asset_learns_nothing_from_hidden_pairs(self):
+        self.assert_answers_do_not_depend_on_hidden_pairs(self.hide_findings)
 
     def test_suppressions_belong_to_their_organization(self):
         suggestion = self.dup_suggestion()
@@ -605,15 +668,20 @@ class CleanupRbacOnTest(PinnedRulesListenerMixin, RbacShadowMixin, RbacWorld, Do
         Product_Type_Member.objects.create(product_type=self.pt1, user=user, role=self.no_finding_view_role())
         Product_Member.objects.create(product=self.a1, user=user, role=role("Reader"))
         key = "-".join(str(i) for i in sorted((self.a1.id, self.a2.id)))
-        body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").json()
-        self.assertEqual((0, 0), (body["params"]["count"], body["assets_affected"]))
+        # Round 3 (review): h9 is for viewers who see every asset and finding of the Organization; missing findings
+        # of A2 and A3, this one sees no h9 suggestion, while still seeing the other suggestions.
+        self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").status_code)
         self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/").status_code)
         self.assertEqual(404, self.api_client(user).post(
             f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/not_copies/").status_code)
-        # With findings of A2 too, the A1-A2 pair is theirs.
+        listed = self.api_client(user).get(SUGGESTIONS, {"limit": 100}).json()["results"]
+        self.assertNotIn("h9", {row["check"] for row in listed})
+        # With findings of A2 only, still not every finding: no h9. With A3's too, all three pairs.
         Product_Member.objects.create(product=self.a2, user=user, role=role("Reader"))
+        self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").status_code)
+        Product_Member.objects.create(product=self.a3, user=user, role=role("Reader"))
         body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").json()
-        self.assertEqual((1, 2), (body["params"]["count"], body["assets_affected"]))
+        self.assertEqual((3, 3), (body["params"]["count"], body["assets_affected"]))
         self.assertEqual(200, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/").status_code)
 
     def test_a_custom_editor_role_without_asset_view_sees_only_pairs_of_assets_it_holds(self):
@@ -630,9 +698,14 @@ class CleanupRbacOnTest(PinnedRulesListenerMixin, RbacShadowMixin, RbacWorld, Do
         Product_Type_Member.objects.create(product_type=self.pt1, user=user, role=editor_role)
         for product in (self.a1, self.a2):
             Product_Member.objects.create(product=product, user=user, role=role("Reader"))
-        body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/")
-        self.assertEqual(200, body.status_code, body.content)
-        self.assertEqual((1, 2), (body.json()["params"]["count"], body.json()["assets_affected"]))
+        # Round 3 (review): A3 hidden, no h9 suggestion at all, not even its A1-A2 pair.
         hidden = "-".join(str(i) for i in sorted((self.a1.id, self.a3.id)))
-        self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{hidden}/").status_code)
-        self.assertNotIn("A3", str(self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/rows/").json()))
+        visible = "-".join(str(i) for i in sorted((self.a1.id, self.a2.id)))
+        base = f"{SUGGESTIONS}{suggestion.id}/"
+        for path in (base, f"{base}rows/", f"{base}pairs/{hidden}/", f"{base}pairs/{visible}/"):
+            with self.subTest(path=path):
+                self.assertEqual(404, self.api_client(user).get(path).status_code)
+        # Seeing A3 too, everything.
+        Product_Member.objects.create(product=self.a3, user=user, role=role("Reader"))
+        body = self.api_client(user).get(base)
+        self.assertEqual((200, 3), (body.status_code, body.json()["params"]["count"]))

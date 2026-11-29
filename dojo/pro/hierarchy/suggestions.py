@@ -30,7 +30,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.celery_dispatch import dojo_dispatch_task
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.finding.queries import get_authorized_findings
-from dojo.models import Product, Product_Type
+from dojo.models import Finding, Product, Product_Type
 from dojo.pro.archived import live
 from dojo.pro.hierarchy import checks, plans, queries
 from dojo.pro.hierarchy.models import (
@@ -172,6 +172,7 @@ class View:
         self._partial: dict[int, bool] = {}
         self._presented: dict[int, dict | None] = {}
         self._pairs: dict[int, tuple[list, list]] = {}
+        self._blind: dict[int, bool] = {}
 
     # ---- whose assets the viewer cannot all see ------------------------------------------------------
 
@@ -193,17 +194,43 @@ class View:
         ids = [i for i in ids if i is not None]
         return set(self.viewable.filter(id__in=ids).values_list("id", flat=True)) if ids else set()
 
+    # ---- h9: only for viewers who see everything it is computed from (P8 8.4 review) -----------------------------
+
+    def blind_in(self, organization_ids):
+        """
+        The Organizations among ``organization_ids`` where the viewer cannot see every live asset (Product_View) or
+        every active finding of their live assets (Finding_View). h9 pairs are derived from all of those, so any
+        answer about an h9 suggestion there could reveal what they cannot see. Two queries; none for superusers.
+        """
+        wanted = {i for i in organization_ids if i is not None and i not in self._blind}
+        if wanted and self.user.is_superuser:
+            self._blind.update(dict.fromkeys(wanted, False))
+        elif wanted:
+            assets = set(live(Product.objects.filter(prod_type_id__in=wanted)).exclude(id__in=self.visible_ids)
+                         .order_by().values_list("prod_type_id", flat=True).distinct())
+            authorized = live(get_authorized_findings(Permissions.Finding_View, self.user)).filter(
+                active=True, test__engagement__product__prod_type_id__in=wanted).order_by().values("id")
+            findings = set(live(Finding.objects.filter(active=True,
+                                                       test__engagement__product__prod_type_id__in=wanted))
+                           .exclude(id__in=authorized).order_by()
+                           .values_list("test__engagement__product__prod_type_id", flat=True).distinct())
+            self._blind.update({i: i in assets or i in findings for i in wanted})
+        return {i for i in organization_ids if self._blind.get(i)}
+
+    def blind(self, organization_id):
+        return bool(self.blind_in({organization_id}))
+
     def pairs(self, suggestion):
         """
-        h9's stored pairs the viewer sees whole, in the check's order, as ``(open, marked)``: marked are the pairs
-        marked not copies since in the suggestion's Organization. Whole: they can view both assets (Product_View) and
-        the findings of both (an active finding of each among get_authorized_findings), since a pair says the two share
-        findings. A pair short of either is in neither list.
+        h9's stored pairs, in the check's order, as ``(open, marked)``: marked are the pairs marked not copies since in
+        the suggestion's Organization. Only a viewer who is not blind there (``blind_in``) reaches them; a pair is
+        kept only while the viewer can see both assets and both are still in the suggestion's Organization.
         """
         if suggestion.id not in self._pairs:
             stored = [p for p in (suggestion.params.get("pairs") or []) if isinstance(p, dict)]
-            seen = self.seen([i for p in stored for i in (p["low"], p["high"])])
-            seen &= set(queries.direct_counts(self.user, sorted(seen))) if seen else set()
+            ids = [i for p in stored for i in (p["low"], p["high"])]
+            seen = set(self.viewable.filter(id__in=ids, prod_type_id=suggestion.organization_id)
+                       .values_list("id", flat=True)) if ids else set()
             whole = [p for p in stored if p["low"] in seen and p["high"] in seen]
             marked = checks.suppressed_pairs(suggestion.organization_id) if whole else set()
             self._pairs[suggestion.id] = ([p for p in whole if (p["low"], p["high"]) not in marked],
@@ -304,9 +331,9 @@ class View:
             affected = checks.sprawling_assets(organization, config, assets=self.assets).count()
             params = {"organization": ref, "count": affected, "min_engagements": config.sprawl_min_engagements}
         elif kind == "possible_duplicates":
-            pairs, marked = self.pairs(suggestion)
-            if partial and not pairs and not marked:
-                return None  # a viewer keeps a suggestion while it holds a pair they marked, to restore it
+            if self.blind(organization):
+                return None  # h9 is for viewers who see every asset and finding it is computed from
+            pairs, _marked = self.pairs(suggestion)
             involved = {p["low"] for p in pairs} | {p["high"] for p in pairs}
             thresholds = {"min_shared": suggestion.params.get("min_shared", config.duplicate_min_shared_hashes),
                           "min_jaccard": suggestion.params.get("min_jaccard", config.duplicate_min_jaccard_percent)}
@@ -333,6 +360,11 @@ class View:
         For such a viewer the list is ordered newest first: the stored "most assets affected" order would rank by
         assets they cannot see.
         """
+        duplicates = set(rows.filter(kind="possible_duplicates").order_by()
+                         .values_list("organization_id", flat=True).distinct())
+        blind = self.blind_in(duplicates) if duplicates else set()
+        if blind:
+            rows = rows.exclude(kind="possible_duplicates", organization_id__in=sorted(blind))
         partial = self.partial_in(rows)
         if not partial:
             return rows.order_by("-assets_affected", "-id")
@@ -1210,9 +1242,8 @@ def mark_not_copies(suggestion, user, key, view):
     """
     "These are not copies" (Pro's pairs/{pair}/not_copies/): the pair is not suggested again in the suggestion's
     Organization. On an open suggestion only (409 not_open); a pair already marked changes nothing. With no stored
-    pair left open the suggestion is resolved, but only by someone who sees every asset of the Organization: for a
-    viewer who does not, whether pairs are left depends on pairs they cannot see, so their mark never changes the
-    suggestion's status (it stays open until the next check, which leaves the marked pairs out). Returns the
+    pair left open the suggestion is resolved. Only viewers who see every asset and finding of the Organization reach
+    an h9 suggestion (``View.blind_in``), so nothing here depends on what the viewer cannot see. Returns the
     suggestion, or None for a pair the viewer cannot see whole.
     """
     entry = _pair_entry(suggestion, view, key)
@@ -1226,7 +1257,7 @@ def mark_not_copies(suggestion, user, key, view):
             organization_id=suggestion.organization_id, low_id=entry["low"], high_id=entry["high"],
             defaults={"suggestion": suggestion, "created_by": user})
         marked = checks.suppressed_pairs(suggestion.organization_id)
-        if not view.partial(suggestion.organization_id) and all((p["low"], p["high"]) in marked for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)):
+        if all((p["low"], p["high"]) in marked for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)):
             checks._discard_drafts(suggestion)
             _set_status(suggestion, SuggestionStatus.RESOLVED, user)
     return suggestion
