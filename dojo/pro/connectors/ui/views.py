@@ -545,7 +545,8 @@ def external_tools(request):
     """DefectDojo-maintained tools for this instance, from a static registry; no outbound request, no token shown."""
     return render(request, "pro/connectors/external_tools.html", {
         "tools": tool_registry.registered_tools(),
-        "api_key_url": _optional_url("api_v2_key"),
+        # The page reads the setting itself: the api_v2_key route, once loaded, outlives an API_TOKENS_ENABLED change
+        "api_key_url": _optional_url("api_v2_key") if settings.API_TOKENS_ENABLED else None,
         "api_docs_url": _optional_url("swagger-ui_oa3"),
         "placeholder_token": tool_registry.PLACEHOLDER_TOKEN,
         "placeholder_url": tool_registry.PLACEHOLDER_URL,

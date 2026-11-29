@@ -12,7 +12,9 @@ from importlib import import_module
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from django.contrib.auth.models import AnonymousUser
 from django.db import connection
+from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils.html import escape
@@ -35,16 +37,30 @@ class _Links(HTMLParser):
     def __init__(self):
         super().__init__()
         self.hrefs = []
+        self.anchors = []
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
             self.hrefs.extend(value for name, value in attrs if name == "href" and value)
+            self.anchors.append(dict(attrs))
 
 
 def page_hrefs(content):
     parser = _Links()
     parser.feed(content)
     return parser.hrefs
+
+
+def page_anchors(content):
+    parser = _Links()
+    parser.feed(content)
+    return parser.anchors
+
+
+def token_alert(content):
+    """The markup of the API key alert at the top of the page."""
+    start = content.index('id="pro-external-tools-token"')
+    return content[start:content.index("</div>", start)]
 
 
 def tool_section(content, key):
@@ -187,3 +203,62 @@ class ExternalToolsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestC
             self.assertEqual(200, self.client.get(reverse("pro_external_tools")).status_code)
         self.assertEqual(len(before), len(after), [query["sql"] for query in after.captured_queries])
         self.assertLessEqual(len(after), 14)  # session, user, MFA and nav checks; the page itself reads nothing
+
+    def test_mcp_check_needs_no_api_key_and_the_page_says_where_keys_belong(self):
+        module = registry()
+        mcp = next(tool for tool in module.registered_tools() if tool.key == "mcp_server")
+        check = next(snippet for snippet in mcp.snippets if str(snippet.label) == "Check that it starts")
+        # --help is answered by argparse before the server reads its configuration, so it needs no key
+        self.assertNotIn("DEFECTDOJO_API_KEY", check.code)
+        self.assertNotIn(module.PLACEHOLDER_TOKEN, check.code)
+        self.assertIn("uvx defectdojo-mcp-server --help", check.code)
+        self.assertIn("environment variable", str(mcp.note))
+        self.assertIn("${DEFECTDOJO_API_KEY}", str(mcp.note))
+        self.assertIn(escape(str(mcp.note)), tool_section(self.get().content.decode(), "mcp_server"))
+
+    def test_api_key_link_follows_api_tokens_enabled(self):
+        alert = token_alert(self.get().content.decode())
+        self.assertIn(f'href="{reverse("api_v2_key")}"', alert)
+        # The route stays in the URLconf once loaded; the page reads the setting itself
+        with override_settings(API_TOKENS_ENABLED=False):
+            alert = token_alert(self.get().content.decode())
+        self.assertNotIn(f'href="{reverse("api_v2_key")}"', alert)
+        self.assertNotIn("Get your API key", alert)
+        self.assertIn("REST API tokens are disabled on this instance", alert)
+
+    def test_registry_refuses_empty_userinfo_and_non_repository_paths(self):
+        module = registry()
+        good = module.registered_tools()[1]
+        bad_repositories = {
+            "empty userinfo": "https://@github.com/DefectDojo/tool",
+            "empty user and password": "https://:@github.com/DefectDojo/tool",
+            "organization root": "https://github.com/DefectDojo",
+            "organization root with slash": "https://github.com/DefectDojo/",
+            "path below the repository": "https://github.com/DefectDojo/tool/tree/main",
+            "empty repository segment": "https://github.com/DefectDojo//tool",
+            "query string": "https://github.com/DefectDojo/tool?tab=readme",
+            "fragment": "https://github.com/DefectDojo/tool#readme",
+            "explicit port": "https://github.com:8443/DefectDojo/tool",
+        }
+        for reason, url in bad_repositories.items():
+            with self.subTest(reason), self.assertRaises(ValueError):
+                module.validate_tools((dataclasses.replace(good, repository_url=url),))
+        with self.subTest("empty userinfo in docs"), self.assertRaises(ValueError):
+            module.validate_tools((dataclasses.replace(good, docs_url="https://@docs.defectdojo.com/tool"),))
+        self.assertEqual(module.TOOLS, module.validate_tools(module.TOOLS))
+
+    def test_view_itself_refuses_anonymous_users(self):
+        from dojo.pro.connectors.ui import views  # noqa: PLC0415 -- the view function, without middleware
+
+        request = RequestFactory().get(reverse("pro_external_tools"))
+        request.user = AnonymousUser()
+        response = views.external_tools(request)
+        self.assertEqual(302, response.status_code)
+        self.assertIn(reverse("login"), response["Location"])
+
+    def test_new_tab_links_carry_noopener(self):
+        anchors = [anchor for anchor in page_anchors(self.get().content.decode())
+                   if anchor.get("target") == "_blank"]
+        self.assertTrue(anchors)  # the repository and documentation links open in a new tab
+        for anchor in anchors:
+            self.assertIn("noopener", (anchor.get("rel") or "").split(), anchor.get("href"))

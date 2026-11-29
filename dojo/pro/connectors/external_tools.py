@@ -84,7 +84,8 @@ _MCP_CLAUDE_CODE = f"""claude mcp add defectdojo \\
   --env DEFECTDOJO_API_KEY={PLACEHOLDER_TOKEN} \\
   -- uvx defectdojo-mcp-server"""
 
-_MCP_CHECK = f"DEFECTDOJO_URL={PLACEHOLDER_URL} DEFECTDOJO_API_KEY={PLACEHOLDER_TOKEN} uvx defectdojo-mcp-server --help"
+# --help is answered before the server reads DEFECTDOJO_URL or DEFECTDOJO_API_KEY, so the check needs neither
+_MCP_CHECK = "uvx defectdojo-mcp-server --help"
 
 TOOLS: tuple[ExternalTool, ...] = (
     ExternalTool(
@@ -140,6 +141,8 @@ TOOLS: tuple[ExternalTool, ...] = (
             Snippet(_("Check that it starts"), _MCP_CHECK),
             Snippet(_("Add it to Claude Code"), _MCP_CLAUDE_CODE),
         ),
+        note=_("Keep the real API key in an environment variable or your secret store, never in a script or "
+               "file you commit: for example, pass ${DEFECTDOJO_API_KEY} from your shell instead of YOUR_API_KEY."),
     ),
 )
 
@@ -149,15 +152,16 @@ def _check_url(tool: ExternalTool, url: str) -> None:
     if parts.scheme != "https" or not parts.hostname:
         msg = f"External tool {tool.key!r}: {url!r} is not an https URL"
         raise ValueError(msg)
-    if parts.username or parts.password:
+    # Any userinfo, even an empty one ("https://@host/"), is refused: urlsplit reports it as "" (falsy)
+    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
         msg = f"External tool {tool.key!r}: {url!r} carries credentials"
         raise ValueError(msg)
 
 
 def validate_tools(tools: tuple[ExternalTool, ...]) -> tuple[ExternalTool, ...]:
     """
-    Refuse any entry the page must not show: a tool DefectDojo does not maintain, a repository outside DefectDojo's
-    GitHub organization, or a link that is not plain https.
+    Refuse any entry the page must not show: a tool DefectDojo does not maintain, a repository URL that is not exactly
+    https://github.com/DefectDojo/<repository>, or a link that is not plain https or carries userinfo (even empty).
     """
     for tool in tools:
         if tool.maintainer != MAINTAINER_DEFECTDOJO:
@@ -166,9 +170,12 @@ def validate_tools(tools: tuple[ExternalTool, ...]) -> tuple[ExternalTool, ...]:
         _check_url(tool, tool.repository_url)
         _check_url(tool, tool.docs_url)
         repository = urlsplit(tool.repository_url)
-        owner = repository.path.strip("/").split("/")[0]
-        if repository.hostname != "github.com" or owner != DEFECTDOJO_GITHUB_ORG:
-            msg = f"External tool {tool.key!r}: its repository is not in the {DEFECTDOJO_GITHUB_ORG} organization"
+        # Exactly https://github.com/DefectDojo/<repository>: two path segments, no port, query or fragment
+        segments = repository.path.split("/")[1:] if repository.path.startswith("/") else []
+        if (repository.netloc != "github.com" or len(segments) != 2 or segments[0] != DEFECTDOJO_GITHUB_ORG
+                or not segments[1] or repository.query or repository.fragment):
+            msg = (f"External tool {tool.key!r}: its repository is not https://github.com/{DEFECTDOJO_GITHUB_ORG}/"
+                   "<repository>")
             raise ValueError(msg)
     return tools
 
