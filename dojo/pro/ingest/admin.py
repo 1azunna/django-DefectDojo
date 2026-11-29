@@ -6,8 +6,9 @@ from dojo.pro.ingest.models import UniversalParser
 @admin.register(UniversalParser)
 class UniversalParserAdmin(admin.ModelAdmin):
     list_display = ("id", "label", "active", "file_type", "created_at")
-    readonly_fields = ("label", "file_type", "records_path", "test_type", "identity_generation", "created_by",
-                       "created_at", "updated_at")
+    # active and the tool flags are mirrored on the Test_Type; they change through the Pro page, which keeps both in step
+    readonly_fields = ("label", "active", "file_type", "records_path", "static_tool", "dynamic_tool", "test_type",
+                       "identity_generation", "created_by", "created_at", "updated_at")
     search_fields = ("label",)
 
     def has_add_permission(self, request):

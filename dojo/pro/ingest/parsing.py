@@ -14,8 +14,11 @@ import csv
 import io
 import json
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from itertools import islice
+from xml.etree import ElementTree as ET
 
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeElementTree
@@ -26,8 +29,11 @@ from django.utils.translation import gettext_lazy
 from dojo.pro.ingest.constants import (
     FILE_TYPES,
     LABEL_MAX_LENGTH,
+    MAX_CSV_CELLS,
     MAX_CSV_COLUMNS,
     MAX_CSV_FIELD_CHARS,
+    MAX_CSV_HEADER_CHARS,
+    MAX_CWE,
     MAX_FIELDS,
     MAX_JSON_DEPTH,
     MAX_LIST_ITEMS,
@@ -36,8 +42,10 @@ from dojo.pro.ingest.constants import (
     MAX_PATH_SEGMENTS,
     MAX_RECORDS,
     MAX_SAMPLE_BYTES,
+    MAX_SPLIT_CHARS,
     MAX_TEXT_CHARS,
     MAX_VALUES_PER_PATH,
+    MAX_XML_ATTRIBUTES,
     MAX_XML_DEPTH,
     MAX_XML_ELEMENTS,
     SCAN_TYPE_PREFIX,
@@ -62,11 +70,11 @@ FALSE_WORDS = frozenset(("false", "no", "n", "0", "off", "f"))
 LABEL_RE = re.compile(r"^[A-Za-z0-9 _.()\-]+$")
 SEGMENT_RE = re.compile(r"^(?P<key>@?[^.\[\]]+)(?P<many>\[\])?$")
 INT_RE = re.compile(r"\d+")
-CVE_SPLIT_RE = re.compile(r"[\s,;]+")
-TAG_SPLIT_RE = re.compile(r"\s*,\s*")
-# A JSON string token, unrolled so long strings never backtrack.
-JSON_STRING_RE = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
-NOT_BRACKETS = bytes(set(range(256)) - set(b"[]{}"))
+# Token scanners (one character class, no nested repetition: linear). Tags split on a literal comma.
+TOKEN_RE = re.compile(r"[^\s,;]+")
+# The bytes the JSON depth scan looks at: quotes, backslashes and brackets.
+JSON_SPECIAL_RE = re.compile(rb'["\\\[\]{}]')
+XML_CHUNK = 1024
 REACHABILITY = frozenset(("reachable_runtime", "reachable_static", "potentially_reachable", "unreachable"))
 
 
@@ -203,6 +211,8 @@ def parse_path(path: str, *, file_type: str) -> tuple[Segment, ...]:
     path = (path or "").strip()
     if not path:
         raise ValueError(_("A field path is required."))
+    if "\x00" in path:
+        raise ValueError(_("A field path cannot contain NUL characters."))
     if len(path) > MAX_PATH_CHARS:
         raise ValueError(_("A field path has more than %(max)s characters.") % {"max": MAX_PATH_CHARS})
     if file_type == "CSV":
@@ -219,8 +229,12 @@ def parse_path(path: str, *, file_type: str) -> tuple[Segment, ...]:
     return tuple(segments)
 
 
-def walk(node, segments: tuple[Segment, ...]) -> list:
-    """The values at ``segments`` under ``node``: dictionary keys only, ``[]`` takes a list's elements."""
+def walk(node, segments: tuple[Segment, ...], limit: int | None = None) -> list:
+    """
+    The values at ``segments`` under ``node``: dictionary keys only, ``[]`` takes a list's elements. At most
+    ``limit`` values (MAX_VALUES_PER_PATH for a mapping; records_of asks for MAX_RECORDS + 1 and refuses more).
+    """
+    limit = MAX_VALUES_PER_PATH if limit is None else limit
     current = [node]
     for segment in segments:
         found = []
@@ -232,9 +246,9 @@ def walk(node, segments: tuple[Segment, ...]) -> list:
                 found.extend(value)
             elif value is not None:
                 found.append(value)
-            if len(found) >= MAX_VALUES_PER_PATH:
+            if len(found) >= limit:
                 break
-        current = found[:MAX_VALUES_PER_PATH]
+        current = found[:limit]
     return current
 
 
@@ -306,6 +320,9 @@ def clean_mappings(raw, file_type: str, errors: dict) -> tuple[Mapping, ...]:
             errors.setdefault(name, []).append(_("%(label)s accepts one input.") % {"label": spec.label})
             continue
         label = row.get("scan_file_field")
+        if isinstance(label, str) and "\x00" in label:
+            errors.setdefault(name, []).append(_("A scan file field name cannot contain NUL characters."))
+            continue
         label = label.strip()[:255] if isinstance(label, str) and label.strip() else segments[-1].key[:255]
         mappings.append(Mapping(name, path, label, segments))
     for name, spec in SUPPORTED_FIELDS.items():
@@ -373,42 +390,68 @@ def _too_many() -> IngestFileError:
     return IngestFileError(_("The file has more than %(max)s findings.") % {"max": MAX_RECORDS})
 
 
-def read_csv(data: bytes) -> tuple[list[str], list[dict]]:
+def read_csv(data: bytes, columns=None) -> tuple[list[str], list[dict]]:
+    """
+    The header and the rows. With ``columns`` (the mapped headers), each row keeps only those columns. Limits:
+    columns per row, characters per header name and per field, total cells read, records.
+    """
     text = _text(data)
     if "\x00" in text:
         raise IngestFileError(_("The file contains NUL characters and is not a CSV file."))
     reader = csv.reader(io.StringIO(text, newline=""), dialect="excel", strict=True)
+    del text
+    too_wide = IngestFileError(_("The CSV file has more than %(max)s columns.") % {"max": MAX_CSV_COLUMNS})
     try:
         header = next(reader, None)
         if not header or not any(name.strip() for name in header):
             raise IngestFileError(_("The CSV file has no header row."))
         if len(header) > MAX_CSV_COLUMNS:
-            raise IngestFileError(_("The CSV file has more than %(max)s columns.") % {"max": MAX_CSV_COLUMNS})
+            raise too_wide
+        if any(len(name) > MAX_CSV_HEADER_CHARS for name in header):
+            raise IngestFileError(_("A CSV column name has more than %(max)s characters.") % {"max": MAX_CSV_HEADER_CHARS})
         header = [name.strip() for name in header]
         if len(set(header)) != len(header):
             raise IngestFileError(_("The CSV file repeats a column name."))
-        rows = []
+        wanted = [(index, name) for index, name in enumerate(header) if columns is None or name in columns]
+        rows, cells = [], len(header)
         for values in reader:
+            if len(values) > MAX_CSV_COLUMNS:
+                raise too_wide
+            cells += len(values)
+            if cells > MAX_CSV_CELLS:
+                raise IngestFileError(_("The CSV file has more than %(max)s cells.") % {"max": MAX_CSV_CELLS})
             if not any(values):
                 continue
             if any(len(value) > MAX_CSV_FIELD_CHARS for value in values):
                 raise IngestFileError(_("A CSV field has more than %(max)s characters.") % {"max": MAX_CSV_FIELD_CHARS})
             if len(rows) >= MAX_RECORDS:
                 raise _too_many()
-            rows.append(dict(zip(header, values, strict=False)))
+            rows.append({name: values[index] for index, name in wanted if index < len(values)})
     except csv.Error as exc:
         raise IngestFileError(_("The CSV file cannot be read: %(error)s") % {"error": str(exc)[:200]}) from exc
     return header, rows
 
 
 def _json_depth_ok(data: bytes) -> None:
-    depth = 0
-    for byte in JSON_STRING_RE.sub(b'""', data).translate(None, NOT_BRACKETS):
-        if byte in {0x5B, 0x7B}:  # [ {
+    """Refuse nesting deeper than MAX_JSON_DEPTH before json.loads: one linear pass that skips string contents."""
+    depth, in_string, skip = 0, False, -1
+    for match in JSON_SPECIAL_RE.finditer(data):
+        position = match.start()
+        if position == skip:
+            continue  # the character after a backslash
+        byte = data[position]
+        if in_string:
+            if byte == 0x5C:  # backslash
+                skip = position + 1
+            elif byte == 0x22:  # closing quote
+                in_string = False
+        elif byte == 0x22:
+            in_string = True
+        elif byte in {0x5B, 0x7B}:  # [ {
             depth += 1
             if depth > MAX_JSON_DEPTH:
                 raise IngestFileError(_("The file is nested more than %(max)s levels deep.") % {"max": MAX_JSON_DEPTH})
-        else:
+        elif byte in {0x5D, 0x7D}:  # ] }
             depth -= 1
 
 
@@ -425,57 +468,76 @@ def _local(tag) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _xml_events(pull, data: bytes):
+    """Feed the parser XML_CHUNK bytes at a time and yield its events, so limits apply before the rest is parsed."""
+    for offset in range(0, len(data), XML_CHUNK):
+        pull.feed(data[offset:offset + XML_CHUNK])
+        yield from pull.read_events()
+    pull.close()
+    yield from pull.read_events()
+
+
 def read_xml(data: bytes):
-    """The document as nested dictionaries: ``@attr`` keys, child tags as keys (lists when repeated), ``#text``."""
+    """
+    The document as nested dictionaries: ``@attr`` keys, child tags as keys (lists when repeated), ``#text``.
+
+    Parsed incrementally (defusedxml's parser behind an XMLPullParser fed in chunks; DTDs, entities and external references forbidden): depth, element
+    count and attributes per element are checked as each element starts, before the rest of the file is read, and
+    each finished element is cleared, so no full tree is kept.
+    """
+    invalid = _("The file is not valid XML, or uses a DTD or entities, which are refused.")
+    stack: list[tuple[dict, set]] = []
+    root_value = None
+    count = 0
     try:
-        root = SafeElementTree.fromstring(data, forbid_dtd=True, forbid_entities=True, forbid_external=True)
-    except (DefusedXmlException, SafeElementTree.ParseError, ValueError) as exc:
-        raise IngestFileError(_("The file is not valid XML, or uses a DTD or entities, which are refused.")) from exc
-    for count, _element in enumerate(root.iter(), start=1):
-        if count > MAX_XML_ELEMENTS:
-            raise IngestFileError(_("The XML file has more than %(max)s elements.") % {"max": MAX_XML_ELEMENTS})
-    # Iterative post-order conversion with an explicit depth check (no recursion on untrusted nesting).
-    converted: dict[int, object] = {}
-    stack = [(root, 1, False)]
-    while stack:
-        element, depth, done = stack.pop()
-        if depth > MAX_XML_DEPTH:
-            raise IngestFileError(_("The file is nested more than %(max)s levels deep.") % {"max": MAX_XML_DEPTH})
-        children = list(element)
-        if not done:
-            stack.append((element, depth, True))
-            stack.extend((child, depth + 1, False) for child in reversed(children))
-            continue
-        text = (element.text or "").strip()
-        if not children and not element.attrib:
-            converted[id(element)] = text
-            continue
-        node: dict = {f"@{_local(name)}": value for name, value in element.attrib.items()}
-        repeated: set[str] = set()
-        for child in children:
-            key = _local(child.tag)
-            value = converted.pop(id(child))
-            if key not in node:
-                node[key] = value
+        pull = ET.XMLPullParser(events=("start", "end"), _parser=SafeElementTree.DefusedXMLParser(
+            target=ET.TreeBuilder(), forbid_dtd=True, forbid_entities=True, forbid_external=True))
+        for event, element in _xml_events(pull, data):
+            if event == "start":
+                count += 1
+                if count > MAX_XML_ELEMENTS:
+                    raise IngestFileError(_("The XML file has more than %(max)s elements.") % {"max": MAX_XML_ELEMENTS})
+                if len(stack) >= MAX_XML_DEPTH:
+                    raise IngestFileError(_("The file is nested more than %(max)s levels deep.") % {"max": MAX_XML_DEPTH})
+                if len(element.attrib) > MAX_XML_ATTRIBUTES:
+                    raise IngestFileError(_("An XML element has more than %(max)s attributes.") % {"max": MAX_XML_ATTRIBUTES})
+                stack.append(({f"@{_local(name)}": value for name, value in element.attrib.items()}, set()))
                 continue
-            if key not in repeated:
-                node[key] = [node[key]]
-                repeated.add(key)
-            node[key].append(value)
-        if text:
-            node["#text"] = text
-        converted[id(element)] = node
-    return converted[id(root)]
+            node, _repeated = stack.pop()
+            text = (element.text or "").strip()
+            key = _local(element.tag)
+            element.clear()
+            value = node or text
+            if node and text:
+                node["#text"] = text
+            if not stack:
+                root_value = value
+                continue
+            parent, parent_repeated = stack[-1]
+            if key not in parent:
+                parent[key] = value
+            elif key in parent_repeated:
+                parent[key].append(value)
+            else:
+                parent[key] = [parent[key], value]
+                parent_repeated.add(key)
+    except (DefusedXmlException, SafeElementTree.ParseError, ValueError) as exc:
+        if isinstance(exc, IngestFileError):
+            raise
+        raise IngestFileError(invalid) from exc
+    if root_value is None:
+        raise IngestFileError(invalid)
+    return root_value
 
 
-def load(data: bytes, file_type: str, *, max_bytes: int):
-    """The parsed document (CSV: the rows) after the size check."""
+def load(data: bytes, file_type: str, *, max_bytes: int, columns=None):
+    """The parsed document (CSV: the rows, only ``columns`` when given) after the size check."""
     if len(data) > max_bytes:
         if max_bytes == MAX_SAMPLE_BYTES:
             raise IngestFileError(_("The sample file is larger than 2 MB."))
         raise IngestFileError(_("The file is larger than %(max)s MB.") % {"max": max_bytes // (1024 * 1024)})
     if file_type == "CSV":
-        return read_csv(data)[1]
+        return read_csv(data, columns)[1]
     if file_type == "JSON":
         return read_json(data)
     if file_type == "XML":
@@ -486,7 +548,7 @@ def load(data: bytes, file_type: str, *, max_bytes: int):
 def records_of(document, file_type: str, records_segments: tuple[Segment, ...]) -> list[dict]:
     if file_type == "CSV":
         return document
-    values = walk(document, records_segments) if records_segments else [document]
+    values = walk(document, records_segments, limit=MAX_RECORDS + 1) if records_segments else [document]
     records = []
     for value in values:
         items = value if isinstance(value, list) else [value]
@@ -554,9 +616,9 @@ def _find_records(document, file_type: str) -> tuple[str, list[dict]]:
     if isinstance(document, list):
         return "", [item for item in document if isinstance(item, dict)][:MAX_RECORDS]
     best_path, best = "", [document] if isinstance(document, dict) else []
-    queue = [("", document, 0)]
+    queue = deque([("", document, 0)])
     while queue:
-        prefix, node, depth = queue.pop(0)
+        prefix, node, depth = queue.popleft()
         if not isinstance(node, dict) or depth >= MAX_PATH_SEGMENTS:
             continue
         for key, value in node.items():
@@ -605,7 +667,7 @@ def _scalar_text(value) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True)[:MAX_TEXT_CHARS]
     if isinstance(value, bool):
         return "true" if value else "false"
-    return str(value)
+    return str(value)[:MAX_TEXT_CHARS]
 
 
 def _clean(text: str, limit: int) -> str:
@@ -689,11 +751,19 @@ def _date(value) -> date | None:
     return parsed_date
 
 
-def _strings(values: list, splitter: re.Pattern | None, limit: int, max_items: int) -> list[str]:
+def _strings(values: list, mode: str, limit: int, max_items: int) -> list[str]:
+    """
+    Distinct strings from values: "tokens" splits on whitespace, commas and semicolons, "commas" on a literal comma.
+    Each value is scanned up to MAX_SPLIT_CHARS characters and splitting stops after ``max_items`` parts per value.
+    """
     out = []
     for value in _flat(values):
-        text = _scalar_text(value)
-        for raw in splitter.split(text) if splitter else [text]:
+        text = _scalar_text(value)[:MAX_SPLIT_CHARS]
+        if mode == "tokens":
+            parts = (match.group() for match in islice(TOKEN_RE.finditer(text), max_items * 2))
+        else:
+            parts = islice(text.split(",", max_items * 2), max_items * 2)
+        for raw in parts:
             part = _clean(raw, limit)
             if part and part not in out:
                 out.append(part)
@@ -780,12 +850,20 @@ class MappedParser:
         return self._prepared
 
     def parse_bytes(self, data: bytes) -> list:
-        return [self._finding(record) for record in self.map_bytes(data)]
+        return self.findings_for(self.map_bytes(data))
+
+    def read_records(self, data: bytes) -> list[dict]:
+        """The records of a file; a CSV row keeps only the columns this definition maps."""
+        columns = {m.query_path for m in self.spec.mappings} if self.spec.file_type == "CSV" else None
+        document = load(data, self.spec.file_type, max_bytes=self.max_bytes, columns=columns)
+        return records_of(document, self.spec.file_type, self.spec.records_segments)
 
     def map_bytes(self, data: bytes) -> list[dict]:
-        document = load(data, self.spec.file_type, max_bytes=self.max_bytes)
-        records = records_of(document, self.spec.file_type, self.spec.records_segments)
-        return [self.map_record(record) for record in records]
+        return [self.map_record(record) for record in self.read_records(data)]
+
+    def findings_for(self, mapped: list[dict]) -> list:
+        """Unsaved findings for already-mapped records (the preview builds them for the records it shows only)."""
+        return [self._finding(values) for values in mapped]
 
     def map_record(self, record: dict) -> dict:
         inputs: dict[str, list[tuple[str, list]]] = {}
@@ -824,7 +902,8 @@ class MappedParser:
         if spec.type == "cwe":
             return next((n for n in (_int(v) for v in _flat(values)) if n), None)
         if spec.type == "cwe_list":
-            return [f"CWE-{n}" for n in dict.fromkeys(_int(v) for v in _strings(values, CVE_SPLIT_RE, 20, 50)) if n]
+            return [f"CWE-{n}" for n in dict.fromkeys(_int(v) for v in _strings(values, "tokens", 20, 50))
+                    if n and n <= MAX_CWE]
         if spec.type in {"cvssv3", "cvssv4"}:
             return _cvss(_first(values), int(spec.type[-1]))
         if spec.type == "int":
@@ -837,11 +916,11 @@ class MappedParser:
             first = _first(values)
             return _float(first, spec) if first is not None else None
         if name == "unsaved_vulnerability_ids":
-            return _strings(values, CVE_SPLIT_RE, 50, spec.kwargs.get("csv_max_length", 25))
+            return _strings(values, "tokens", 50, spec.kwargs.get("csv_max_length", 25))
         if name == "unsaved_tags":
-            return _strings(values, TAG_SPLIT_RE, 100, 50)
+            return _strings(values, "commas", 100, 50)
         if name == "unsaved_endpoints":
-            return _strings(values, CVE_SPLIT_RE, 2000, 100)
+            return _strings(values, "tokens", 2000, 100)
         return None
 
     def _finding(self, values: dict):
@@ -900,7 +979,11 @@ def finding_preview(finding) -> dict:
             continue
         value = getattr(finding, name, None)
         if name == "unsaved_endpoints":
-            value = [str(endpoint) for endpoint in (getattr(finding, "unsaved_locations", None) or value or [])]
+            locations = getattr(finding, "unsaved_locations", None)
+            if locations:
+                value = [(location.data or {}).get("url") or str(location) for location in locations]
+            else:
+                value = [str(endpoint) for endpoint in value or []]
         if value in (None, "", []):
             continue
         if isinstance(value, date | datetime):

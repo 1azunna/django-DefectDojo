@@ -10,6 +10,7 @@ API; they are not registered with the OSS parser factory, the OSS import pages o
 import json
 import re
 from importlib import import_module
+from time import monotonic
 from unittest.mock import patch
 
 from django.contrib.auth.models import Permission
@@ -18,6 +19,7 @@ from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
@@ -794,3 +796,265 @@ class UniversalParserAssetGuardTest(UniversalParserWorld, DojoTestCase):
                          tables)
         self.assertFalse(Product.objects.filter(name="Guard").exists())
         self.assertFalse(Engagement.objects.filter(name="Guard").exists())
+
+
+def xml_issues(count):
+    issues = "".join(f'<issue id="r-{i}" severity="Low"><title>Issue {i}</title><summary>s{i}</summary></issue>'
+                     for i in range(count))
+    return f"<report><issues>{issues}</issues></report>".encode()
+
+
+class UniversalParserHardeningTest(DojoTestCase):
+
+    """Review fixes (P9 9.2 review): linear scans, records past 100, caps applied while parsing, NUL in paths."""
+
+    def test_json_depth_scan_is_linear_on_an_unclosed_escaped_string(self):
+        # 20,000 escaped quotes in a string that never closes (40 KB): a regex restarted at every quote is quadratic
+        data = b'["' + b'\\"' * 20_000
+        started = monotonic()
+        with self.assertRaises(parsing().IngestFileError):
+            parse(data, "JSON", JSON_MAPPINGS)
+        self.assertLess(monotonic() - started, 1.0)
+
+    def test_tag_splitting_is_linear_on_long_whitespace(self):
+        mappings = [*CSV_MAPPINGS, {"defectdojo_field": "unsaved_tags", "query_path": "host", "scan_file_field": "t"}]
+        report = b"title,severity,description,risk,host\r\nt,High,d,r,a" + b" " * 100_000 + b"b\r\n"
+        started = monotonic()
+        finding = parse(report, mappings=mappings)[0]
+        self.assertLess(monotonic() - started, 1.0)
+        self.assertEqual(1, len(finding.unsaved_tags))
+        many = (b'title,severity,description,risk,host\r\nt,High,d,r,"' + b",".join(b"t%d" % i for i in range(15_000))
+                + b'"\r\n')
+        self.assertEqual(50, len(parse(many, mappings=mappings)[0].unsaved_tags))
+
+    def test_records_path_reads_more_than_100_records(self):
+        self.assertEqual(150, len(parse(xml_issues(150), "XML", XML_MAPPINGS, "issues.issue[]")))
+        runs = json.dumps({"runs": [{"results": [{"name": f"n{r}-{i}", "level": "low", "detail": {"text": "t"}}
+                                                 for i in range(80)]} for r in range(2)]}).encode()
+        self.assertEqual(160, len(parse(runs, "JSON", JSON_MAPPINGS[:3], "runs[].results")))
+        with patch("dojo.pro.ingest.parsing.MAX_RECORDS", 120), \
+                self.assertRaisesMessage(parsing().IngestFileError, "more than 120 findings"):
+            parse(xml_issues(150), "XML", XML_MAPPINGS, "issues.issue[]")
+
+    def test_xml_caps_apply_while_parsing(self):
+        broken_tail = b"<unclosed>"
+        with patch("dojo.pro.ingest.parsing.MAX_XML_ELEMENTS", 10), \
+                self.assertRaisesMessage(parsing().IngestFileError, "elements"):
+            parsing().inspect(xml_issues(50)[:-len(b"</report>")] + broken_tail, "XML")
+        deep = b"<r>" + b"<a>" * 200 + b"x" + broken_tail
+        with self.assertRaisesMessage(parsing().IngestFileError, "nested"):
+            parsing().inspect(deep, "XML")
+        many_attributes = b'<r><issue a="1" b="2" c="3" d="4" e="5"><title>t</title></issue></r>'
+        with patch("dojo.pro.ingest.parsing.MAX_XML_ATTRIBUTES", 3), \
+                self.assertRaisesMessage(parsing().IngestFileError, "attributes"):
+            parsing().inspect(many_attributes, "XML")
+
+    def test_csv_caps_header_cells_row_length_and_cells(self):
+        with patch("dojo.pro.ingest.parsing.MAX_CSV_HEADER_CHARS", 10), \
+                self.assertRaisesMessage(parsing().IngestFileError, "column name"):
+            parsing().inspect(b"title,a_very_long_column_name\r\nx,y\r\n", "CSV")
+        with patch("dojo.pro.ingest.parsing.MAX_CSV_COLUMNS", 5), \
+                self.assertRaisesMessage(parsing().IngestFileError, "columns"):
+            parse(b"title,severity,description,risk\r\nt,High,d,r,1,2,3,4\r\n")
+        rows = b"title,severity,description,risk\r\n" + b"t,High,d,r\r\n" * 5
+        with patch("dojo.pro.ingest.parsing.MAX_CSV_CELLS", 10), \
+                self.assertRaisesMessage(parsing().IngestFileError, "cells"):
+            parse(rows)
+
+    def test_csv_records_keep_only_mapped_columns(self):
+        records = parsing().MappedParser(spec()).read_records(CSV_REPORT)
+        self.assertEqual(3, len(records))
+        self.assertEqual({"title", "severity", "description", "risk"}, set(records[0]))
+
+    def test_paths_refuse_nul_characters(self):
+        cases = {"query_path": [*CSV_MAPPINGS[:3], {"defectdojo_field": "impact", "query_path": "ri\x00sk",
+                                                    "scan_file_field": "risk"}],
+                 "scan_file_field": [*CSV_MAPPINGS[:3], {"defectdojo_field": "impact", "query_path": "risk",
+                                                         "scan_file_field": "r\x00"}]}
+        for name, mappings in cases.items():
+            with self.subTest(name), self.assertRaises(parsing().DefinitionError):
+                spec(mappings=mappings)
+        with self.assertRaises(parsing().DefinitionError):
+            spec("JSON", JSON_MAPPINGS, records_path="results\x00.findings")
+
+    def test_cwe_list_is_bounded(self):
+        mappings = [*CSV_MAPPINGS, {"defectdojo_field": "unsaved_cwes", "query_path": "cwe", "scan_file_field": "c"}]
+        report = b'title,severity,description,risk,cwe\r\nt,High,d,r,"CWE-79, CWE-123456789"\r\n'
+        self.assertEqual(["CWE-79"], parse(report, mappings=mappings)[0].unsaved_cwes)
+
+    def test_preview_shows_endpoint_urls_with_locations(self):
+        mappings = [*CSV_MAPPINGS, {"defectdojo_field": "unsaved_endpoints", "query_path": "host",
+                                    "scan_file_field": "host"}]
+        with override_settings(V3_FEATURE_LOCATIONS=True):
+            finding = parse(CSV_REPORT, mappings=mappings)[0]
+            self.assertEqual(["https://a.example/x"],
+                             parsing().finding_preview(finding)["fields"]["unsaved_endpoints"])
+
+    def test_preview_builds_findings_for_the_first_25_only(self):
+        rows = "".join(f"F{i},Low,d,r\r\n" for i in range(40))
+        data = f"title,severity,description,risk\r\n{rows}".encode()
+        real = parsing().MappedParser._finding
+        with patch.object(parsing().MappedParser, "_finding", autospec=True, side_effect=real) as built:
+            result = services().preview(spec(), data)
+        self.assertEqual((40, 25), (result["total"], result["shown"]))
+        self.assertEqual(25, built.call_count)
+
+
+class UniversalParserReviewTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, UniversalParserWorld, DojoTestCase):
+
+    """Review fixes: archived targets, pre-existing test types, response parity, bad bodies, the OSS reimport API."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_parsers()
+        cls.xml_parser = services().create_parser(label="Big XML", file_type="XML", records_path="issues.issue[]",
+                                                  flags={}, mappings=XML_MAPPINGS, user=cls.admin)
+
+    def api(self, user):
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION="Token " + Token.objects.get_or_create(user=user)[0].key)
+        return client
+
+    def test_import_of_more_than_100_xml_records_and_reimport_closes_nothing(self):
+        engagement = self.test_a.engagement
+        result = services().import_file(self.xml_parser, user=self.admin, scan_file=upload(xml_issues(150), "r.xml"),
+                                        engagement=engagement)
+        self.assertEqual(150, result.new)
+        again = services().import_file(self.xml_parser, user=self.admin, scan_file=upload(xml_issues(150), "r.xml"),
+                                       test=result.test)
+        self.assertEqual((0, 0, 150), (again.new, again.closed, again.untouched))
+
+    def test_import_refuses_archived_targets_after_the_permission_check(self):
+        engagement = self.test_a.engagement
+        Engagement.objects.filter(pk=engagement.pk).update(archived_at=timezone.now())
+        engagement.refresh_from_db()
+        before = counts()
+        with self.assertRaises(services().ImportDeniedError):
+            services().import_file(self.parser, user=self.outsider, scan_file=upload(CSV_REPORT), engagement=engagement)
+        with self.assertRaisesMessage(services().IngestError, "archived"):
+            services().import_file(self.parser, user=self.admin, scan_file=upload(CSV_REPORT), engagement=engagement)
+        self.assertEqual(before, counts())
+
+    def test_import_form_lists_only_live_targets(self):
+        live_engagement = self.test_a.engagement
+        archived = self.test_b.engagement
+        Engagement.objects.filter(pk=archived.pk).update(archived_at=timezone.now())
+        self.client.force_login(self.admin)
+        form = self.client.get(reverse("pro_universal_parser_import", args=[self.parser.id])).context["form"]
+        ids = set(form.fields["engagement"].queryset.values_list("id", flat=True))
+        self.assertIn(live_engagement.id, ids)
+        self.assertNotIn(archived.id, ids)
+
+    def test_impact_skips_archived_findings(self):
+        services().import_file(self.parser, user=self.admin, scan_file=upload(CSV_REPORT),
+                               engagement=self.test_a.engagement)
+        services().import_file(self.parser, user=self.admin, scan_file=upload(CSV_REPORT),
+                               engagement=self.test_b.engagement)
+        Product.objects.filter(pk=self.asset_b.pk).update(archived_at=timezone.now())
+        self.assertEqual(3, services().impact(self.parser, CSV_MAPPINGS, self.admin)["existing_findings"])
+
+    def test_create_refuses_a_preexisting_test_type(self):
+        Test_Type.objects.create(name="Universal Parser - Taken Name")
+        with self.assertRaisesMessage(parsing().DefinitionError, "test type"):
+            services().create_parser(label="Taken Name", file_type="CSV", records_path="", flags={},
+                                     mappings=CSV_MAPPINGS, user=self.admin)
+        self.assertFalse(models().UniversalParser.objects.filter(label="Taken Name").exists())
+
+    def test_inactive_parser_answers_the_same_for_hidden_and_missing_targets(self):
+        services().set_active(self.parser, active=False)
+        self.reader.user_permissions.add(Permission.objects.get(codename="view_universalparser"))
+        reader = self.api(self.reader)
+        url = reverse("pro_universal_parsers_api-import-scan", args=[self.parser.id])
+        hidden = reader.post(url, {"file": upload(CSV_REPORT), "engagement": self.test_b.engagement.id},
+                             format="multipart")
+        missing = reader.post(url, {"file": upload(CSV_REPORT), "engagement": 99_999_999}, format="multipart")
+        self.assertEqual((missing.status_code, missing.json()), (hidden.status_code, hidden.json()))
+        hidden_test = reader.post(url, {"file": upload(CSV_REPORT), "test": self.test_b.id}, format="multipart")
+        missing_test = reader.post(url, {"file": upload(CSV_REPORT), "test": 99_999_999}, format="multipart")
+        self.assertEqual((missing_test.status_code, missing_test.json()), (hidden_test.status_code, hidden_test.json()))
+
+    def test_bad_json_bodies_are_refused(self):
+        self.client.force_login(self.admin)
+        self.client.raise_request_exception = False  # an unhandled RecursionError is a 500, asserted like any status
+        deep = "[" * 100_000
+        response = self.client.post(reverse("pro_universal_parser_preview"), {
+            "file": upload(CSV_REPORT), "file_type": "CSV", "mappings": deep})
+        self.assertEqual(400, response.status_code)
+        for url in (reverse("pro_universal_parser_new"), reverse("pro_universal_parser", args=[self.parser.id]),
+                    reverse("pro_universal_parser_impact", args=[self.parser.id])):
+            with self.subTest(url=url):
+                self.assertEqual(400, self.client.post(url, deep, content_type="application/json").status_code)
+        api = self.api(self.admin)
+        api.raise_request_exception = False
+        response = api.post(reverse("pro_universal_parsers_api-preview"), {
+            "file": upload(CSV_REPORT), "file_type": "CSV", "mappings": deep}, format="multipart")
+        self.assertEqual(400, response.status_code)
+
+    def test_list_answers_get_and_head_only(self):
+        self.client.force_login(self.admin)
+        self.assertEqual(405, self.client.post(reverse("pro_universal_parsers")).status_code)
+        self.assertEqual(200, self.client.head(reverse("pro_universal_parsers")).status_code)
+
+    def test_admin_keeps_flags_read_only(self):
+        from django.contrib import admin as django_admin  # noqa: PLC0415
+
+        model_admin = django_admin.site._registry[models().UniversalParser]
+        self.assertTrue({"active", "static_tool", "dynamic_tool"} <= set(model_admin.get_readonly_fields(None)))
+
+    def test_api_mappings_permissions_and_identity_conflict(self):
+        url = reverse("pro_universal_parsers_api-mappings", args=[self.parser.id])
+        identity = [{**m, "query_path": "risk"} if m["defectdojo_field"] == "title" else m for m in CSV_MAPPINGS]
+        self.reader.user_permissions.add(Permission.objects.get(codename="view_universalparser"))
+        self.assertEqual(403, self.api(self.reader).post(url, {"mappings": identity}, format="json").status_code)
+        admin = self.api(self.admin)
+        conflict = admin.post(url, {"mappings": identity}, format="json")
+        self.assertEqual(409, conflict.status_code)
+        self.assertEqual(["title"], conflict.json()["changed_fields"])
+        saved = admin.post(url, {"mappings": identity, "acknowledge_identity_change": True}, format="json")
+        self.assertEqual(200, saved.status_code)
+        self.assertEqual(2, self.parser.revisions.count())
+
+    def test_not_available_through_oss_reimport_scan(self):
+        test = services().import_file(self.parser, user=self.admin, scan_file=upload(CSV_REPORT),
+                                      engagement=self.test_a.engagement).test
+        before = counts()
+        response = self.api(self.admin).post(reverse("reimportscan-list"), {
+            "scan_type": self.parser.scan_type, "test": test.id, "file": upload(CSV_REPORT),
+            "minimum_severity": "Info"}, format="multipart")
+        self.assertEqual(400, response.status_code, response.content)
+        self.assertIn("scan_type", response.json())
+        self.assertEqual(before, counts())
+
+
+@override_settings(PRO_RBAC_ENABLED=True)
+class UniversalParserApiRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
+
+    """The Pro API import with RBAC on: the target's role decides, a Reader cannot import, a Writer can."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_world("upapirbac")
+        Development_Environment.objects.get_or_create(name="Development")
+        cls.parser = services().create_parser(label="Api Rbac CSV", file_type="CSV", records_path="", flags={},
+                                              mappings=CSV_MAPPINGS, user=cls.admin)
+        view = Permission.objects.get(codename="view_universalparser")
+        for user in (cls.direct["Reader"], cls.direct["Writer"]):
+            user.user_permissions.add(view)
+
+    def test_api_import_reader_is_refused_writer_imports(self):
+        url = reverse("pro_universal_parsers_api-import-scan", args=[self.parser.id])
+        engagement = self.engagements[self.a1.pk]
+        before = Finding.objects.count()
+        reader = APIClient()
+        reader.force_authenticate(self.direct["Reader"])
+        self.assertEqual(403, reader.post(url, {"file": upload(CSV_REPORT), "engagement": engagement.id},
+                                          format="multipart").status_code)
+        self.assertEqual(before, Finding.objects.count())
+        writer = APIClient()
+        writer.force_authenticate(self.direct["Writer"])
+        response = writer.post(url, {"file": upload(CSV_REPORT), "engagement": engagement.id}, format="multipart")
+        self.assertEqual(201, response.status_code, response.content)
+        self.assertEqual(before + 3, Finding.objects.count())
+        self.assertEqual(403, writer.post(url, {"file": upload(CSV_REPORT),
+                                                "engagement": self.engagements[self.b1.pk].id},
+                                          format="multipart").status_code)

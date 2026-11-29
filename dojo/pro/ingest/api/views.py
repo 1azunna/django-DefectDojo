@@ -141,11 +141,15 @@ class UniversalParserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, v
         data = PreviewSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         values = data.validated_data
+        if values["file"].size > MAX_SAMPLE_BYTES:
+            raise ValidationError({"file": [_("The sample file is larger than 2 MB.")]})
         try:
             mappings = json.loads(values["mappings"])
             spec = ParserSpec.build(label="preview", file_type=values["file_type"],
                                     records_path=values["records_path"], mappings=mappings, check_label=False)
             return Response(services.preview(spec, services.read_upload(values["file"], MAX_SAMPLE_BYTES)))
+        except RecursionError as exc:
+            raise ValidationError({"mappings": [_("The mappings are not valid JSON.")]}) from exc
         except ValueError as exc:
             if isinstance(exc, DefinitionError):
                 raise _definition_error(exc) from exc
@@ -175,6 +179,8 @@ class UniversalParserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, v
         data = ImportSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         values = data.validated_data
+        if not parser.active:  # decided before any target is looked up, so the answer never depends on hidden ids
+            raise ValidationError({"detail": [str(services.INACTIVE)]})
         denied = PermissionDenied(_("You are not authorized to import findings into this target."))
         engagement = test = None
         if "test" in values:

@@ -5,6 +5,7 @@ from django.utils.translation import gettext_lazy as _
 from dojo.authorization.roles_permissions import Permissions
 from dojo.engagement.queries import get_authorized_engagements
 from dojo.models import SEVERITY_CHOICES
+from dojo.pro.archived import live
 from dojo.test.queries import get_authorized_tests
 
 
@@ -33,9 +34,9 @@ class UniversalParserImportForm(forms.Form):
     def __init__(self, *args, parser, **kwargs):
         super().__init__(*args, **kwargs)
         # Both lists come from the import permission, through the current user (crum), like the OSS import form
-        self.fields["engagement"].queryset = get_authorized_engagements(Permissions.Import_Scan_Result).select_related(
+        self.fields["engagement"].queryset = live(get_authorized_engagements(Permissions.Import_Scan_Result)).select_related(
             "product").order_by("product__name", "name")
-        self.fields["test"].queryset = get_authorized_tests(Permissions.Import_Scan_Result).filter(
+        self.fields["test"].queryset = live(get_authorized_tests(Permissions.Import_Scan_Result)).filter(
             test_type_id=parser.test_type_id).select_related("engagement__product", "test_type").order_by("-id")
         for field in self.fields.values():
             widget = field.widget

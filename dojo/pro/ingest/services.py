@@ -17,6 +17,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy as _lazy
 
 from dojo.authorization.authorization import user_has_permission
 from dojo.authorization.roles_permissions import Permissions
@@ -24,6 +25,7 @@ from dojo.finding.queries import get_authorized_findings
 from dojo.importers.services import ImportResult, import_scan, reimport_scan
 from dojo.jira import services as jira_services
 from dojo.models import Test_Type
+from dojo.pro.archived import is_live, live
 from dojo.pro.ingest.constants import IDENTITY_WARNING, MAX_IMPORT_BYTES, PREVIEW_LIMIT, SCAN_TYPE_PREFIX
 from dojo.pro.ingest.importers import IngestImporter, IngestReImporter
 from dojo.pro.ingest.models import UniversalParser, UniversalParserMapping, UniversalParserRevision
@@ -61,6 +63,7 @@ class IdentityChangeError(IngestError):
 
 
 FLAGS = ("static_tool", "dynamic_tool", "soc")
+INACTIVE = _lazy("This Universal Parser is inactive. Activate it to import with it.")
 
 
 def spec_for(parser: UniversalParser) -> ParserSpec:
@@ -84,11 +87,15 @@ def create_parser(*, label, file_type, records_path, flags: dict, mappings, user
     taken = {"label": [_("A Universal Parser with this name already exists.")]}
     if UniversalParser.objects.filter(label__iexact=spec.label).exists():
         raise DefinitionError(taken)
+    # Never take over a test type someone created by hand (its tests and settings belong to another tool)
+    type_taken = {"label": [_("A test type named %(name)s already exists. Choose another Parser Name.")
+                            % {"name": spec.scan_type}]}
+    if Test_Type.objects.filter(name__iexact=spec.scan_type).exists():
+        raise DefinitionError(type_taken)
     try:
         with transaction.atomic():
-            test_type, _created = Test_Type.objects.get_or_create(name=spec.scan_type)
-            test_type.static_tool, test_type.dynamic_tool, test_type.active = spec.static_tool, spec.dynamic_tool, True
-            test_type.save(update_fields=["static_tool", "dynamic_tool", "active"])
+            test_type = Test_Type.objects.create(name=spec.scan_type, static_tool=spec.static_tool,
+                                                 dynamic_tool=spec.dynamic_tool, active=True)
             parser = UniversalParser.objects.create(
                 label=spec.label, file_type=spec.file_type, records_path=spec.records_path,
                 static_tool=spec.static_tool, dynamic_tool=spec.dynamic_tool, soc=spec.soc, test_type=test_type,
@@ -150,7 +157,7 @@ def impact(parser: UniversalParser, mappings, user: Dojo_User) -> dict:
     spec = _new_spec(parser, mappings)
     classification, changed = classify([m.as_dict() for m in parser.mappings.all()],
                                        [m.as_dict() for m in spec.mappings])
-    existing = get_authorized_findings(Permissions.Finding_View, user=user).filter(
+    existing = live(get_authorized_findings(Permissions.Finding_View, user=user)).filter(
         test__test_type_id=parser.test_type_id).count()
     return {"classification": classification, "changed_fields": changed, "existing_findings": existing}
 
@@ -175,9 +182,10 @@ def parser_for_scan_type(name: str) -> UniversalParser | None:
 
 def preview(spec: ParserSpec, data: bytes) -> dict:
     """The findings a definition would produce from a sample: the first 25 and the total. Writes nothing."""
-    findings = MappedParser(spec).parse_bytes(data)
-    shown = [finding_preview(finding) for finding in findings[:PREVIEW_LIMIT]]
-    return {"total": len(findings), "shown": len(shown), "findings": shown}
+    mapped = MappedParser(spec)
+    values = mapped.map_bytes(data)
+    shown = [finding_preview(finding) for finding in mapped.findings_for(values[:PREVIEW_LIMIT])]
+    return {"total": len(values), "shown": len(shown), "findings": shown}
 
 
 def import_limit() -> int:
@@ -205,11 +213,14 @@ def import_file(parser: UniversalParser, *, user: Dojo_User, scan_file, engageme
     if (engagement is None) == (test is None):
         raise IngestError(_("Choose an engagement to import into, or a test to reimport into."))
     parser = UniversalParser.objects.select_related("test_type").get(pk=parser.pk)
-    if not parser.active:
-        raise IngestError(_("This Universal Parser is inactive. Activate it to import with it."))
     target = test if test is not None else engagement
+    # The permission comes first, so no other answer depends on a target the user cannot see
     if not user_has_permission(user, target, Permissions.Import_Scan_Result):
         raise ImportDeniedError(_("You are not authorized to import findings into this target."))
+    if not is_live(target):
+        raise IngestError(_("This target is archived. Restore it to import into it."))
+    if not parser.active:
+        raise IngestError(INACTIVE)
     if test is not None and test.test_type_id != parser.test_type_id:
         raise IngestError(_("This test was not imported with this Universal Parser."))
     limit = import_limit()

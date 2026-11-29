@@ -57,7 +57,7 @@ def _definition_error(exc: DefinitionError):
 def _json_body(request) -> dict:
     try:
         body = json.loads(request.body or b"{}")
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return {}
     return body if isinstance(body, dict) else {}
 
@@ -95,6 +95,7 @@ def _wizard_context(request, parser=None):
     }
 
 
+@require_http_methods(["GET", "HEAD"])
 @user_is_configuration_authorized(VIEW_PERMISSION)
 def parsers(request):
     search = (request.GET.get("q") or "").strip()[:200]
@@ -171,7 +172,7 @@ def inspect_file(request):
 def preview(request):
     try:
         mappings = json.loads(request.POST.get("mappings") or "[]")
-    except ValueError:
+    except (ValueError, RecursionError):
         return _error(_("The mappings are not valid JSON."))
     try:
         spec = ParserSpec.build(label="preview", file_type=request.POST.get("file_type"),
