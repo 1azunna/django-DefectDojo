@@ -36,6 +36,7 @@ you build out of order, take the app's next free number (let `makemigrations` na
 | Asset Identity and Imports Follow Renames and Moves (P8 8.1, 8.2) | P8 | M + L | Asset Hierarchy (moves) | no (Q13 and Q18 answered) |
 | Location Map (P8 8.3) | P8 | L | Attack Surface: Locations and URLs, Dependencies and Source Code | no (Q18: no flag) |
 | Deeper Hierarchy Cleanup (P8 8.4) | P8 | L | Asset Hierarchy (phase 4 suggestions) | no (Q18: no flag) |
+| Asset Discovery: unmanaged devices (P8 8.6) | P8 | S | Attack Surface: Locations and URLs | no (Q10, Q18 answered) |
 
 Shared Pro list chrome (applies to every list page below, and is already implemented by
 `dojo/templates/pro/explorer/_table_tools.html`, `_th.html`, `_pager.html`, `_column_filter.html`): Keyword
@@ -907,6 +908,42 @@ still 404 with their reason; GETs write nothing; query counts that do not grow w
 connectors, records and pools and the shared identifiers and hosts (this build records none); the in_review status of
 a row name; telemetry, Organize with Sensei, Keep It Tidy, connector placement and discovery (table above); a
 shadow-mode switch on the pages (Pro has none either).
+
+## Asset Discovery: unmanaged devices (P8 8.6)
+
+**Pro reference.** Captured read-only from the Pro demo (3.5.200-Pro, 2026-11-29, admin; every non-GET aborted, the
+sign-in excepted) at `/ui/device/unmanaged`, and from its chunks `appNav-*.js`, `index-*.js` and
+`AllUnmanagedDevices-*.js`:
+- Nav: EXPLORE › Attack Surface › **Asset Discovery** (`fa-laptop`, NEW), after Certificates and before Components,
+  visible with the `deviceDiscovery` flag and the `ConnectorView` permission; the route has the same two checks and
+  the docs page `/asset_modelling/pro__unmanaged_devices/`. Palette description: "Devices an EDR connector sees on
+  the network without its own agent, as candidates to review."
+- Page: title "Asset Discovery" with a Documentation button; tiles Active, Stale and Dismissed (0 each on the demo,
+  from `/api/vue/discovered_devices/summary/`); a Show Dismissed switch; the list from `/api/vue/discovered_devices/`
+  with columns Name, IP Addresses, MAC Addresses, Operating System, Device Type, Manufacturer, Source, How Found,
+  Confidence, Onboarding Status, Last Seen, State; empty state "No devices found." with Documentation. A tour text
+  says devices are listed for the CrowdStrike Falcon and Microsoft Defender for Endpoint connections that have
+  Report Unmanaged Devices turned on (the `unmanaged_devices` option of Pro's `crowdstrike` and `defender`
+  connectors). The demo has no device.
+
+**Owner answers.** Q10: make the page available with Pro's empty state until an EDR asset connector exists; no
+invented devices. Q18: no feature flag: gated like the other Locations pages by `locations_enabled()` (404 when off),
+and, as in Pro, by the connector view permission (`user_is_configuration_authorized(connectors VIEW_PERMISSION)`;
+nav: superusers and staff, like Upstream).
+
+**Build (app `pro_attack_surface`, no model, no migration).** Page `device/unmanaged` (`pro_unmanaged_devices`, GET
+only), template `pro/attack_surface/unmanaged_devices.html` (extends `pro/base_pro.html`): the title, Documentation
+link, a sentence in our own words that EDR connectors list here the devices they see without an agent and that no
+such connector exists in this edition yet, Pro's column headers and the "No devices found." empty state. No tiles,
+Show Dismissed or filters: with no source there is nothing to count, and the page shows no number it cannot compute.
+Nav item `attack_surface.asset_discovery` with Pro's keywords.
+
+**Done when.** `unittests/pro/test_attack_surface_devices.py`: the page renders the empty state and Pro's columns for
+a connector viewer; a user without the permission is denied and does not see the item; the item sits between
+Certificates and Components; Locations off hides the item and 404s the page; POST is refused.
+
+**Not built.** Device records, the EDR connectors (CrowdStrike Falcon, Microsoft Defender for Endpoint) and their
+Report Unmanaged Devices option, the tiles, Dismiss and Show Dismissed.
 
 ## Change Plans
 

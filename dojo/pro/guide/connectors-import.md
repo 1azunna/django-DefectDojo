@@ -71,6 +71,7 @@ from the vendors' public API references; each fetcher is checked against a recor
 | [GitLab connectors](#gitlab-connectors) | P1 | M | Connector framework: asset connectors | no |
 | [GitLab security reports (fork-only)](#gitlab-security-reports-fork-only) | P2 | M | GitLab connectors; Connector framework: native finding connectors | yes: build a fork-only GitLab findings connector (Pro's catalog has none) |
 | [Cloudflare connector](#cloudflare-connector) | P1 | M | Connector framework: native finding connectors | no |
+| [Connector Location Inventory (P8 8.5)](#connector-location-inventory-p8-85) | P8 | M | Wiz connector; Cloud Resources (`remediation-explorer.md`) | no (Q18: no flag) |
 | [Later connectors](#later-connectors) | P3 | L | Connector framework: native finding connectors; Connector framework: asset connectors | yes: which catalog entries come next, and in what order |
 | [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan) | P3 | S | — | no |
 | [Universal Parser](#universal-parser) | P2 | L | Connector framework: native finding connectors (`ParserOverrideMixin`) | yes: whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types |
@@ -1593,6 +1594,94 @@ Moderate → Medium) or a CSV export; no dedupe entry (legacy algorithm). Fixtur
 - Account-owned API tokens verify at `/accounts/{account_id}/tokens/verify`, not `/user/tokens/verify`; confirm
   against a recorded response which call a token of each kind answers before treating a 401 as refused
   credentials.
+
+## Connector Location Inventory (P8 8.5)
+
+**Pro reference.** Captured read-only from the Pro demo (3.5.200-Pro, 2026-11-29, admin; every non-GET aborted, the
+sign-in excepted) and from Pro's public docs:
+- Feature Flags lists **Connector Location Inventory** (BETA, Experimental, on in the demo): "Let asset connectors
+  populate Location inventory directly on their mapped asset, so cloud resources appear as Locations without waiting
+  for a finding to reference them. Locations that disappear vendor-side are mitigated, never deleted."
+- `https://docs.defectdojo.com/connectors/upstream/location_inventory/`: a cloud **asset** connector maps its
+  account, project or subscription to an asset, and the instances, buckets, functions and databases inside it appear
+  as Locations on that asset with an Active reference. Each sync carries the complete inventory: a resource that
+  disappears vendor-side has its reference set to Mitigated (never deleted), a resource that comes back returns to
+  Active, and a connector only ever transitions the references it created itself. No mapping triage per Location:
+  the record's asset mapping is the only one. Volume protection: at most 10,000 locations per record
+  (`DD_CONNECTORS_MAX_LOCATIONS_PER_RECORD`); a record over the ceiling fails its location sync loudly and the rest
+  of the sync continues. Off by default (`DD_CONNECTORS_ASSET_LOCATIONS`), behind the flag and Locations (V3).
+- `.../asset_modelling/locations/pro__locations_overview/`: cloud provider resource IDs (AWS ARN, Azure Resource ID,
+  GCP Full Resource Name) arrive as Cloud Resource locations from cloud posture scans, and from asset connectors when
+  Connector Location Inventory is on. Pro's route description for `/ui/location/cloud`: "Cloud resource locations:
+  the cloud accounts and services findings were reported against."
+- Connector settings: the demo's `connector_configs/all_configs` lists no location-inventory field for `wiz`
+  (`client_id`, `client_secret`, `include_finding_types`, `tag_keys`), `github` (`secret`) or `gitlab` (`secret`,
+  `exclude_archived`): there is no per-connector opt-in. The demo's Cloud Resources list is empty
+  (`/api/vue/locations/?location_type=cloud` count 0), so no populated row or source column was seen.
+- The Wiz, GitHub and GitLab tool references (`.../connectors/toolreference/{wiz,github,gitlab}/`) say nothing about
+  location inventory. Wiz is a findings connector in Pro (one record per Wiz project plus a tenant record); GitHub
+  and GitLab are asset connectors whose records are repositories and projects, and their docs list only repository
+  metadata.
+
+**What each connector records (fork).**
+- **Wiz: built.** The cloud resources Wiz reported the record's open findings against, from data the sync already
+  fetches: each Issue's `entitySnapshot` (`externalId`, `type`, `name`, `region`, `cloudPlatform`,
+  `subscriptionExternalId`) and each Vulnerability Finding's `vulnerableAsset` (`providerUniqueId`, `type`, `name`,
+  `region`, `cloudPlatform`, `subscriptionExternalId`). The value is the provider resource ID (`externalId` /
+  `providerUniqueId`); a resource without one is not recorded. No extra request and no new scope (the existing
+  `read:projects`, `read:issues`, `read:vulnerabilities`). Wiz's own inventory (`cloudResources` / Graph Search,
+  which would list resources without findings) needs a resource-read scope beyond those three, so it is left out
+  until the owner approves the extra scope.
+- **GitHub, GitLab: nothing.** Pro records no locations for them (their records are repositories and projects, not
+  cloud resources, and Pro's docs describe no inventory for them); recording a repository as a cloud resource would
+  invent a location type. Their records keep appearing only as assets.
+- **Google Cloud, Google Cloud SCC, GCP Artifact Analysis: unchanged.** Their projects keep coming from the records
+  themselves (the fork's Cloud Resource Manager connector sees projects, not the resources inside them).
+
+**Owner answers.** Q18: no feature flag. Pro's `DD_CONNECTORS_ASSET_LOCATIONS` deployment switch and per-flag opt-in
+are not ported and there is no per-connector setting (Pro has none): a Wiz sync records its resources whenever it
+runs; the Cloud Resources page shows them while Locations are on (`locations_enabled()`).
+
+**Build (app `pro_connectors`, one migration).**
+1. Model `ConnectorLocation` (side table, no OSS column): `record` (FK `UpstreamRecord`, CASCADE, the attribution:
+   its connector is the source), `value` (provider resource ID, at most 2,048 characters), `value_hash` (sha256 of
+   the value; unique with `record`), `name`, `resource_type`, `provider`, `region`, `account`, `status` (`active` /
+   `mitigated`), `first_seen`, `last_seen`, `mitigated_at`. The asset is the record's current mapping, so a remap
+   moves the record's locations with it, as it moves its Google Cloud project row.
+2. Fetcher contract: `fetchers.base.DiscoveredLocation` and `Fetcher.locations(record) -> list | None` (None: the
+   connector reports no inventory). `base.LocationInventory` collects per record while the fetch runs, keeping at
+   most `MAX_LOCATIONS_PER_RECORD + 1` entries (`constants.MAX_LOCATIONS_PER_RECORD = 10_000`, read through
+   `fetchers.base` so a test can patch it). `WizFetcher` adds each Issue / Vulnerability Finding resource as it
+   writes the row, through the existing `graphql_pages` (bounded pages, `WIZ_MAX_PAGES`; rate limits raise
+   `RateLimited`, which defers the remaining records as before).
+3. `services._run_fetch_sync`, after a record's subtypes: when the record did not fail, `locations.reconcile(record,
+   items, complete=...)`. `complete` is True only when every enabled subtype of the record was fetched in this run.
+   Reconcile upserts each item (new: Active, `first_seen = last_seen = now`; seen again: Active, `last_seen = now`,
+   `mitigated_at` cleared, metadata refreshed) and, only when `complete`, sets the record's other Active rows to
+   Mitigated (`mitigated_at = now`). Nothing is ever deleted (only a record's deletion cascades). Over the ceiling:
+   nothing changes for that record, `op.errors` gets "<record> reported more than <max> cloud resources; its
+   locations were left unchanged." and the sync goes on with the next record. A failed or rate-limited record, or
+   an auth error, changes nothing. Queries per record are a fixed number plus one per 1,000 new rows and per 500
+   changed rows. `op.summary["locations"]` counts added, seen, mitigated and reactivated.
+4. Cloud Resources (`pro_cloud_resources`): the Google project rows as before, plus one row per connector location
+   value on the viewer's assets (`record.product` in `get_authorized_products(Location_View)`, live), unioned into
+   the one paginated, sortable, filterable list. A location row's Provider is the vendor's cloud platform, its
+   Resource Type the vendor's type, its Sources the connectors that reported it (label "Wiz"), Assets the viewer's
+   assets it is on, Active / Total Assets from the references' status, First / Last Seen from the references, and
+   Overall Status Active while one of the viewer's references is Active. Its finding counts are shown as
+   unavailable: the fork does not tie a finding to the resource it was reported against.
+
+**Done when.** `unittests/pro/test_connectors_locations.py`, every HTTP call faked at `requests.Session.request` as a
+table of expected requests (method, URL, auth header, body): Wiz Issue and Vulnerability resources recorded on the
+record's asset with source attribution; a re-run adds nothing; a resource missing from a complete sync is Mitigated
+and comes back Active; a sync with a subtype not fetched mitigates nothing; empty pages mitigate everything the
+record had; rate limit, auth error and malformed GraphQL change nothing; the ceiling fails only that record's
+location sync; Cloud Resources shows the rows only to viewers of the asset (RBAC off and on) with counts unavailable;
+the page's query count does not grow with the number of locations; GitHub and GitLab syncs record nothing.
+
+**Not built.** Pro's inventory of resources without findings (Wiz `cloudResources`, needs a new scope); location
+inventory for GitHub, GitLab and Google Cloud (see above); Pro's per-reference Location rows in the OSS Locations
+tables, the Location Map's Cloud Resources region, and finding counts per resource.
 
 ## Later connectors
 
