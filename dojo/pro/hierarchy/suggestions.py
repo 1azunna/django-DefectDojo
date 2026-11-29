@@ -195,12 +195,15 @@ class View:
 
     def pairs(self, suggestion):
         """
-        h9's stored pairs the viewer sees whole (both assets), in the check's order, as ``(open, marked)``: marked are
-        the pairs marked not copies since. A pair with an asset they cannot see is in neither.
+        h9's stored pairs the viewer sees whole, in the check's order, as ``(open, marked)``: marked are the pairs
+        marked not copies since in the suggestion's Organization. Whole: they can view both assets (Product_View) and
+        the findings of both (an active finding of each among get_authorized_findings), since a pair says the two share
+        findings. A pair short of either is in neither list.
         """
         if suggestion.id not in self._pairs:
             stored = [p for p in (suggestion.params.get("pairs") or []) if isinstance(p, dict)]
             seen = self.seen([i for p in stored for i in (p["low"], p["high"])])
+            seen &= set(queries.direct_counts(self.user, sorted(seen))) if seen else set()
             whole = [p for p in stored if p["low"] in seen and p["high"] in seen]
             marked = checks.suppressed_pairs(suggestion.organization_id) if whole else set()
             self._pairs[suggestion.id] = ([p for p in whole if (p["low"], p["high"]) not in marked],
@@ -301,9 +304,9 @@ class View:
             affected = checks.sprawling_assets(organization, config, assets=self.assets).count()
             params = {"organization": ref, "count": affected, "min_engagements": config.sprawl_min_engagements}
         elif kind == "possible_duplicates":
-            pairs, _marked = self.pairs(suggestion)
-            if partial and not pairs:
-                return None
+            pairs, marked = self.pairs(suggestion)
+            if partial and not pairs and not marked:
+                return None  # a viewer keeps a suggestion while it holds a pair they marked, to restore it
             involved = {p["low"] for p in pairs} | {p["high"] for p in pairs}
             thresholds = {"min_shared": suggestion.params.get("min_shared", config.duplicate_min_shared_hashes),
                           "min_jaccard": suggestion.params.get("min_jaccard", config.duplicate_min_jaccard_percent)}
@@ -1137,12 +1140,18 @@ def _folded(name):
 
 
 def _pair_entry(suggestion, view, key):
-    """The stored pair ``key`` when the viewer sees both its assets (whether open or marked), else None."""
+    """
+    The stored pair ``key`` when the viewer sees it whole (whether open or marked) and both its assets are still in
+    the suggestion's Organization, else None.
+    """
     parsed = checks.parse_pair(key)
     if parsed is None or suggestion.kind != "possible_duplicates":
         return None
     open_pairs, marked = view.pairs(suggestion)
-    return next((p for p in [*open_pairs, *marked] if (p["low"], p["high"]) == parsed), None)
+    entry = next((p for p in [*open_pairs, *marked] if (p["low"], p["high"]) == parsed), None)
+    if entry is None or Product.objects.filter(id__in=parsed, prod_type_id=suggestion.organization_id).count() != 2:
+        return None
+    return entry
 
 
 def pair_view(suggestion, view, key):
@@ -1158,8 +1167,8 @@ def pair_view(suggestion, view, key):
     open_pairs, _marked = view.pairs(suggestion)
     order = [p["pair"] for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)]
     keys = [p["pair"] for p in open_pairs]
-    suppression = HierarchyPairSuppression.objects.select_related("created_by").filter(low_id=low,
-                                                                                         high_id=high).first()
+    suppression = HierarchyPairSuppression.objects.select_related("created_by").filter(
+        organization_id=suggestion.organization_id, low_id=low, high_id=high).first()
     if entry["pair"] in keys:
         index = keys.index(entry["pair"])
         position, before, after = index + 1, keys[:index], keys[index + 1:]
@@ -1199,9 +1208,12 @@ def pair_view(suggestion, view, key):
 
 def mark_not_copies(suggestion, user, key, view):
     """
-    "These are not copies" (Pro's pairs/{pair}/not_copies/): the pair is not suggested again. On an open suggestion
-    only (409 not_open); a pair already marked changes nothing. With no stored pair left open the suggestion is
-    resolved. Returns the suggestion, or None for a pair the viewer cannot see whole.
+    "These are not copies" (Pro's pairs/{pair}/not_copies/): the pair is not suggested again in the suggestion's
+    Organization. On an open suggestion only (409 not_open); a pair already marked changes nothing. With no stored
+    pair left open the suggestion is resolved, but only by someone who sees every asset of the Organization: for a
+    viewer who does not, whether pairs are left depends on pairs they cannot see, so their mark never changes the
+    suggestion's status (it stays open until the next check, which leaves the marked pairs out). Returns the
+    suggestion, or None for a pair the viewer cannot see whole.
     """
     entry = _pair_entry(suggestion, view, key)
     if entry is None:
@@ -1211,10 +1223,10 @@ def mark_not_copies(suggestion, user, key, view):
         if suggestion.status != SuggestionStatus.OPEN:
             raise _not_open(suggestion)
         HierarchyPairSuppression.objects.get_or_create(
-            low_id=entry["low"], high_id=entry["high"],
-            defaults={"organization_id": suggestion.organization_id, "suggestion": suggestion, "created_by": user})
+            organization_id=suggestion.organization_id, low_id=entry["low"], high_id=entry["high"],
+            defaults={"suggestion": suggestion, "created_by": user})
         marked = checks.suppressed_pairs(suggestion.organization_id)
-        if all((p["low"], p["high"]) in marked for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)):
+        if not view.partial(suggestion.organization_id) and all((p["low"], p["high"]) in marked for p in suggestion.params.get("pairs") or [] if isinstance(p, dict)):
             checks._discard_drafts(suggestion)
             _set_status(suggestion, SuggestionStatus.RESOLVED, user)
     return suggestion
@@ -1234,7 +1246,8 @@ def restore_pair(suggestion, user, key, view):
         suggestion = _locked(suggestion)
         if suggestion.status not in {SuggestionStatus.OPEN, SuggestionStatus.RESOLVED}:
             raise _not_open(suggestion)
-        removed, _rows = HierarchyPairSuppression.objects.filter(low_id=entry["low"], high_id=entry["high"]).delete()
+        removed, _rows = HierarchyPairSuppression.objects.filter(
+            organization_id=suggestion.organization_id, low_id=entry["low"], high_id=entry["high"]).delete()
         if removed and suggestion.status == SuggestionStatus.RESOLVED and not HierarchySuggestion.objects.filter(
                 check_key=suggestion.check_key, target_key=suggestion.target_key,
                 status__in=ACTIVE_SUGGESTION_STATUSES).exists():

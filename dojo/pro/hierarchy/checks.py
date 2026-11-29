@@ -87,6 +87,10 @@ DEADLINE_STEP_MS = 250
 MAX_DUPLICATE_HASH_ASSETS = 50
 MAX_DUPLICATE_ROWS = 200_000
 MAX_DUPLICATE_PAIRS = 500
+# The work h9 may do in Python for one Organization: assets with hash codes, and candidate pairs counted (else the
+# check skips it, too_many_assets / too_many_pairs, and leaves its suggestion as it is).
+MAX_DUPLICATE_ASSETS = 5_000
+MAX_DUPLICATE_CANDIDATES = 1_000_000
 PAIR = re.compile(r"^(?P<low>[1-9]\d{0,9})-(?P<high>[1-9]\d{0,9})$")
 
 SEPARATORS = re.compile(r"[-_. /:]+")
@@ -539,7 +543,8 @@ def duplicate_pairs(organization_id, config):
     """
     h9's pairs of one Organization: ``[{pair, low, high, shared, jaccard_percent}]``, the highest share first, at most
     MAX_DUPLICATE_PAIRS. Two statements: the (asset, hash code) rows of the live assets' active findings (at most
-    MAX_DUPLICATE_ROWS, else CheckSkippedError) and the pairs marked not copies.
+    MAX_DUPLICATE_ROWS) and the pairs marked not copies. At most MAX_DUPLICATE_ASSETS assets and
+    MAX_DUPLICATE_CANDIDATES candidate pairs are held in memory; past any cap CheckSkippedError.
     """
     assets = live(Product.objects.filter(prod_type_id=organization_id)).order_by().values("id")
     findings = live(Finding.objects.filter(active=True, test__engagement__product_id__in=assets)).exclude(
@@ -554,10 +559,18 @@ def duplicate_pairs(organization_id, config):
     for asset_id, hash_code in rows:
         held[asset_id].add(hash_code)
         holders[hash_code].append(asset_id)
+    del rows
+    if len(held) > MAX_DUPLICATE_ASSETS:
+        code = "too_many_assets"
+        raise CheckSkippedError(code)
     shared: Counter = Counter()
     for asset_ids in holders.values():
         if 2 <= len(asset_ids) <= MAX_DUPLICATE_HASH_ASSETS:
             shared.update(combinations(sorted(asset_ids), 2))
+            if len(shared) > MAX_DUPLICATE_CANDIDATES:
+                code = "too_many_pairs"
+                raise CheckSkippedError(code)
+    del holders
     marked = suppressed_pairs(organization_id) if shared else set()
     pairs = []
     for (low, high), count in shared.items():

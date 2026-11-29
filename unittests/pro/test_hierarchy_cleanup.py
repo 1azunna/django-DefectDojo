@@ -208,6 +208,73 @@ class DuplicateCheckTest(DuplicateWorld, DojoTestCase):
         self.assertEqual(404, self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").status_code)
         self.assertNotIn(suggestion.id, [s["id"] for s in self.get(self.editor, SUGGESTIONS, limit=100).json()["results"]])
 
+    # ---- review fixes (P8 8.4 round 2) ------------------------------------------------------------------------
+
+    SHOWN = ("status", "params", "facts", "assets_affected", "confidence", "informational", "previewable",
+             "fallback_title", "fallback_rationale")
+
+    def shown(self, body):
+        return {key: body.get(key) for key in self.SHOWN}
+
+    def test_a_partial_viewer_learns_nothing_from_hidden_pairs_and_can_restore_what_they_marked(self):
+        # The editor cannot see dup-e: of the three pairs only a-b is theirs.
+        self.hide(self.editor, self.d["dup-e"])
+        suggestion = self.dup_suggestion()
+        ab = self.key("dup-a", "dup-b")
+        with_hidden = self.mark(self.editor, suggestion, ab)
+        self.assertEqual(200, with_hidden.status_code, with_hidden.content)
+        self.assertEqual(200, self.mark(self.admin, suggestion, ab, "restore").status_code)
+        # The same Organization with no hidden pair left (dup-e's findings closed): marking a-b answers the same.
+        Finding.objects.filter(test__engagement__product=self.d["dup-e"]).update(active=False)
+        self.run_checks("organization", self.dup.id)
+        self.assertEqual([ab], [p for p, _s, _j in self.stored_pairs(suggestion)])
+        without_hidden = self.mark(self.editor, suggestion, ab)
+        self.assertEqual(200, without_hidden.status_code, without_hidden.content)
+        self.assertEqual(self.shown(with_hidden.json()), self.shown(without_hidden.json()))
+        self.assertEqual(("open", 0), (without_hidden.json()["status"],
+                                       (without_hidden.json()["params"] or {}).get("count")))
+        # The pair they marked stays theirs: the suggestion, the pair and its restore.
+        self.assertEqual(200, self.get(self.editor, f"{SUGGESTIONS}{suggestion.id}/").status_code)
+        self.assertEqual("not_copies", self.pair(self.editor, suggestion, ab).json()["status"])
+        restored = self.mark(self.editor, suggestion, ab, "restore")
+        self.assertEqual((200, "open", 1), (restored.status_code, restored.json()["status"],
+                                            restored.json()["params"]["count"]))
+
+    def test_suppressions_belong_to_their_organization(self):
+        suggestion = self.dup_suggestion()
+        ae = self.key("dup-a", "dup-e")
+        self.mark(self.editor, suggestion, ae)
+        # dup-a and dup-e move to AH Dup Two, which the editors edit too; its check suggests a-e there.
+        dup2 = Product_Type.objects.create(name="AH Dup Two")
+        dup2.authorized_users.add(self.editor, self.editor2)
+        Product.objects.filter(id__in=[self.d["dup-a"].id, self.d["dup-e"].id]).update(prod_type=dup2)
+        self.run_checks("organization", dup2.id)
+        moved = self.one("h9", dup2)
+        self.assertEqual([ae], [p["pair"] for p in moved.params["pairs"]])
+        response = self.mark(self.editor2, moved, ae)
+        self.assertEqual(200, response.status_code, response.content)
+        suppressions = model("HierarchyPairSuppression").objects
+        self.assertTrue(suppressions.filter(organization=dup2, low_id=int(ae.split("-")[0])).exists())
+        self.run_checks("organization", dup2.id)
+        self.assertFalse(self.found("h9", dup2, status="open").exists())
+        # The first Organization's suggestion no longer holds the moved pair: no view, no restore, Org Two's mark kept.
+        self.assertEqual(404, self.pair(self.editor, suggestion, ae).status_code)
+        self.assertEqual(404, self.mark(self.editor, suggestion, ae, "restore").status_code)
+        self.assertEqual(404, self.mark(self.editor, suggestion, ae).status_code)
+        self.assertTrue(suppressions.filter(organization=dup2).exists())
+
+    def test_duplicate_check_skips_an_organization_past_its_work_caps(self):
+        suggestion = self.dup_suggestion()
+        before = self.stored_pairs(suggestion)
+        for cap, code in (("MAX_DUPLICATE_CANDIDATES", "too_many_pairs"), ("MAX_DUPLICATE_ASSETS", "too_many_assets")):
+            with self.subTest(cap=cap), patch(f"dojo.pro.hierarchy.checks.{cap}", 2, create=True):
+                run = self.run_checks("organization", self.dup.id)
+                self.assertEqual("partial", run.status)
+                self.assertIn(("h9", self.dup.id, code),
+                              {(s["check"], s["scope_id"], s["code"]) for s in run.result["skipped_checks"]})
+                suggestion.refresh_from_db()
+                self.assertEqual(("open", before), (suggestion.status, self.stored_pairs(suggestion)))
+
 
 class NameCheckTest(SuggestionMixin, DojoTestCase):
 
@@ -515,3 +582,57 @@ class CleanupRbacOnTest(PinnedRulesListenerMixin, RbacShadowMixin, RbacWorld, Do
         self.assertEqual(403, self.api_client(self.reader).post(
             f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/restore/").status_code)
         self.assertEqual(1, model("HierarchyPairSuppression").objects.count())
+
+    def no_finding_view_role(self):
+        """A custom role: the Maintainer's object permissions without Finding_View."""
+        from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- test fixture only
+        from dojo.pro.rbac.models import Role, RolePermission  # noqa: PLC0415 -- test fixture only
+
+        custom = Role.objects.create(name="cleanrbac no findings")
+        RolePermission.objects.bulk_create([
+            RolePermission(role=custom, permission=row.permission, scope=row.scope)
+            for row in RolePermission.objects.filter(role=role("Maintainer"))
+            if row.permission != Permissions.Finding_View])
+        return custom
+
+    def test_pairs_need_finding_view_on_both_assets(self):
+        from dojo.pro.rbac.models import Product_Member  # noqa: PLC0415 -- test fixture only
+
+        checks.run(HierarchyCheckRun.objects.create(scope_type="organization", scope_id=self.pt1.id).id)
+        suggestion = HierarchySuggestion.objects.get(check_key="h9", organization=self.pt1)
+        # Edits PT1 and sees its assets, but views findings on A1 only.
+        user = Dojo_User.objects.create(username="cleanrbac-no-findings")
+        Product_Type_Member.objects.create(product_type=self.pt1, user=user, role=self.no_finding_view_role())
+        Product_Member.objects.create(product=self.a1, user=user, role=role("Reader"))
+        key = "-".join(str(i) for i in sorted((self.a1.id, self.a2.id)))
+        body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").json()
+        self.assertEqual((0, 0), (body["params"]["count"], body["assets_affected"]))
+        self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/").status_code)
+        self.assertEqual(404, self.api_client(user).post(
+            f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/not_copies/").status_code)
+        # With findings of A2 too, the A1-A2 pair is theirs.
+        Product_Member.objects.create(product=self.a2, user=user, role=role("Reader"))
+        body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/").json()
+        self.assertEqual((1, 2), (body["params"]["count"], body["assets_affected"]))
+        self.assertEqual(200, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{key}/").status_code)
+
+    def test_a_custom_editor_role_without_asset_view_sees_only_pairs_of_assets_it_holds(self):
+        from dojo.authorization.roles_permissions import Permissions  # noqa: PLC0415 -- test fixture only
+        from dojo.pro.rbac.models import Product_Member, Role, RolePermission  # noqa: PLC0415 -- test fixture only
+
+        checks.run(HierarchyCheckRun.objects.create(scope_type="organization", scope_id=self.pt1.id).id)
+        suggestion = HierarchySuggestion.objects.get(check_key="h9", organization=self.pt1)
+        # Edits PT1 (Product_Type_View and _Edit only, no asset view): sees A1 and A2 through asset roles, not A3.
+        editor_role = Role.objects.create(name="cleanrbac org editor")
+        RolePermission.objects.bulk_create([RolePermission(role=editor_role, permission=p, scope=1) for p in (
+            Permissions.Product_Type_View, Permissions.Product_Type_Edit)])
+        user = Dojo_User.objects.create(username="cleanrbac-org-editor")
+        Product_Type_Member.objects.create(product_type=self.pt1, user=user, role=editor_role)
+        for product in (self.a1, self.a2):
+            Product_Member.objects.create(product=product, user=user, role=role("Reader"))
+        body = self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/")
+        self.assertEqual(200, body.status_code, body.content)
+        self.assertEqual((1, 2), (body.json()["params"]["count"], body.json()["assets_affected"]))
+        hidden = "-".join(str(i) for i in sorted((self.a1.id, self.a3.id)))
+        self.assertEqual(404, self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/pairs/{hidden}/").status_code)
+        self.assertNotIn("A3", str(self.api_client(user).get(f"{SUGGESTIONS}{suggestion.id}/rows/").json()))

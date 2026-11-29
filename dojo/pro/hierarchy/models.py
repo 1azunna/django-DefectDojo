@@ -344,8 +344,9 @@ class HierarchySuggestionLabel(models.Model):
 class HierarchyPairSuppression(models.Model):
 
     """
-    "These are not copies" for one pair of assets (h9 Possible Duplicates, P8 8.4): the pair is not suggested again
-    until someone takes it back. ``low`` is the lower asset id.
+    "These are not copies" for one pair of assets in one Organization (h9 Possible Duplicates, P8 8.4): the pair is
+    not suggested again there until someone takes it back. ``low`` is the lower asset id. A pair is marked per
+    Organization: assets that move to another Organization are suggested, and marked, there afresh.
     """
 
     organization = models.ForeignKey("dojo.Product_Type", on_delete=models.CASCADE, related_name="+")
@@ -360,7 +361,7 @@ class HierarchyPairSuppression(models.Model):
     class Meta:
         verbose_name = _("hierarchy pair marked not copies")
         constraints = [
-            models.UniqueConstraint(fields=["low", "high"], name="pro_hier_pair_unique"),
+            models.UniqueConstraint(fields=["organization", "low", "high"], name="pro_hier_pair_org_unique"),
             models.CheckConstraint(condition=Q(low__lt=F("high")), name="pro_hier_pair_ordered"),
         ]
 

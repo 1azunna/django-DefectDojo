@@ -20,7 +20,7 @@ Pair, These Are Not Copies, Undo), the Label card (superusers), and a live name 
         <button type="button" class="dd-btn dd-btn--secondary" data-advisor-dismiss-open="{{ suggestion.id }}">{% trans "Dismiss" %}</button>
     {% elif suggestion.status == "dismissed" or suggestion.status == "snoozed" %}
         <button type="button" class="dd-btn dd-btn--secondary" data-advisor-restore="{{ suggestion.id }}">{% trans "Restore" %}</button>
-    {% elif suggestion.status == "applied" or suggestion.status == "partly_applied" %}
+    {% elif not shadow_mode and suggestion.status == "applied" or not shadow_mode and suggestion.status == "partly_applied" %}
         <button type="button" class="dd-btn dd-btn--secondary" data-advisor-undo="{{ suggestion.id }}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {% trans "Undo" %}</button>
     {% endif %}
 {% endblock %}
