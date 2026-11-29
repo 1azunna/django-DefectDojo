@@ -25,7 +25,8 @@ from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
-WRITE_SQL = re.compile(r"^\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
+# Searched, not anchored: inside a request pghistory prefixes each write with "SELECT set_config(...);"
+WRITE_SQL = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
 
 
 def registry():
@@ -124,7 +125,9 @@ class ExternalToolsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestC
         with CaptureQueriesContext(connection) as queries:
             response = self.client.get(reverse("pro_external_tools"))
         self.assertEqual(200, response.status_code)
-        writes = [query["sql"] for query in queries.captured_queries if WRITE_SQL.match(query["sql"])]
+        # The session OSS saves is the only write a page may cause
+        writes = [query["sql"] for query in queries.captured_queries
+                  if WRITE_SQL.search(query["sql"]) and "django_session" not in query["sql"]]
         self.assertEqual([], writes)
         self.assertEqual(tokens, Token.objects.count())
 
