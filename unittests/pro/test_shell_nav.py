@@ -151,7 +151,7 @@ class ShellNavGatingTests(DojoTestCase):
     def test_locked_features_render_as_non_links(self):
         nav = services.build_nav(user=self.reader)
         locked = {n["key"]: n for n in _all_nodes(nav) if n["locked"]}
-        for key in ("psirt", "import.smart_upload"):
+        for key in ("psirt", "psirt.triage.cases"):  # a locked group and a locked leaf
             self.assertIn(key, locked)
             self.assertIsNone(locked[key]["href"])
         self.assertEqual("locked", locked["psirt"]["tag"])

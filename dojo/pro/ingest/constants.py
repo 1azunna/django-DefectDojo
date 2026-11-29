@@ -36,3 +36,28 @@ MAX_SPLIT_CHARS = 20_000
 MAX_CWE = 9_999_999
 PREVIEW_LIMIT = 25
 PAGE_SIZE = 10
+
+# Smart Upload and Unassigned Findings (connectors-import.md "Smart Upload and Unassigned Findings", P9 9.1)
+SMART_UPLOAD_PERMISSION = "pro_ingest.add_smartupload"
+UNASSIGNED_VIEW_PERMISSION = "pro_ingest.view_unassignedfinding"
+UNASSIGNED_DELETE_PERMISSION = "pro_ingest.delete_unassignedfinding"
+SMART_UPLOAD_ENGAGEMENT = "Smart Upload"
+# Pro's fixed list: its descriptive label for each OSS scan type (Pro's one OpenVAS entry covers both OSS parsers)
+SMART_UPLOAD_SCAN_TYPES = (
+    ("Nexpose Scan", _("Nexpose Scan - XML Format")),
+    ("Nuclei Scan", _("Nuclei Scan - JSON Format")),
+    ("Nmap Scan", _("Nmap Scan - XML Output (Use -oX)")),
+    ("OpenVAS Parser", _("OpenVAS Parser - CSV or XML")),
+    ("OpenVAS Parser v2", _("OpenVAS Parser v2 - CSV or XML")),
+    ("Qualys Scan", _("Qualys Scan - CSV or XML (Asset Data Report)")),
+    ("Tenable Scan", _("Tenable Scan - CSV, XML, or .nessus")),
+    ("Qualys Infrastructure Scan (WebGUI XML)", _("Qualys Infrastructure Scan (WebGUI XML)")),
+)
+SMART_UPLOAD_STARTED = _("Smart Import Started: New unassigned findings are being imported.")
+# Owner decision 2026-11-29: unrouted findings are kept 30 days, then purged by the nightly beat task
+UNASSIGNED_RETENTION_DAYS = 30
+PURGE_BATCH = 1000
+MAX_HOST_CHARS = 500
+MAX_UPLOAD_FINDINGS = MAX_RECORDS
+MAX_SELECTED = 500
+UNASSIGNED_PAGE_SIZE = 50

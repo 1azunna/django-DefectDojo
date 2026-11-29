@@ -1,0 +1,34 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}ingest-smart-upload{% endblock %}
+{% block pro_icon %}fa-solid fa-wand-magic-sparkles{% endblock %}
+{% block pro_title %}{% trans "Smart Upload" %}{% endblock %}
+{% block pro_subtitle %}{% trans "Upload one infrastructure scan that covers many hosts. Findings on a host assigned to an asset are imported into that asset; the rest wait in Unassigned Findings." %}{% endblock %}
+{% block pro_actions %}{% if can_view_unassigned %}<a class="dd-btn dd-btn--outlined" href="{% url 'pro_unassigned_findings' %}"><i class="fa-solid fa-list-ul" aria-hidden="true"></i> {% trans "Unassigned Findings" %}</a>{% endif %}{% endblock %}
+{% block pro_content %}
+<section class="dd-card" aria-labelledby="pro-su-title">
+    <div class="dd-card__header"><h2 class="dd-card__title" id="pro-su-title">{% trans "Smart Upload for Infrastructure Scans" %}</h2></div>
+    <div class="dd-card__body">
+        <form method="post" enctype="multipart/form-data" novalidate class="flex flex-col gap-4">
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+                <div class="dd-alert dd-alert--danger" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><div>{% for error in form.non_field_errors %}<p class="m-0">{{ error }}</p>{% endfor %}</div></div>
+            {% endif %}
+            {% with field=form.file %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.scan_date %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.scan_type %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.tags %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.minimum_severity %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.version %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.branch_tag %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.commit_hash %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.build_id %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.group_by %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.active %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.verified %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            {% with field=form.close_old_findings %}{% include "pro/connectors/_field.html" %}{% endwith %}
+            <button type="submit" class="dd-btn dd-btn--primary w-full justify-center">{% trans "Submit" %}</button>
+        </form>
+    </div>
+</section>
+{% endblock %}

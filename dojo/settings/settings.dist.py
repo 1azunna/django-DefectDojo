@@ -1415,6 +1415,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.prioritization.tasks.apply_criticality_sla",
         "schedule": crontab(hour=4, minute=30),
     },
+    "pro-ingest-purge-unassigned": {  # Pro: Smart Upload, unassigned findings older than 30 days (owner decision)
+        "task": "dojo.pro.ingest.tasks.purge_unassigned_findings",
+        "schedule": crontab(hour=3, minute=15),
+    },
 })
 
 # Pro: risk-based SLAs (dojo/pro/prioritization/sla.py). While the superuser setting is off (the default) it returns

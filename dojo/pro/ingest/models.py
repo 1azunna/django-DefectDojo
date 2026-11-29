@@ -88,3 +88,80 @@ class UniversalParserRevision(models.Model):
 
     def __str__(self):
         return f"{self.parser} r{self.number}"
+
+
+class SmartUpload(models.Model):
+
+    """One Smart Upload: the stored file until its task has run, the upload's import options and the outcome."""
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", _("Queued")
+        RUNNING = "running", _("Running")
+        DONE = "done", _("Done")
+        FAILED = "failed", _("Failed")
+
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
+    scan_type = models.CharField(max_length=200)
+    file_name = models.CharField(max_length=255)
+    scan_file = models.FileField(upload_to="pro_smart_upload/", max_length=255, blank=True)
+    options = models.JSONField(default=dict)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    error = models.TextField(blank=True)
+    parsed = models.PositiveIntegerField(default=0)
+    routed = models.PositiveIntegerField(default=0)
+    unassigned = models.PositiveIntegerField(default=0)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-id",)
+        verbose_name = _("Smart Upload")
+
+    def __str__(self):
+        return f"{self.scan_type}: {self.file_name}"
+
+
+class UnassignedFinding(models.Model):
+
+    """
+    A parsed finding no asset took: the serialised unsaved Finding (``payload``), never an OSS Finding row, so it shows
+    in no finding list, report or metric. ``fingerprint`` keeps an upload of the same scan from storing it twice.
+    """
+
+    upload = models.ForeignKey(SmartUpload, on_delete=models.CASCADE, related_name="unassigned_findings")
+    scan_type = models.CharField(max_length=200, db_index=True)
+    host = models.CharField(max_length=500, blank=True, db_index=True)
+    title = models.CharField(max_length=511)
+    severity = models.CharField(max_length=20)
+    severity_order = models.PositiveSmallIntegerField(default=4)
+    payload = models.JSONField(default=dict)
+    fingerprint = models.CharField(max_length=64, unique=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("severity_order", "-id")
+        verbose_name = _("Unassigned Finding")
+
+    def __str__(self):
+        return self.title
+
+
+class HostAssignment(models.Model):
+
+    """An explicit routing rule: findings on ``host`` (normalized) go to ``product``. Created by assigning findings."""
+
+    host = models.CharField(max_length=500, db_index=True)
+    product = models.ForeignKey("dojo.Product", on_delete=models.CASCADE, related_name="+")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = (
+            models.UniqueConstraint(fields=("host", "product"), name="pro_ingest_host_assignment_unique"),
+        )
+
+    def __str__(self):
+        return f"{self.host} -> {self.product_id}"

@@ -300,7 +300,14 @@ def _connect() -> NavSection:
         NavItem("diagnostics", _("Diagnostics"), "fa-stethoscope", ("pro_diagnostics",)),
         NavItem("import", _("Import"), "fa-upload", children=(
             NavItem("import.add_findings", _("Add Findings"), "fa-upload", ("pro_add_findings",), keywords=("import", "scan", "upload")),
-            NavItem("import.smart_upload", _("Smart Upload"), "fa-wand-magic-sparkles", locked=True),
+            # Each the view's own check (dojo.pro.ingest.constants)
+            NavItem("import.smart_upload", _("Smart Upload"), "fa-wand-magic-sparkles", ("pro_smart_upload",),
+                    visible=lambda ctx: ctx.config("pro_ingest.add_smartupload"),
+                    keywords=("infrastructure", "nmap", "tenable", "nessus", "qualys", "openvas", "nexpose",
+                              "nuclei")),
+            NavItem("import.unassigned", _("Unassigned Findings"), "fa-list-ul", ("pro_unassigned_findings",),
+                    visible=lambda ctx: ctx.config("pro_ingest.view_unassignedfinding"),
+                    keywords=("smart upload", "unrouted", "assign")),
             # Pro's "Universal Importer" item opens its External Tools page; this fork lists only DefectDojo-maintained
             # tools there (Pro's binaries are not distributed), so the item carries the page's own name.
             NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",),
