@@ -1,5 +1,6 @@
 """
-View As User (R5b, P4 4.5; ``dojo.pro.rbac.view_as``): Start from a user's Access page, Stop from the banner. Both are
+View As User (R5b, P4 4.5; ``dojo.pro.rbac.view_as``): Start from the OSS user page's Actions menu (one `Pro:` line in
+dojo/templates/dojo/view_user.html, owner decision 2026-12-02), Stop from the banner. Both are
 POSTs. Start is for superusers in RBAC mode only (anyone else, or RBAC off, gets 404); Stop ends this session's View As
 and runs as the real user (ViewAsMiddleware lets only this POST through).
 """

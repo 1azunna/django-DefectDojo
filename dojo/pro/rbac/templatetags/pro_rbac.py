@@ -15,6 +15,19 @@ def pro_rbac_on():
     return mode.enabled()
 
 
+@register.simple_tag(takes_context=True)
+def pro_view_as_allowed(context, target):
+    """
+    The View As button of the OSS user page (R5b): only where Start would be allowed (RBAC mode, a superuser not
+    already viewing as someone, another user who may be viewed as). No query unless the viewer is a superuser in RBAC
+    mode.
+    """
+    from dojo.pro.rbac import view_as  # noqa: PLC0415 -- lazy import, view_as imports models
+
+    request = context.get("request")
+    return request is not None and target is not None and view_as.can_start(request, target)
+
+
 def _base(context):
     request = context.get("request")
     return {"request": request, "csrf_token": context.get("csrf_token"),

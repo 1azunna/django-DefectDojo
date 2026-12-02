@@ -1,0 +1,8 @@
+{% load i18n pro_rbac %}{% pro_view_as_allowed target as allowed %}{% if allowed %}
+<li role="presentation">
+    <form method="post" action="{% url 'pro_view_as_start' target.id %}" style="margin:0" data-pro-view-as-start>
+        {% csrf_token %}
+        <button type="submit" class="btn btn-link" role="menuitem" id="viewAs{{ target.id }}" title="{% trans 'Browse as this user, read-only, for at most one hour' %}" style="padding:3px 20px;color:inherit;text-decoration:none">
+            <i class="fa-solid fa-user-secret"></i> {% trans "View As" %}</button>
+    </form>
+</li>{% endif %}

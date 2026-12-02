@@ -164,7 +164,7 @@ def target_refusal(actor, target):
 
 
 def can_start(request, target):
-    """True when the signed-in user may start View As as ``target`` from this session (the Access page button)."""
+    """True when the signed-in user may start View As as ``target`` from this session (the user page button)."""
     return getattr(request, "pro_view_as", None) is None and target_refusal(request.user, target) is None
 
 

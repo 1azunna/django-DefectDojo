@@ -27,6 +27,7 @@
                                 </li>
                                 {% endif %}
                                 {% include "pro/identity/_reset_mfa_menu_item.html" with target=user %}{# Pro: Reset MFA (#32) #}
+                                {% include "pro/rbac/_view_as_menu_item.html" with target=user %}{# Pro: View As (R5b) #}
                                 <li role="separator" class="divider"></li>
                                 <li>
                                     <a href="{% url 'action_history' user|content_type user.id %}">

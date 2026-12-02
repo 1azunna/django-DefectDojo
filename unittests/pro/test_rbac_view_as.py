@@ -13,10 +13,11 @@ import time
 from unittest import TestCase, mock
 
 from django.conf import settings
+from django.contrib.auth.models import AnonymousUser, Permission
 from django.core.files.base import ContentFile
 from django.db import connection, reset_queries
 from django.template import Context, Template
-from django.test import Client, override_settings
+from django.test import Client, RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import Resolver404, URLPattern, URLResolver, get_resolver, resolve, reverse
 from django.urls.resolvers import RoutePattern
@@ -281,10 +282,12 @@ class ViewAsIdentityTest(ViewAsMixin, ViewAsWorld):
             self.assertIsNone(self.state())
         self.assertEqual("ended", events(view_as.OPERATION_STOP).get().detail["reason"])
 
-    def test_access_page_offers_view_as_only_where_it_can_start(self):
+    def test_access_page_no_longer_offers_view_as(self):
+        # Owner decision 2026-12-02: View As starts from the OSS user page, as in Pro (ViewAsUserPageTest)
         page = reverse("pro_user_access", args=(self.target.pk,))
-        self.assertContains(self.client.get(page), reverse("pro_view_as_start", args=(self.target.pk,)))
-        for user in (self.admin2, self.disabled, self.service):
+        self.assertEqual(200, self.client.get(page).status_code)
+        self.assertNotContains(self.client.get(page), reverse("pro_view_as_start", args=(self.target.pk,)))
+        for user in (self.target, self.admin2, self.disabled, self.service):
             self.assertNotContains(self.client.get(reverse("pro_user_access", args=(user.pk,))),
                                    "data-pro-view-as-start")
         self.assertNotContains(self.client.get(reverse("pro_my_access")), "data-pro-view-as-start")
@@ -303,6 +306,82 @@ class ViewAsIdentityTest(ViewAsMixin, ViewAsWorld):
             self.assertContains(response, f'data-source="{view_as.BANNER_SOURCE}"')
             self.assertEqual(reverse("pro_view_as_stop"), response.context["shell"]["client"]["viewAs"]["stopUrl"])
             self.assertIn("no-store", response["Cache-Control"])
+
+
+# The one line dojo/templates/dojo/view_user.html carries (owner approval 2026-12-02)
+VIEW_AS_LINE = '{% include "pro/rbac/_view_as_menu_item.html" with target=user %}{# Pro: View As (R5b) #}'
+START_FORM = re.compile(r'<form method="post" action="(?P<action>[^"]+)"[^>]*data-pro-view-as-start>\s*'
+                        r'<input type="hidden" name="csrfmiddlewaretoken" value="(?P<token>[^"]+)">')
+
+
+def render_view_as_line(viewer, target):
+    """The OSS user page's `Pro:` line on its own, for ``viewer`` looking at ``target``."""
+    request = RequestFactory().get("/")
+    request.user = viewer
+    return Template(VIEW_AS_LINE).render(Context({"request": request, "user": target}))
+
+
+@override_settings(PRO_RBAC_ENABLED=True)
+class ViewAsUserPageTest(ViewAsMixin, ViewAsWorld):
+
+    """
+    Owner decision 2026-12-02: the View As button is on the OSS user page (one `Pro:` line in view_user.html), shown
+    only where a start would be allowed: a superuser, RBAC mode, another user who may be viewed as.
+    """
+
+    def user_page(self, user, client=None):
+        response = (client or self.client).get(reverse("view_user", args=(user.pk,)))
+        self.assertEqual(200, response.status_code, user.username)
+        return response
+
+    def test_user_page_offers_view_as_only_where_it_can_start(self):
+        start = reverse("pro_view_as_start", args=(self.target.pk,))
+        page = self.user_page(self.target)
+        self.assertContains(page, "data-pro-view-as-start", count=1)
+        self.assertEqual(start, START_FORM.search(page.content.decode())["action"])
+        self.assertContains(page, "View As")
+        # Never for the superuser's own page, another superuser, a disabled user or a service user
+        for user in (self.admin, self.admin2, self.disabled, self.service):
+            with self.subTest(target=user.username):
+                self.assertNotContains(self.user_page(user), "data-pro-view-as-start")
+        # A non-superuser allowed to open user pages never sees it
+        self.staff.user_permissions.add(Permission.objects.get(content_type__app_label="auth", codename="view_user"))
+        staff = Client()
+        staff.force_login(self.staff)
+        page = self.user_page(self.target, staff)
+        self.assertNotContains(page, "data-pro-view-as-start")
+        self.assertNotContains(page, start)
+        # Nor while this session is already viewing as someone
+        self.start(self.other)
+        self.assertNotIn(start, self.client.get(reverse("view_user", args=(self.target.pk,))).content.decode())
+
+    def test_the_button_posts_to_the_start_route_with_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        form = START_FORM.search(self.user_page(self.target, client).content.decode())
+        self.assertIsNotNone(form)
+        self.assertEqual(403, client.post(form["action"]).status_code)  # no CSRF token
+        self.assertIsNone(client.session.get(view_as.SESSION_KEY))
+        response = client.post(form["action"], {"csrfmiddlewaretoken": form["token"]})
+        self.assertRedirects(response, reverse("home"), fetch_redirect_response=False)
+        self.assertEqual(self.target.pk, client.session[view_as.SESSION_KEY]["target"])
+
+    def test_rbac_off_the_user_page_has_no_button(self):
+        with override_settings(PRO_RBAC_ENABLED=False):
+            page = self.user_page(self.target)
+            self.assertNotContains(page, "data-pro-view-as-start")
+            self.assertNotContains(page, reverse("pro_view_as_start", args=(self.target.pk,)))
+
+    def test_not_eligible_the_line_renders_nothing_and_runs_no_query(self):
+        with self.assertNumQueries(0):
+            self.assertEqual("", render_view_as_line(self.staff, self.target).strip())
+            self.assertEqual("", render_view_as_line(AnonymousUser(), self.target).strip())
+        with override_settings(PRO_RBAC_ENABLED=False), self.assertNumQueries(0):
+            self.assertEqual("", render_view_as_line(self.admin, self.target).strip())
+        for target in (self.admin, self.admin2, self.disabled, self.service):
+            with self.subTest(target=target.username):
+                self.assertEqual("", render_view_as_line(self.admin, target).strip())
+        self.assertIn("data-pro-view-as-start", render_view_as_line(self.admin, self.target))
 
 
 @override_settings(PRO_RBAC_ENABLED=True, ROOT_URLCONF="unittests.pro.view_as_urls")

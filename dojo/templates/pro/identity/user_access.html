@@ -6,7 +6,6 @@
 {% block pro_tag %}{% if summary.service_user %} <span class="dd-tag dd-tag--sm dd-tag--info align-middle">{% trans "Service User" %}</span>{% endif %}{% if not target.is_active %} <span class="dd-tag dd-tag--sm dd-tag--neutral align-middle">{% trans "Disabled" %}</span>{% endif %}{% endblock %}
 {% block pro_subtitle %}{% if target.first_name or target.last_name %}{{ target.first_name }} {{ target.last_name }} ({{ target.username }}){% else %}{{ target.username }}{% endif %}{% endblock %}
 {% block pro_actions %}
-    {% if view_as %}<form method="post" action="{% url 'pro_view_as_start' target.id %}" class="m-0 inline-flex" data-pro-view-as-start>{% csrf_token %}<button type="submit" class="dd-btn dd-btn--secondary" title="{% trans 'Browse as this user, read-only, for at most one hour' %}"><i class="fa-solid fa-user-secret" aria-hidden="true"></i> {% trans "View As" %}</button></form>{% endif %}
     {% if audit %}<a class="dd-btn dd-btn--secondary" href="{% url 'pro_permission_audit' %}"><i class="fa-solid fa-user-shield" aria-hidden="true"></i> {% trans "Permission Audit" %}</a>
     <a class="dd-btn dd-btn--secondary" href="{% url 'view_user' target.id %}"><i class="fa-solid fa-user" aria-hidden="true"></i> {% trans "View User" %}</a>{% endif %}
     <a class="dd-btn dd-btn--secondary" href="https://docs.defectdojo.com/admin/user_management/pro__permission_audit/" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-book-open" aria-hidden="true"></i> {% trans "Documentation" %}</a>
