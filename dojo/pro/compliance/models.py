@@ -209,6 +209,24 @@ class ComplianceSettings(models.Model):
         """The saved row, or an unsaved instance with the defaults (GET handlers must not write)."""
         return cls.objects.filter(pk=1).first() or cls()
 
+    @classmethod
+    def for_request(cls, request):
+        """
+        ``load()`` once per request: the shell's nav and the asset page's Regulatory Profile card share one read, so
+        the card's `Pro:` line on the OSS page adds no query of its own. Without a request it reads now.
+        """
+        if request is None:
+            return cls.load()
+        loaded = getattr(request, REQUEST_CACHE_ATTR, None)
+        if loaded is None:
+            loaded = cls.load()
+            setattr(request, REQUEST_CACHE_ATTR, loaded)
+        return loaded
+
+
+# The request attribute ComplianceSettings.for_request keeps its read on
+REQUEST_CACHE_ATTR = "_pro_compliance_settings"
+
 
 @pghistory.track(
     pghistory.InsertEvent(),

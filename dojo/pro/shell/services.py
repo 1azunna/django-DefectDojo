@@ -96,7 +96,7 @@ class NavContext:
     def compliance_settings(self):
         """The compliance switches (Regulatory Profiles, PCI DSS, EU Evidence Packs), read once for every item they gate."""
         from dojo.pro.compliance.models import ComplianceSettings  # noqa: PLC0415 -- lazy import, avoids circular dependency
-        return ComplianceSettings.load()
+        return ComplianceSettings.for_request(self.request)
 
     def config(self, permission: str) -> bool:
         if permission not in self._config_cache:
