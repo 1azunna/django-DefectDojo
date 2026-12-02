@@ -31,7 +31,7 @@ from dojo.pro.attack_surface import ai, governance, tasks
 from dojo.pro.attack_surface.constants import GOVERNANCE_SCAN_TYPE
 from dojo.pro.attack_surface.models import AIComponentVerdict, AIGovernancePolicy, AIGovernanceSettings
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_read_only_mcp import set_read_only_mode
@@ -335,7 +335,7 @@ def form_data(**overrides):
     return {key: value for key, value in data.items() if value is not None}
 
 
-class PagesTest(PinnedMfaClockMixin, GovernanceWorld):
+class PagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, GovernanceWorld):
 
     LIST = "pro_ai_governance_policies"
 
@@ -565,7 +565,7 @@ class RbacOnTest(RbacShadowMixin, RbacWorld, DojoTestCase):
                               self.client.get(reverse("pro_ai_governance_policies")).context["rows"]])
 
 
-class InventoryVerdictTest(PinnedMfaClockMixin, GovernanceWorld):
+class InventoryVerdictTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, GovernanceWorld):
 
     def test_inventory_shows_the_verdicts_of_the_viewers_packages(self):
         deny = policy("No OpenAI", match_type="provider", match_value="OpenAI", justification="Use the gateway.",

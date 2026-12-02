@@ -43,6 +43,7 @@ from dojo.pro.identity.models import ServiceUser
 from dojo.pro.rbac import view_as
 from dojo.pro.rbac.models import Product_Member
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, mark_switched_over, role
 from unittests.pro.test_identity_mfa import MFAWorld
 
@@ -322,7 +323,7 @@ def render_view_as_line(viewer, target):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class ViewAsUserPageTest(ViewAsMixin, ViewAsWorld):
+class ViewAsUserPageTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMixin, ViewAsWorld):
 
     """
     Owner decision 2026-12-02: the View As button is on the OSS user page (one `Pro:` line in view_user.html), shown
@@ -385,7 +386,7 @@ class ViewAsUserPageTest(ViewAsMixin, ViewAsWorld):
 
 
 @override_settings(PRO_RBAC_ENABLED=True, ROOT_URLCONF="unittests.pro.view_as_urls")
-class ViewAsReadOnlyTest(ViewAsMixin, ViewAsWorld):
+class ViewAsReadOnlyTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMixin, ViewAsWorld):
 
     def test_representative_writes_are_refused_and_audited(self):
         finding = self.findings[self.a1.pk]
@@ -550,7 +551,7 @@ def url_paths(ids=None, patterns=None, prefix=""):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class ViewAsUrlSweepTest(ViewAsMixin, ViewAsWorld):
+class ViewAsUrlSweepTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMixin, ViewAsWorld):
 
     def test_every_url_pattern_refuses_every_unsafe_method_and_writes_nothing(self):
         paths = sorted({(path, name) for path, name in url_paths()
@@ -628,7 +629,7 @@ PNG = _png()
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class ViewAsFileImagesTest(ViewAsMixin, ViewAsWorld):
+class ViewAsFileImagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMixin, ViewAsWorld):
 
     """
     OSS ``pic_token`` writes a FileAccessToken per image while a report renders (and ``download_finding_pic`` deletes

@@ -29,6 +29,7 @@ from dojo.pro.hierarchy.models import (
 )
 from dojo.pro.shell import services as shell
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedRulesListenerMixin
 from unittests.pro.test_hierarchy import WRITES
 from unittests.pro.test_hierarchy_api import HierarchyApiMixin
 
@@ -508,7 +509,7 @@ class SuggestionLifecycleTest(SuggestionMixin, DojoTestCase):
         self.assertEqual(first.id, second.reappeared_from_id)
 
 
-class SuggestionApplyTest(SuggestionMixin, DojoTestCase):
+class SuggestionApplyTest(PinnedRulesListenerMixin, SuggestionMixin, DojoTestCase):
 
     def test_accept_writes_exactly_the_suggested_change_through_a_change_plan(self):
         suggestion = self.flat_suggestion()
@@ -646,7 +647,7 @@ class SuggestionApplyTest(SuggestionMixin, DojoTestCase):
         self.assertFalse(self.found("h2", self.flat, status="open").exists())
 
 
-class SuggestionCheckNowTest(SuggestionMixin, DojoTestCase):
+class SuggestionCheckNowTest(PinnedRulesListenerMixin, SuggestionMixin, DojoTestCase):
 
     def check_now(self, user, **body):
         with patch("dojo.pro.hierarchy.suggestions.dojo_dispatch_task") as dispatch, \
@@ -800,7 +801,7 @@ class SuggestionCheckNowTest(SuggestionMixin, DojoTestCase):
         self.assertEqual(few, statements())
 
 
-class SuggestionApiTest(SuggestionMixin, DojoTestCase):
+class SuggestionApiTest(PinnedRulesListenerMixin, SuggestionMixin, DojoTestCase):
 
     def test_list_and_detail_in_pros_shapes_with_bounded_pages(self):
         self.run_checks()

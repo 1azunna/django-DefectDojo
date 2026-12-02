@@ -10,7 +10,7 @@ from django.urls import reverse
 from dojo.pro.rules.constants import DeliveryStatus, Mode
 from dojo.pro.rules.models import Rule, RuleDelivery, RuleRun, RuleVersion
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
 
 VIEWS_DISPATCH = "dojo.pro.rules.ui.views.dojo_dispatch_task"
@@ -24,7 +24,7 @@ def counts():
     return (Rule.objects.count(), RuleVersion.objects.count(), RuleRun.objects.count(), RuleDelivery.objects.count())
 
 
-class RulePagesTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
+class RulePagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

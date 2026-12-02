@@ -14,6 +14,7 @@ from dojo.models import Dojo_User, UserContactInfo
 from dojo.pro.shell import services, whats_new
 from dojo.pro.shell.constants import PREFS_KEY
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 PANEL = reverse("pro_shell_whats_new")
 PREFS = reverse("pro_shell_prefs")
@@ -44,7 +45,7 @@ class BundleFileMixin:
 
 
 @versioned_fixtures
-class WhatsNewTest(BundleFileMixin, DojoTestCase):
+class WhatsNewTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, BundleFileMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

@@ -13,13 +13,13 @@ from dojo.pro.hierarchy.queries import ReadTimeoutError
 from dojo.pro.shell.queries import quick_search
 from dojo.url.models import URL
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 MARKER = "Zqshellmarker"
 
 
 @versioned_fixtures
-class ShellQuickSearchTests(PinnedMfaClockMixin, DojoTestCase):
+class ShellQuickSearchTests(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

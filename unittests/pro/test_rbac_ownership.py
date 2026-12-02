@@ -21,6 +21,7 @@ from dojo.pro.rules import services as rule_services
 from dojo.pro.rules import webhooks
 from dojo.pro.rules.models import Rule, WebhookReceiver
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, mark_switched_over, role
 from unittests.pro.test_rules_fixtures import chain, manual
 
@@ -77,7 +78,7 @@ class OwnershipWorld(RbacShadowMixin, DojoTestCase):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class UnownedListTest(OwnershipWorld):
+class UnownedListTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, OwnershipWorld):
 
     def test_lists_only_unowned_content_with_its_reason(self):
         for key in ownership.KINDS:

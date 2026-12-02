@@ -13,6 +13,7 @@ from dojo.pro.rbac.models import Product_Member
 from dojo.product.queries import get_authorized_products
 from dojo.request_cache import begin_task_cache, end_task_cache
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld, role
 
 
@@ -129,7 +130,7 @@ class ResolverPathsTest(RbacShadowMixin, RbacWorld, DojoTestCase):
             can(self.direct["Reader"], self.direct["Reader"], "view")
 
 
-class ResolverQueryCountTest(RbacShadowMixin, RbacWorld, DojoTestCase):
+class ResolverQueryCountTest(PinnedRulesListenerMixin, RbacShadowMixin, RbacWorld, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

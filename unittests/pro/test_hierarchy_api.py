@@ -20,7 +20,7 @@ from dojo.models import Finding, Product, Product_Type
 from dojo.pro.hierarchy import services
 from dojo.pro.hierarchy.models import AssetLink
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_hierarchy import WRITES, HierarchyWorld
 
 API = "/api/v2/asset_hierarchy/"
@@ -69,7 +69,7 @@ class HierarchyApiMixin(PinnedMfaClockMixin, HierarchyWorld):
         return product
 
 
-class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
+class HierarchyApiReadTest(PinnedRulesListenerMixin, HierarchyApiMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -524,7 +524,7 @@ class HierarchyApiReadTest(HierarchyApiMixin, DojoTestCase):
         self.assertEqual(["code", "detail"], components["ProErrorResponse"]["required"])
 
 
-class HierarchyApiWriteTest(HierarchyApiMixin, DojoTestCase):
+class HierarchyApiWriteTest(PinnedRulesListenerMixin, HierarchyApiMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -725,7 +725,7 @@ class HierarchyApiWriteTest(HierarchyApiMixin, DojoTestCase):
         self.assertLess(lock, next(i for i, sql in enumerate(statements) if "pro_hierarchy_assetlink" in sql))
 
 
-class HierarchyPageReadsTest(HierarchyApiMixin, DojoTestCase):
+class HierarchyPageReadsTest(PinnedRulesListenerMixin, HierarchyApiMixin, DojoTestCase):
 
     """The phase-1 page reads (session JSON, the page itself, the asset detail roll-up): timeout and bounds."""
 
@@ -859,7 +859,7 @@ class HierarchyPageReadsTest(HierarchyApiMixin, DojoTestCase):
                                               {"node": self.spare.id, "mode": "parent"}).status_code)
 
 
-class HierarchyEntryPointsTest(HierarchyApiMixin, DojoTestCase):
+class HierarchyEntryPointsTest(PinnedRulesListenerMixin, HierarchyApiMixin, DojoTestCase):
 
     """The hierarchy reads outside the hierarchy page: Insights, the asset form, the asset lists; and the services."""
 

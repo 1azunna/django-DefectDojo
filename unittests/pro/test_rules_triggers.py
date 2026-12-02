@@ -11,7 +11,7 @@ from dojo.pro.rules import import_groups, services, signals, tasks
 from dojo.pro.rules.constants import CycleStatus, DeliveryStatus
 from dojo.pro.rules.models import ImportGroupCycle, Rule, RuleDelivery, RuleRun, RuleRunNode
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, chain, cond, manual
 
 TASKS_DISPATCH = "dojo.pro.rules.tasks.dojo_dispatch_task"
@@ -149,7 +149,7 @@ class PruneTest(RulesWorldMixin, DojoTestCase):
         self.assertTrue(RuleRun.objects.filter(id=fresh.id).exists())
 
 
-class FindingChangeEventTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
+class FindingChangeEventTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -966,7 +966,7 @@ def scan_absence(interval_days=3, scan_types=(), products=()):
 ABSENCE_ALERT = ("notify.alert", {"title": "Missing scans", "description": "{{ ctx.count }} pair(s)", "recipients": []})
 
 
-class ScanAbsenceTest(RulesWorldMixin, DojoTestCase):
+class ScanAbsenceTest(PinnedRulesListenerMixin, RulesWorldMixin, DojoTestCase):
 
     """On a Missing Scan: asset and scan type pairs whose latest scan (Scan Cadence's Test.target_start) is too old."""
 

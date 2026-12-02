@@ -45,7 +45,7 @@ from dojo.pro.compliance.models import (
     ScanCadenceStatus,
 )
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_compliance_fedramp import FedrampWorld, nav_keys
 from unittests.pro.test_governance_audit import assert_denied
@@ -561,7 +561,7 @@ class CmmcUnderRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         self.assertEqual(404, self.client.post(override, values).status_code)
 
 
-class CmmcPackTest(PinnedMfaClockMixin, CmmcWorld, DojoTestCase):
+class CmmcPackTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, CmmcWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

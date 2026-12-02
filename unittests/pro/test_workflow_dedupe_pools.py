@@ -23,7 +23,7 @@ from dojo.pro.shell import services as shell_services
 from dojo.pro.workflow import dedupe, pools
 from dojo.pro.workflow.models import DedupePool, DedupePoolMembership, MatchingKind, OriginalsPolicy
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_shell_nav import _all_nodes
@@ -104,7 +104,7 @@ class DedupePoolWorld(ProWorldMixin, DojoTestCase):
         return client
 
 
-class DedupeHookTest(DedupePoolWorld):
+class DedupeHookTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DedupePoolWorld):
     def _end_state(self, run, ids, hooks):
         """Run ``run`` once under ``hooks`` in a savepoint that is rolled back; the end state and the query count."""
         captured = {}
@@ -442,7 +442,7 @@ class DedupePoolServicesTest(DedupePoolWorld):
         self.assertTrue(Finding.objects.filter(pk=original.pk).exists())
 
 
-class DedupePoolPagesTest(PinnedMfaClockMixin, DedupePoolWorld):
+class DedupePoolPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DedupePoolWorld):
     def test_pages_403_without_permission(self):
         pool = self.pool(self.asset_a, name="Visible Pool")
         list_url, pool_url = reverse("pro_dedupe_pools"), reverse("pro_dedupe_pool", args=[pool.id])

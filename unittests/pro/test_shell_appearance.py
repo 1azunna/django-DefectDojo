@@ -13,6 +13,7 @@ from dojo.models import Dojo_User
 from dojo.pro.shell import appearance, services
 from dojo.pro.shell.models import InstanceTheme
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 COLORS = reverse("pro_settings_appearance_colors")
 PAGE = reverse("pro_settings_appearance")
@@ -26,7 +27,7 @@ def post(client, body):
 
 
 @versioned_fixtures
-class AppearanceColorsTest(DojoTestCase):
+class AppearanceColorsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

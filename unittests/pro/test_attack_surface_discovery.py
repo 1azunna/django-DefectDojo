@@ -24,7 +24,7 @@ from dojo.pro.connectors.models import UpstreamConnector, UpstreamRecord, Upstre
 from dojo.pro.shell import services as shell_services
 from dojo.url.models import URL
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_attack_surface_locations import AttackSurfaceWorld
 
 # Unanchored: pghistory prefixes every write with its own "SELECT set_config(...)" in the same statement.
@@ -389,7 +389,7 @@ class AiInventoryTest(DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
                             "No AI components match these filters.")
 
 
-class DiscoveryPagesTest(DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
+class DiscoveryPagesTest(PinnedRulesListenerMixin, DiscoveryWorld, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

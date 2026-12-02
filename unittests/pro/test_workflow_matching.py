@@ -27,7 +27,7 @@ from dojo.pro.workflow.models import (
     RehashStatus,
 )
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_shell_nav import _all_nodes
@@ -140,7 +140,7 @@ class MatchingWorld(ProWorldMixin, DojoTestCase):
         return client
 
 
-class MatchingHookTest(MatchingWorld):
+class MatchingHookTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, MatchingWorld):
     def test_hash_parity_without_override(self):
         """With no override the hook's hash is byte-identical to OSS's for every tool's parser fixtures."""
         from dojo.tools.factory import PARSERS  # noqa: PLC0415 -- the parser registry imports models
@@ -254,7 +254,7 @@ class MatchingHookTest(MatchingWorld):
         self.assertEqual({}, cache.get(matching.STATE_KEY)["fields"])
 
 
-class MatchingEditTest(MatchingWorld):
+class MatchingEditTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, MatchingWorld):
     def test_cwe_only_refused(self):
         for fields in (["cwe"], ["cwe", "cwes"], ["cwes"]):
             with self.subTest(fields=fields), self.assertRaises(ValidationError) as refused:

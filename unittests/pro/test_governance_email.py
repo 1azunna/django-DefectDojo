@@ -25,6 +25,7 @@ from dojo.pro.shell import services as shell_services
 from dojo.user.ui.views import DojoPasswordResetForm
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 PASSWORD = "correct-horse-battery-staple"
@@ -128,7 +129,7 @@ class EmailSettingsWorld(DojoTestCase):
         return {"host": "smtp.saved.example", "username": "mailer", "port": "2525", "use_tls": "on", **values}
 
 
-class EmailSettingsPageTest(EmailSettingsWorld):
+class EmailSettingsPageTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, EmailSettingsWorld):
     def test_superuser_only(self):
         for user in (self.staff, self.reader):
             self.client.force_login(user)

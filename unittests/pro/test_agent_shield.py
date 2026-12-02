@@ -25,7 +25,7 @@ from dojo.pro.shell import services as shell_services
 from dojo.pro.shell.constants import PREFS_KEY
 from dojo.pro.shell.models import DefaultProfile, SidebarPreset, UiDefaults
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 SECTION_ITEMS = ["agent_shield.overview", "agent_shield.ai_inventory", "agent_shield.agent_targets",
@@ -218,7 +218,7 @@ class AgentShieldNavTest(AgentShieldWorld):
                          [node["key"] for node in self.nav(self.admin)["pinned"]])
 
 
-class AgentShieldOverviewTest(PinnedMfaClockMixin, AgentShieldWorld):
+class AgentShieldOverviewTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, AgentShieldWorld):
 
     def tiles(self, response):
         return {tile["key"]: tile for tile in response.context["tiles"]}

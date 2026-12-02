@@ -35,6 +35,7 @@ from dojo.pro.rbac.models import (
 )
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld, role
 
 # Per-response values: the masked CSRF token (form fields, the meta tag, inline scripts) and the session timeout
@@ -91,7 +92,7 @@ class PagesWorld(RbacShadowMixin, RbacWorld, DojoTestCase):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class GroupsListTest(PagesWorld):
+class GroupsListTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, PagesWorld):
 
     def test_lists_only_visible_groups(self):
         html = self.html(self.admin, "pro_groups")
@@ -202,7 +203,7 @@ class GroupsListTest(PagesWorld):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class GroupPageTest(PagesWorld):
+class GroupPageTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, PagesWorld):
 
     def test_a_group_out_of_sight_is_a_404_for_every_route(self):
         gid = self.team.pk
@@ -377,7 +378,7 @@ class GroupPageTest(PagesWorld):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class AccessCardsTest(PagesWorld):
+class AccessCardsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, PagesWorld):
 
     def asset(self, user, product=None):
         return self.html(user, "view_product", ((product or self.a1).pk,))

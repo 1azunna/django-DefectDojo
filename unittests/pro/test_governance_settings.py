@@ -13,7 +13,7 @@ from dojo.models import Dojo_User
 from dojo.pro.governance import services
 from dojo.system_settings.models import System_Settings
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 PRO_PROVIDER_KEYS = {"saml", "oidc", "google", "azuread", "okta", "keycloak", "auth0", "gitlab", "github_enterprise",
@@ -91,7 +91,7 @@ class ProviderCatalogTest(DojoTestCase):
         self.assertTrue(sso["create_user"].available)
 
 
-class SettingsViewTest(PinnedMfaClockMixin, DojoTestCase):
+class SettingsViewTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.admin = Dojo_User.objects.create(username="gov-set-admin", is_superuser=True, is_staff=True)

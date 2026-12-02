@@ -119,7 +119,7 @@ class AttackSurfaceWorld:
             self.addCleanup(query_filters.register_auth_filter, key, original, override=True)
 
 
-class AttackSurfaceListTest(AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestCase):
+class AttackSurfaceListTest(PinnedRulesListenerMixin, AttackSurfaceWorld, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

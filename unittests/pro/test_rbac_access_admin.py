@@ -31,6 +31,7 @@ from dojo.pro.rbac.models import (
 )
 from dojo.product.queries import get_authorized_products
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, mark_switched_over, role
 
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
@@ -94,7 +95,7 @@ class AccessGroupsWorld(RbacShadowMixin, AccessGroupsData):
 
 
 @override_settings(PRO_RBAC_ENABLED=True)
-class AccessRolesAndGroupsTest(AccessGroupsWorld):
+class AccessRolesAndGroupsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, AccessGroupsWorld):
 
     def test_rows_carry_their_role_and_each_group_is_its_own_via(self):
         assets = [(r["name"], r["via"], r["via_name"], r["group_name"], r["role_name"])

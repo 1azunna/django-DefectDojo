@@ -15,7 +15,7 @@ from dojo.pro.command_center.models import PostureLedgerDay
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 SCENE_KEYS = {"contract_version", "as_of", "availability", "live", "window_days", "window", "scope", "generated_at",
@@ -226,7 +226,7 @@ class SceneNumbersTest(CommandCenterWorld, DojoTestCase):
 
 
 @patch("dojo.pro.command_center.services._scoring_available", new=lambda: False)
-class CommandCenterViewsTest(PinnedMfaClockMixin, CommandCenterWorld, DojoTestCase):
+class CommandCenterViewsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, CommandCenterWorld, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

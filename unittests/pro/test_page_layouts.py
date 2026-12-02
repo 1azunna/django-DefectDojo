@@ -28,7 +28,7 @@ from dojo.pro.shell.constants import (
 )
 from dojo.pro.shell.models import DefaultProfile, PageLayout, PageLayoutDefault, UiDefaults
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 # pghistory prefixes each audited write with "SELECT set_config(...);", so match after a semicolon too.
@@ -60,7 +60,7 @@ def content(*cards, hidden=()):
             "hidden": hidden}
 
 
-class PageLayoutsTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class PageLayoutsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

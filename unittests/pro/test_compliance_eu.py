@@ -44,7 +44,7 @@ from dojo.pro.compliance.models import (
 )
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -370,7 +370,7 @@ class EuUnderRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         self.assertTrue(EuEvidencePack.objects.filter(id=pack.id).exists())
 
 
-class PackTest(PinnedMfaClockMixin, EuWorld, DojoTestCase):
+class PackTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, EuWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

@@ -30,7 +30,7 @@ from dojo.pro.supply_chain import feed, licenses, matching, tasks
 from dojo.pro.supply_chain.constants import OSV_BASE_URL, SCAN_TYPE
 from dojo.pro.supply_chain.models import LicensePolicy, MaliciousPackage, MalwareFeedState, SupplyChainSettings
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.sensei_fakes import fake_dns
 from unittests.pro.test_governance_audit import assert_denied
@@ -190,7 +190,7 @@ class SupplyChainWorld(DojoTestCase):
 # Feed sync
 # --------------------------------------------------------------------------------------------------
 
-class FeedSyncTest(SupplyChainWorld):
+class FeedSyncTest(PinnedRulesListenerMixin, SupplyChainWorld):
 
     def sync(self, ecosystem, expected, **kwargs):
         with FeedTransport(self, expected) as transport:
@@ -562,7 +562,7 @@ class MatchingTest(SupplyChainWorld):
 # Findings through the importer
 # --------------------------------------------------------------------------------------------------
 
-class FindingsTest(SupplyChainWorld):
+class FindingsTest(PinnedRulesListenerMixin, SupplyChainWorld):
 
     def setUp(self):
         super().setUp()
@@ -744,7 +744,7 @@ class LicenseTest(SupplyChainWorld):
 EVALUATE = "/api/v2/supply_chain_evaluate/"
 
 
-class EvaluateApiTest(SupplyChainWorld):
+class EvaluateApiTest(PinnedRulesListenerMixin, SupplyChainWorld):
 
     def setUp(self):
         super().setUp()
@@ -940,7 +940,7 @@ class LicensePolicyApiTest(SupplyChainWorld):
 # Pages and navigation
 # --------------------------------------------------------------------------------------------------
 
-class PagesTest(PinnedMfaClockMixin, SupplyChainWorld):
+class PagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SupplyChainWorld):
 
     def test_settings_page_is_for_superusers_and_needs_locations(self):
         url = reverse("pro_supply_chain_settings")

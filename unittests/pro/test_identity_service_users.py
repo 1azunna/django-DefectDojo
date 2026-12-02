@@ -37,6 +37,7 @@ from dojo.pro.identity.models import ServiceUser
 from dojo.pro.identity.signals import ServiceUserRefused
 from dojo.user.authentication import ExpiringTokenAuthentication
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -82,7 +83,7 @@ class ServiceUserWorld(ProWorldMixin, DojoTestCase):
         Dojo_User.objects.filter(pk=self.su.user_id).update(password=make_password(PASSWORD))
 
 
-class ServiceUserTokenTest(ServiceUserWorld):
+class ServiceUserTokenTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ServiceUserWorld):
     def test_token_is_hashed_shown_once_and_high_entropy(self):
         self.assertRegex(self.token, TOKEN_RE)
         row = ServiceUser.objects.get(pk=self.su.pk)

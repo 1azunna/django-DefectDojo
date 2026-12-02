@@ -23,7 +23,7 @@ from dojo.pro.workflow import services, signals, tasks
 from dojo.pro.workflow.constants import APPLY_LOCK_KEY, GENERAL_POLICY_TITLE
 from dojo.pro.workflow.models import FindingMitigationPolicy, MitigationPolicy
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
@@ -43,7 +43,7 @@ def policy_of(finding):
     return FindingMitigationPolicy.objects.filter(finding_id=finding.id).values_list("policy_id", flat=True).first()
 
 
-class MitigationPolicyTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
+class MitigationPolicyTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         # The test database was migrated empty, so the seeded policy is the default, as on a fresh install.
@@ -364,7 +364,7 @@ class MitigationPolicyTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
                               if WRITE.search(q["sql"]) and "pro_workflow" in q["sql"]])
 
 
-class MitigationPolicySignalTest(DojoTestCase):
+class MitigationPolicySignalTest(PinnedRulesListenerMixin, DojoTestCase):
     def test_import_hook_and_finding_save_only_dispatch(self):
         from dojo.pro.hooks import ImportEvent  # noqa: PLC0415 -- the event the hook receives
 

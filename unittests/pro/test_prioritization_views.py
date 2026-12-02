@@ -14,7 +14,7 @@ from dojo.pro.prioritization.models import (
     ProductPrioritization,
 )
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 DISPATCH = "dojo.pro.prioritization.ui.views.dojo_dispatch_task"
@@ -187,7 +187,7 @@ class EnginePagesTest(ProWorldMixin, DojoTestCase):
         self.assertTrue(PrioritizationEngine.objects.filter(id=self.strict.id).exists())
 
 
-class AssetAndFindingPagesTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class AssetAndFindingPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

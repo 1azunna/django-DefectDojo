@@ -30,7 +30,7 @@ from dojo.request_cache import begin_task_cache, end_task_cache
 from dojo.utils import dojo_crypto_encrypt
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin, manual
 
@@ -645,7 +645,7 @@ class SlackTeamsEgressTest(RulesWorldMixin, DojoTestCase):
         self.assertIsNotNone(rule.id)
 
 
-class JiraEgressTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
+class JiraEgressTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

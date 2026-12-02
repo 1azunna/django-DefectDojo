@@ -8,11 +8,11 @@ from dojo.pro.insights.models import InsightsSettings
 from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.reporting import blocks, charts, services, svg, writers
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_insights_queries import InsightsWorldMixin
 
 
-class ReportingChartsTest(PinnedMfaClockMixin, InsightsWorldMixin, DojoTestCase):
+class ReportingChartsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, InsightsWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_insights_world()

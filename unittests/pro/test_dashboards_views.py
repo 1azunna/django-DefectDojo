@@ -11,7 +11,7 @@ from django.urls import reverse
 from dojo.pro.dashboards import services
 from dojo.pro.dashboards.models import DashboardLayout, DashboardPreference
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_dashboards_widgets import DashboardWorldMixin
 
 
@@ -31,7 +31,7 @@ def rendered_json(response, element_id):
     return json.loads(match.group(1)) if match else None
 
 
-class DashboardViewsTest(PinnedMfaClockMixin, DashboardWorldMixin, DojoTestCase):
+class DashboardViewsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DashboardWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_dashboard_world()

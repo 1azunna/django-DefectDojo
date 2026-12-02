@@ -20,6 +20,7 @@ from dojo.pro.shell.constants import PREFS_KEY
 from dojo.pro.shell.models import SidebarPreset
 from dojo.pro.shell.navigation import ALWAYS_SHOWN_KEYS, SECTION_KEY_PREFIX, preset_keys
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_read_only_mcp import set_read_only_mode
 
 # pghistory prefixes each audited write with "SELECT set_config(...);", so match after a semicolon too.
@@ -35,7 +36,7 @@ def _rail_keys(nav):
 
 
 @versioned_fixtures
-class SidebarPresetTests(DojoTestCase):
+class SidebarPresetTests(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

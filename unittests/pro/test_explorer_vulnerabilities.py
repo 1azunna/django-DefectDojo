@@ -9,7 +9,7 @@ from dojo.pro.explorer import queries
 from dojo.pro.explorer.filtering import Condition
 from dojo.vulnerability.models import FindingVulnerabilityReference, Vulnerability
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 WRITE_PREFIXES = ("INSERT", "UPDATE", "DELETE")
@@ -142,7 +142,7 @@ class VulnerabilityQueriesTest(ExplorerWorldMixin, DojoTestCase):
         self.assertIsNone(queries.advisory_url("TEMP-1", "TEMP"))
 
 
-class VulnerabilityPagesTest(PinnedMfaClockMixin, ExplorerWorldMixin, DojoTestCase):
+class VulnerabilityPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ExplorerWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_explorer_world()

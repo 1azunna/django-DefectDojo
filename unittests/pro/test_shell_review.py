@@ -9,11 +9,11 @@ from dojo.models import BannerConf, Dojo_User, Engagement, Finding, Product, Pro
 from dojo.pro import hooks
 from dojo.pro.shell import services
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 
 @versioned_fixtures
-class ShellNavLinksOpenForEveryRoleTests(PinnedMfaClockMixin, DojoTestCase):
+class ShellNavLinksOpenForEveryRoleTests(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
 
     """Every link the rail shows a user must open for that user: no 403, no 404, no 500, no bounce to login."""
 
@@ -288,7 +288,7 @@ class ShellToastKeepsOssAlertContractTests(DojoTestCase):
 
 
 @versioned_fixtures
-class FindingListRiskColumnQueryBudgetTests(PinnedMfaClockMixin, DojoTestCase):
+class FindingListRiskColumnQueryBudgetTests(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
 
     """The Risk column on OSS finding tables costs a constant number of queries, not one per row."""
 

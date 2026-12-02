@@ -19,7 +19,7 @@ from dojo.pro.compliance.models import ComplianceSettings, CraDeadlineAlert, Cra
 from dojo.pro.compliance.tasks import send_cra_deadline_alerts
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -184,7 +184,7 @@ class CraDeadlineTest(CraWorld, DojoTestCase):
                 self.assertIn(field, caught.exception.message_dict)
 
 
-class CraSuggestionTest(PinnedMfaClockMixin, CraWorld, DojoTestCase):
+class CraSuggestionTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, CraWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -269,7 +269,7 @@ class CraSuggestionTest(PinnedMfaClockMixin, CraWorld, DojoTestCase):
         self.assertEqual(25, len(response.context["rows"]))
 
 
-class CraPagesTest(CraWorld, DojoTestCase):
+class CraPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, CraWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -414,7 +414,7 @@ class CraPagesTest(CraWorld, DojoTestCase):
             self.assertEqual([], writes, user.username)
 
 
-class CraAlertTest(CraWorld, DojoTestCase):
+class CraAlertTest(PinnedRulesListenerMixin, CraWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

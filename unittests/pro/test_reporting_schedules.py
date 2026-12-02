@@ -20,7 +20,7 @@ from dojo.pro.reporting import schedules, services, tasks
 from dojo.pro.reporting.constants import Delivery, OutputFormat, ReportStatus, RunStatus, Variable
 from dojo.pro.reporting.models import GeneratedReport, ReportSchedule, ReportScheduleRun
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_email import LOCMEM, SMTP, email_url, pro_backend
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 
@@ -401,7 +401,7 @@ class ScheduleRunTest(ScheduleWorldMixin, DojoTestCase):
         self.assertEqual([], self.tick())
 
 
-class ScheduleViewsTest(ScheduleWorldMixin, DojoTestCase):
+class ScheduleViewsTest(PinnedRulesListenerMixin, ScheduleWorldMixin, DojoTestCase):
 
     def form_data(self, **values):
         return {"template": self.global_template.id, "name": "Weekly", "file_format": "csv", "cadence": "weekly",

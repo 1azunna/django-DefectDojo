@@ -25,7 +25,7 @@ from dojo.pro.connectors.models import UpstreamOperation, UpstreamRecord
 from dojo.pro.hierarchy import identity, services
 from dojo.pro.hierarchy.models import AssetAlias, AssetIdentitySettings, FormerName, FormerNameKind
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_connectors_upstream import ConnectorWorldMixin
 
@@ -297,7 +297,7 @@ class FormerNameRecordingTest(FreshSwitchMixin, DojoTestCase):
                          set(FormerName.objects.values_list("kind", "name", "product_id", "product_type_id")))
 
 
-class ImportFollowsRenamesTest(FreshSwitchMixin, PinnedMfaClockMixin, DojoTestCase):
+class ImportFollowsRenamesTest(PinnedRulesListenerMixin, FreshSwitchMixin, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

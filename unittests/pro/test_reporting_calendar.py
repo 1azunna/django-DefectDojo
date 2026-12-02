@@ -21,6 +21,7 @@ from dojo.pro.reporting import calendar_feeds
 from dojo.pro.reporting.constants import MAX_CALENDAR_FEEDS_PER_USER
 from dojo.pro.reporting.models import CalendarFeed
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 FEED = reverse("pro_calendar_feed")
@@ -142,7 +143,7 @@ class CalendarIcsTest(CalendarWorldMixin, DojoTestCase):
         self.assertEqual(len(first), len(set(first)))
 
 
-class CalendarFeedTest(CalendarWorldMixin, DojoTestCase):
+class CalendarFeedTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, CalendarWorldMixin, DojoTestCase):
 
     @patch.object(calendar_feeds.secrets, "token_urlsafe", underscored_secret)
     def test_token_is_stored_hashed_and_never_shown_again(self):

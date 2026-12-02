@@ -16,7 +16,7 @@ from dojo.pro.hierarchy import archive
 from dojo.pro.hierarchy.models import ArchiveModel, ArchiveRecord, ArchiveRecordEvent, ArchiveSource, ArchiveState
 from dojo.vulnerability.models import FindingVulnerabilityReference
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 REAL_FINDINGS = archive.get_authorized_findings
@@ -41,7 +41,7 @@ class ArchiveWorld(ProWorldMixin):
         return [type(obj).objects.filter(pk=obj.pk).values_list("archive_batch", flat=True).get() for obj in objs]
 
 
-class ArchiveServiceTest(ArchiveWorld, DojoTestCase):
+class ArchiveServiceTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ArchiveWorld, DojoTestCase):
     def test_archiving_an_asset_stamps_its_tree_and_attached_rows_with_one_batch(self):
         record = archive.archive(self.admin, ArchiveModel.ASSET, [self.asset_a.id], "Retired asset")
         self.assertEqual((ArchiveState.ARCHIVED, {"product": 1, "engagement": 1, "test": 1, "finding": 2},
@@ -400,7 +400,7 @@ class ArchivedRowsHiddenOnProPagesTest(PinnedMfaClockMixin, ArchiveWorld, DojoTe
         self.assertEqual(({self.test_b.id: 1}, {}), counts())
 
 
-class ArchivedBackgroundWorkTest(PinnedMfaClockMixin, ArchiveWorld, DojoTestCase):
+class ArchivedBackgroundWorkTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ArchiveWorld, DojoTestCase):
 
     """The guiding rule: archiving only hides; Pro background work treats archived rows as absent."""
 

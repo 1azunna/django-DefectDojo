@@ -15,7 +15,7 @@ from dojo.models import Finding, JIRA_Issue, NoteHistory
 from dojo.pro.hierarchy.queries import ReadTimeoutError
 from dojo.pro.workflow import triage
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 WRITE = re.compile(r"(^|;)\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
@@ -25,7 +25,7 @@ def queue_url(source, offset=0):
     return reverse("pro_finding_triage_queue") + "?" + urlencode({"from": source, "offset": offset})
 
 
-class KeyboardTriageTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class KeyboardTriageTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

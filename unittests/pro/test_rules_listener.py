@@ -17,7 +17,7 @@ from dojo.pro.rules.constants import FINDING_LISTENER_CACHE_KEY, LISTENER_CACHE_
 from dojo.pro.rules.models import PendingFindingEvent, Rule
 from dojo.pro.rules.signals import on_finding_fields_changed, sync_finding_listener
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin
 
 EVENTS_DISPATCH = "dojo.pro.rules.events.dojo_dispatch_task"
@@ -56,7 +56,7 @@ def set_connected(connected):
         post_init.disconnect(sender=Finding, dispatch_uid=(post_save_changed, on_finding_fields_changed))
 
 
-class FindingListenerTest(PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
+class FindingListenerTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RulesWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

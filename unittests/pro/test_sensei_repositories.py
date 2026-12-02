@@ -13,7 +13,7 @@ from dojo.pro.sensei import scm, services, tasks
 from dojo.pro.sensei.models import AIModelSettings, SenseiAssetSettings, SenseiRepository
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.sensei_fakes import ConnectRecorder, ScmTransport, fake_dns
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -72,7 +72,7 @@ class SenseiRepositoryWorld(DojoTestCase):
             call.args[0](*call.args[1:])
 
 
-class SenseiHubTest(PinnedMfaClockMixin, SenseiRepositoryWorld):
+class SenseiHubTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SenseiRepositoryWorld):
     def test_hub_scoped_to_authorized_assets(self):
         self.repo(self.asset_a, "acme/visible")
         self.repo(self.asset_b, "acme/hidden")

@@ -118,7 +118,7 @@ class RegulatoryProfileServiceTest(RegulatoryWorld, DojoTestCase):
                                                                    "updated_by_id")))
 
 
-class RegulatoryProfilePagesTest(PinnedMfaClockMixin, RegulatoryWorld, DojoTestCase):
+class RegulatoryProfilePagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RegulatoryWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -321,7 +321,7 @@ class RegulatoryProfileOssLineTest(PinnedRulesListenerMixin, PinnedMfaClockMixin
                 self.assertNotContains(response, CARD)
 
 
-class RegulatoryProfileApiTest(RegulatoryWorld, DojoTestCase):
+class RegulatoryProfileApiTest(PinnedRulesListenerMixin, RegulatoryWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

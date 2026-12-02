@@ -22,6 +22,7 @@ from dojo.pro.shell import defaults, presets, services
 from dojo.pro.shell.constants import LANDING_AFTER_LOGIN_SECONDS, LANDING_SESSION_KEY, PREFS_KEY, UI_DEFAULTS_CACHE_KEY
 from dojo.pro.shell.models import DefaultProfile, SidebarPreset, UiDefaults
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 # pghistory prefixes each audited write with "SELECT set_config(...);", so match after a semicolon too.
 WRITE = re.compile(r"(^|;)\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
@@ -34,7 +35,7 @@ def fresh(user):
 
 
 @versioned_fixtures
-class LayoutDefaultsTests(DojoTestCase):
+class LayoutDefaultsTests(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
     fixtures = ["dojo_testdata.json"]
 
     @classmethod

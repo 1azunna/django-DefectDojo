@@ -23,6 +23,7 @@ from dojo.pro.identity import access, service_users
 from dojo.pro.shell import services as shell_services
 from dojo.product.queries import get_authorized_products
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
 
@@ -283,7 +284,7 @@ class AccessSummaryTest(AccessWorld):
         self.assertContains(response, "Group: AC Config Group")
 
 
-class AccessReadsTest(AccessWorld):
+class AccessReadsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, AccessWorld):
     def test_reads_write_nothing_and_cost_the_same_whatever_a_user_holds(self):
         many = Dojo_User.objects.create(username="ac-many", last_login=timezone.now())
         organization = Product_Type.objects.create(name="AC Big Org")

@@ -26,7 +26,7 @@ from dojo.pro.sensei import queries, services, tasks, threat_model
 from dojo.pro.sensei.models import AIModelSettings, SenseiRun, ThreatModel, ThreatModelFinding, ThreatModelVersion
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.sensei_fakes import ConnectRecorder, LlmTransport, fake_dns, message, sse
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_prioritization_views import assert_denied
@@ -168,7 +168,7 @@ class ThreatModelWorld(ProWorldMixin, DojoTestCase):
                                 {"version": version.version, "requirement": keys}, follow=True)
 
 
-class ThreatModelAccessTest(PinnedMfaClockMixin, ThreatModelWorld):
+class ThreatModelAccessTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ThreatModelWorld):
     def test_requires_global_role_and_asset_scope(self):
         version = self.generated()
         tm = version.threat_model
@@ -483,7 +483,7 @@ class ThreatModelPushTest(ThreatModelWorld):
                             "Pushed to findings: 0 created, 1 updated, 0 closed.")
 
 
-class ThreatModelOutputTest(PinnedMfaClockMixin, ThreatModelWorld):
+class ThreatModelOutputTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ThreatModelWorld):
     def test_exports_md_json(self):
         version = self.generated()
         tm = version.threat_model

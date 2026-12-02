@@ -28,6 +28,7 @@ from dojo.pro.hierarchy.models import AssetLink, ChangePlan
 from dojo.pro.prioritization.models import PrioritizationEngine
 from dojo.product_attributes.models import Product_Lifecycle
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedRulesListenerMixin
 from unittests.pro.test_hierarchy import WRITES
 from unittests.pro.test_hierarchy_api import CROSS_ORGANIZATION, HierarchyApiMixin
 
@@ -111,7 +112,7 @@ class PlanMixin(HierarchyApiMixin):
         return [(e["op_index"], e["code"], e["field"], e["message"]) for e in diff["errors"]]
 
 
-class PlanDryRunTest(PlanMixin, DojoTestCase):
+class PlanDryRunTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     def test_dry_run_writes_nothing(self):
         before = self.state()
@@ -414,7 +415,7 @@ class PlanStateMachineTest(PlanMixin, DojoTestCase):
         self.assertEqual((None, []), (spare.business_criticality, [t.name for t in spare.tags.all()]))
 
 
-class PlanApplyTest(PlanMixin, DojoTestCase):
+class PlanApplyTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     def test_apply_is_all_or_nothing(self):
         plan = self.make(self.editor, [{"op": "set_parent", "asset": self.spare.id, "parent": self.root.id},
@@ -779,7 +780,7 @@ class PlanRedactionTest(PlanMixin, DojoTestCase):
         self.assertEqual(["organization_kept"], [w["code"] for w in body["diff"]["warnings"]])
 
 
-class PlanReadTest(PlanMixin, DojoTestCase):
+class PlanReadTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     def test_list_shape_pagination_and_status_filter(self):
         for i in range(3):
@@ -946,7 +947,7 @@ def slow(marker, *, after=0):
     return wrapper
 
 
-class PlanBoundsTest(PlanMixin, DojoTestCase):
+class PlanBoundsTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     def test_detail_redacts_stored_ops(self):
         plan = self.make(self.editor, [
@@ -1193,7 +1194,7 @@ class PlanBoundsTest(PlanMixin, DojoTestCase):
         self.assertTrue(lines[-1].startswith('"# The read took too long and was stopped'), lines[-1])
 
 
-class PlanDryRunBoundsTest(PlanMixin, DojoTestCase):
+class PlanDryRunBoundsTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     """The dry run's statement count and wall time: set-based permission reads, a query cap and a deadline."""
 
@@ -1336,7 +1337,7 @@ class PlanDryRunBoundsTest(PlanMixin, DojoTestCase):
         self.assertEqual(0, ChangePlan.objects.count())  # the transaction is still usable
 
 
-class PlanPreloadTest(PlanMixin, DojoTestCase):
+class PlanPreloadTest(PinnedRulesListenerMixin, PlanMixin, DojoTestCase):
 
     """The dry run preloads what its operations read, and nothing else."""
 

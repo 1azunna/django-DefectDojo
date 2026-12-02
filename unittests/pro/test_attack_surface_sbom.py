@@ -23,7 +23,7 @@ from dojo.pro.attack_surface.models import Dependency, DependencyAsset, Dependen
 from dojo.pro.compliance import fda
 from dojo.pro.compliance.models import RegulatoryProfile
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_read_only_mcp import set_read_only_mode
 
@@ -263,7 +263,7 @@ class SbomPrecedenceTest(SbomWorld):
         self.assertEqual("Edited Supplier", record.supplier_name)
 
 
-class SbomScopingTest(PinnedMfaClockMixin, SbomWorld):
+class SbomScopingTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SbomWorld):
 
     def test_only_an_importer_who_may_view_the_asset_records(self):
         self.record("cyclonedx_1_6.json", user=self.outsider)

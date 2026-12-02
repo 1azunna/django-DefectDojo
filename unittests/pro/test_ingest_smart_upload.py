@@ -144,7 +144,7 @@ class SmartUploadWorld(ProWorldMixin):
         return models().UnassignedFinding.objects.filter(**filters)
 
 
-class SmartUploadTest(SmartUploadWorld, DojoTestCase):
+class SmartUploadTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SmartUploadWorld, DojoTestCase):
 
     """The Done-when tests of the spec, with the Nmap and Tenable sample files."""
 
@@ -503,7 +503,7 @@ class SmartUploadSafetyTest(SmartUploadWorld, DojoTestCase):
         self.assertFalse(self.unassigned().exists())
 
 
-class SmartUploadPurgeTest(SmartUploadWorld, DojoTestCase):
+class SmartUploadPurgeTest(PinnedRulesListenerMixin, SmartUploadWorld, DojoTestCase):
 
     """Owner decision 2026-11-29: unassigned findings are kept 30 days, then purged nightly."""
 
@@ -971,7 +971,7 @@ class SmartUploadHostNormalisationTest(SmartUploadWorld, DojoTestCase):
         self.assertEqual((1, 1), (smart_findings(self.asset_a).count(), smart_findings(self.asset_b).count()))
 
 
-class SmartUploadLockTest(SmartUploadWorld, DojoTestCase):
+class SmartUploadLockTest(PinnedRulesListenerMixin, SmartUploadWorld, DojoTestCase):
 
     """B6: the asset row is locked before its Smart Upload engagement and test are found or made; assign locks rows."""
 

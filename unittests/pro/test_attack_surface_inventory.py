@@ -25,7 +25,7 @@ from dojo.pro.explorer.filtering import Condition
 from dojo.pro.explorer.queries import dependencies_breakdown
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_attack_surface_locations import AttackSurfaceWorld
 
 # Unanchored: pghistory prefixes every write with its own "SELECT set_config(...)" in the same statement.
@@ -160,7 +160,7 @@ class InventoryWorld(AttackSurfaceWorld):
         return self.post(user, "pro_dependency_support", data={"dependency": keys, **fields})
 
 
-class AttackSurfaceDependenciesTest(InventoryWorld, PinnedMfaClockMixin, DojoTestCase):
+class AttackSurfaceDependenciesTest(PinnedRulesListenerMixin, InventoryWorld, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

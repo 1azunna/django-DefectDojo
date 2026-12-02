@@ -5,7 +5,7 @@ from django.urls import reverse
 
 from dojo.pro.diagnostics import services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 
@@ -46,7 +46,7 @@ class TechnicalDetailSearchTest(ProWorldMixin, DojoTestCase):
         self.assertEqual(1, response.context["total"])
 
 
-class DiagnosticsQueryBoundTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class DiagnosticsQueryBoundTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

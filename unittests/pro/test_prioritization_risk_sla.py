@@ -22,7 +22,7 @@ from dojo.pro.prioritization.models import (
 )
 from dojo.vulnerability.models import FindingVulnerabilityReference, Vulnerability
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
@@ -99,7 +99,7 @@ class RiskSLAWorld(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
         return finding.sla_expiration_date
 
 
-class RiskSLAHookTest(RiskSLAWorld):
+class RiskSLAHookTest(PinnedRulesListenerMixin, RiskSLAWorld):
     def test_severity_type_matches_oss(self):
         cases = []
         for severity in SEVERITIES:
@@ -182,7 +182,7 @@ class RiskSLAHookTest(RiskSLAWorld):
             sla.finding_sla_period(finding)
 
 
-class RiskSLARewriteTest(RiskSLAWorld):
+class RiskSLARewriteTest(PinnedRulesListenerMixin, RiskSLAWorld):
     def test_band_change_rewrites_deadline_without_restart(self):
         self.switch(on=True)
         finding = self.finding(severity="High", cves=("CVE-2026-0101",))
@@ -289,7 +289,7 @@ class RiskSLARewriteTest(RiskSLAWorld):
         self.assertLessEqual(on - off, 2, f"{len(ids_on)} findings closed: {off} queries off, {on} on")
 
 
-class RiskSLAPagesTest(RiskSLAWorld):
+class RiskSLAPagesTest(PinnedRulesListenerMixin, RiskSLAWorld):
     def client_for(self, user, *, csrf=False):
         client = Client(enforce_csrf_checks=csrf)
         client.force_login(user)

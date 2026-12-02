@@ -21,7 +21,7 @@ from dojo.pro.shell import page_layouts
 from dojo.pro.shell.constants import PAGE_LAYOUT_PAGES, UI_DEFAULTS_CACHE_KEY
 from dojo.pro.shell.models import DefaultProfile, PageLayout, PageLayoutDefault
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 WRITE = re.compile(r"(^|;)\s*(INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
@@ -43,7 +43,7 @@ def fresh(user):
     return Dojo_User.objects.get(pk=user.pk)
 
 
-class PageLayoutPagesTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class PageLayoutPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

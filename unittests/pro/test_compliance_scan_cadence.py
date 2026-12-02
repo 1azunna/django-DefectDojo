@@ -25,6 +25,7 @@ from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.hooks import ImportEvent
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 
 NOTIFY = "dojo.notifications.helper.create_notification"
@@ -75,7 +76,7 @@ class ScanCadenceWorld:
         return ScanCadenceStatus.objects.filter(policy=policy, product=product).first()
 
 
-class ScanCadenceEvaluationTest(ScanCadenceWorld, DojoTestCase):
+class ScanCadenceEvaluationTest(PinnedRulesListenerMixin, ScanCadenceWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -415,7 +416,7 @@ class ScanCadenceAttestationTest(ScanCadenceWorld, DojoTestCase):
                       response["Content-Disposition"])
 
 
-class ScanCadenceViewsTest(ScanCadenceWorld, DojoTestCase):
+class ScanCadenceViewsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ScanCadenceWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

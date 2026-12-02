@@ -14,11 +14,11 @@ from dojo.pro.reporting.constants import OutputFormat, ReportStatus, Variable
 from dojo.pro.reporting.models import GeneratedReport
 from dojo.pro.reporting.templatetags.pro_reporting import css_string
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_reporting_fixtures import ReportingWorldMixin, TempMediaMixin
 
 
-class GenerationTest(PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, DojoTestCase):
+class GenerationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ReportingWorldMixin, TempMediaMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_reporting_world()

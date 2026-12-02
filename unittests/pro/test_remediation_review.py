@@ -17,7 +17,7 @@ from dojo.pro.remediation.models import (
     RemediationCampaign,
 )
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_remediation_engine import RemediationWorldMixin
 
 
@@ -75,7 +75,7 @@ class RemediationScopeReviewTest(RemediationWorldMixin, DojoTestCase):
                                                       args=[self.b_only_campaign.id])).status_code)
 
 
-class EngagementMoveReviewTest(PinnedMfaClockMixin, RemediationWorldMixin, DojoTestCase):
+class EngagementMoveReviewTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RemediationWorldMixin, DojoTestCase):
 
     """OSS lets an engagement move to another asset: its findings change asset without a finding save."""
 

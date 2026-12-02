@@ -27,7 +27,7 @@ from dojo.pro.hierarchy import services as hierarchy
 from dojo.pro.hierarchy.models import AssetLink, EdgeSuggestion, Origin, Relationship
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase, get_unit_tests_scans_path
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_attack_surface_locations import AttackSurfaceWorld
 
 # Unanchored: pghistory prefixes every write with its own "SELECT set_config(...)" in the same statement.
@@ -263,7 +263,7 @@ class ContainerImageImportHookTest(ImageWorld, DojoTestCase):
         self.assertEqual([], as_services.record_images(0, [{"image": image("acme/gone")}]))
 
 
-class ContainerImagePagesTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
+class ContainerImagePagesTest(PinnedRulesListenerMixin, ImageWorld, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):
@@ -585,7 +585,7 @@ class ContainerImageHierarchyTest(ImageWorld, DojoTestCase):
         self.assertEqual(self.runner2.id, other.built_from_id)
 
 
-class EdgeSuggestionGenerationTest(ImageWorld, PinnedMfaClockMixin, DojoTestCase):
+class EdgeSuggestionGenerationTest(PinnedRulesListenerMixin, ImageWorld, PinnedMfaClockMixin, DojoTestCase):
 
     @classmethod
     def setUpTestData(cls):

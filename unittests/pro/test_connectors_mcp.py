@@ -22,7 +22,7 @@ from dojo.pro.remediation.constants import ActionStatus
 from dojo.pro.remediation.models import RemediationAction, RemediationActionFinding
 from dojo.vulnerability.models import Vulnerability
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_remediation_engine import RemediationWorldMixin
 
@@ -437,7 +437,7 @@ class McpReportToolsTest(McpToolsMixin, ProWorldMixin, DojoTestCase):
             self.assertEqual("https://dojo.example/finding/1", mcp.site_url_builder()("/finding/1"))
 
 
-class McpRemediationToolsTest(PinnedMfaClockMixin, McpToolsMixin, RemediationWorldMixin, DojoTestCase):
+class McpRemediationToolsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, McpToolsMixin, RemediationWorldMixin, DojoTestCase):
 
     """list_remediation_actions, get_remediation_action and list_root_causes over the remediation world."""
 
@@ -569,7 +569,7 @@ class McpRemediationToolsTest(PinnedMfaClockMixin, McpToolsMixin, RemediationWor
             self.assertEqual([], [k for k in keys(output) if secret_key.search(k)], name)
 
 
-class McpToolsQueryBoundTest(PinnedMfaClockMixin, McpToolsMixin, ProWorldMixin, DojoTestCase):
+class McpToolsQueryBoundTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, McpToolsMixin, ProWorldMixin, DojoTestCase):
 
     """Each new tool runs the same number of queries for 1 row and for 20 rows."""
 

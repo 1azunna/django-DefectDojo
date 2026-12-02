@@ -16,7 +16,7 @@ from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.governance import audit
 from dojo.pro.governance.constants import AUDIT_SIGN_IN_FIELD
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 
 def assert_denied(test, response, msg=None):
@@ -68,7 +68,7 @@ class AuditWorldMixin:
         return audit.parse_filters(QueryDict(query))
 
 
-class AuditQueryTest(PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
+class AuditQueryTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_audit_world()
@@ -141,7 +141,7 @@ class AuditQueryTest(PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
         self.assertEqual(names, sorted(names))
 
 
-class AuditViewTest(PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
+class AuditViewTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_audit_world()
@@ -233,7 +233,7 @@ class AuditViewTest(PinnedMfaClockMixin, AuditWorldMixin, DojoTestCase):
         self.assertIn("product", payload["model_names"])
 
 
-class AuditSignInTest(PinnedMfaClockMixin, DojoTestCase):
+class AuditSignInTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, DojoTestCase):
 
     """
     #31: sign-ins attributed to the user who signed in, and deleted users shown by their last known name.

@@ -14,11 +14,11 @@ from dojo.pro.prioritization.constants import RiskBand
 from dojo.pro.prioritization.models import FindingPriority, PrioritizationEngine, ProductPrioritization
 from dojo.vulnerability.models import Vulnerability
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 
-class RecalculationTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class RecalculationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

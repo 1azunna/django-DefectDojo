@@ -439,7 +439,7 @@ class WizLocationInventoryTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase)
                          op.errors)
 
 
-class LocationValuesAndLockingTest(WizWorldMixin, PinnedMfaClockMixin, DojoTestCase):
+class LocationValuesAndLockingTest(PinnedRulesListenerMixin, WizWorldMixin, PinnedMfaClockMixin, DojoTestCase):
 
     """Untrusted vendor strings, and the record lock that serializes reconciles of one record."""
 

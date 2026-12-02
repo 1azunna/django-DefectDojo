@@ -32,7 +32,7 @@ from dojo.pro.rules.models import (
 )
 from dojo.pro.rules.ui import webhook_views
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_rules_fixtures import RulesWorldMixin
 
 WEBHOOK_DISPATCH = "dojo.pro.rules.webhooks.dojo_dispatch_task"
@@ -453,7 +453,7 @@ class ReceiveTest(WebhookWorldMixin, DojoTestCase):
         self.assertFalse(WebhookReceipt.objects.exists())
 
 
-class ReceiverPagesTest(PinnedMfaClockMixin, WebhookWorldMixin, DojoTestCase):
+class ReceiverPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, WebhookWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -647,7 +647,7 @@ class ReceiverPagesTest(PinnedMfaClockMixin, WebhookWorldMixin, DojoTestCase):
                          (rule.enabled, rule.mode, rule.trigger_event, rule.owner_id))
 
 
-class WebhookRuleTest(WebhookWorldMixin, DojoTestCase):
+class WebhookRuleTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, WebhookWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

@@ -38,7 +38,7 @@ from dojo.pro.insights.ui.forms import InsightsFilterForm
 from dojo.pro.shell.navigation import registry
 from dojo.product.ui.forms import ProductForm
 from unittests.dojo_test_case import DojoTestCase, refresh_system_settings_cache
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 
 WRITES = re.compile(r"\b(INSERT\s+INTO|UPDATE\s+\"|DELETE\s+FROM)", re.IGNORECASE)
 
@@ -127,7 +127,7 @@ class HierarchyWorld:
         self.reader_pk = user.pk
 
 
-class HierarchyRulesTest(HierarchyWorld, DojoTestCase):
+class HierarchyRulesTest(PinnedRulesListenerMixin, HierarchyWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -277,7 +277,7 @@ class HierarchyPermissionTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase)
         self.assertTrue(tree["root"]["permissions"]["has_edit_permission"])
 
 
-class HierarchyReadTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+class HierarchyReadTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -393,7 +393,7 @@ class HierarchyReadTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
         self.assertIn(self.spare.id, children)
 
 
-class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+class HierarchyPagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -588,7 +588,7 @@ class HierarchyPagesTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
                                                                        assets.children[1].icon))
 
 
-class HierarchyFormTest(PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
+class HierarchyFormTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, HierarchyWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

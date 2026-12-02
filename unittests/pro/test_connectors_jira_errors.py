@@ -709,7 +709,7 @@ def connector_tasks():
     return import_module("dojo.pro.connectors.tasks")
 
 
-class JiraPushErrorRetentionTest(JiraErrorsWorld, DojoTestCase):
+class JiraPushErrorRetentionTest(PinnedRulesListenerMixin, JiraErrorsWorld, DojoTestCase):
 
     """
     Owner decision 2026-12-02: a Jira push error not seen for 30 days (its ``timestamp``, refreshed on every repeat)

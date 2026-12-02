@@ -28,7 +28,7 @@ from dojo.pro.compliance.constants import (
 from dojo.pro.compliance.models import ComplianceSettings, PciAsvScan, RegulatoryProfile, TargetedRiskAnalysis
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_governance_audit import assert_denied
 
@@ -264,7 +264,7 @@ class PciProfileTest(PciWorld, DojoTestCase):
                           profile.pci_assessment_anchor))
 
 
-class TraTest(PciWorld, DojoTestCase):
+class TraTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, PciWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
@@ -417,7 +417,7 @@ class PciUnderRbacTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         self.assertTrue(PciAsvScan.objects.filter(id=scan.id).exists())
 
 
-class EvidenceTest(PinnedMfaClockMixin, PciWorld, DojoTestCase):
+class EvidenceTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, PciWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

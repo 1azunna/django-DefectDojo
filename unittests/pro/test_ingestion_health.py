@@ -29,6 +29,7 @@ from dojo.pro.rules.constants import Mode, RunStatus
 from dojo.pro.rules.models import Rule, RuleRun
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoAPITestCase, DojoTestCase, versioned_fixtures
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_connectors_gitlab import API as GITLAB_API
 from unittests.pro.test_connectors_gitlab import LOCATION as GITLAB_LOCATION
 from unittests.pro.test_connectors_gitlab import TOKEN as GITLAB_TOKEN
@@ -95,7 +96,7 @@ class IngestionWorld(ConnectorWorldMixin):
         return {(a.kind, a.status) for a in source.anomalies.exclude(status=AnomalyStatus.RESOLVED)}
 
 
-class IngestionDetectionTest(IngestionWorld, DojoTestCase):
+class IngestionDetectionTest(PinnedRulesListenerMixin, IngestionWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_ingestion_world()
@@ -566,7 +567,7 @@ class IngestionImportHookTest(DojoAPITestCase):
             self.assertEqual(0, dispatch.call_count)
 
 
-class IngestionViewsTest(IngestionWorld, DojoTestCase):
+class IngestionViewsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, IngestionWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_ingestion_world()

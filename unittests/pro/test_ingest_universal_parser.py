@@ -770,7 +770,7 @@ class UniversalParserNavTest(UniversalParserWorld, DojoTestCase):
         self.assertIn("import.universal_parser", reader_keys)
 
 
-class UniversalParserAssetGuardTest(UniversalParserWorld, DojoTestCase):
+class UniversalParserAssetGuardTest(PinnedRulesListenerMixin, UniversalParserWorld, DojoTestCase):
 
     """No Universal Parser write touches an OSS table beyond what an import creates."""
 

@@ -30,7 +30,7 @@ from dojo.pro.ai_guardrails.ui.forms import PolicyForm
 from dojo.pro.identity import service_users
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_read_only_mcp import set_read_only_mode
 
@@ -440,7 +440,7 @@ class ReadOnlyModeTest(GuardrailWorld):
         self.assertFalse(PromptEvent.objects.exists())
 
 
-class PurgeTest(GuardrailWorld):
+class PurgeTest(PinnedRulesListenerMixin, GuardrailWorld):
 
     def make_event(self, occurred_at):
         return PromptEvent.objects.create(occurred_at=occurred_at, user=self.alice, event="UserPromptSubmit",
@@ -479,7 +479,7 @@ class PurgeTest(GuardrailWorld):
         self.assertTrue(PromptEvent.objects.filter(id=event.id).exists())
 
 
-class PagesTest(PinnedMfaClockMixin, GuardrailWorld):
+class PagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, GuardrailWorld):
 
     def setUp(self):
         super().setUp()
@@ -625,7 +625,7 @@ class PagesTest(PinnedMfaClockMixin, GuardrailWorld):
         self.assertEqual({"block": 1, "warn": 0, "log": 2}, response.context["counts"])
 
 
-class QueryCountTest(PinnedMfaClockMixin, GuardrailWorld):
+class QueryCountTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, GuardrailWorld):
 
     def count(self, call):
         with CaptureQueriesContext(connection) as queries:

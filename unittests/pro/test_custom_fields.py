@@ -20,7 +20,7 @@ from dojo.pro.custom_fields.models import CustomFieldDefinition, CustomFieldValu
 from dojo.pro.governance import audit
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_governance_audit import assert_denied
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_shell_nav import _all_nodes
@@ -46,7 +46,7 @@ def nav_keys(user):
     return {node["key"] for node in _all_nodes(shell_services.build_nav(user=user))}
 
 
-class CustomFieldsTest(PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class CustomFieldsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

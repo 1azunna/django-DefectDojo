@@ -31,7 +31,7 @@ from dojo.pro.shell import defaults
 from dojo.pro.shell.constants import UI_DEFAULTS_CACHE_KEY
 from dojo.pro.shell.models import UiDefaults
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
 from unittests.pro.test_hierarchy import HierarchyWorld
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
@@ -281,7 +281,7 @@ class McpToolsetArgumentsTest(ProWorldMixin, DojoTestCase):
         self.assertFalse(DashboardLayout.objects.filter(owner=self.admin).exists())
 
 
-class McpHierarchyToolsTest(PinnedMfaClockMixin, ToolsetClientMixin, HierarchyWorld, DojoTestCase):
+class McpHierarchyToolsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ToolsetClientMixin, HierarchyWorld, DojoTestCase):
 
     """Org One: Root -> Branch -> Leaf; partial may view Branch and Spare only; reader is made view-only."""
 
@@ -423,7 +423,7 @@ class McpHierarchyToolsTest(PinnedMfaClockMixin, ToolsetClientMixin, HierarchyWo
         self.assertEqual({name: q for name, (q, _r) in one.items()}, {name: q for name, (q, _r) in twelve.items()})
 
 
-class McpReportingToolsTest(TempMediaMixin, PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMixin, DojoTestCase):
+class McpReportingToolsTest(PinnedRulesListenerMixin, TempMediaMixin, PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMixin, DojoTestCase):
 
     """The reader may view asset A only; reports and schedules are private to their requester (superusers see all)."""
 
@@ -546,7 +546,7 @@ class McpReportingToolsTest(TempMediaMixin, PinnedMfaClockMixin, ToolsetClientMi
         self.assertEqual({name: q for name, (q, _c) in one.items()}, {name: q for name, (q, _c) in eleven.items()})
 
 
-class McpDashboardToolsTest(PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMixin, DojoTestCase):
+class McpDashboardToolsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMixin, DojoTestCase):
 
     """Layouts: the admin's private and shared ones, the reader's own; widget data computed for the caller."""
 
@@ -652,7 +652,7 @@ class McpDashboardToolsTest(PinnedMfaClockMixin, ToolsetClientMixin, ProWorldMix
         self.assertEqual(few[0], many[0])
 
 
-class McpToolsetsReadOnlyModeTest(ToolsetClientMixin, ProWorldMixin, DojoTestCase):
+class McpToolsetsReadOnlyModeTest(PinnedRulesListenerMixin, ToolsetClientMixin, ProWorldMixin, DojoTestCase):
 
     """The /mcp endpoint is exempt from the read-only middleware: its write tools refuse themselves while the mode is on."""
 
