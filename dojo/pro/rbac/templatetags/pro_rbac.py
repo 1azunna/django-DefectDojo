@@ -25,7 +25,9 @@ def pro_view_as_allowed(context, target):
     from dojo.pro.rbac import view_as  # noqa: PLC0415 -- lazy import, view_as imports models
 
     request = context.get("request")
-    return request is not None and target is not None and view_as.can_start(request, target)
+    if request is None or target is None or getattr(request, "user", None) is None:
+        return False
+    return view_as.can_start(request, target)
 
 
 def _base(context):

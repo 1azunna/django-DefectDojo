@@ -788,6 +788,24 @@ class JiraPushErrorRetentionTest(PinnedRulesListenerMixin, JiraErrorsWorld, Dojo
         self.assertTrue(all("LIMIT 2" in sql for sql in selects), selects)
         self.assertEqual(set(), self.remaining())
 
+    def test_a_row_seen_again_between_select_and_delete_survives(self):
+        refreshed, stale = self.recorded(2)
+        self.last_seen([refreshed, stale], timedelta(days=31))
+        table = push_error_model()._meta.db_table
+        state = {"done": False}
+
+        def repeat_before_delete(execute, sql, params, many, context):
+            # Another worker records a repeat of ``refreshed`` after the batch was selected, before it is deleted
+            if not state["done"] and sql.startswith(f'DELETE FROM "{table}"'):
+                state["done"] = True
+                push_error_model().objects.filter(id=refreshed.id).update(timestamp=timezone.now())
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(repeat_before_delete):
+            self.assertEqual(1, connector_tasks().purge_jira_push_errors())
+        self.assertTrue(state["done"])
+        self.assertEqual({refreshed.id}, self.remaining())
+
     def test_purge_skips_in_read_only_mode(self):
         rows = self.recorded(2)
         self.last_seen(rows, timedelta(days=31))

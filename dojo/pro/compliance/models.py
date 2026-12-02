@@ -9,6 +9,7 @@ recorded for one control of a CRA or DORA catalog, and an EU evidence pack is a 
 A FedRAMP profile, POA&M item details and POA&M snapshots are what people recorded for Federal Compliance and a frozen
 copy of the POA&M; none says that anything is authorized or compliant.
 """
+import crum
 import pghistory
 from django.core.exceptions import ValidationError
 from django.core.validators import (
@@ -203,6 +204,13 @@ class ComplianceSettings(models.Model):
 
     def __str__(self):
         return "Compliance Settings"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # The rest of this request reads the saved settings, not the copy ``for_request`` kept before the save
+        request = crum.get_current_request()
+        if request is not None and hasattr(request, REQUEST_CACHE_ATTR):
+            delattr(request, REQUEST_CACHE_ATTR)
 
     @classmethod
     def load(cls):

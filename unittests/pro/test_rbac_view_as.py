@@ -384,6 +384,15 @@ class ViewAsUserPageTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMi
                 self.assertEqual("", render_view_as_line(self.admin, target).strip())
         self.assertIn("data-pro-view-as-start", render_view_as_line(self.admin, self.target))
 
+    def test_a_request_without_a_user_renders_nothing(self):
+        request = RequestFactory().get("/")  # no AuthenticationMiddleware ran: the request has no user
+        with self.assertNumQueries(0):
+            try:
+                rendered = Template(VIEW_AS_LINE).render(Context({"request": request, "user": self.target}))
+            except AttributeError as exc:
+                self.fail(f"the View As line needs request.user: {exc}")
+        self.assertEqual("", rendered.strip())
+
 
 @override_settings(PRO_RBAC_ENABLED=True, ROOT_URLCONF="unittests.pro.view_as_urls")
 class ViewAsReadOnlyTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ViewAsMixin, ViewAsWorld):

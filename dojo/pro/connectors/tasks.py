@@ -42,13 +42,19 @@ def purge_jira_push_errors(**kwargs):
     """
     from dojo.pro.connectors.models import JiraPushError  # noqa: PLC0415 -- lazy import, app registry
 
-    stale = JiraPushError.objects.filter(timestamp__lt=timezone.now() - timedelta(days=JIRA_ERROR_RETENTION_DAYS))
+    cutoff = timezone.now() - timedelta(days=JIRA_ERROR_RETENTION_DAYS)
+    stale = JiraPushError.objects.filter(timestamp__lt=cutoff)
     deleted = 0
     while True:
         ids = list(stale.order_by().values_list("id", flat=True)[:JIRA_ERROR_PURGE_BATCH])
         if not ids:
             break
-        deleted += JiraPushError.objects.filter(id__in=ids).delete()[0]
+        # One DELETE that checks the cutoff again, so a repeat recorded since the SELECT keeps its refreshed row.
+        # _raw_delete as dojo/auditlog/services.py does: QuerySet.delete() would first collect the rows with a SELECT
+        # of its own (global delete signal receivers exist) and then delete by those ids alone. The model has no
+        # reverse relations or delete receivers of its own, so the collector has nothing else to do.
+        batch = JiraPushError.objects.filter(id__in=ids, timestamp__lt=cutoff)
+        deleted += int(batch._raw_delete(batch.db))
     logger.info("Purged %s Jira push errors not seen for %s days", deleted, JIRA_ERROR_RETENTION_DAYS)
     return deleted
 

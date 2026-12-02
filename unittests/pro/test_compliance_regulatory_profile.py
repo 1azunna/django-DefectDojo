@@ -4,6 +4,7 @@ import io
 import re
 from datetime import date
 
+import crum
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
@@ -116,6 +117,27 @@ class RegulatoryProfileServiceTest(RegulatoryWorld, DojoTestCase):
         self.assertEqual([("insert", True, self.admin.pk)], list(
             apps.get_model("pro_compliance", "ComplianceSettingsEvent").objects.values_list("pgh_label", "regulatory_profiles_enabled",
                                                                    "updated_by_id")))
+
+
+class ComplianceSettingsRequestCacheTest(DojoTestCase):
+
+    """A save of the settings drops the current request's cached read, so the rest of that request sees the save."""
+
+    def test_a_save_in_the_same_request_is_seen_by_for_request(self):
+        request = RequestFactory().get("/")
+        crum.set_current_request(request)
+        self.addCleanup(crum.set_current_request, None)
+        self.assertFalse(ComplianceSettings.for_request(request).regulatory_profiles_enabled)
+        settings_row = ComplianceSettings.load()
+        settings_row.pk = 1
+        settings_row.regulatory_profiles_enabled = True
+        settings_row.save()
+        self.assertTrue(ComplianceSettings.for_request(request).regulatory_profiles_enabled)
+        # Another request's cache is not this save's business, and a save with no current request still works
+        crum.set_current_request(None)
+        settings_row.regulatory_profiles_enabled = False
+        settings_row.save()
+        self.assertFalse(ComplianceSettings.for_request(None).regulatory_profiles_enabled)
 
 
 class RegulatoryProfilePagesTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, RegulatoryWorld, DojoTestCase):
