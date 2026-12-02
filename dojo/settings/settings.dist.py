@@ -1419,6 +1419,10 @@ CELERY_BEAT_SCHEDULE.update({
         "task": "dojo.pro.ingest.tasks.purge_unassigned_findings",
         "schedule": crontab(hour=3, minute=15),
     },
+    "pro-connectors-purge-jira-errors": {  # Pro: Jira push errors not seen for 30 days (owner decision 2026-12-02)
+        "task": "dojo.pro.connectors.tasks.purge_jira_push_errors",
+        "schedule": crontab(hour=3, minute=0),
+    },
 })
 
 # Pro: risk-based SLAs (dojo/pro/prioritization/sla.py). While the superuser setting is off (the default) it returns

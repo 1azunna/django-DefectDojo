@@ -10,7 +10,7 @@ from dojo.celery import app
 from dojo.models import System_Settings
 from dojo.pro.command_center.models import PostureLedgerDay
 from dojo.pro.connectors.constants import OperationStatus, OperationType
-from dojo.pro.connectors.models import UpstreamOperation
+from dojo.pro.connectors.models import JiraPushError, UpstreamOperation
 from dojo.pro.diagnostics.constants import Status, Trigger
 from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.mcp_oauth import services as mcp_oauth_services
@@ -87,6 +87,8 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
             "dojo.pro.connectors.tasks.push_downstream": ((self.finding.id,), {}),
             "dojo.pro.connectors.tasks.push_downstream_test": ((self.test_a.id, ids), {}),
             "dojo.pro.connectors.tasks.test_downstream_connection": ((1,), {}),
+            # A beat task (no arguments); listed so the Jira push error purge is named among the guarded tasks
+            "dojo.pro.connectors.tasks.purge_jira_push_errors": ((), {}),
             "dojo.pro.reporting.tasks.generate_report_task": ((1,), {}),
             "dojo.pro.reporting.tasks.run_schedule_task": ((1,), {}),
             "dojo.pro.prioritization.tasks.recalculate_product_task": ((self.asset_a.id,), {}),
@@ -187,6 +189,12 @@ class ReadOnlyTaskGuardTest(PinnedMfaClockMixin, ReadOnlyTaskWorld):
 
 
 class ReadOnlyTaskFamiliesTest(ReadOnlyTaskWorld):
+    def test_jira_push_error_purge_skips_and_deletes_nothing(self):
+        stale = JiraPushError.objects.create(project_key="SEC", code="400", user_message="stale",
+                                             timestamp=timezone.now() - timedelta(days=31))
+        self.run_task("dojo.pro.connectors.tasks.purge_jira_push_errors")
+        self.assertTrue(JiraPushError.objects.filter(pk=stale.pk).exists())
+
     def test_connector_run_operation_and_due_dispatch_skip(self):
         connector = self.make_connector()
         op = UpstreamOperation.objects.create(connector=connector, operation=OperationType.SYNC,

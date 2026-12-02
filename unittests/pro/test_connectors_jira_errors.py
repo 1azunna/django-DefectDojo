@@ -19,6 +19,8 @@ from unittest.mock import patch
 import crum
 import pghistory
 import requests
+from celery.schedules import crontab
+from django.conf import settings
 from django.contrib import admin as django_admin
 from django.contrib.auth.models import Permission
 from django.db import IntegrityError, connection, transaction
@@ -45,6 +47,7 @@ from dojo.models import (
     Test_Type,
 )
 from dojo.pro import hooks
+from dojo.pro.diagnostics.models import DiagnosticEvent
 from dojo.pro.rbac.models import Product_Member, Role, RolePermission
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
@@ -700,3 +703,108 @@ class JiraPushErrorRbacTest(RbacShadowMixin, JiraErrorsWorld, RbacWorld, DojoTes
         self.assertEqual([], self.row_ids(response))
         self.client.force_login(self.viewer)  # the built-in Reader grants Engagement_View
         self.assertEqual([row.id], self.row_ids(self.client.get(self.errors_url())))
+
+
+def connector_tasks():
+    return import_module("dojo.pro.connectors.tasks")
+
+
+class JiraPushErrorRetentionTest(JiraErrorsWorld, DojoTestCase):
+
+    """
+    Owner decision 2026-12-02: a Jira push error not seen for 30 days (its ``timestamp``, refreshed on every repeat)
+    is purged by a nightly beat task, in bounded batches, idempotently, and never in read-only mode.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_jira()
+
+    def setUp(self):
+        super().setUp()
+        self.enable_jira()
+
+    def recorded(self, count):
+        """``count`` rows recorded through the real hook, one per new finding, oldest id first."""
+        for index in range(count):
+            finding = self.finding(self.asset_a, f"Retention {index}")
+            hooks.jira_push_failed(f"Failed to create jira issue {index} - JiraError HTTP 400", finding,
+                                   kind="push_failed")
+        rows = list(push_error_model().objects.order_by("id"))
+        self.assertEqual(count, len(rows))
+        return rows
+
+    def last_seen(self, rows, age, *, first_seen_age=None):
+        now = timezone.now()
+        values = {"timestamp": now - age}
+        if first_seen_age is not None:
+            values["first_seen"] = now - first_seen_age
+        push_error_model().objects.filter(id__in=[row.id for row in rows]).update(**values)
+
+    def remaining(self):
+        return set(push_error_model().objects.values_list("id", flat=True))
+
+    @staticmethod
+    def set_read_only_mode(*, enabled):
+        system_settings = System_Settings.objects.get(no_cache=True)
+        system_settings.read_only_mode = enabled
+        system_settings.save()
+
+    def test_purge_removes_rows_not_seen_for_30_days_only(self):
+        old, edge, recent, repeated = self.recorded(4)
+        self.last_seen([old], timedelta(days=30, minutes=1))
+        self.last_seen([edge], timedelta(days=29, hours=23, minutes=59))
+        self.last_seen([recent], timedelta(days=1))
+        # First seen long ago but seen again yesterday: still failing, kept
+        self.last_seen([repeated], timedelta(days=1), first_seen_age=timedelta(days=90))
+        self.assertEqual(1, connector_tasks().purge_jira_push_errors())
+        self.assertEqual({edge.id, recent.id, repeated.id}, self.remaining())
+        self.assertEqual(0, connector_tasks().purge_jira_push_errors())  # idempotent
+        self.assertEqual({edge.id, recent.id, repeated.id}, self.remaining())
+
+    def test_a_repeat_keeps_a_row_from_the_purge(self):
+        finding = self.finding(self.asset_a, "Repeats")
+        hooks.jira_push_failed("Failed to create jira issue - JiraError HTTP 400", finding, kind="push_failed")
+        row = push_error_model().objects.get()
+        self.last_seen([row], timedelta(days=31), first_seen_age=timedelta(days=31))
+        hooks.jira_push_failed("Failed to create jira issue - JiraError HTTP 400", finding, kind="push_failed")
+        self.assertEqual(0, connector_tasks().purge_jira_push_errors())
+        row.refresh_from_db()
+        self.assertEqual(2, row.attempts)
+
+    def test_purge_works_in_bounded_batches(self):
+        rows = self.recorded(5)
+        self.last_seen(rows, timedelta(days=31))
+        table = push_error_model()._meta.db_table
+        with patch.object(connector_tasks(), "JIRA_ERROR_PURGE_BATCH", 2), \
+                CaptureQueriesContext(connection) as queries:
+            self.assertEqual(5, connector_tasks().purge_jira_push_errors())
+        deletes = [q["sql"] for q in queries.captured_queries if q["sql"].startswith(f'DELETE FROM "{table}"')]
+        self.assertEqual(3, len(deletes), deletes)
+        selects = [q["sql"] for q in queries.captured_queries
+                   if q["sql"].startswith("SELECT") and f'"{table}"."timestamp" <' in q["sql"]]
+        self.assertEqual(4, len(selects), selects)  # 2 + 2 + 1 rows, then the empty batch that ends the loop
+        self.assertTrue(selects)
+        self.assertTrue(all("LIMIT 2" in sql for sql in selects), selects)
+        self.assertEqual(set(), self.remaining())
+
+    def test_purge_skips_in_read_only_mode(self):
+        rows = self.recorded(2)
+        self.last_seen(rows, timedelta(days=31))
+        self.set_read_only_mode(enabled=True)
+        self.addCleanup(self.set_read_only_mode, enabled=False)
+        self.assertIsNone(connector_tasks().purge_jira_push_errors())
+        self.assertEqual({row.id for row in rows}, self.remaining())
+        self.assertTrue(DiagnosticEvent.objects.filter(
+            operation=connector_tasks().purge_jira_push_errors.name, status="skipped").exists())
+
+    def test_purge_is_scheduled_nightly_in_the_pro_block(self):
+        from dojo.pro.read_only import ProTask  # noqa: PLC0415 -- the guard the task must use
+
+        entry = settings.CELERY_BEAT_SCHEDULE["pro-connectors-purge-jira-errors"]
+        task = connector_tasks().purge_jira_push_errors
+        self.assertEqual("dojo.pro.connectors.tasks.purge_jira_push_errors", entry["task"])
+        self.assertEqual(entry["task"], task.name)
+        self.assertIsInstance(entry["schedule"], crontab)
+        self.assertEqual(({0}, {3}), (entry["schedule"].minute, entry["schedule"].hour))
+        self.assertIsInstance(task, ProTask)

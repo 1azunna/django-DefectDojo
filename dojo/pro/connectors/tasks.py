@@ -1,14 +1,19 @@
 """
 Celery tasks of the connectors app. Every call to an upstream tool runs here, never in a request.
 
-Beat entry this app needs (CELERY_BEAT_SCHEDULE):
-  pro-connectors-dispatch-due  dojo.pro.connectors.tasks.dispatch_due_connectors  timedelta(minutes=5)
+Beat entries this app needs (CELERY_BEAT_SCHEDULE):
+  pro-connectors-dispatch-due       dojo.pro.connectors.tasks.dispatch_due_connectors  timedelta(minutes=5)
+  pro-connectors-purge-jira-errors  dojo.pro.connectors.tasks.purge_jira_push_errors   crontab(hour=3, minute=0)
 """
 import logging
+from datetime import timedelta
+
+from django.utils import timezone
 
 from dojo.celery import app
 from dojo.pro.archived import is_live, live
 from dojo.pro.connectors import services
+from dojo.pro.connectors.constants import JIRA_ERROR_PURGE_BATCH, JIRA_ERROR_RETENTION_DAYS
 from dojo.pro.read_only import ProTask
 
 logger = logging.getLogger(__name__)
@@ -26,6 +31,26 @@ def dispatch_due_connectors(**kwargs):
     """Queue the scheduled discoveries and syncs whose time has come."""
     queued = services.dispatch_due()
     return {"queued": [op.id for op in queued]}
+
+
+@app.task(base=ProTask)
+def purge_jira_push_errors(**kwargs):
+    """
+    Delete the Jira push errors not seen for JIRA_ERROR_RETENTION_DAYS (owner decision 2026-12-02: 30 days), by
+    ``timestamp``, which every repeat of the error refreshes, in batches of JIRA_ERROR_PURGE_BATCH. Idempotent;
+    ProTask skips it in read-only mode. Returns the number of rows deleted.
+    """
+    from dojo.pro.connectors.models import JiraPushError  # noqa: PLC0415 -- lazy import, app registry
+
+    stale = JiraPushError.objects.filter(timestamp__lt=timezone.now() - timedelta(days=JIRA_ERROR_RETENTION_DAYS))
+    deleted = 0
+    while True:
+        ids = list(stale.order_by().values_list("id", flat=True)[:JIRA_ERROR_PURGE_BATCH])
+        if not ids:
+            break
+        deleted += JiraPushError.objects.filter(id__in=ids).delete()[0]
+    logger.info("Purged %s Jira push errors not seen for %s days", deleted, JIRA_ERROR_RETENTION_DAYS)
+    return deleted
 
 
 @app.task(base=ProTask)

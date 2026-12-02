@@ -545,6 +545,8 @@ class JiraPushError(models.Model):
         ordering = ("-timestamp", "-id")
         indexes = [
             models.Index(fields=("jira_instance", "project_key", "-timestamp"), name="pro_conn_jira_err_idx"),
+            # The nightly retention purge (tasks.purge_jira_push_errors) selects by timestamp alone
+            models.Index(fields=("timestamp",), name="pro_conn_jira_err_seen_idx"),
         ]
         # One open row per target and error, nulls equal, so concurrent workers merge into it (record_push_failure)
         constraints = [

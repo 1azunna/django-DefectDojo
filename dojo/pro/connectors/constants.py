@@ -192,6 +192,10 @@ class JiraPushOperation(models.TextChoices):
 JIRA_ERROR_USER_MESSAGE_MAX = 500
 JIRA_ERROR_ORIGINAL_MESSAGE_MAX = 4000
 JIRA_ERRORS_PER_PAGE = 25
+# Owner decision 2026-12-02: a Jira push error not seen for this many days (its timestamp, refreshed on every repeat)
+# is purged nightly by tasks.purge_jira_push_errors, this many rows per DELETE
+JIRA_ERROR_RETENTION_DAYS = 30
+JIRA_ERROR_PURGE_BATCH = 500
 # JIRA_Project.project_key's max_length
 JIRA_PROJECT_KEY_MAX = 200
 
