@@ -26,6 +26,11 @@ urlpatterns = [
     path("connections/downstream/push", downstream_views.push, name="pro_connectors_downstream_push"),
     path("connections/downstream/jira/<int:iid>/mapping/<str:key>/errors", views.downstream_jira_errors,
          name="pro_connectors_downstream_jira_errors"),
+    # Ticket Routing via Jira: before the integrators' <slug:type_> routes, which "jira" would otherwise match
+    path("connections/downstream/jira/all", views.downstream_jira_routing,
+         name="pro_connectors_downstream_jira_routing"),
+    path("connections/downstream/jira/<int:iid>/mapping/<str:key>", views.downstream_jira_mapping,
+         name="pro_connectors_downstream_jira_mapping"),
     path("connections/downstream/<slug:type_>/all", downstream_views.instances,
          name="pro_connectors_downstream_instances"),
     path("connections/downstream/<slug:type_>/new", downstream_views.connector_new,

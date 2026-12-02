@@ -1,0 +1,55 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}connectors-downstream-jira-mapping{% endblock %}
+{% block pro_icon %}fa-brands fa-jira{% endblock %}
+{% block pro_title %}{% blocktrans with label=project_key %}All Issue Tracker Assignments for {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_subtitle %}{% blocktrans with label=instance_label %}Jira Connector - {{ label }}{% endblocktrans %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+<section class="dd-card dd-card--small" aria-labelledby="pro-jira-instance-title">
+    <div class="flex flex-wrap items-start gap-4">
+        <div class="flex-1 min-w-0 flex flex-col gap-2">
+            <h2 class="text-base font-bold m-0" id="pro-jira-instance-title">{{ instance_label }} <span class="text-sm font-normal text-text-muted">{{ instance_host }}</span></h2>
+            <dl class="grid gap-x-6 gap-y-1 text-sm m-0" style="grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));">
+                <div><dt class="text-text-muted">{% trans "Severity Field Name" %}</dt><dd class="m-0">priority</dd></div>
+                <div><dt class="text-text-muted">{% trans "Severity Mapping Details" %}</dt><dd class="m-0">{% trans "Info" %}: {{ instance.info_mapping_severity }} · {% trans "Low" %}: {{ instance.low_mapping_severity }} · {% trans "Medium" %}: {{ instance.medium_mapping_severity }} · {% trans "High" %}: {{ instance.high_mapping_severity }} · {% trans "Critical" %}: {{ instance.critical_mapping_severity }}</dd></div>
+                <div><dt class="text-text-muted">{% trans "Close Transition ID" %}</dt><dd class="m-0 font-mono">{{ instance.close_status_key }}</dd></div>
+                <div><dt class="text-text-muted">{% trans "Reopen Transition ID" %}</dt><dd class="m-0 font-mono">{{ instance.open_status_key }}</dd></div>
+                <div><dt class="text-text-muted">{% trans "Automatically Sync Findings With Jira" %}</dt><dd class="m-0">{{ instance.finding_jira_sync|yesno:_("Yes,No") }}</dd></div>
+                <div><dt class="text-text-muted">{% trans "Coming Back From Jira" %}</dt><dd class="m-0 flex flex-wrap gap-1">{% if instance.accepted_mapping_resolution %}<span class="dd-tag dd-tag--sm dd-tag--neutral" title="{% trans 'Risk Accepted' %}">{% trans "Risk Accepted" %}: {{ instance.accepted_mapping_resolution }}</span>{% endif %}{% if instance.false_positive_mapping_resolution %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "False Positive" %}: {{ instance.false_positive_mapping_resolution }}</span>{% endif %}{% if not instance.accepted_mapping_resolution and not instance.false_positive_mapping_resolution %}<span class="text-text-muted">—</span>{% endif %}</dd></div>
+            </dl>
+        </div>
+        <div class="ml-auto flex flex-wrap gap-2">
+            <a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ errors_url }}" title="{% trans 'Click to view errors for this issue tracker mapping.' %}">{% if errors %}<i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-warn);" aria-hidden="true"></i> {% endif %}{% trans "Total Errors" %}: {{ errors }}</a>
+            {% if instance_edit_url %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ instance_edit_url }}"><i class="fa-solid fa-pencil" aria-hidden="true"></i> {% trans "Edit Configuration" %}</a>{% endif %}
+        </div>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-jira-assignments-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-jira-assignments-title">{% trans "Issue Tracker Assignments" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ page.paginator.count }}</span></h2>
+    </div>
+    <div class="dd-card__body">
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Assignment" %}</th><th scope="col">{% trans "Configuration" %}</th><th scope="col">{% trans "Component" %}</th><th scope="col">{% trans "Push Notes as Comments" %}</th><th scope="col">{% trans "Create an Epic for Each Engagement" %}</th><th scope="col">{% trans "Close / Reopen Fields" %}</th><th scope="col">{% trans "Enabled" %}</th><th scope="col"><span class="sr-only">{% trans "Actions" %}</span></th></tr></thead>
+            <tbody>
+            {% for row in page.object_list %}
+                <tr data-pro-assignment="{{ row.project.id }}">
+                    <td><span class="text-text-muted">{{ row.kind }}:</span> <a href="{{ row.url }}">{{ row.name }}</a></td>
+                    <td>{{ row.configuration }}</td>
+                    <td>{{ row.project.component|default:"—" }}</td>
+                    <td>{{ row.project.push_notes|yesno:_("Yes,No") }}</td>
+                    <td>{{ row.project.enable_engagement_epic_mapping|yesno:_("Yes,No") }}</td>
+                    <td class="text-xs">{% if row.close_fields or row.reopen_fields %}{% if row.close_fields %}<div><span class="text-text-muted">{% trans "Close" %}:</span> <code class="font-mono break-all">{{ row.close_fields }}</code></div>{% endif %}{% if row.reopen_fields %}<div><span class="text-text-muted">{% trans "Reopen" %}:</span> <code class="font-mono break-all">{{ row.reopen_fields }}</code></div>{% endif %}{% else %}<span class="text-text-muted">{% trans "Transition only" %}</span>{% endif %}</td>
+                    <td>{% if row.project.enabled %}{% trans "Yes" %}{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% endif %}</td>
+                    <td class="text-right whitespace-nowrap">{% if row.edit_url %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ row.edit_url }}">{% trans "Edit" %}</a>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with page=page param="page" extra="" %}
+    </div>
+</section>
+</div>
+{% endblock %}

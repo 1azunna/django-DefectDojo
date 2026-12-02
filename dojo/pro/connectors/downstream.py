@@ -117,7 +117,7 @@ class Configured:
         return f"{self.entry.display_name} Connector - {self.label}"
 
 
-def _host(url: str | None) -> str:
+def host_of(url: str | None) -> str:
     """Only the host of a URL is shown: webhook and Teams URLs often carry their secret in the path."""
     try:
         return urlparse(url or "").hostname or ""
@@ -187,14 +187,19 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
             lines.insert(0, Line(_("Jira Integration Is Turned Off"), "fa-solid fa-triangle-exclamation", "warn",
                                  _("Enable JIRA integration in System Settings: until then nothing is pushed to "
                                    "this instance.")))
-        menu = [MenuItem(_("Edit Configuration"), reverse("edit_jira", args=[instance.id]), "fa-solid fa-pencil")] \
-            if can_edit else []
+        # Ticket Routing first: Pro's "Manage Configuration" button opens the Jira mappings and assignments
+        menu = [MenuItem(_("Manage Mappings and Assignments"),
+                         f"{reverse('pro_connectors_downstream_jira_routing')}?instance={instance.id}",
+                         "fa-solid fa-diagram-project")]
+        if can_edit:
+            menu.append(MenuItem(_("Edit Configuration"), reverse("edit_jira", args=[instance.id]),
+                                 "fa-solid fa-pencil"))
         if can_edit:
             menu.append(MenuItem(_("Delete Configuration"), reverse("delete_jira", args=[instance.id]),
                                  "fa-solid fa-trash-can", danger=True))
         result.append(Configured(
-            entry=ENTRIES["jira"], label=instance.configuration_name or _host(instance.url) or str(instance.id),
-            description=_("Pushes findings to %(host)s as Jira issues.") % {"host": _host(instance.url)},
+            entry=ENTRIES["jira"], label=instance.configuration_name or host_of(instance.url) or str(instance.id),
+            description=_("Pushes findings to %(host)s as Jira issues.") % {"host": host_of(instance.url)},
             lines=lines, menu=menu, mappings=mappings.get(instance.id, []), mappings_total=n_projects))
     return result
 
@@ -215,7 +220,7 @@ def _messaging(settings: System_Settings, user) -> list[Configured]:
         result.append(Configured(ENTRIES["slack"], settings.slack_channel or _("Workspace"),
                                  _("Sends notifications to Slack."), lines, [*menu, alerts]))
     if settings.enable_msteams_notifications:
-        host = _host(settings.msteams_url)
+        host = host_of(settings.msteams_url)
         lines = [Line(_("Incoming Webhook: %(host)s") % {"host": host}, "fa-solid fa-link", "ok") if host
                  else Line(_("No Incoming Webhook Set"), "fa-solid fa-triangle-exclamation", "danger",
                            _("Microsoft Teams notifications are enabled but no incoming webhook URL is set."))]
@@ -246,7 +251,7 @@ def _messaging(settings: System_Settings, user) -> list[Configured]:
             hook_menu = [MenuItem(_("Edit Configuration"), reverse("edit_notification_webhook", args=[webhook.id]),
                                   "fa-solid fa-pencil")]
         result.append(Configured(ENTRIES["webhook"], webhook.name,
-                                 _("Posts notifications to %(host)s.") % {"host": _host(webhook.url)},
+                                 _("Posts notifications to %(host)s.") % {"host": host_of(webhook.url)},
                                  lines, [*hook_menu, alerts]))
     return result
 
@@ -298,7 +303,7 @@ def _integrators(user) -> list[Configured]:
         result.append(Configured(
             entry=ENTRIES[spec.key], label=connector.label,
             description=_("Pushes findings to %(host)s as %(name)s issues.") % {
-                "host": _host(connector.location), "name": spec.display_name},
+                "host": host_of(connector.location), "name": spec.display_name},
             lines=lines, menu=menu))
     return result
 

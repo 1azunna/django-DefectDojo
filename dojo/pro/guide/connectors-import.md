@@ -75,8 +75,8 @@ from the vendors' public API references; each fetcher is checked against a recor
 | [Later connectors](#later-connectors) | P3 | L | Connector framework: native finding connectors; Connector framework: asset connectors | yes: which catalog entries come next, and in what order |
 | [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan) | P3 | S | — | no |
 | [Universal Parser](#universal-parser) | P2 | L | Connector framework: native finding connectors (`ParserOverrideMixin`) | yes: whether the OSS import pages and `/api/v2/import-scan/` also accept Universal Parser scan types |
-| [Ticket Routing: Jira connectors, mappings and assignments](#ticket-routing-jira-connectors-mappings-and-assignments) | P2 | L | — | no |
-| [Two-Way Sync card](#two-way-sync-card) | P2 | S | Ticket Routing | no |
+| [Ticket Routing: Jira connectors, mappings and assignments](#ticket-routing-jira-connectors-mappings-and-assignments) | P2 | L | — | answered 2026-12-02: a read-mostly overview over OSS `JIRA_Project`, no Pro Jira model, no writes (built) |
+| [Two-Way Sync card](#two-way-sync-card) | P2 | S | Ticket Routing | answered 2026-12-02: OSS `jira_web_hook` stays the only receiver; the card shows its state (built) |
 | [Jira push errors](#jira-push-errors) | P2 | M | Ticket Routing | yes: approve two `Pro:` lines in `dojo/jira/helper.py` |
 | [Smart Upload and Unassigned Findings](#smart-upload-and-unassigned-findings) | P2 | L | Universal Parser | answered: retention of unrouted findings 30 days (2026-11-29); existing asset endpoints are not assignment rules (2026-12-02) |
 | [Connector Field Mappings](#connector-field-mappings) | P3 | L | Universal Parser | yes: apply to connector syncs only, or to every import of the scan type |
@@ -2045,8 +2045,10 @@ Parser page and its Pro API. They are not registered with `dojo.tools.factory`, 
 
 ## Ticket Routing: Jira connectors, mappings and assignments
 
-**Status (2026-11-29): pending owner decision, not built.** P9 9.5 built only [Jira push errors](#jira-push-errors);
-this section has no owner decision yet (PRO-FEATURE-MAP.md "Owner answers (2026-11-29)").
+**Status (2026-12-02): decided and built, read-only.** Owner decision 2026-12-02 (PRO-FEATURE-MAP.md "Owner answers
+(2026-12-02)", IG:183): a read-mostly Pro overview over the existing OSS `JIRA_Project` rows, one row per Jira
+instance and project key, with no second Pro-owned Jira configuration model and no writes. It replaces the Build
+below (no assignment edit form, no Pro mapping form); see "Built as" at the end of this section.
 
 **Pro reference.** Concepts: an Integration Instance (connector: label, location, credentials) has Issue Tracker
 Mappings (a vendor project plus severity and status mappings), each with Issue Tracker Assignments (one asset or one
@@ -2135,10 +2137,50 @@ when enforced) findings.
 - Engagement-level `JIRA_Project` rows are `OneToOne` with the engagement: a new assignment for an engagement that
   already has one edits it instead of creating a second.
 
+**Built as (P9 9.5 part 2, owner decision 2026-12-02).** Read-only; no model, no migration, no OSS line.
+- `dojo/pro/connectors/jira_routing.py` (queries only): `projects(user)` is the scope, `jira_errors.visible_projects`
+  (the assignments whose live asset the viewer may see with `Product_View`, or whose live engagement with
+  `Engagement_View`, RBAC on or off; the same scope as the errors page gate) without `JIRA_Project` rows stamped
+  `archived_at` and without rows that have no project key. `mapping_rows` groups them by instance and project key
+  (Total Assignments, Assets Assigned, Engagements Assigned); `decorate` adds, for one page of rows, the instance, the
+  first three assets or engagements (a `RowNumber` window), the viewer's push error count
+  (`jira_errors.counts_by_project`) and the links, in a fixed number of queries. `assignment_rows` adds each
+  assignment's stored settings and its Edit link: `edit_product` where the viewer holds `Product_Edit` on the asset,
+  `edit_engagement` where it holds `Engagement_Edit` on the engagement (the OSS pages that edit their Jira
+  settings; two queries per page).
+- `GET connections/downstream/jira/all` -> `pro_connectors_downstream_jira_routing` (`dojo.view_jira_instance`, the
+  Downstream page's own check), Pro's "Ticket Routing: All Mappings & Assignments": the Two-Way Sync card, then one
+  row per Jira instance and project key (Issue Tracker Mapping Label = the project key, Jira Connector, Total
+  Assignments, Assets Assigned, Engagements Assigned, Assigned To with the first three and "and N more", Total
+  Errors linking to the errors page), 25 per page. `?instance=<id>` narrows it to one instance; a value that is not
+  a known instance id is a 404. The Jira tile's first menu item (Pro's "Manage Configuration" button) is "Manage
+  Mappings and Assignments", linking here with `?instance=`.
+- `GET connections/downstream/jira/<iid>/mapping/<key>` -> `pro_connectors_downstream_jira_mapping`, Pro's "All Issue
+  Tracker Assignments for <key>": a card with the instance's stored settings (severity mapping on `priority`, Close
+  and Reopen Transition IDs, Automatically Sync Findings With Jira, the inbound Risk Accepted and False Positive
+  resolutions as "Coming Back From Jira"), its Total Errors and, for holders of `dojo.change_jira_instance`, "Edit
+  Configuration" (OSS `edit_jira`); then the assignments, 25 per page, assets first: Assignment, Configuration
+  ("Automatically Link New and Update Existing Link on Finding Edit" when `push_all_issues`, else "Only Explicitly
+  Publish Changes to Target"), Component, Push Notes as Comments, Create an Epic for Each Engagement, Close / Reopen
+  Fields (the stored `close_transition_fields` / `reopen_transition_fields` JSON, else "Transition only"), Enabled,
+  and Edit. An unknown instance, a key over 200 characters, an unknown key and a key the viewer sees no assignment
+  of all answer the same 404.
+- Both pages keep Downstream current in the rail (`active_for`); the rail item is shown exactly to the users the
+  pages let in. GET only (405 otherwise); they write nothing.
+- Tests: `unittests/pro/test_connectors_jira_routing.py` (TicketRoutingPagesTest, TwoWaySyncCardTest,
+  TicketRoutingRbacTest).
+- Deviations from Pro: no "New Connector", "New Issue Tracker Mapping" or assignment forms (OSS asset, engagement
+  and Jira instance pages stay the only editors); no Minimum Severity or Active Findings Only columns (OSS has only
+  the global `jira_minimum_severity` and pushes active, and verified when enforced, findings); no Custom Fields or
+  Ticket Template views; no keyword search, saved views or Columns picker; one page across instances instead of
+  Pro's per-connector list (`?instance=` narrows it). Rows without a project key are not listed.
+
 ## Two-Way Sync card
 
-**Status (2026-11-29): pending owner decision, not built.** It depends on Ticket Routing and on the Jira receiver
-decision (IMPLEMENTATION_GUIDE.md "Jira receiver (two-way sync)": coexist with or retire OSS `jira_web_hook`).
+**Status (2026-12-02): decided and built as a status card.** Owner decision 2026-12-02 (IG:201): OSS
+`jira_web_hook` stays the only receiver. The card shows whether the OSS webhook is enabled and links to the OSS
+settings and help; there is no toggle, no second receiver and no login-exempt path, so Build steps 2 and 4 below do
+not apply. See "Built as" at the end of this section.
 
 **Pro reference.** On the mappings page: card "Two-Way Sync" with an On/Off toggle and the text "Changes made to
 tickets in <Vendor> (closed, reopened, commented) come back to their Findings.", an "Open Receiver" link and a
@@ -2179,6 +2221,17 @@ tickets in <Vendor> (closed, reopened, commented) come back to their Findings.",
 
 **Watch for.**
 - The receiver URL contains the secret: render it only for superusers and never in a GET query string or log.
+
+**Built as (P9 9.5 part 2, owner decision 2026-12-02).** `jira_routing.two_way_sync(user)` reads System Settings
+(`no_cache`) and returns `enabled` (`enable_jira_web_hook`), `jira_enabled`, the OSS `system_settings` URL for
+superusers only (the OSS page is superuser-only) and the OSS Jira guide's webhook section. The card on the Ticket
+Routing page (`data-pro-two-way-sync`) has Pro's title "Two-Way Sync", an On/Off tag, Pro's sentence with "Jira",
+one line saying whether DefectDojo's Jira webhook is enabled in System Settings (for others: "A superuser turns it on
+or off and shares its URL."), a "System Settings" button (superusers) and "Documentation". It never shows the
+receiver URL or the secret, has no form, and changes nothing; a change on the OSS System Settings page shows on the
+next load. Tests: `unittests/pro/test_connectors_jira_routing.py` TwoWaySyncCardTest. Deviations from Pro: no "Turn
+On Two-Way Sync" and no "Open Receiver" (Pro's receiver is a Triage Engine webhook receiver; here OSS `jira_web_hook`
+is the receiver, by decision).
 
 ## Jira push errors
 

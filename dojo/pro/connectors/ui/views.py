@@ -30,7 +30,7 @@ from dojo.engagement.queries import get_authorized_engagements
 from dojo.jira.models import JIRA_Instance
 from dojo.models import Development_Environment, Engagement
 from dojo.pro.archived import live
-from dojo.pro.connectors import downstream, egress, imports, jira_errors, services
+from dojo.pro.connectors import downstream, egress, imports, jira_errors, jira_routing, services
 from dojo.pro.connectors import external_tools as tool_registry
 from dojo.pro.connectors.constants import (
     ADD_PERMISSION,
@@ -492,6 +492,64 @@ def downstream_jira_errors(request, iid, key):
         "instance": instance, "instance_label": label, "project_key": key, "page": page, "search": search,
         "error_type": error_type, "extra": extra,
         "error_types": [(value, name) for value, name in DownstreamErrorType.choices if value],
+    })
+
+
+def _routing_crumbs(request, title, *, routing_url=""):
+    add_breadcrumb(title=_("Downstream Connectors"), url=reverse("pro_connectors_downstream"), top_level=True,
+                   request=request)
+    if routing_url:
+        add_breadcrumb(title=_("All Mappings & Assignments"), url=routing_url, request=request)
+    add_breadcrumb(title=title, request=request)
+
+
+@require_GET
+@user_is_configuration_authorized(downstream.VIEW_PERMISSION)
+def downstream_jira_routing(request):
+    """
+    Ticket Routing via Jira (Pro's "Ticket Routing: All Mappings & Assignments"): one row per OSS Jira instance and
+    project key the viewer may see, and the Two-Way Sync card. Read-only; ``?instance=`` narrows it to one instance.
+    """
+    instance = None
+    raw = request.GET.get("instance") or ""
+    if raw:
+        if not raw.isdigit() or len(raw) > 12:
+            raise Http404
+        instance = get_object_or_404(JIRA_Instance, id=int(raw))
+    page = Paginator(jira_routing.mapping_rows(request.user, instance), jira_routing.ROWS_PER_PAGE).get_page(
+        request.GET.get("page"))
+    page.object_list = jira_routing.decorate(page.object_list, request.user)
+    _routing_crumbs(request, _("All Mappings & Assignments"))
+    return render(request, "pro/connectors/downstream_jira_routing.html", {
+        "page": page, "instance": instance, "extra": f"&instance={instance.id}" if instance else "",
+        "two_way": jira_routing.two_way_sync(request.user),
+    })
+
+
+@require_GET
+@user_is_configuration_authorized(downstream.VIEW_PERMISSION)
+def downstream_jira_mapping(request, iid, key):
+    """
+    One Jira instance and project key (Pro's "All Issue Tracker Assignments for <mapping>"): its assignments the viewer
+    may see, with their stored settings, and the instance's settings. A key the viewer sees no assignment of answers
+    404 exactly as an unknown one does.
+    """
+    instance = JIRA_Instance.objects.filter(id=iid).first()
+    if instance is None or len(key) > JIRA_PROJECT_KEY_MAX:
+        raise Http404
+    rows = jira_routing.assignments(request.user, instance, key)
+    page = Paginator(rows, jira_routing.ASSIGNMENTS_PER_PAGE).get_page(request.GET.get("page"))
+    if not page.paginator.count:
+        raise Http404
+    page.object_list = jira_routing.assignment_rows(page.object_list, request.user)
+    label = instance.configuration_name or str(instance.id)
+    _routing_crumbs(request, key, routing_url=reverse("pro_connectors_downstream_jira_routing"))
+    return render(request, "pro/connectors/downstream_jira_mapping.html", {
+        "instance": instance, "instance_label": label, "instance_host": downstream.host_of(instance.url),
+        "project_key": key, "page": page,
+        "errors": jira_errors.errors_for(instance, key, request.user).count(),
+        "errors_url": reverse("pro_connectors_downstream_jira_errors", args=[instance.id, key]),
+        "instance_edit_url": jira_routing.instance_edit_url(request.user, instance),
     })
 
 

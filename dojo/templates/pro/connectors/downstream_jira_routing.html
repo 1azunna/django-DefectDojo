@@ -1,0 +1,55 @@
+{% extends "pro/base_pro.html" %}
+{% load i18n %}
+{% block pro_page_key %}connectors-downstream-jira-routing{% endblock %}
+{% block pro_icon %}fa-solid fa-diagram-project{% endblock %}
+{% block pro_title %}{% trans "Ticket Routing: All Mappings & Assignments" %}{% endblock %}
+{% block pro_subtitle %}{% if instance %}{% blocktrans with label=instance.configuration_name|default:instance.id %}Jira Connector - {{ label }}{% endblocktrans %}{% else %}{% trans "The Jira projects each asset and engagement pushes its findings to. Each asset's and engagement's own Jira settings change them." %}{% endif %}{% endblock %}
+{% block pro_content %}
+<div class="flex flex-col gap-4">
+{% if not two_way.jira_enabled %}
+<div class="dd-alert dd-alert--warn" role="status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><p class="m-0">{% trans "Jira integration is turned off in System Settings, so nothing is pushed." %}</p></div>
+{% endif %}
+
+<section class="dd-card dd-card--small" aria-labelledby="pro-two-way-title" data-pro-two-way-sync data-pro-two-way-state="{% if two_way.enabled %}on{% else %}off{% endif %}">
+    <div class="flex flex-wrap items-center gap-4">
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+            <h2 class="text-base font-bold m-0 flex items-center gap-2" id="pro-two-way-title"><i class="fa-solid fa-fw fa-arrows-left-right" aria-hidden="true"></i> {% trans "Two-Way Sync" %}
+                {% if two_way.enabled %}<span class="dd-tag dd-tag--sm dd-tag--ok">{% trans "On" %}</span>{% else %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Off" %}</span>{% endif %}</h2>
+            <p class="text-sm m-0">{% blocktrans with vendor="Jira" %}Changes made to tickets in {{ vendor }} (closed, reopened, commented) come back to their Findings.{% endblocktrans %}</p>
+            <p class="text-sm m-0 text-text-muted">{% if two_way.enabled %}{% trans "DefectDojo's Jira webhook is enabled in System Settings. In Jira, a webhook for issue and comment events posts to it." %}{% else %}{% trans "DefectDojo's Jira webhook is turned off in System Settings." %}{% endif %}
+                {% if not two_way.settings_url %}{% trans "A superuser turns it on or off and shares its URL." %}{% endif %}</p>
+        </div>
+        <div class="ml-auto flex flex-wrap gap-2">
+            {% if two_way.settings_url %}<a class="dd-btn dd-btn--outlined dd-btn--sm" href="{{ two_way.settings_url }}"><i class="fa-solid fa-gear" aria-hidden="true"></i> {% trans "System Settings" %}</a>{% endif %}
+            <a class="dd-btn dd-btn--text dd-btn--sm" href="{{ two_way.docs_url }}" target="_blank" rel="noopener noreferrer">{% trans "Documentation" %} <i class="fa-solid fa-arrow-up-right-from-square text-xs" aria-hidden="true"></i></a>
+        </div>
+    </div>
+</section>
+
+<section class="dd-card" aria-labelledby="pro-routing-title">
+    <div class="dd-card__header items-center">
+        <h2 class="dd-card__title flex items-center gap-2" id="pro-routing-title">{% trans "Issue Tracker Mappings" %} <span class="dd-tag dd-tag--sm dd-tag--neutral">{{ page.paginator.count }}</span></h2>
+        {% if instance %}<div class="dd-card__actions"><a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_downstream_jira_routing' %}">{% trans "All Jira Connectors" %}</a></div>{% endif %}
+    </div>
+    <div class="dd-card__body">
+        {% if page.object_list %}
+        <div class="dd-table-wrap"><table class="dd-table">
+            <thead><tr><th scope="col">{% trans "Issue Tracker Mapping Label" %}</th><th scope="col">{% trans "Jira Connector" %}</th><th scope="col">{% trans "Total Assignments" %}</th><th scope="col">{% trans "Assets Assigned" %}</th><th scope="col">{% trans "Engagements Assigned" %}</th><th scope="col">{% trans "Assigned To" %}</th><th scope="col" title="{% trans 'Failed pushes to this Jira project key that you can see.' %}">{% trans "Total Errors" %}</th></tr></thead>
+            <tbody>
+            {% for row in page.object_list %}
+                <tr data-pro-routing-row="{{ row.instance.id }}:{{ row.project_key }}">
+                    <td><a class="font-mono" href="{{ row.url }}" title="{% trans 'Click for options on this issue tracker mapping.' %}">{{ row.project_key }}</a></td>
+                    <td>{{ row.instance.configuration_name|default:row.instance.id }}</td>
+                    <td>{{ row.assignments }}</td><td>{{ row.assets }}</td><td>{{ row.engagements }}</td>
+                    <td>{% for target in row.targets %}<div><span class="text-text-muted">{{ target.kind }}:</span> <a href="{{ target.url }}">{{ target.name }}</a></div>{% endfor %}{% if row.more > 0 %}<a class="text-sm" href="{{ row.url }}">{% blocktrans count count=row.more %}and {{ count }} more{% plural %}and {{ count }} more{% endblocktrans %}</a>{% endif %}</td>
+                    <td>{% if row.errors %}<a href="{{ row.errors_url }}" class="inline-flex items-center gap-1" title="{% trans 'Click to view errors for this issue tracker mapping.' %}"><i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-warn);" aria-hidden="true"></i>{{ row.errors }}</a>{% else %}<a href="{{ row.errors_url }}">0</a>{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table></div>
+        {% include "pro/connectors/_pager.html" with page=page param="page" extra=extra %}
+        {% else %}<p class="m-0 text-text-muted">{% trans "No issue tracker mappings found." %}</p>{% endif %}
+    </div>
+</section>
+</div>
+{% endblock %}

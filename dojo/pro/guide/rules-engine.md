@@ -31,7 +31,7 @@ egress into `egress.record` / `egress.send`, and every new page follows the grou
 | Engine item kinds (asset and payload items) | P2 | M | none | no |
 | On a Missing Scan trigger | P2 | M | Engine item kinds | no |
 | Webhook receivers, On an Inbound Webhook, Find Findings by a Value | P2 | L | Engine item kinds | yes: a public token URL and its login exemption |
-| Jira receiver (two-way sync) | P3 | M | Webhook receivers | yes: coexist with or retire OSS `jira_web_hook` |
+| Jira receiver (two-way sync) | P3 | M | Webhook receivers | answered 2026-12-02: OSS `jira_web_hook` stays the only receiver; not built |
 | When a Group of Scans Has Landed trigger | P3 | L | Engine item kinds | no |
 | Asset nodes and On Asset Event | P3 | L | Engine item kinds; Finding-change events and cascades | yes: which asset nodes and events to ship |
 | Rules Engine REST API | P3 | M | none | no |
@@ -814,6 +814,11 @@ replay. The Pro connectors page lists Jira connections in `dojo/pro/connectors/d
 **Owner decision.** Default: the Jira receiver coexists with the OSS endpoint and reuses its processing
 functions; the setup tab tells the admin to point Jira at the new URL and turn off `enable_jira_web_hook` once
 it works. Alternative: retire the OSS endpoint (an upstream behaviour change, not recommended).
+
+**Decided 2026-12-02 (IG:201): neither; OSS `jira_web_hook` stays the only receiver.** No Pro Jira receiver, no
+second webhook URL and no login-exempt path for one; the Build below is not to be done. Built as: the Two-Way Sync
+card on Ticket Routing (connectors-import.md "Two-Way Sync card", "Built as") shows whether the OSS webhook is
+enabled in System Settings and links to the OSS settings and help.
 
 **Build.**
 1. `webhooks.py`: `JIRA_TEMPLATE` (the Pro template above, with `behavior_schema` rendered as form fields:

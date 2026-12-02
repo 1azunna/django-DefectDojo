@@ -309,13 +309,20 @@ def authorized_errors(user):
     return JiraPushError.objects.filter(condition)
 
 
-def authorized_projects(user, instance, project_key: str):
-    """The live ``JIRA_Project`` rows of ``instance`` and ``project_key`` whose asset or engagement ``user`` sees."""
+def visible_projects(user):
+    """
+    The ``JIRA_Project`` rows whose live asset (``Product_View``) or live engagement (``Engagement_View``) ``user``
+    may see: the scope of the errors page gate and of Ticket Routing (``jira_routing``).
+    """
     from dojo.jira.models import JIRA_Project  # noqa: PLC0415 -- app registry
 
     _findings, _groups, products, engagements = _visible(user)
-    return JIRA_Project.objects.filter(jira_instance=instance, project_key=project_key).filter(
-        Q(product__in=products) | Q(engagement__in=engagements))
+    return JIRA_Project.objects.filter(Q(product__in=products) | Q(engagement__in=engagements))
+
+
+def authorized_projects(user, instance, project_key: str):
+    """The live ``JIRA_Project`` rows of ``instance`` and ``project_key`` whose asset or engagement ``user`` sees."""
+    return visible_projects(user).filter(jira_instance=instance, project_key=project_key)
 
 
 def errors_for(instance, project_key: str, user):

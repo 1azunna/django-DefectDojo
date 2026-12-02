@@ -283,7 +283,8 @@ def _connect() -> NavSection:
         # The Downstream page's own check (dojo.pro.connectors.downstream.VIEW_PERMISSION)
         NavItem("downstream", _("Downstream"), "fa-cloud-arrow-up", ("pro_connectors_downstream",),
                 visible=lambda ctx: ctx.config("dojo.view_jira_instance"),
-                active_for=("pro_connectors_downstream_jira_errors",),
+                active_for=("pro_connectors_downstream_jira_errors", "pro_connectors_downstream_jira_routing",
+                            "pro_connectors_downstream_jira_mapping"),
                 hub_label=_("Downstream Connectors"), hub_elsewhere=True,
                 description=_("The issue trackers findings are pushed out to.")),
         NavItem("authorization", _("Authorization"), "fa-key", children=(
