@@ -78,7 +78,7 @@ from the vendors' public API references; each fetcher is checked against a recor
 | [Ticket Routing: Jira connectors, mappings and assignments](#ticket-routing-jira-connectors-mappings-and-assignments) | P2 | L | — | no |
 | [Two-Way Sync card](#two-way-sync-card) | P2 | S | Ticket Routing | no |
 | [Jira push errors](#jira-push-errors) | P2 | M | Ticket Routing | yes: approve two `Pro:` lines in `dojo/jira/helper.py` |
-| [Smart Upload and Unassigned Findings](#smart-upload-and-unassigned-findings) | P2 | L | Universal Parser | yes: retention of unrouted findings; whether existing asset endpoints count as assignment rules |
+| [Smart Upload and Unassigned Findings](#smart-upload-and-unassigned-findings) | P2 | L | Universal Parser | answered: retention of unrouted findings 30 days (2026-11-29); existing asset endpoints are not assignment rules (2026-12-02) |
 | [Connector Field Mappings](#connector-field-mappings) | P3 | L | Universal Parser | yes: apply to connector syncs only, or to every import of the scan type |
 | [Ticket template Test Render](#ticket-template-test-render) | P3 | M | Ticket Routing | no |
 | [Amazon SNS messaging connector and `notify.sns` (P9 9.4)](#amazon-sns-messaging-connector-and-notifysns-p9-94) | P9 | M | Connector framework (downstream integrators); Triage Engine egress | no (Q14, Q18) |
@@ -2285,7 +2285,10 @@ Jira receiver (two-way sync) are not part of it and stay unbuilt.
   current request) or is a reassignment (`update_fields` within finding, finding_group, engagement); a manual link
   still clears. Failures without an instance or project key are not stored; `pro_conn_jira_err_unique` (nulls equal,
   migration `pro_connectors.0013_jira_push_error_unique`) keeps one row per target and error under concurrency; the
-  model is in the Pro admin, read-only. No retention purge (owner question open).
+  model is in the Pro admin, read-only. Retention (owner answer 2026-12-02): rows not seen for 30 days (by
+  `timestamp`, refreshed on every repeat) are purged nightly by `dojo.pro.connectors.tasks.purge_jira_push_errors`
+  (beat `pro-connectors-purge-jira-errors`, 03:00), in bounded batches, idempotent, skipped in read-only mode; index
+  `pro_conn_jira_err_seen_idx` on `timestamp` (migration `pro_connectors.0014_jira_push_error_seen_index`).
 - **Second review fixes (2026-11-29):** unquoted header values are redacted to the end of the line and quoted ones to
   their closing quote; session cookies accept quoted values; URL userinfo never spans quotes or angle brackets. A
   `JIRA_Issue` save counts as webhook-sourced when the pghistory context source is `jira_webhook` (set by
@@ -2506,9 +2509,9 @@ title, description, date, severity, reporter, file, test_type, endpoints[{endpoi
   - Close Old Findings when a host moves: rules are per host, not per asset. A host moved from asset A to asset B
     (rule removed from A, recorded for B) stops feeding A's Smart Upload test; A's findings for that host stay active
     until someone closes them, because a later upload's Close Old Findings applies only to the tests it imports into.
-- Owner question (open): should hosts an asset already has as endpoints or locations count as assignments? Today
-  they do not; the alternative seeds `HostAssignment` lookups from the asset's endpoint and location hosts the
-  uploader can import into.
+- Owner question (answered 2026-12-02: no): should hosts an asset already has as endpoints or locations count as
+  assignments? They do not; only explicit host assignments route. The declined alternative would have seeded
+  `HostAssignment` lookups from the asset's endpoint and location hosts the uploader can import into.
 
 ## Connector Field Mappings
 
@@ -2689,7 +2692,8 @@ Opsgenie and PagerDuty stay not available (owner answer Q14: later, on demand).
    `trust_env` off) rather than `make_ssrf_safe_session`, so environment proxies cannot bypass the address pinning.
    A Location change clears the last connection test. Push to Connector is offered only when a ticketing connector
    exists. The form recommends granting `sns:Publish` only on the specific topic ARNs the connection may use, since
-   rule authors choose the topic; an allowed list of topic ARNs per connector is an open owner question.
+   rule authors choose the topic; an allowed list of topic ARNs per connector was declined by the owner
+   (answered 2026-12-02: no allowed-topic list; the IAM policy limits the topics).
 
 **Done when.** `unittests/pro/test_connectors_sns.py` and `unittests/pro/test_rules_sns.py` pass: the SigV4 vectors;
 the Publish request shape under a fixed clock; success, throttling (retried), auth error (permanent), malformed
@@ -2872,8 +2876,8 @@ against a Pro-licensed instance, so neither is offered here.
 - Navigation: `NavItem("import.external_tools", _("External Tools"), "fa-file-arrow-up", ("pro_external_tools",))`
   after Smart Upload and Unassigned Findings (since P9 9.1) and before Universal Parser. Deviation: the item is
   labelled "External Tools", the page's own title, not Pro's "Universal Importer", because the Universal Importer is
-  not on the page; "universal importer" is a palette keyword. Pro's account-menu link is not added: that menu is in the
-  OSS `base.html`.
+  not on the page; "universal importer" is a palette keyword. Pro's account-menu link is added by one `Pro:` line
+  in the account menu of OSS `base.html` (owner answer 2026-12-02), shown to any signed-in user.
 - Tests: `unittests/pro/test_ingest_external_tools.py` (the four named tests plus POST refused, https-only links, the
   registry's DefectDojo-only rule and its refusals, escaping, the nav item, and a query count that does not grow with
   data).

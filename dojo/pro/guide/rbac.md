@@ -780,10 +780,12 @@ from OSS authorization exactly as before (same tables, same CSV columns).
   (`AdminLastOwnerTest`, through a test URLconf that mounts admin, which is off unless `DD_DJANGO_ADMIN_ENABLED`).
 
 R5b: built as follows (`view_as.py`, `ui/view_as_views.py`). RBAC mode only: Q7 keeps View As with the RBAC programme,
-and nothing in the spec allows it on OSS authorization, so with the setting unset Start is a 404, the Access page has no
+and nothing in the spec allows it on OSS authorization, so with the setting unset Start is a 404, the user page has no
 button and the middleware drops any leftover state and does nothing else.
-- **Start and eligibility**: the View As button on a user's Access page posts to `rbac/view-as/<uid>` (Pro starts from
-  the user page with `POST api/vue/view_as/<id>/`, no reason, no dialog; same here). Superusers only (anyone else 404);
+- **Start and eligibility**: the View As button in the Actions menu of the OSS user page posts to `rbac/view-as/<uid>`
+  (Pro starts from the user page with `POST api/vue/view_as/<id>/`, no reason, no dialog; same here). It is one `Pro:`
+  line in `dojo/templates/dojo/view_user.html` (owner answer 2026-12-02), `pro/rbac/_view_as_menu_item.html`, shown
+  only where Start is allowed (`pro_view_as_allowed` = `view_as.can_start`); the Access page no longer has it. Superusers only (anyone else 404);
   never as themselves, another superuser, a disabled user (cannot sign in) or a service user (cannot sign in to the UI);
   only users `get_authorized_users` gives the superuser; only from a session MFAMiddleware has let through (checked
   again in `start`). The same target rules are re-checked on every request while it lasts.
@@ -831,8 +833,7 @@ button and the middleware drops any leftover state and does nothing else.
   System) `view_as_start`, `view_as_stop` with reason (stopped, logged_out, expired, ended), `view_as_refused` (method,
   path without query string, refused statement's verb and table, or "credentials"), ids only, correlated by the View As
   id. An abandoned View As has a start event and no end event (it ends at the next request or with the session).
-- **Deviations**: the button is on the Pro Access page, not the OSS user page (`dojo/templates/dojo/view_user.html` is OSS; a
-  `{# Pro: #}` include there needs owner decision); disabled and service users cannot be viewed as; non-database side
+- **Deviations**: disabled and service users cannot be viewed as; non-database side
   effects of a GET (outbound HTTP, e-mail, files) are not intercepted, and the sweep found none.
 
 R1 items R1b did not build, carried to the slice that needs them (R3a built all but the Role column and Via Group of

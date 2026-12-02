@@ -742,3 +742,39 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
   page never vouches for third-party code. Pro's binaries (Universal Importer, DefectDojo CLI) are proprietary Pro
   artifacts and are never shipped or linked. Each listed tool was checked against its public repository; the sources
   and dates are in connectors-import.md "External Tools page".
+
+## Owner answers (2026-12-02)
+
+- **Regulatory Profile card (P6 6.1): the `Pro:` line in the OSS asset page is approved.** The line in
+  `dojo/templates/dojo/view_product_details.html`, `{% load pro_compliance %}{% regulatory_profile_card prod %}{# Pro:
+  Regulatory Profile card #}`, stays (it has been on dev since 6.1). The card shows while Regulatory Profiles (or PCI
+  DSS) is on and the viewer may see the asset; otherwise it renders nothing. The switch is read once per request,
+  shared with the shell's nav, so with the switch off the line adds no query to the OSS page.
+
+- **View As (P4 4.5, R5b): the button moves to the OSS user page.** One `Pro:` line in
+  `dojo/templates/dojo/view_user.html` (the Actions menu, after Reset MFA) includes
+  `pro/rbac/_view_as_menu_item.html`: a CSRF-protected POST to the existing Start route, shown only where Start is
+  allowed (RBAC mode, a superuser not already viewing as someone, a target that may be viewed as). The Access page
+  button is removed, since Pro starts View As from the user page; Start's error redirect and Stop still return to the
+  user's Access page.
+
+- **External Tools (P9 9.3): the account-menu link is added.** One `Pro:` line in `dojo/templates/base.html` links
+  External Tools in the rail's account menu for any signed-in user (the page's own rule); the `as` form of the url tag
+  renders nothing if the Pro route is absent.
+
+- **Jira push errors (P9 9.5): 30-day retention.** Rows not seen for 30 days (by `timestamp`, refreshed on every
+  repeat) are purged nightly by `pro-connectors-purge-jira-errors` (`dojo.pro.connectors.tasks.purge_jira_push_errors`,
+  03:00) in the single Pro `CELERY_BEAT_SCHEDULE.update` block: bounded batches, idempotent, skipped in read-only
+  mode (ProTask). An index on `timestamp` (`pro_connectors.0014_jira_push_error_seen_index`) serves the purge.
+
+- **Query-count tests: pin the Rules listener everywhere.** Every Pro test class that counts queries uses
+  `PinnedRulesListenerMixin`, and those that sign in through a session also `PinnedMfaClockMixin` (PROGRESS.md
+  "Known flaky tests"). Test-only.
+
+- **Smart Upload (P9 9.1, IG:184): declined: existing endpoints and locations are not routing rules.** Hosts an
+  asset already has as endpoints or locations do not count as host assignments; only explicit host assignments route
+  (as built, and as in Pro). No code change.
+
+- **Amazon SNS connector (P9 9.4): declined: no allowed-topic list.** A connector gets no list of allowed topic ARNs;
+  rule authors choose the topic, and the connection's IAM policy (`sns:Publish` on the intended topic ARNs, as the
+  form recommends) limits where it can publish. No code change.
