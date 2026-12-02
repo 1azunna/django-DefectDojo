@@ -317,7 +317,9 @@ def visible_projects(user):
     from dojo.jira.models import JIRA_Project  # noqa: PLC0415 -- app registry
 
     _findings, _groups, products, engagements = _visible(user)
-    return JIRA_Project.objects.filter(Q(product__in=products) | Q(engagement__in=engagements))
+    # A row OSS stored with both an asset and an engagement belongs to the engagement: Engagement_View decides it
+    return JIRA_Project.objects.filter(Q(engagement__isnull=True, product__in=products)
+                                       | Q(engagement__in=engagements))
 
 
 def authorized_projects(user, instance, project_key: str):

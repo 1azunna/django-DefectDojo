@@ -26,7 +26,13 @@ from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.rbac_world import RbacShadowMixin, RbacWorld
-from unittests.pro.test_connectors_jira_errors import WRITE_SQL, JiraErrorsWorld, assert_denied
+from unittests.pro.test_connectors_jira_errors import (
+    JIRA_PASSWORD,
+    JIRA_USER,
+    WRITE_SQL,
+    JiraErrorsWorld,
+    assert_denied,
+)
 
 ROUTING = "pro_connectors_downstream_jira_routing"
 MAPPING = "pro_connectors_downstream_jira_mapping"
@@ -283,6 +289,102 @@ class TicketRoutingPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Rout
             self.assertEqual(before[url], len(queries), [query["sql"] for query in queries.captured_queries])
 
 
+def query_echo_removed(response):
+    """A 404 page without the request's own ``?instance=`` value, which the page echoes."""
+    return re.sub(r"instance=[^\"'&<\s]*", "instance=<value>", per_request_noise_removed(response.content.decode()))
+
+
+def tile_menu_urls(response, instance):
+    """The menu URLs of ``instance``'s tile on the Downstream page, or None when it has no tile."""
+    for row in response.context["configured"]:
+        if row.entry.key == "jira" and any(f"?instance={instance.id}" in item.url for item in row.menu):
+            return [item.url for item in row.menu]
+    return None
+
+
+class TicketRoutingFollowupsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, RoutingWorld, DojoTestCase):
+
+    """Instance id parsing, Jira projects with no instance, credentials never rendered, tile Edit/Delete links."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_routing()
+
+    def setUp(self):
+        super().setUp()
+        self.enable_jira()
+        self.client.raise_request_exception = False  # a crash must show up as a status, not as a test error
+
+    def test_instance_query_accepts_only_ascii_digits_in_the_id_range(self):
+        self.client.force_login(self.reader)
+        unknown = self.client.get(reverse(ROUTING), {"instance": "999999"})
+        self.assertEqual(404, unknown.status_code)
+        for bad in ("\u00b2", "\u0661", "\uff11", "999999999999", "2147483648", "0", " 1", "+1"):
+            with self.subTest(instance=bad):
+                response = self.client.get(reverse(ROUTING), {"instance": bad})
+                self.assertEqual(404, response.status_code)
+                self.assertEqual(query_echo_removed(unknown), query_echo_removed(response))
+        self.assertEqual(200, self.client.get(reverse(ROUTING), {"instance": str(self.other.id)}).status_code)
+
+    def test_instance_id_in_the_path_out_of_range_is_404(self):
+        self.client.force_login(self.reader)
+        unknown = self.client.get(mapping_url(999999, "SEC"))
+        self.assertEqual(404, unknown.status_code)
+        for iid in (999999999999, 2147483648, 0):
+            with self.subTest(iid=iid):
+                response = self.client.get(mapping_url(iid, "SEC"))
+                self.assertEqual(404, response.status_code)
+                self.assertEqual(per_request_noise_removed(unknown.content.decode()),
+                                 per_request_noise_removed(response.content.decode()))
+                errors = self.client.get(reverse("pro_connectors_downstream_jira_errors", args=[iid, "SEC"]))
+                self.assertEqual(404, errors.status_code)
+
+    def test_jira_project_with_no_instance_is_left_out(self):
+        asset = Product.objects.create(name="Routing No Instance", prod_type=self.asset_a.prod_type, description="n")
+        asset.authorized_users.add(self.reader)
+        JIRA_Project.objects.create(jira_instance=None, project_key="NOI", product=asset, enabled=True)
+        for user in (self.reader, self.admin):
+            with self.subTest(user=user.username):
+                self.client.force_login(user)
+                response = self.client.get(routing_url())
+                self.assertEqual(200, response.status_code)
+                self.assertNotIn("NOI", {key for _iid, key in rows_of(response)})
+                self.assertEqual(200, self.client.get(routing_url(instance=self.instance.id)).status_code)
+
+    def test_instance_credentials_and_url_path_are_never_rendered(self):
+        JIRA_Instance.objects.filter(id=self.instance.id).update(
+            url="https://svc-login:url-secret-9c1e@acme.example.com/jira-path-secret-4d2/?token=q-secret-77")
+        secrets = (JIRA_PASSWORD, JIRA_USER, "svc-login", "url-secret-9c1e", "jira-path-secret-4d2", "q-secret-77")
+        for user in (self.reader, self.admin):
+            self.client.force_login(user)
+            for url in (routing_url(), routing_url(instance=self.instance.id), mapping_url(self.instance.id, "SEC"),
+                        mapping_url(self.instance.id, "OPS")):
+                with self.subTest(user=user.username, url=url):
+                    response = self.client.get(url)
+                    self.assertEqual(200, response.status_code)
+                    content = response.content.decode()
+                    for secret in secrets:
+                        self.assertNotIn(secret, content)
+
+    def test_tile_edit_and_delete_follow_the_oss_jira_permissions(self):
+        edit, delete = reverse("edit_jira", args=[self.instance.id]), reverse("delete_jira", args=[self.instance.id])
+
+        def links(user):
+            self.client.force_login(Dojo_User.objects.get(id=user.id))  # fresh permission cache
+            urls = tile_menu_urls(self.client.get(reverse("pro_connectors_downstream")), self.instance)
+            self.assertIsNotNone(urls, "no Jira tile for the instance")
+            return (edit in urls, delete in urls)
+
+        self.assertEqual((False, False), links(self.reader))
+        self.reader.user_permissions.add(Permission.objects.get(codename="change_jira_instance"))
+        self.assertEqual((True, False), links(self.reader))
+        self.reader.user_permissions.add(Permission.objects.get(codename="delete_jira_instance"))
+        self.assertEqual((True, True), links(self.reader))
+        self.reader.user_permissions.remove(Permission.objects.get(codename="change_jira_instance"))
+        self.assertEqual((False, True), links(self.reader))
+        self.assertEqual((True, True), links(self.admin))
+
+
 class TwoWaySyncCardTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, RoutingWorld, DojoTestCase):
 
     """The card shows the OSS webhook setting and links to the OSS System Settings page; it changes nothing."""
@@ -387,3 +489,41 @@ class TicketRoutingRbacTest(RbacShadowMixin, PinnedRulesListenerMixin, JiraError
         self.assertIn((self.instance.id, "RB"), rows)
         self.assertNotIn((self.instance.id, "RBE"), rows)
         self.assertEqual(404, self.client.get(mapping_url(self.instance.id, "RBE")).status_code)
+
+    def test_dual_populated_project_needs_engagement_view(self):
+        # OSS can store a Jira project with both an asset and an engagement: it is the engagement's
+        engagement = Engagement.objects.create(name="jrout dual", product=self.a1, target_start=timezone.now(),
+                                               target_end=timezone.now())
+        JIRA_Project.objects.create(jira_instance=self.instance, project_key="RBD", product=self.a1,
+                                    engagement=engagement, enabled=True)
+        asset_only = Role.objects.create(name="jrout Asset Viewer Only Dual")
+        RolePermission.objects.create(role=asset_only, permission=Permissions.Product_View)
+        viewer = Dojo_User.objects.create(username="jrout-asset-only-dual")
+        viewer.user_permissions.add(Permission.objects.get(codename="view_jira_instance"))
+        Product_Member.objects.create(product=self.a1, user=viewer, role=asset_only)
+        self.client.force_login(viewer)
+        rows = rows_of(self.client.get(routing_url()))
+        self.assertIn((self.instance.id, "RB"), rows)
+        self.assertNotIn((self.instance.id, "RBD"), rows)
+        self.assertEqual(404, self.client.get(mapping_url(self.instance.id, "RBD")).status_code)
+        self.assertEqual(404, self.client.get(
+            reverse("pro_connectors_downstream_jira_errors", args=[self.instance.id, "RBD"])).status_code)
+        # The Reader of A1 holds Engagement_View: it sees the row
+        self.client.force_login(self.viewer)
+        self.assertIn((self.instance.id, "RBD"), rows_of(self.client.get(routing_url())))
+        self.assertEqual(200, self.client.get(mapping_url(self.instance.id, "RBD")).status_code)
+
+    def test_tile_edit_and_delete_follow_the_oss_jira_permissions(self):
+        edit, delete = reverse("edit_jira", args=[self.instance.id]), reverse("delete_jira", args=[self.instance.id])
+
+        def links(user):
+            self.client.force_login(Dojo_User.objects.get(id=user.id))  # fresh permission cache
+            urls = tile_menu_urls(self.client.get(reverse("pro_connectors_downstream")), self.instance)
+            self.assertIsNotNone(urls, "no Jira tile for the instance")
+            return (edit in urls, delete in urls)
+
+        self.assertEqual((False, False), links(self.viewer))
+        self.viewer.user_permissions.add(Permission.objects.get(codename="change_jira_instance"))
+        self.assertEqual((True, False), links(self.viewer))
+        self.viewer.user_permissions.add(Permission.objects.get(codename="delete_jira_instance"))
+        self.assertEqual((True, True), links(self.viewer))

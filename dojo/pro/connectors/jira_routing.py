@@ -11,8 +11,8 @@ each asset or engagement that pushes to it an Issue Tracker Assignment; here bot
 - ``two_way_sync`` reads the OSS Jira webhook setting (System Settings): OSS ``jira_web_hook`` stays the only receiver.
 
 Scope: the assignments whose live asset (``Product_View``) or live engagement (``Engagement_View``) the viewer may see
-(``jira_errors.visible_projects``), RBAC on or off; ``JIRA_Project`` rows stamped archived and rows with no project
-key (no Jira project to route to) are left out. Nothing here writes or contacts Jira.
+(``jira_errors.visible_projects``), RBAC on or off; ``JIRA_Project`` rows stamped archived, rows with no Jira
+instance and rows with no project key (nothing to route to) are left out. Nothing here writes or contacts Jira.
 """
 from __future__ import annotations
 
@@ -44,7 +44,8 @@ MANUAL = _("Only Explicitly Publish Changes to Target")
 
 def projects(user):
     """The ``JIRA_Project`` rows ``user`` may see on these pages (see the module docstring)."""
-    return jira_errors.visible_projects(user).filter(archived_at__isnull=True).exclude(project_key="")
+    return (jira_errors.visible_projects(user).filter(archived_at__isnull=True, jira_instance__isnull=False)
+            .exclude(project_key=""))
 
 
 def mapping_rows(user, instance=None):

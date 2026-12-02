@@ -31,6 +31,8 @@ from dojo.product.queries import get_authorized_products
 from dojo.system_settings.models import System_Settings
 
 VIEW_PERMISSION = "dojo.view_jira_instance"
+JIRA_CHANGE_PERMISSION = "dojo.change_jira_instance"
+JIRA_DELETE_PERMISSION = "dojo.delete_jira_instance"
 MAPPINGS_SHOWN = 25
 
 TICKETING = _("Ticketing")
@@ -168,7 +170,9 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
                                            args=[project.jira_instance_id, project.project_key])
                      if project.project_key else ""})
     result = []
-    can_edit = user.is_superuser or user.is_staff
+    # The permissions the OSS edit_jira and delete_jira pages check
+    can_edit = user_has_configuration_permission(user, JIRA_CHANGE_PERMISSION)
+    can_delete = user_has_configuration_permission(user, JIRA_DELETE_PERMISSION)
     for instance in instances:
         n_projects, n_tickets = projects.get(instance.id, 0), tickets.get(instance.id, 0)
         lines = [
@@ -194,7 +198,7 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
         if can_edit:
             menu.append(MenuItem(_("Edit Configuration"), reverse("edit_jira", args=[instance.id]),
                                  "fa-solid fa-pencil"))
-        if can_edit:
+        if can_delete:
             menu.append(MenuItem(_("Delete Configuration"), reverse("delete_jira", args=[instance.id]),
                                  "fa-solid fa-trash-can", danger=True))
         result.append(Configured(

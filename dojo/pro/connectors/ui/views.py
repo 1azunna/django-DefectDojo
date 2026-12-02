@@ -468,7 +468,7 @@ def downstream_jira_errors(request, iid, key):
     The push errors of one OSS Jira instance and project key (Pro's "<mapping> Issue Tracker Mapping Errors"), only
     for the findings, finding groups and engagements the viewer may see; paginated, GET only, writes nothing.
     """
-    instance = get_object_or_404(JIRA_Instance, id=iid)
+    instance = _instance_or_404(iid)
     # Only a key the viewer may see a Jira project for: a tampered or another asset's key answers 404
     if len(key) > JIRA_PROJECT_KEY_MAX or not jira_errors.authorized_projects(request.user, instance, key).exists():
         raise Http404
@@ -495,6 +495,26 @@ def downstream_jira_errors(request, iid, key):
     })
 
 
+MAX_INSTANCE_ID = 2_147_483_647  # JIRA_Instance.id is a 32-bit AutoField
+
+
+def _instance_id(raw) -> int | None:
+    """A Jira instance id from the URL: ASCII digits only, in 1..MAX_INSTANCE_ID; anything else is None."""
+    raw = str(raw)
+    if not (raw.isascii() and raw.isdigit()) or len(raw) > len(str(MAX_INSTANCE_ID)):
+        return None
+    value = int(raw)
+    return value if 1 <= value <= MAX_INSTANCE_ID else None
+
+
+def _instance_or_404(raw) -> JIRA_Instance:
+    """The Jira instance of a URL id; a malformed or out-of-range id is the same 404 as an unknown one."""
+    iid = _instance_id(raw)
+    if iid is None:
+        raise Http404
+    return get_object_or_404(JIRA_Instance, id=iid)
+
+
 def _routing_crumbs(request, title, *, routing_url=""):
     add_breadcrumb(title=_("Downstream Connectors"), url=reverse("pro_connectors_downstream"), top_level=True,
                    request=request)
@@ -513,9 +533,7 @@ def downstream_jira_routing(request):
     instance = None
     raw = request.GET.get("instance") or ""
     if raw:
-        if not raw.isdigit() or len(raw) > 12:
-            raise Http404
-        instance = get_object_or_404(JIRA_Instance, id=int(raw))
+        instance = _instance_or_404(raw)
     page = Paginator(jira_routing.mapping_rows(request.user, instance), jira_routing.ROWS_PER_PAGE).get_page(
         request.GET.get("page"))
     page.object_list = jira_routing.decorate(page.object_list, request.user)
@@ -534,8 +552,8 @@ def downstream_jira_mapping(request, iid, key):
     may see, with their stored settings, and the instance's settings. A key the viewer sees no assignment of answers
     404 exactly as an unknown one does.
     """
-    instance = JIRA_Instance.objects.filter(id=iid).first()
-    if instance is None or len(key) > JIRA_PROJECT_KEY_MAX:
+    instance = _instance_or_404(iid)
+    if len(key) > JIRA_PROJECT_KEY_MAX:
         raise Http404
     rows = jira_routing.assignments(request.user, instance, key)
     page = Paginator(rows, jira_routing.ASSIGNMENTS_PER_PAGE).get_page(request.GET.get("page"))
