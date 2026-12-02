@@ -216,6 +216,7 @@
                                         <i class="fa-solid fa-book fa-fw" aria-hidden="true"></i> {% trans "Open API v3 alpha Docs (Scalar)" %}
                                     </a>
                                 {% endif %}
+                                {% url 'pro_external_tools' as pro_external_tools_url %}{% if pro_external_tools_url %}<a role="menuitem" class="dd-menu__item" href="{{ pro_external_tools_url }}"><i class="fa-solid fa-file-arrow-up fa-fw" aria-hidden="true"></i> {% trans "External Tools" %}</a>{% endif %}{# Pro: External Tools (P9 9.3) #}
                                 <a role="menuitem" class="dd-menu__item" href="{{ DOCUMENTATION_URL }}" target="_blank" rel="noopener noreferrer">
                                     <i class="fa-solid fa-clipboard-question fa-fw" aria-hidden="true"></i> {% trans "Documentation" %}
                                 </a>

@@ -9,14 +9,18 @@ import dataclasses
 import re
 from html.parser import HTMLParser
 from importlib import import_module
+from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from django.contrib.auth.models import AnonymousUser
 from django.db import connection
+from django.template import Context, Template
+from django.template.loader import get_template
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils.html import escape
 from rest_framework.authtoken.models import Token
 
@@ -272,3 +276,60 @@ class ExternalToolsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestC
         self.assertTrue(anchors)  # the repository and documentation links open in a new tab
         for anchor in anchors:
             self.assertIn("noopener", (anchor.get("rel") or "").split(), anchor.get("href"))
+
+
+def account_menu_line():
+    """The `Pro:` line of dojo/templates/base.html's account menu (owner approval 2026-12-02), to render on its own."""
+    with Path(get_template("base.html").origin.name).open(encoding="utf-8") as source:
+        lines = [line.strip() for line in source if "{# Pro: External Tools (P9 9.3) #}" in line]
+    if len(lines) != 1:
+        msg = f"base.html carries {len(lines)} External Tools lines"
+        raise AssertionError(msg)
+    return "{% load i18n %}" + lines[0]
+
+
+def account_menu(content):
+    """The markup of the rail's account menu, from its id to the end of its Logout form."""
+    start = content.index('id="dd-account-menu"')
+    return content[start:content.index("</form>", start)]
+
+
+class ExternalToolsAccountMenuTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, DojoTestCase):
+
+    """Owner decision 2026-12-02: the account menu links External Tools for any signed-in user, as the page allows."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.reader = Dojo_User.objects.create(username="ext-tools-menu-reader")
+        cls.admin = Dojo_User.objects.create(username="ext-tools-menu-admin", is_superuser=True, is_staff=True)
+
+    def test_account_menu_links_external_tools_for_any_signed_in_user(self):
+        link = f'href="{reverse("pro_external_tools")}"'
+        for user in (self.reader, self.admin):
+            for page in (reverse("view_profile"), reverse("pro_external_tools")):
+                with self.subTest(user=user.username, page=page):
+                    self.client.force_login(user)
+                    response = self.client.get(page)
+                    self.assertEqual(200, response.status_code)
+                    menu = account_menu(response.content.decode())
+                    self.assertEqual(1, menu.count(link), menu)
+                    self.assertIn("External Tools", menu)
+        # The link opens: the page itself allows any signed-in user
+        self.client.force_login(self.reader)
+        self.assertEqual(200, self.client.get(reverse("pro_external_tools")).status_code)
+
+    def test_anonymous_pages_have_no_link(self):
+        response = self.client.get(reverse("login"))
+        self.assertEqual(200, response.status_code)
+        self.assertNotContains(response, 'id="dd-account-menu"')
+        self.assertNotContains(response, reverse("pro_external_tools"))
+
+    def test_the_line_renders_nothing_without_the_pro_route(self):
+        request = RequestFactory().get("/")
+        request.user = self.reader
+        self.assertIn(f'href="{reverse("pro_external_tools")}"', Template(account_menu_line()).render(
+            Context({"request": request})))
+        no_pro = ModuleType("no_pro_urls")  # an instance without the Pro app's routes
+        no_pro.urlpatterns = [path("login", lambda _request: None, name="login")]
+        with override_settings(ROOT_URLCONF=no_pro):
+            self.assertEqual("", Template(account_menu_line()).render(Context({"request": request})).strip())
