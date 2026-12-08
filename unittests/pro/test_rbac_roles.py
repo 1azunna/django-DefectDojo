@@ -120,8 +120,8 @@ class RolesApiShapeTest(RolesWorld):
         self.assertLessEqual(ids, oss_ids)
         self.assertEqual({row["group"] for row in body["object_permissions"]},
                          {"Product_Type", "Product", "Engagement", "Test", "Finding", "Finding_Group", "Location",
-                          "Component", "Note", "Benchmark", "Language", "Technology",
-                          "Product_API_Scan_Configuration", "Product_Tracking_Files", "Group"})
+                          "Component", "Note", "Benchmark", "Language", "Technology", "Product_Tracking_Files",
+                          "Group"})
         self.assertEqual(body["global_permissions"], [])
         self.assertEqual({p["value"] for p in body["standalone"]}, {1106, 1404, 1802})
         # Every built-in set fits the catalog: known ids, own scopes, gates held.
@@ -399,7 +399,7 @@ class RolesPageTest(RolesWorld):
         html = page.content.decode()
         for name in ("Reader", "Owner", "r2 Page Custom"):
             self.assertIn(name, html)
-        self.assertIn("16 Permissions", html)
+        self.assertIn("15 Permissions", html)
         self.assertNotIn("data-pro-role-new", html)
         self.assertNotIn("data-pro-role-edit", html)
         self.assertNotIn('id="pro-role-editor"', html)

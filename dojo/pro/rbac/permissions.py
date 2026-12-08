@@ -30,7 +30,6 @@ from dojo.models import (
     Finding_Group,
     Languages,
     Product,
-    Product_API_Scan_Configuration,
     Product_Type,
     Risk_Acceptance,
     Test,
@@ -80,10 +79,6 @@ OBJECT_ACTIONS = (
     ((App_Analysis,), {
         Action.View: P.Technology_View, Action.Edit: P.Technology_Edit, Action.Delete: P.Technology_Delete,
         Action.Add: P.Technology_Add,
-    }),
-    ((Product_API_Scan_Configuration,), {
-        Action.View: P.Product_API_Scan_Configuration_View, Action.Edit: P.Product_API_Scan_Configuration_Edit,
-        Action.Delete: P.Product_API_Scan_Configuration_Delete, Action.Add: P.Product_API_Scan_Configuration_Add,
     }),
 )
 

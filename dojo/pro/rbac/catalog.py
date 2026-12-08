@@ -52,9 +52,6 @@ OBJECT_ROWS = (
                               (P.Language_Delete, "Delete")), None),
     ("Technology", "Technology", ((P.Technology_View, "View"), (P.Technology_Add, "Add"),
                                   (P.Technology_Edit, "Edit"), (P.Technology_Delete, "Delete")), None),
-    ("Product_API_Scan_Configuration", "{asset} API Scan Configuration", (
-        (P.Product_API_Scan_Configuration_View, "View"), (P.Product_API_Scan_Configuration_Add, "Add"),
-        (P.Product_API_Scan_Configuration_Edit, "Edit"), (P.Product_API_Scan_Configuration_Delete, "Delete")), None),
     ("Product_Tracking_Files", "{asset} Tracking Files", (
         (P.Product_Tracking_Files_View, "View"), (P.Product_Tracking_Files_Add, "Add"),
         (P.Product_Tracking_Files_Edit, "Edit"), (P.Product_Tracking_Files_Delete, "Delete")), None),

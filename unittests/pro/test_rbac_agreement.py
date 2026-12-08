@@ -24,13 +24,9 @@ from dojo.models import (
     JIRA_Project,
     Language_Type,
     Languages,
-    Product_API_Scan_Configuration,
     Product_Type,
     Risk_Acceptance,
     Test_Import,
-    Tool_Configuration,
-    Tool_Product_Settings,
-    Tool_Type,
 )
 from dojo.pro.rbac.models import (
     Dojo_Group_Member,
@@ -60,11 +56,9 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world("rba")
-        tool_type = Tool_Type.objects.create(name="rba tool")
-        tool_configuration = Tool_Configuration.objects.create(name="rba config", tool_type=tool_type)
         cls.objects = {name: [] for name in (
             "test_import", "risk_acceptance", "finding_group", "app_analysis", "dojo_meta", "language", "preset",
-            "api_scan", "jira_project", "jira_issue", "tool_product", "location", "location_finding",
+            "jira_project", "jira_issue", "location", "location_finding",
             "location_product", "endpoint", "endpoint_status", "vulnerability", "vulnerability_reference")}
         for i, product in enumerate(cls.products):
             engagement, test, finding = (cls.engagements[product.pk], cls.tests[product.pk],
@@ -82,10 +76,6 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
             o["language"].append(Languages.objects.create(language=language_type, product=product))
             o["preset"].append(Engagement_Presets.objects.create(title=f"rba preset {i}", product=product,
                                                                  scope=""))
-            o["api_scan"].append(Product_API_Scan_Configuration.objects.create(
-                product=product, tool_configuration=tool_configuration))
-            o["tool_product"].append(Tool_Product_Settings.objects.create(
-                name=f"rba tps {i}", product=product, tool_configuration=tool_configuration))
             o["jira_project"].append(JIRA_Project.objects.create(product=product, project_key=f"RBA{i}"))
             o["jira_project"].append(JIRA_Project.objects.create(engagement=engagement, project_key=f"RBE{i}"))
             o["jira_issue"].append(JIRA_Issue.objects.create(finding_id=finding.id, jira_id=f"91{i}",
@@ -172,18 +162,11 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
                                           lambda p, _u: get("product.get_authorized_languages")(p)),
             key("product", "engagement_presets"): (o["preset"], lambda preset: preset.product, PRODUCT_PERMS,
                                                    lambda p, _u: get("product.get_authorized_engagement_presets")(p)),
-            key("product", "product_api_scan_configurations"): (
-                o["api_scan"], same, (P.Product_API_Scan_Configuration_View, P.Product_API_Scan_Configuration_Edit,
-                                      *ACTIONS),
-                lambda p, _u: get("product.get_authorized_product_api_scan_configurations")(p)),
             key("jira_link", "jira_projects"): (o["jira_project"], lambda jp: jp.product or jp.engagement,
                                                 PRODUCT_PERMS,
                                                 lambda p, u: get("jira_link.get_authorized_jira_projects")(p, user=u)),
             key("jira_link", "jira_issues"): (o["jira_issue"], jira_carrier, FINDING_PERMS,
                                               lambda p, _u: get("jira_link.get_authorized_jira_issues")(p)),
-            key("tool_product", "tool_product_settings"): (
-                o["tool_product"], lambda tps: tps.product, PRODUCT_PERMS,
-                lambda p, _u: get("tool_product.get_authorized_tool_product_settings")(p)),
             key("location", "locations"): (o["location"], same,
                                            (P.Location_View, P.Location_Edit, P.Location_Delete, *ACTIONS),
                                            lambda p, u: get("location.get_authorized_locations")(p, user=u)),
@@ -241,7 +224,7 @@ class AgreementTest(RbacShadowMixin, RbacWorld, DojoTestCase):
         covered = set(self.table()) | {"user.get_authorized_users", "user.get_authorized_users_for_product_type",
                                        "user.get_authorized_users_for_product_and_product_type"}
         self.assertEqual(covered, set(query_filters._AUTH_FILTER_REGISTRY))
-        self.assertEqual(len(covered), 30)
+        self.assertEqual(len(covered), 28)
 
     def test_lists_agree_with_object_checks(self):
         users = self.world_users()

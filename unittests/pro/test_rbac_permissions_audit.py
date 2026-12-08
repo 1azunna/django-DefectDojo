@@ -50,10 +50,15 @@ def rebuild_memberships_after_switch_over():
     actor.delete()
 
 
-def _raise_to_maintainer(product, user):
-    admin = Dojo_User.objects.create(username=f"r3audit-admin-{user.pk}", is_superuser=True, is_active=True)
+def _raise_to(product, user, role_name):
+    admin = Dojo_User.objects.get_or_create(username=f"r3audit-admin-{user.pk}",
+                                            defaults={"is_superuser": True, "is_active": True})[0]
     row = Product_Member.objects.get(product=product, user=user)
-    member_services.change_membership_role(admin, row, role("Maintainer"))
+    member_services.change_membership_role(admin, row, role(role_name))
+
+
+def _raise_to_maintainer(product, user):
+    _raise_to(product, user, "Maintainer")
 
 
 class RbacNativeMixin:
@@ -98,10 +103,6 @@ class RbacObjectProductParentCheck(RbacNativeMixin, upstream.TestObjectProductPa
     pass
 
 
-class RbacToolProductParentCheck(RbacNativeMixin, upstream.TestToolProductParentCheck):
-    pass
-
-
 class RbacRiskAcceptanceCrossEngagementIDOR(RbacNativeMixin, upstream.TestRiskAcceptanceCrossEngagementIDOR):
     pass
 
@@ -111,7 +112,13 @@ class RbacRiskAcceptanceRemoveFindingGuard(RbacNativeMixin, upstream.TestRiskAcc
 
 
 class RbacEngagementPresetsCrossProductIDOR(RbacNativeMixin, upstream.TestEngagementPresetsCrossProductIDOR):
-    pass
+
+    def test_delete_preset_cross_product(self):
+        # Since upstream 3.6.0 (#16974) the page needs Product delete on the URL's asset. Upstream reaches the scoped
+        # lookup with a staff user (legacy authorization); under RBAC staff grants nothing, so the user holds Owner
+        # (Product_Delete) on asset B and the preset of asset A must still be a 404 there.
+        _raise_to(self.product_b, self.user, "Owner")
+        super().test_delete_preset_cross_product()
 
 
 class RbacQuestionnaireCrossEngagementIDOR(RbacNativeMixin, upstream.TestQuestionnaireCrossEngagementIDOR):

@@ -5,8 +5,7 @@ RBAC versions of the OSS authorization functions the shadow replaces (build plan
 
 Child objects map to their product exactly as OSS ``_user_authorized_for`` does (Engagement -> product, Test ->
 engagement.product, Finding and Finding_Group -> test.engagement.product, Risk_Acceptance -> its first engagement,
-Location -> any product reference, AbstractLocation -> location, Endpoint / Languages / App_Analysis /
-Product_API_Scan_Configuration -> product). An unknown class raises OSS's NoAuthorizationImplementedError, never
+Location -> any product reference, AbstractLocation -> location, Endpoint / Languages / App_Analysis -> product). An unknown class raises OSS's NoAuthorizationImplementedError, never
 falls back to legacy.
 
 This module must not bind the OSS leaf functions by name: the shadow sweeps every loaded ``dojo`` module by identity.
@@ -22,7 +21,6 @@ from dojo.models import (
     Finding_Group,
     Languages,
     Product,
-    Product_API_Scan_Configuration,
     Product_Type,
     Risk_Acceptance,
     Test,
@@ -90,7 +88,7 @@ def _product_of(obj):
         return [ref.product for ref in obj.products.all()]
     if isinstance(obj, AbstractLocation):
         return _product_of(obj.location)
-    if isinstance(obj, Endpoint | Languages | App_Analysis | Product_API_Scan_Configuration):
+    if isinstance(obj, Endpoint | Languages | App_Analysis):
         return obj.product
     msg = f"No RBAC authorization implemented for class {type(obj).__name__}"
     raise NoAuthorizationImplementedError(msg)

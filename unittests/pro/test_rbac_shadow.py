@@ -30,7 +30,7 @@ class ShadowOffTest(DojoTestCase):
         for name in rbac_authorization.REPLACEMENT_NAMES:
             self.assertEqual(getattr(oss_authorization, name).__module__, "dojo.authorization.authorization", name)
         self.assertEqual(set(REGISTRY), set(query_filters._AUTH_FILTER_REGISTRY))
-        self.assertEqual(len(REGISTRY), 30)
+        self.assertEqual(len(REGISTRY), 28)
         for key in REGISTRY:
             self.assertEqual(query_filters.get_auth_filter(key).__module__, "dojo.authorization.query_registrations",
                              key)

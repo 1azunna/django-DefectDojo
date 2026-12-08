@@ -27,12 +27,10 @@ from dojo.models import (
     JIRA_Project,
     Languages,
     Product,
-    Product_API_Scan_Configuration,
     Product_Type,
     Risk_Acceptance,
     Test,
     Test_Import,
-    Tool_Product_Settings,
 )
 from dojo.pro.rbac import permissions as rbac_permissions
 from dojo.pro.rbac.authorization import user_has_configuration_permission
@@ -171,11 +169,6 @@ def get_authorized_engagement_presets(permission):
     return _filter(Engagement_Presets.objects.all(), "product", Product, permission)
 
 
-def get_authorized_product_api_scan_configurations(permission):
-    return _filter(Product_API_Scan_Configuration.objects.all(), "product", Product_API_Scan_Configuration,
-                   permission)
-
-
 def get_authorized_jira_projects(permission, user=None):
     scope = _scope(_resolve_user(user), Product, permission)
     if scope is None:
@@ -198,10 +191,6 @@ def get_authorized_jira_issues(permission):
         | _products_q("finding__test__engagement__product", scope)
         | _products_q("finding_group__test__engagement__product", scope),
     ).order_by("id")
-
-
-def get_authorized_tool_product_settings(permission):
-    return _filter(Tool_Product_Settings.objects.all(), "product", Product, permission)
 
 
 # --- Locations ---
@@ -396,10 +385,8 @@ REGISTRY = {
     "product.get_authorized_dojo_meta": get_authorized_dojo_meta,
     "product.get_authorized_languages": get_authorized_languages,
     "product.get_authorized_engagement_presets": get_authorized_engagement_presets,
-    "product.get_authorized_product_api_scan_configurations": get_authorized_product_api_scan_configurations,
     "jira_link.get_authorized_jira_projects": get_authorized_jira_projects,
     "jira_link.get_authorized_jira_issues": get_authorized_jira_issues,
-    "tool_product.get_authorized_tool_product_settings": get_authorized_tool_product_settings,
     "location.get_authorized_locations": get_authorized_locations,
     "location.get_authorized_location_finding_reference": get_authorized_location_finding_reference,
     "location.get_authorized_location_product_reference": get_authorized_location_product_reference,
