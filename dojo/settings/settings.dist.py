@@ -1838,12 +1838,11 @@ HASHCODE_FIELDS_PER_SCANNER = {
     "Checkmarx One Scan": ["unique_id_from_tool"],
     "OPF Scan": ["title", "cwe", "severity", "description"],
 }
-HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
-
 # Pro feature apps (fork): hashcode fields for Pro / connector scan types.
 HASHCODE_FIELDS_PER_SCANNER.update({
     "Github Secrets Detection Report Scan": ["title", "file_path", "line"],
 })
+HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
 
 # Override the hardcoded settings here via the env var
 if len(env("DD_HASHCODE_FIELDS_PER_SCANNER")) > 0:
@@ -2301,12 +2300,11 @@ DEDUPLICATION_ALGORITHM_PER_PARSER = {
     # certificate or image that tells findings at one path apart), so no hash_code fallback is needed.
     "Early Light Scan": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
 }
-DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
-
 # Pro feature apps (fork): deduplication algorithm for Pro / connector scan types.
 DEDUPLICATION_ALGORITHM_PER_PARSER.update({
     "Github Secrets Detection Report Scan": DEDUPE_ALGO_HASH_CODE,
 })
+DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
 
 # Override the hardcoded settings here via the env var
 if len(env("DD_DEDUPLICATION_ALGORITHM_PER_PARSER")) > 0:
