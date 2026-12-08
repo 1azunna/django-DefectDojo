@@ -659,11 +659,6 @@ def _settings() -> NavSection:
             NavItem("configuration.github", _("GitHub"), "fa-brands fa-github", ("github",),
                     visible=_setting("enable_github"),
                     description=_("GitHub instances that findings are pushed to as issues.")),
-            NavItem("configuration.tool_types", _("Tool Types"), "fa-hammer", ("tool_type",), deprecation="tool_type",
-                    description=_("Categories for the legacy tool configurations.")),
-            NavItem("configuration.tool_configurations", _("Tool Configurations"), "fa-screwdriver-wrench", ("tool_config",),
-                    deprecation="tool_configuration",
-                    description=_("Credentials for the legacy tool integrations.")),
         )),
         NavItem("notifications", _("Notifications"), "fa-bell", children=(
             NavItem("notifications.personal", _("Personal Notifications"), "fa-user", ("notifications",),

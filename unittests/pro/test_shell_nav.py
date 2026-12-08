@@ -1,9 +1,12 @@
 """Navigation registry: permission gating per role, locked items, hidden Pro routes, active state."""
+from dataclasses import replace
 from unittest import mock
 
 from django.test import RequestFactory
 from django.urls import resolve, reverse
 
+from dojo import deprecations
+from dojo.deprecations import Deprecation
 from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.shell import services
 from dojo.pro.shell.navigation import NavItem, NavSection
@@ -42,7 +45,7 @@ class ShellNavGatingTests(DojoTestCase):
     def test_superuser_sees_configuration_pages(self):
         keys = _leaf_keys(services.build_nav(user=self.admin))
         for key in (
-            "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
+            "system.settings", "users_permissions.users", "operations.celery",
             "configuration.note_types", "configuration.insights_estimates", "findings.templates",
             "attack_surface.migrate", "notifications.system", "all_settings", "system.appearance",
             "findings.active", "engagements.active", "assets.all",
@@ -94,8 +97,8 @@ class ShellNavGatingTests(DojoTestCase):
         keys = _leaf_keys(services.build_nav(user=self.reader))
         # Configuration and superuser-only pages are hidden (their views would 403).
         for key in (
-            "system.settings", "users_permissions.users", "operations.celery", "configuration.tool_types",
-            "configuration.tool_configurations", "configuration.note_types", "configuration.cicd",
+            "system.settings", "users_permissions.users", "operations.celery",
+            "configuration.note_types", "configuration.cicd",
             "configuration.insights_estimates", "findings.templates", "attack_surface.migrate",
             "notifications.system", "notifications.template", "system.announcement", "system.login_banner",
         ):
@@ -166,10 +169,16 @@ class ShellNavGatingTests(DojoTestCase):
         self.assertIn("configuration.jira", _leaf_keys(services.build_nav(user=self.admin)))
 
     def test_deprecated_items_carry_the_oss_deprecation_notice(self):
-        nav = services.build_nav(user=self.admin)
-        node = next(n for n in _all_nodes(nav) if n["key"] == "configuration.tool_types")
-        self.assertEqual("deprecated", node["tag"])
-        self.assertIn("Tool Types are deprecated", node["tag_title"])
+        # Upstream 3.6.0 removed every registered deprecation (Tool Types and Tool Configurations with it), so this
+        # registers a stand-in for the nav item that names one.
+        notice = Deprecation(key="pro_nav_test", title="Widgets", removal_version="3.7.0", notice_url="https://x.test")
+        item = NavItem("configuration.widgets", "Widgets", "fa-hammer", ("note_type",), deprecation="pro_nav_test")
+        with mock.patch.dict(deprecations._DEPRECATIONS, {"pro_nav_test": notice}):
+            self.assertEqual(("deprecated", notice.message()), services._tag_for(item))
+            self.assertIn("Widgets are deprecated", notice.message())
+        with mock.patch.dict(deprecations._DEPRECATIONS, {"pro_nav_test": replace(notice, removed=True)}):
+            self.assertEqual((None, ""), services._tag_for(item))
+        self.assertEqual((None, ""), services._tag_for(item))  # not registered
 
 
 @versioned_fixtures
