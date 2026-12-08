@@ -175,7 +175,7 @@ Modules in various stages of reorganization:
 | **product** | In module | N/A | Done | Done | **Complete** (#14973) |
 | **finding** | In module | N/A (helper.py) | Done | Done | **Complete** (#14974, incl. CWE + BurpRawRequestResponse) |
 | **user / system_settings** | In module | N/A | Done | Done | **Complete** (#14981) |
-| **endpoint / tool_type / tool_config / tool_product** | In module | N/A | Done | Done | **Complete** (#14982) |
+| **endpoint** | In module | N/A | Done | Done | **Complete** (#14982; `tool_type` / `tool_config` / `tool_product` were removed in 3.6.0, #17155) |
 | **survey / benchmark** | In module | N/A | Done | N/A (no API) | **Complete** (#14983) |
 | **notes / note_type / file_uploads / reports / risk_acceptance** | In module | N/A | Done | Done | **Complete** (#14986) |
 | **regulations / banner / announcement / development_environment / object** | In module | N/A | Done | Partial (API where one exists) | **Complete** (#14987) |

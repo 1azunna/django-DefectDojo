@@ -6,7 +6,7 @@ connectors, each with scheduled Discover and Sync runs that produce Records mapp
 templates and errors) and imports files (Import: Add Findings, Smart Upload, Unassigned Findings, Universal
 Importer, Universal Parser). This fork already has `dojo/pro/connectors/` (label `pro_connectors`): models
 `UpstreamConnector`, `UpstreamRecord`, `UpstreamOperation`, `UpstreamOperationImport` (`models.py`); the catalog
-`registry.PRO_CATALOG` plus the six pullable tools in `registry.SUPPORTED` (the OSS `dojo/tools/api_*` importers);
+`registry.PRO_CATALOG` plus the pullable tools in `registry.SUPPORTED` (native fetchers; the six OSS `dojo/tools/api_*` importers the first version pulled through were removed by upstream 3.6.0);
 `services.py` (save/delete connector, `map_record`, `add_record`, `request_operation`, `execute_operation`,
 `dispatch_due`), which syncs through `dojo.importers.services.import_scan`/`reimport_scan`; Celery tasks
 `tasks.run_operation` and `tasks.dispatch_due_connectors` (beat entry `pro-connectors-dispatch-due` in
@@ -500,6 +500,8 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge). The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
 its detail ("The last sync failed." when there is none). A sync that silently imports half of a tool's data does
@@ -862,6 +864,8 @@ GitLab) are unreachable until this feature ships.
   must cover too; otherwise the address check applies to the proxy, not to the vendor.
 
 ## SonarQube connector
+
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge).
 
 **Pro reference.** Catalog `sonarqube` (finding connector), `scan_type` "SonarQube - Connectors Import",
 `custom_attribute_keys` `["COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"]`. Form: Secret*, Location URL*,
@@ -1772,6 +1776,8 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
   matching.
 
 ### Discovery for Bugcrowd and Edgescan
+
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge).
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding

@@ -179,7 +179,7 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Settings | Configuration › Environments | `/ui/environment/all` | — | OSS-equivalent | OSS `dev_env` (nav:356) | — | — |
 | Settings | Configuration › Platforms, Lifecycles, Origins | `/ui/platform/all`, `/ui/lifecycle/all`, `/ui/origin/all` | — | Partial | the OSS pages exist (`dojo/product_attributes/ui/urls.py:7-17`: `product_platforms`, `product_lifecycles`, `product_origins`) but have no nav item | prioritization.md:672 | Only three NavItems are needed. |
 | Settings | Configuration › Regulations, Note Types, Test Types, CI/CD Infrastructure | `/ui/regulation/all`, `/ui/note-type/all`, `/ui/test-type/all`, `/ui/cicd-infrastructure/all` | — | OSS-equivalent | OSS `regulations`, `note_type`, `test_type`, `cicd_infrastructure` (nav:358-365) | — | — |
-| Settings | Configuration › Tool Types, Tool Configurations (DEPRECATED) | `/ui/tool-type/all`, `/ui/tool-configuration/all` | — | OSS-equivalent | OSS `tool_type`, `tool_config` (nav:377-379) | — | — |
+| Settings | Configuration › Tool Types, Tool Configurations (DEPRECATED) | `/ui/tool-type/all`, `/ui/tool-configuration/all` | — | Removed upstream | Upstream 3.6.0 removed OSS `tool_type`, `tool_config` and `tool_product`; the fork's nav items went with them (upstream 3.6.0 merge) | — | — |
 | Settings | Notifications › Personal, System, Template | `/ui/notifications/{personal,system,template}` | — | OSS-equivalent | OSS `notifications`, `system_notifications`, `template_notifications` (nav:384-390) | — | — |
 | Settings | Operations › Audit Logs (and Legacy Audit Logs) | `/ui/audit-log/all`, `/ui/audit-log/legacy` | — | Built with deviations | governance `pro_audit_log` (governance/ui/urls.py:6-9); nav (nav:396) | identity.md:49; PROG:36 | There is no "View Legacy Audit Logs" link. OSS keeps per-object history (`action_history`) instead. |
 | Settings | Operations › Usage Logs | `/ui/usage-log/all` | — | Built with deviations | `pro_usage_log` (governance/ui/urls.py:10-12); nav (nav:398) | identity.md:322, :361 | Bulk finding deletes are not metered because upstream has no hook for them (`dojo/pro/governance/constants.py:87-88`). |
@@ -241,7 +241,7 @@ that have no page of their own are in [1.8](#18-feature-flags-without-a-page-of-
 | Engagements "by asset" (OSS) | nav:301 | Pro has Active and All only. |
 | Migrate Endpoints | nav:287 (PROG:61, owner request) | Pro has this on the Locations Feature Flags card. |
 | My MCP clients page and MCP OAuth 2.1 server | mcp_oauth `pro_mcp_my_clients` (mcp_oauth/ui/urls.py:16); `.well-known/*` | PROG:46. Not seen in the Pro capture. |
-| Vulners upstream connector (OSS-only) and the OSS `api_*` importers offered as connectors | `dojo/pro/connectors/registry.py:680-687` | connectors-import.md:9. |
+| ~~Vulners upstream connector (OSS-only) and the OSS `api_*` importers offered as connectors~~ | removed with the upstream 3.6.0 merge (upstream removed the importers) | connectors-import.md:9. |
 | GitLab security reports connector (proposed) | — | IG:180 (open). Not built. |
 | Pinned sidebar section that unfolds when a page is pinned | shell | PROG:56. Pro does not unfold it. |
 | Add Organization permission carve-out (local OSS fix) | `dojo/authorization/` | PROG:43. |
