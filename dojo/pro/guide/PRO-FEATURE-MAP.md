@@ -792,6 +792,16 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
 
 ## Owner answers (2026-12-08)
 
+- **Account menu: no "Get Pro" and no "Book a Pro demo" item.** The OSS item "Get Pro from $100/mo" behind
+  `SHOW_PLG_LINK` is removed from `dojo/templates/base.html`; upstream 3.6.0's "Book a Pro demo" replacement is not
+  added. One `{# Pro: owner decision 2026-12-08, no Get Pro / Book a Pro demo item #}` marker keeps the next merge
+  resolving the same way. The unlinked OSS `support` page is left as it is.
+
+- **Connectors retired by upstream 3.6.0 come back as native Pro connectors.** SonarQube, Black Duck, Bugcrowd,
+  Cobalt.io and Edgescan are rebuilt one slice at a time as native fetchers (`Engine.FETCH`) under
+  `dojo/pro/connectors/`, without re-adding the removed OSS API importers; SonarQube first. Vulners stays dropped.
+  Existing connectors of these types become usable again when their slice lands.
+
 - **Ticket Routing (P9 9.5, IG:183): Jira projects with no project key stay unlisted.** Confirmed as built: a
   `JIRA_Project` row with an empty `project_key` routes nowhere, so Ticket Routing and its counts leave it out. No code
   change.

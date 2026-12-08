@@ -222,11 +222,7 @@
                                 </a>
                             {% endblock %}
                             <div class="dd-menu__sep" role="separator"></div>
-                            {% if SHOW_PLG_LINK %}
-                                <a role="menuitem" class="dd-menu__item" href="https://cloud.defectdojo.com/onboarding?payg=1" rel="noopener noreferrer">
-                                    <i class="fa-solid fa-level-up fa-fw" aria-hidden="true"></i> {% trans "Get Pro from $100/mo" %}
-                                </a>
-                            {% endif %}
+                            {# Pro: owner decision 2026-12-08, no Get Pro / Book a Pro demo item #}
                             <form method="post" action="{% url 'logout' %}" class="dd-menu__form">
                                 {% csrf_token %}
                                 <button type="submit" role="menuitem" class="dd-menu__item">

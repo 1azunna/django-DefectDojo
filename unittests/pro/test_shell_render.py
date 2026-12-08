@@ -149,3 +149,28 @@ class ShellSettingsPagesTests(DojoTestCase):
         self.assertRedirects(response, reverse("pro_settings_appearance"), fetch_redirect_response=False)
         self.assertEqual("dark", services.get_shell_prefs(self.reader)["theme"])
         self.assertEqual(400, self.client.post(reverse("pro_settings_appearance"), {"theme": "neon"}).status_code)
+
+
+@versioned_fixtures
+class AccountMenuNoGetProTests(DojoTestCase):
+
+    """Owner decision 2026-12-08: the account menu has no "Get Pro" (OSS) or "Book a Pro demo" (upstream 3.6.0) item."""
+
+    fixtures = ["dojo_testdata.json"]
+
+    def setUp(self):
+        self.client.force_login(Dojo_User.objects.get(username="admin"))
+
+    def test_account_menu_never_offers_get_pro_or_a_pro_demo(self):
+        for enabled in (True, False):
+            with self.subTest(SHOW_PLG_LINK=enabled), self.settings(OS_MESSAGE_ENABLED=enabled):
+                response = self.client.get(reverse("dashboard"))
+                self.assertEqual(200, response.status_code)
+                # The flag the OSS item was rendered behind is what the setting says
+                self.assertIs(enabled, response.context["SHOW_PLG_LINK"])
+                menu = response.content.decode().split('id="dd-account-menu"', 1)[1].split("</form>", 1)[0]
+                self.assertIn(reverse("logout"), menu)
+                for text in ("Get Pro", "$100/mo", "cloud.defectdojo.com/onboarding", "Book a Pro demo",
+                             "fa-level-up"):
+                    self.assertNotIn(text, menu)
+                    self.assertNotContains(response, text)
