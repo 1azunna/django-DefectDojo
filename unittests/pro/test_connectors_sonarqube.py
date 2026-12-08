@@ -627,3 +627,230 @@ class RetiredSonarQubeConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixi
                              .values_list("unique_id_from_tool", flat=True)),
                          {"mock-issue-0001", "mock-issue-0002", "mock-issue-0003", "hotspot:mock-hotspot-0001"})
         self.assertEqual(op.findings_new, 3)
+
+    def test_moving_the_location_to_another_host_needs_the_secret_again(self):
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
+        data = {"location": "https://sonarqube.other.example.com", "label": "Legacy SonarQube",
+                "minimum_severity": "Info", "enabled": "on", "issue_types": ["VULNERABILITY"],
+                "discovery_interval_hours": "24", "discovery_hour": "12", "discovery_minute": "0",
+                "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
+                "sync_ampm": "AM"}
+        refused = self.client.post(url, data)
+        self.assertEqual(refused.status_code, 200)
+        self.assertEqual(refused.context["form"].errors["secret"],
+                         ["Enter the secret again to send it to a different location host."])
+        self.connector.refresh_from_db()
+        self.assertEqual(self.connector.location, API)
+        self.client.post(url, {**data, "secret": "squ_rotated000000000000000000000000000000"})
+        self.connector.refresh_from_db()
+        self.assertEqual(self.connector.location, "https://sonarqube.other.example.com")
+
+
+def issue_page(*issues_, total=None):
+    """One issues page holding exactly these items (page 1 of 1 unless total says more)."""
+    page = load("issues_page1.json")
+    page["issues"] = list(issues_)
+    page["paging"]["total"] = len(issues_) if total is None else total
+    return page
+
+
+def first_issue(**changes):
+    issue = load("issues_page1.json")["issues"][0]
+    issue.update(changes)
+    return issue
+
+
+class SonarQubeUntrustedDataTest(SonarQubeWorldMixin, DojoTestCase):
+
+    """Review fixes (Antigravity): vendor JSON never crashes a reimport half-way or closes findings by mistake."""
+
+    def synced(self):
+        connector = self.make_sonarqube(issue_types=["VULNERABILITY", "BUG", "CODE_SMELL"])
+        product = self.mapped(connector)
+        op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake(issues()))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        return connector, product
+
+    def sync_page(self, connector, page):
+        return self.run_operation(connector, OperationType.SYNC,
+                                  SonarQubeFake([get(ISSUES, {**ISSUE_PARAMS, "p": 1}, page)]))
+
+    def assert_nothing_changed(self, op, product):
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual((op.findings_new, op.findings_closed), (0, 0))
+        self.assertEqual(set(self.findings(product, active=True)),
+                         {"mock-issue-0001", "mock-issue-0002", "mock-issue-0003"})
+
+    def test_hostile_fields_are_cleaned_and_the_finding_imported(self):
+        connector, product = self.synced()
+        long_path = "src/" + "d/" * 2500 + "F.java"
+        hostile = first_issue(
+            key="mock-issue-0009", tags="injection", impacts={"softwareQuality": "SECURITY"}, rule="r" * 600,
+            component=f"{PROJECT}:{long_path}", line=2**31, message="Bad\x00 command", severity="BLOCKER",
+            creationDate="2026-10-01" + "x" * 100, project=PROJECT, type="VULNERABILITY", status=["OPEN"],
+        )
+        op = self.sync_page(connector, issue_page(hostile, first_issue(key="mock-issue-0002\x00")))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        found = self.findings(product, active=True)
+        # 0009 is new (a reimport never rewrites a matched finding's fields); 0002 matches despite the NUL byte
+        self.assertEqual(set(found), {"mock-issue-0009", "mock-issue-0002"})
+        finding = found["mock-issue-0009"]
+        self.assertEqual(len(finding.file_path), 4000)
+        self.assertEqual(finding.vuln_id_from_tool, "r" * 500)
+        self.assertIsNone(finding.line)
+        self.assertNotIn("\x00", finding.title + finding.description)
+        self.assertEqual(finding.title.casefold(), "bad command")
+        self.assertNotIn("i, n, j", finding.description)
+        self.assertNotIn("**Tags:**", finding.description)
+        self.assertNotIn("**Impacts:**", finding.description)
+        self.assertNotIn("['OPEN']", finding.description)
+        self.assertEqual([t.name for t in finding.tags.all()], ["vulnerability"])
+
+    def test_unusable_key_fails_the_record_before_the_import(self):
+        connector, product = self.synced()
+        for key in ("   ", "k" * 501, None, 7):
+            with self.subTest(key=key if not isinstance(key, str) else key[:10]):
+                op = self.sync_page(connector, issue_page(first_issue(key=key)))
+                self.assert_nothing_changed(op, product)
+                self.assertIn("SonarQube returned an issue without a usable key", op.errors[0])
+        hotspot = load("hotspots_page1.json")
+        hotspot["hotspots"][0]["key"] = "h" * 493  # "hotspot:" makes it 501
+        connector.options = {**connector.options, "issue_types": ["HOTSPOT"]}
+        connector.save(update_fields=["options"])
+        op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake(hotspots(hotspot)))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertIn("SonarQube returned a hotspot without a usable key", op.errors[0])
+        self.assertEqual(op.findings_closed, 0)
+
+    def test_untrustworthy_paging_fails_the_record_and_closes_nothing(self):
+        connector, product = self.synced()
+        cases = {
+            "negative total": [get(ISSUES, {**ISSUE_PARAMS, "p": 1}, issue_page(total=-1))],
+            "boolean total": [get(ISSUES, {**ISSUE_PARAMS, "p": 1}, issue_page(total=True))],
+            "empty page before the total": [
+                get(ISSUES, {**ISSUE_PARAMS, "p": 1}, "issues_page1.json"),
+                get(ISSUES, {**ISSUE_PARAMS, "p": 2}, issue_page(total=3))],
+            "non-object item": [get(ISSUES, {**ISSUE_PARAMS, "p": 1},
+                                    issue_page(first_issue(), "mock-issue-0002", total=2))],
+        }
+        for name, table in cases.items():
+            with self.subTest(name):
+                op = self.run_operation(connector, OperationType.SYNC, SonarQubeFake(table))
+                self.assert_nothing_changed(op, product)
+                self.assertIn("SonarQube returned an unexpected response from /api/issues/search", op.errors[0])
+
+    def test_unusable_retry_after_defers_without_retrying(self):
+        connector = self.make_sonarqube(issue_types=["VULNERABILITY", "BUG", "CODE_SMELL"])
+        self.mapped(connector)
+        second = UpstreamRecord.objects.create(connector=connector, vendor_id="mock-project-beta",
+                                               vendor_name="Beta Library")
+        services.map_record(second, product=Product.objects.create(name="Beta", prod_type=self.prod_type,
+                                                                   description="b"))
+        UpstreamRecord.objects.filter(pk=second.pk).update(last_synced_at=timezone.now())
+        for value in ("NaN", "inf", "-1", "61", "Wed, 21 Oct 2026 07:28:00 GMT"):
+            with self.subTest(retry_after=value):
+                fake = SonarQubeFake([get(ISSUES, {**ISSUE_PARAMS, "p": 1}, {"errors": [{"msg": "slow down"}]}, 429,
+                                          {"Retry-After": value})])
+                op = self.run_operation(connector, OperationType.SYNC, fake)
+                self.assertEqual(len(fake.made), 1)
+                self.assertEqual(len(op.errors), 1)
+                self.assertIn("Rate limit exceeded", op.errors[0])
+                self.assertEqual(op.summary["deferred"], 1)
+
+
+class SonarQubeHardeningTest(SonarQubeWorldMixin, DojoTestCase):
+
+    """Review fixes (Antigravity), non-blocking: location, discovery, options and redaction."""
+
+    def form(self, **overrides):
+        return SonarQubeConfigurationTest.form(self, **overrides)
+
+    def test_location_refuses_bad_ports_whitespace_and_control_characters(self):
+        spec = get_spec("sonarqube")
+        for location in ("https://sq.example.com:99999", "https://sq.example.com:0", "https://sq.exa mple.com",
+                         "https://sq.example.com/a\tb", "https://sq.example.com/a\x7fb"):
+            with self.subTest(location=location):
+                form = UpstreamConnectorForm(self.form(location=location), spec=spec, user=self.admin)
+                self.assertFalse(form.is_valid())
+                self.assertIn("location", form.errors)
+        form = UpstreamConnectorForm(self.form(location="HTTPS://sq.example.com:8443/"), spec=spec, user=self.admin)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["location"], "https://sq.example.com:8443")
+
+    def test_sonarcloud_with_a_trailing_dot_still_needs_the_organization(self):
+        form = UpstreamConnectorForm(self.form(location="https://sonarcloud.io./"), spec=get_spec("sonarqube"),
+                                     user=self.admin)
+        self.assertFalse(form.is_valid())
+        self.assertEqual(form.errors["organization"], ["SonarCloud needs the organization key."])
+
+    def test_discovery_over_the_project_cap_fails_and_writes_nothing(self):
+        connector = self.make_sonarqube()
+        with patch("dojo.pro.connectors.fetchers.sonarqube.MAX_PROJECTS", 2):
+            op = self.run_operation(connector, OperationType.DISCOVER, SonarQubeFake([validate(), *components()]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertIn("more than 2 projects", op.errors[0])
+        self.assertEqual(connector.records.count(), 0)
+
+    def test_discovery_skips_components_without_a_string_key(self):
+        connector = self.make_sonarqube()
+        page1 = load("components_page1.json")
+        page1["components"][1]["key"] = 12
+        page1["components"][0]["name"] = ["Alpha"]
+        fake = SonarQubeFake([validate(), get(f"{API}/components/search", {"qualifiers": "TRK", "ps": 2, "p": 1},
+                                              page1), components()[1]])
+        op = self.run_operation(connector, OperationType.DISCOVER, fake)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        records = {r.vendor_id: r.vendor_name for r in connector.records.all()}
+        self.assertEqual(records, {"mock-project-alpha": "mock-project-alpha", "mock-project-gamma": "Gamma Portal"})
+
+    def test_unknown_issue_types_refuse_the_sync(self):
+        connector = self.make_sonarqube()
+        self.mapped(connector)
+        for stored in (["BOGUS"], ["", "vulnerability"], "VULNERABILITY"):
+            with self.subTest(stored=stored):
+                connector.options = {**connector.options, "issue_types": stored}
+                connector.save(update_fields=["options"])
+                fake = SonarQubeFake([])
+                op = self.run_operation(connector, OperationType.SYNC, fake)
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertIn("Choose the Security Issue Types", op.errors[0])
+                self.assertEqual(fake.made, [])
+
+    def test_sonarqube_tokens_are_redacted(self):
+        from dojo.pro.diagnostics.services import redact_text  # noqa: PLC0415 -- local to the test
+
+        for token in (TOKEN, "sqa_0123456789abcdef0123456789abcdef01234567",
+                      "sqp_0123456789abcdef0123456789abcdef01234567"):
+            with self.subTest(token=token[:4]):
+                text, redacted = redact_text(f"SonarQube said {token} was refused")
+                self.assertTrue(redacted)
+                self.assertNotIn(token, text)
+
+
+class SonarQubeAccessTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SeededBehaviourSettingsMixin,
+                          SonarQubeWorldMixin, DojoTestCase):
+
+    def test_discover_and_configuration_posts_are_denied_rbac_off_and_on(self):
+        for rbac in (False, True):
+            with self.subTest(rbac=rbac), override_settings(PRO_RBAC_ENABLED=rbac):
+                if rbac:
+                    if not shadow.is_installed():
+                        shadow.install()
+                        self.addCleanup(shadow.uninstall)
+                    mark_switched_over()
+                connector = self.make_sonarqube(label=f"SonarQube {rbac}")
+                data = SonarQubeConfigurationTest.form(self, label=f"sneaky {rbac}")
+                before = (UpstreamConnector.objects.count(), UpstreamOperation.objects.count())
+                for user in (self.reader, self.outsider):
+                    self.client.force_login(user)
+                    assert_denied(self, self.client.post(
+                        reverse("pro_connectors_upstream_new", kwargs={"key": "sonarqube"}), data))
+                    assert_denied(self, self.client.post(
+                        reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id}), data))
+                    assert_denied(self, self.client.post(
+                        reverse("pro_connectors_upstream_run", kwargs={"cid": connector.id, "operation": "discover"})))
+                self.assertEqual((UpstreamConnector.objects.count(), UpstreamOperation.objects.count()), before)
+                connector.refresh_from_db()
+                self.assertEqual(connector.label, f"SonarQube {rbac}")

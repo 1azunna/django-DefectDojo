@@ -304,8 +304,10 @@ def validate_github_security_form(cleaned: dict, user=None) -> None:
 
 
 def normalize_sonarqube_location(url: str) -> str:
-    """The server root, as Pro stores it; a Location saved before upstream 3.6.0 ended in /api."""
-    return (url or "").strip().rstrip("/").removesuffix("/api").rstrip("/")
+    """The server root, as Pro stores it, scheme lower-cased; a Location saved before upstream 3.6.0 ended in /api."""
+    cleaned = (url or "").strip().rstrip("/").removesuffix("/api").rstrip("/")
+    scheme, sep, rest = cleaned.partition("://")
+    return f"{scheme.lower()}{sep}{rest}" if sep else cleaned
 
 
 def validate_sonarqube_form(cleaned: dict, user=None) -> None:

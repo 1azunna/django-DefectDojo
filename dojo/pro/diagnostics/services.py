@@ -64,6 +64,7 @@ _SENSITIVE_VALUE = (
     re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"),                                             # AWS key id
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
     re.compile(r"(?i)\b(gh[pousr]_[a-z0-9]{20,}|glpat-[a-z0-9\-_]{20,}|xox[abpr]-[a-z0-9\-]{10,})"),  # forge/Slack
+    re.compile(r"(?i)\bsq[uap]_[a-z0-9]{20,}"),                                             # SonarQube tokens
     re.compile(r"(?i)(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                     # user:pass@host
     # key=value / key: value, including prefixed names (access_token, X-Auth-Token, aws_secret_access_key).
     # Name segments are bounded and separator-delimited, so matching stays linear on long messages.
