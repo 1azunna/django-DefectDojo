@@ -1,0 +1,94 @@
+{
+  "total": 3,
+  "p": 1,
+  "ps": 2,
+  "paging": {
+    "pageIndex": 1,
+    "pageSize": 2,
+    "total": 3
+  },
+  "effortTotal": 30,
+  "issues": [
+    {
+      "key": "mock-issue-0001",
+      "rule": "java:S2076",
+      "severity": "BLOCKER",
+      "component": "mock-project-alpha:src/main/Cmd.java",
+      "project": "mock-project-alpha",
+      "line": 42,
+      "textRange": {
+        "startLine": 42,
+        "endLine": 42,
+        "startOffset": 0,
+        "endOffset": 10
+      },
+      "flows": [],
+      "status": "OPEN",
+      "message": "Change this code to not construct the OS command from user-controlled data.",
+      "effort": "10min",
+      "debt": "10min",
+      "author": "dev@example.com",
+      "tags": [
+        "cwe",
+        "owasp-a3"
+      ],
+      "creationDate": "2026-10-01T10:00:00+0000",
+      "updateDate": "2026-10-02T10:00:00+0000",
+      "type": "VULNERABILITY",
+      "organization": "mock-org",
+      "scope": "MAIN",
+      "impacts": [
+        {
+          "softwareQuality": "SECURITY",
+          "severity": "HIGH"
+        }
+      ],
+      "cleanCodeAttribute": "COMPLETE",
+      "cleanCodeAttributeCategory": "INTENTIONAL"
+    },
+    {
+      "key": "mock-issue-0002",
+      "rule": "java:S2259",
+      "severity": "MAJOR",
+      "component": "mock-project-alpha:src/main/User.java",
+      "project": "mock-project-alpha",
+      "line": 17,
+      "textRange": {
+        "startLine": 17,
+        "endLine": 17,
+        "startOffset": 0,
+        "endOffset": 10
+      },
+      "flows": [],
+      "status": "CONFIRMED",
+      "message": "A \"NullPointerException\" could be thrown; \"name\" is nullable here.",
+      "effort": "10min",
+      "debt": "10min",
+      "author": "dev@example.com",
+      "tags": [],
+      "creationDate": "2026-10-01T10:00:00+0000",
+      "updateDate": "2026-10-02T10:00:00+0000",
+      "type": "BUG",
+      "organization": "mock-org",
+      "scope": "MAIN",
+      "impacts": [
+        {
+          "softwareQuality": "SECURITY",
+          "severity": "HIGH"
+        }
+      ],
+      "cleanCodeAttribute": "COMPLETE",
+      "cleanCodeAttributeCategory": "INTENTIONAL"
+    }
+  ],
+  "components": [
+    {
+      "key": "mock-project-alpha",
+      "enabled": true,
+      "qualifier": "TRK",
+      "name": "Alpha Service",
+      "longName": "Alpha Service"
+    }
+  ],
+  "facets": []
+}

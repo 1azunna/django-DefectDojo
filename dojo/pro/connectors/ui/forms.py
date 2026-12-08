@@ -113,6 +113,7 @@ class SecretTextarea(forms.Textarea):
 
 
 IMMUTABLE_HELP = _("This cannot be modified after creating a connection.")
+MISSING_OPTION_HELP = _("Not set for this connector yet: choose a value.")
 
 
 class UpstreamConnectorForm(forms.Form):
@@ -191,6 +192,12 @@ class UpstreamConnectorForm(forms.Form):
             self.fields[field_spec.name] = self._import_field(field_spec)
             if connector is not None and field_spec.immutable:
                 self.fields[field_spec.name].disabled = True
+            if (connector is not None and field_spec.required and not field_spec.disabled_reason
+                    and field_spec.name not in (connector.options or {})):
+                # Saved before the field existed (a connector from before upstream 3.6.0): ask, never assume
+                field = self.fields[field_spec.name]
+                field.initial = None
+                field.help_text = f"{MISSING_OPTION_HELP} {field.help_text}".strip()
 
         self.schedules = [("sync", _("Synchronization"))]
         if spec.supports_discovery:

@@ -25,7 +25,7 @@ SECRET = "connector-test-secret-value"
 DISPATCH = "dojo.pro.connectors.services.dojo_dispatch_task"
 SSRF_CHECK = "dojo.pro.connectors.egress.check_url"
 # Upstream 3.6.0 removed the OSS API importers these connectors pulled through (Vulners was offered only for it)
-RETIRED_KEYS = {"blackduck", "bugcrowd", "cobalt", "edgescan", "sonarqube"}
+RETIRED_KEYS = {"blackduck", "bugcrowd", "cobalt", "edgescan"}  # SonarQube is native again (owner decision 2026-12-08)
 
 
 def assert_denied(test, response):

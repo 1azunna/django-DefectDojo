@@ -1841,6 +1841,7 @@ HASHCODE_FIELDS_PER_SCANNER = {
 # Pro feature apps (fork): hashcode fields for Pro / connector scan types.
 HASHCODE_FIELDS_PER_SCANNER.update({
     "Github Secrets Detection Report Scan": ["title", "file_path", "line"],
+    "SonarQube - Connectors Import": ["unique_id_from_tool"],  # Pro: native SonarQube connector (owner decision 2026-12-08)
 })
 HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
 
@@ -2303,6 +2304,10 @@ DEDUPLICATION_ALGORITHM_PER_PARSER = {
 # Pro feature apps (fork): deduplication algorithm for Pro / connector scan types.
 DEDUPLICATION_ALGORITHM_PER_PARSER.update({
     "Github Secrets Detection Report Scan": DEDUPE_ALGO_HASH_CODE,
+    "SonarQube - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,  # Pro: native SonarQube connector
+    # Pro: tests a SonarQube connector imported before upstream 3.6.0 removed this scan type are reimported by the
+    # native connector into the same test, matching by the issue and hotspot keys both set as unique_id_from_tool
+    "SonarQube API Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
 })
 DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
 

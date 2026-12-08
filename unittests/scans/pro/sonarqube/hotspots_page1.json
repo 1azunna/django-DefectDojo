@@ -1,0 +1,41 @@
+{
+  "paging": {
+    "pageIndex": 1,
+    "pageSize": 2,
+    "total": 1
+  },
+  "hotspots": [
+    {
+      "key": "mock-hotspot-0001",
+      "component": "mock-project-alpha:src/main/Hash.java",
+      "project": "mock-project-alpha",
+      "securityCategory": "weak-cryptography",
+      "vulnerabilityProbability": "HIGH",
+      "status": "TO_REVIEW",
+      "line": 23,
+      "message": "Make sure this weak hash algorithm is not used in a sensitive context here.",
+      "author": "dev@example.com",
+      "creationDate": "2026-10-03T09:30:00+0000",
+      "updateDate": "2026-10-03T09:30:00+0000",
+      "textRange": {
+        "startLine": 23,
+        "endLine": 23,
+        "startOffset": 4,
+        "endOffset": 20
+      },
+      "flows": [],
+      "ruleKey": "java:S4790",
+      "messageFormattings": []
+    }
+  ],
+  "components": [
+    {
+      "organization": "mock-org",
+      "key": "mock-project-alpha:src/main/Hash.java",
+      "qualifier": "FIL",
+      "name": "Hash.java",
+      "longName": "src/main/Hash.java",
+      "path": "src/main/Hash.java"
+    }
+  ]
+}

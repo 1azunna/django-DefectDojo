@@ -1,0 +1,16 @@
+{
+  "paging": {
+    "pageIndex": 2,
+    "pageSize": 2,
+    "total": 3
+  },
+  "components": [
+    {
+      "organization": "mock-org",
+      "key": "mock-project-gamma",
+      "qualifier": "TRK",
+      "name": "Gamma Portal",
+      "project": "mock-project-gamma"
+    }
+  ]
+}

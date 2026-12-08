@@ -303,6 +303,38 @@ def validate_github_security_form(cleaned: dict, user=None) -> None:
         raise ValidationError({"location": str(exc)}) from exc
 
 
+def normalize_sonarqube_location(url: str) -> str:
+    """The server root, as Pro stores it; a Location saved before upstream 3.6.0 ended in /api."""
+    return (url or "").strip().rstrip("/").removesuffix("/api").rstrip("/")
+
+
+def validate_sonarqube_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError  # noqa: PLC0415 -- keeps registry import-light
+    from dojo.pro.connectors.fetchers.sonarqube import (  # noqa: PLC0415
+        NEEDS_ORGANIZATION,
+        is_sonarcloud,
+        sonarqube_server,
+    )
+
+    location = cleaned.get("location") or ""
+    try:
+        sonarqube_server(location)
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+    if is_sonarcloud(location) and not (cleaned.get("organization") or "").strip():
+        raise ValidationError({"organization": NEEDS_ORGANIZATION})
+
+
+SONARQUBE_ISSUE_TYPES = (
+    ("VULNERABILITY", _("Security Vulnerabilities")),
+    ("HOTSPOT", _("Security Hotspots")),
+    ("BUG", _("Bugs")),
+    ("CODE_SMELL", _("Code Smells")),
+)
+
+
 BACKSTAGE_ORGANIZATIONS_REFUSED = _("Creating organizations from Backstage systems needs the Add Organization "
                                     "permission, which %(user)s does not have.")
 BACKSTAGE_ATTRIBUTE_NAME = r"^[A-Z][A-Z0-9_]{0,63}$"
@@ -718,6 +750,39 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                         file_name="cloudflare-insights.json"),
         ),
         record_key=KeySpec(_("Zone"), _("A Cloudflare zone, or the account record for insights not tied to a zone.")),
+    ),
+    ConnectorSpec(
+        key="sonarqube",
+        display_name="SonarQube",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.sonarqube.SonarQubeFetcher",
+        location_help=_("The SonarQube server URL, for example https://sonarcloud.io/ or https://sonarqube.example.com/ "
+                        "(no /api)."),
+        normalize_location=normalize_sonarqube_location,
+        validate_form="dojo.pro.connectors.registry.validate_sonarqube_form",
+        secret_help=_("A SonarQube user token (My Account > Security > Generate Token) that can browse the projects, "
+                      "their issues and their security hotspots."),
+        custom_attribute_keys=("COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"),
+        import_fields=(
+            FieldSpec("issue_types", _("Security Issue Types"),
+                      _("What to import from each project: unresolved issues of the chosen types and security "
+                        "hotspots still to review."),
+                      kind="multichoice", choices=SONARQUBE_ISSUE_TYPES, required=True,
+                      default=["VULNERABILITY", "HOTSPOT"]),
+            FieldSpec("organization", _("Organization"),
+                      _("SonarCloud only (required there): the organization key the projects belong to."),
+                      placeholder="my-org"),
+        ),
+        # "default": the key every SonarQube record row got before upstream 3.6.0, so those tests are reimported
+        subtypes=(
+            SubtypeSpec("default", _("SonarQube"), "SonarQube - Connectors Import",
+                        parser="dojo.pro.connectors.parsers.sonarqube.SonarQubeConnectorParser",
+                        empty_report=b"[]", file_name="sonarqube.json"),
+        ),
+        record_key=KeySpec(_("Project Key"), _("The key of the SonarQube project.")),
+        record_key_2=KeySpec(_("Organization"), _("SonarCloud only: overrides the connector's organization."),
+                             required=False),
     ),
     ConnectorSpec(
         key="wiz",

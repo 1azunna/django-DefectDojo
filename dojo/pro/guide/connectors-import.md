@@ -500,7 +500,7 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge). The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube is built (see [SonarQube connector](#sonarqube-connector), "Built as (native, after upstream 3.6.0)"), the other four follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
 
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
@@ -865,7 +865,7 @@ GitLab) are unreachable until this feature ships.
 
 ## SonarQube connector
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge).
+**Retired with the upstream 3.6.0 merge (2026-12-08), rebuilt natively the same day (owner decision 2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` the first build used; the fork does not re-add them. The owner decided to rebuild SonarQube, Black Duck, Bugcrowd, Cobalt.io and Edgescan as native connectors, SonarQube first; the other four stay not available until their slices. Vulners stays dropped. The "Current state", "Build" and "Done when" text below describes the pre-3.6.0 OSS_API build and is kept for history; what exists now is "Built as (native, after upstream 3.6.0)" at the end of this section.
 
 **Pro reference.** Catalog `sonarqube` (finding connector), `scan_type` "SonarQube - Connectors Import",
 `custom_attribute_keys` `["COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"]`. Form: Secret*, Location URL*,
@@ -935,6 +935,51 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
 - `SonarQubeAPI` raises on any unknown extras entry: `HOTSPOT` must never reach `Tool_Configuration.extras`.
 - Issues and hotspots stay in one test per record under `SonarQube API Import`, the scan type the OSS dedupe settings
   cover; Pro's own "SonarQube - Connectors Import" type is not used.
+
+**Built as (native, after upstream 3.6.0).** Commit `feat(pro): SonarQube is a native Pro connector again (owner decision 2026-12-08)`.
+- Spec `registry.SUPPORTED["sonarqube"]`: `Engine.FETCH`, fetcher `dojo.pro.connectors.fetchers.sonarqube.SonarQubeFetcher`,
+  one subtype keyed `"default"` (the key the pre-3.6.0 rows carry) with scan type "SonarQube - Connectors Import"
+  (Pro's) and parser `dojo.pro.connectors.parsers.sonarqube.SonarQubeConnectorParser`. Location is the server root as
+  Pro documents it (`normalize_sonarqube_location` strips a trailing `/` and `/api`); `validate_sonarqube_form` refuses
+  anything but an https URL without user info, query or fragment, and requires Organization on `sonarcloud.io`
+  ("SonarCloud needs the organization key."). Import fields: **Security Issue Types** (`issue_types`, required;
+  Security Vulnerabilities, Security Hotspots, Bugs, Code Smells; default Vulnerabilities + Hotspots) and
+  **Organization**. Minimum Severity is the framework's (default Info). Record key Project Key; key 2 Organization
+  (SonarCloud only, overrides the connector's). Attributes `COMPONENT_KEY`, `ORGANIZATION_KEY`, `COMPONENT_NAME`.
+  The secret is a user token, encrypted and write-only like every connector secret.
+- API (bearer token on every request, through `base.get_json`, so it never follows a redirect off the host):
+  `GET api/authentication/validate` (Discover's credential check: anything but `valid: true` is an AuthError),
+  `GET api/components/search?qualifiers=TRK` (projects as records; check reuses its first page for the visible count),
+  `GET api/issues/search?components=<key>&types=<selected>&resolved=false`, `GET api/hotspots/search?project=<key>&status=TO_REVIEW`,
+  each paged with `p`/`ps` (500) until `paging.total`, plus `organization` when set. Sources (accessed 2026-12-08):
+  https://docs.sonarsource.com/sonarqube-server/latest/extension-guide/web-api/ (bearer scheme),
+  https://docs.sonarsource.com/sonarqube-cloud/advanced-setup/web-api/ (bearer, 429 rate limit), and the web service
+  definitions in https://github.com/SonarSource/sonarqube (`server/sonar-webserver-webapi`, issue/ws and hotspot/ws
+  `SearchAction`: `components` replaced `componentKeys` in 10.2, `project` replaced `projectKey`). Not verified
+  against a live SonarQube; fixtures are doc-derived (`unittests/scans/pro/sonarqube/README.md`).
+- Partial failure, as for every native connector: a page that fails, is not JSON or lacks its list, an auth error, a
+  search over 10,000 results (owner answer VC8: "Select fewer Security Issue Types, or split the project.") or no
+  stored Security Issue Types raises before the import, so the record's test is not reimported and nothing is closed or
+  mitigated. A 429 whose Retry-After is at most 60 s is retried up to twice inside the run's budget; otherwise
+  RateLimited fails the record and defers the rest of the run. Reports go through `ReportBuffer` (50 MB / finding caps).
+- Findings: issue severity BLOCKER/CRITICAL/MAJOR/MINOR/INFO -> Critical/High/Medium/Low/Info, hotspot
+  `vulnerabilityProbability` CRITICAL/HIGH/MEDIUM/LOW -> same, else Info (the removed OSS importer's mapping);
+  `unique_id_from_tool` is the issue key and `hotspot:<key>` (as that importer set them), `vuln_id_from_tool` the rule,
+  `file_path` the component path after `<project>:`, permalinks in References. Dedupe: the Pro block in
+  `settings.dist.py` gives "SonarQube - Connectors Import" `unique_id_from_tool` (hash fields `unique_id_from_tool`)
+  and also gives the retired "SonarQube API Import" scan type `unique_id_from_tool`, so a pre-3.6.0 test is reimported
+  by its keys. Resolved issues and reviewed hotspots drop out of the listing and are mitigated by the reimport.
+- Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; `issue_types` and
+  `organization` lived in the dropped `Tool_Configuration.extras`): edit and sync work again. The edit form leaves a
+  required option the connector never stored unselected, with "Not set for this connector yet: choose a value."
+  (generic in `UpstreamConnectorForm`); a sync before it is chosen fails each record with "Choose the Security Issue
+  Types on the connector's edit page before it can sync." and contacts nobody; a stored `.../api` location works and
+  is saved as the root. The first native sync reimports into the record's existing "SonarQube API Import" test.
+- Not built: rule descriptions (`api/rules/show`, one request per rule; the description carries the message, rule,
+  type, status, impacts and tags instead), branches and pull requests (main branch only), and a separate "Test
+  Connection" button (upstream connectors have none; Discover's credential check runs in Celery).
+- Tests: `unittests/pro/test_connectors_sonarqube.py` (24) and the changed retired-keys check in
+  `unittests/pro/test_connectors_upstream.py`.
 
 ## Wiz connector
 
@@ -1777,7 +1822,7 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
 
 ### Discovery for Bugcrowd and Edgescan
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Bringing any of them back means a native fetcher (`Engine.FETCH`): an open owner question (PROGRESS.md, upstream 3.6.0 merge).
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube is built (see [SonarQube connector](#sonarqube-connector), "Built as (native, after upstream 3.6.0)"), the other four follow in later slices.
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding

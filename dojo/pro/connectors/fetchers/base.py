@@ -153,7 +153,11 @@ class AuthError(FetchError):
 
 class RateLimited(FetchError):  # noqa: N818
 
-    """Quota exhausted: this record fails, the run stops, the rest is deferred."""
+    """Quota exhausted: this record fails, the run stops, the rest is deferred. ``retry_after``: the raw header."""
+
+    def __init__(self, message: str, *, retry_after: str | None = None, **kwargs):
+        super().__init__(message, **kwargs)
+        self.retry_after = retry_after
 
 
 class FeatureDisabled(FetchError):  # noqa: N818
@@ -272,7 +276,7 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
             msg = _("Rate limit exceeded. Retry after %(retry)s.") % {"retry": retry_after}
         else:
             msg = _("Rate limit exceeded.")
-        raise RateLimited(msg, status=resp.status_code, payload=payload)
+        raise RateLimited(msg, status=resp.status_code, payload=payload, retry_after=retry_after)
 
     if resp.status_code >= 400:
         redacted_body, _was_redacted = redact_text(resp.text[:200])

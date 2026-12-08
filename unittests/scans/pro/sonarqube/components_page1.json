@@ -1,0 +1,23 @@
+{
+  "paging": {
+    "pageIndex": 1,
+    "pageSize": 2,
+    "total": 3
+  },
+  "components": [
+    {
+      "organization": "mock-org",
+      "key": "mock-project-alpha",
+      "qualifier": "TRK",
+      "name": "Alpha Service",
+      "project": "mock-project-alpha"
+    },
+    {
+      "organization": "mock-org",
+      "key": "mock-project-beta",
+      "qualifier": "TRK",
+      "name": "Beta Library",
+      "project": "mock-project-beta"
+    }
+  ]
+}
