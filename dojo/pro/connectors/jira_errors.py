@@ -20,10 +20,11 @@ every mode, including ``import_status_from_jira`` (an inbound read).
 
 Reading. ``authorized_errors(user)`` holds the rows of live findings (``Finding_View``), finding groups
 (``Finding_Group_View``) and engagements (``Engagement_View``) the user may view, and the rows tied only to a Jira
-project whose asset (``Product_View``) or engagement (``Engagement_View``) the user may view; archived targets are
-hidden (``dojo.pro.archived``). A project row whose ``JIRA_Project`` was deleted is visible to superusers only.
-``authorized_projects`` is the page's own gate: the errors page answers 404 unless the viewer may see a
-``JIRA_Project`` of that instance and key.
+project the user may see (``visible_projects``: its engagement with ``Engagement_View``, or, for a project with no
+engagement, its asset with ``Product_View``); archived targets are hidden (``dojo.pro.archived``), and so are the rows
+of a ``JIRA_Project`` stamped ``archived_at`` (owner decision 2026-12-08, as on Ticket Routing). A project row whose
+``JIRA_Project`` was deleted is visible to superusers only. ``authorized_projects`` is the page's own gate: the errors
+page answers 404 unless the viewer may see a live (not archived) ``JIRA_Project`` of that instance and key.
 """
 from __future__ import annotations
 
@@ -302,11 +303,14 @@ def authorized_errors(user):
     condition = (Q(finding__in=findings)
                  | (no_finding & Q(finding_group__in=groups))
                  | (no_finding & no_group & Q(engagement__in=engagements))
-                 | (project_only & (Q(jira_project__product__in=products)
+                 # The scope of visible_projects: a project stored with both belongs to its engagement
+                 | (project_only & (Q(jira_project__engagement__isnull=True, jira_project__product__in=products)
                                     | Q(jira_project__engagement__in=engagements))))
     if getattr(user, "is_superuser", False):
         condition |= project_only & Q(jira_project__isnull=True)
-    return JiraPushError.objects.filter(condition)
+    # An archived Jira project hides its errors (a deleted one, jira_project NULL, is decided above)
+    return JiraPushError.objects.filter(condition).filter(
+        Q(jira_project__isnull=True) | Q(jira_project__archived_at__isnull=True))
 
 
 def visible_projects(user):
@@ -323,8 +327,11 @@ def visible_projects(user):
 
 
 def authorized_projects(user, instance, project_key: str):
-    """The live ``JIRA_Project`` rows of ``instance`` and ``project_key`` whose asset or engagement ``user`` sees."""
-    return visible_projects(user).filter(jira_instance=instance, project_key=project_key)
+    """
+    The ``JIRA_Project`` rows of ``instance`` and ``project_key`` whose live asset or engagement ``user`` sees, not
+    stamped archived: an archived project's errors page is the same 404 as an unknown key's.
+    """
+    return visible_projects(user).filter(jira_instance=instance, project_key=project_key, archived_at__isnull=True)
 
 
 def errors_for(instance, project_key: str, user):

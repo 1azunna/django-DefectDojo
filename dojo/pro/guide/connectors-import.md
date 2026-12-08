@@ -2173,7 +2173,26 @@ when enforced) findings.
   and Jira instance pages stay the only editors); no Minimum Severity or Active Findings Only columns (OSS has only
   the global `jira_minimum_severity` and pushes active, and verified when enforced, findings); no Custom Fields or
   Ticket Template views; no keyword search, saved views or Columns picker; one page across instances instead of
-  Pro's per-connector list (`?instance=` narrows it). Rows without a project key are not listed.
+  Pro's per-connector list (`?instance=` narrows it). Rows without a project key are not listed (confirmed by the
+  owner 2026-12-08).
+- **Owner decisions 2026-12-08** (IG:183; PRO-FEATURE-MAP.md "Owner answers (2026-12-08)"):
+  - The Downstream Jira tile no longer lists up to `MAPPINGS_SHOWN = 25` mappings (the constant, the windowed
+    `JIRA_Project` query and the inline table are removed). Under "N Project Configurations" and "N Linked Tickets" it
+    shows "N Issue Tracker Mappings" (distinct project keys of `jira_routing.projects(user)` on that instance, one
+    grouped query for all instances) and "N Errors" (`jira_errors.counts_by_project`, always shown, danger tone above
+    0), both linking to `connections/downstream/jira/all?instance=<id>` (`downstream.Line` gained `url` and `key`,
+    rendered as a link and `data-pro-line`). The page's query count is unchanged (25 for an OSS reader, 22 for a
+    superuser, measured before and after on the same fixture) and no `JIRA_Project` row is loaded.
+  - `jira_errors.authorized_projects` (the errors page gate) requires `archived_at` unset, so an archived project's
+    errors page is the unknown-key 404; `authorized_errors` drops rows whose `jira_project` is archived (rows of a
+    deleted project, `jira_project` NULL, are still decided by the superuser rule), so `errors_for`,
+    `counts_by_project`, the tile, Ticket Routing's Total Errors and the mapping page's count all hide them.
+  - Project-only rows in `authorized_errors` use `Q(jira_project__engagement__isnull=True,
+    jira_project__product__in=...) | Q(jira_project__engagement__in=...)`, the `visible_projects` scope: a project
+    stored with both an asset and an engagement is the engagement's.
+  - Tests: `unittests/pro/test_connectors_jira_routing.py` TicketRoutingDecisionsTest and three more in
+    TicketRoutingRbacTest; the Downstream tile assertions in `test_connectors_jira_errors.py` and
+    `test_connectors_review.py` were rewritten for the summary counts (PROGRESS.md).
 
 ## Two-Way Sync card
 
@@ -2312,7 +2331,10 @@ Jira receiver (two-way sync) are not part of it and stay unbuilt.
   password and its Basic `user:password` value are replaced, and Diagnostics' `redact_text` masks the rest, before
   truncation.
 - **Pages:** the Jira tile on Downstream Connectors gets an "N Errors" line and a Total Errors column on its mapping
-  rows (per instance and project key, the yellow triangle and the count link to the errors page, 0 otherwise); GET
+  rows (per instance and project key, the yellow triangle and the count link to the errors page, 0 otherwise; since
+  the owner decision of 2026-12-08 the tile has no mapping rows: its "N Errors" line links to Ticket Routing, whose
+  Total Errors opens the errors page, and archived Jira projects' errors are hidden, see "Ticket Routing", "Built
+  as"); GET
   `connections/downstream/jira/<int:iid>/mapping/<str:key>/errors` (`pro_connectors_downstream_jira_errors`,
   `dojo.view_jira_instance` as the Downstream page) titled "<key> Issue Tracker Mapping Errors", Pro's six columns,
   25 per page, a message search and Error Type chips. Rows are those of findings (`Finding_View`), finding groups

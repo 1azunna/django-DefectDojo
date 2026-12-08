@@ -42,31 +42,9 @@
                     <p class="italic m-0">{{ item.description }}</p>
                     <ul class="flex flex-col gap-1 text-sm m-0 p-0 list-none">
                         {% for line in item.lines %}
-                            <li class="flex items-center gap-2"{% if line.title %} title="{{ line.title }}"{% endif %}><i class="{{ line.icon }} fa-fw{% if not line.tone %} text-text-muted{% endif %}"{% if line.tone == "ok" %} style="color: var(--dd-ok);"{% elif line.tone == "warn" %} style="color: var(--dd-warn);"{% elif line.tone == "danger" %} style="color: var(--dd-danger);"{% endif %} aria-hidden="true"></i><span>{{ line.text }}</span></li>
+                            <li class="flex items-center gap-2"{% if line.key %} data-pro-line="{{ line.key }}"{% endif %}{% if line.title %} title="{{ line.title }}"{% endif %}><i class="{{ line.icon }} fa-fw{% if not line.tone %} text-text-muted{% endif %}"{% if line.tone == "ok" %} style="color: var(--dd-ok);"{% elif line.tone == "warn" %} style="color: var(--dd-warn);"{% elif line.tone == "danger" %} style="color: var(--dd-danger);"{% endif %} aria-hidden="true"></i>{% if line.url %}<a href="{{ line.url }}">{{ line.text }}</a>{% else %}<span>{{ line.text }}</span>{% endif %}</li>
                         {% endfor %}
                     </ul>
-                    {% if item.mappings %}
-                    <details class="mt-1">
-                        <summary class="cursor-pointer text-sm font-semibold">{% blocktrans count count=item.mappings_total %}{{ count }} Mapping{% plural %}{{ count }} Mappings{% endblocktrans %}</summary>
-                        <div class="dd-table-wrap mt-2">
-                            <table class="dd-table">
-                                <thead><tr><th scope="col">{% trans "Assigned To" %}</th><th scope="col">{% trans "Name" %}</th><th scope="col">{% trans "Jira Project" %}</th><th scope="col">{% trans "Configuration" %}</th><th scope="col" title="{% trans 'Failed pushes to this Jira project key, across every asset and engagement that pushes to it.' %}">{% trans "Total Errors" %}</th></tr></thead>
-                                <tbody>
-                                {% for mapping in item.mappings %}
-                                    <tr>
-                                        <td>{{ mapping.kind }}</td>
-                                        <td><a href="{{ mapping.url }}">{{ mapping.name }}</a></td>
-                                        <td class="font-mono">{{ mapping.project_key|default:"—" }}</td>
-                                        <td>{% if not mapping.enabled %}<span class="dd-tag dd-tag--sm dd-tag--neutral">{% trans "Disabled" %}</span>{% elif mapping.push_all %}{% trans "Automatically Link New and Update Existing Link on Finding Edit" %}{% else %}{% trans "Only Explicitly Publish Changes to Target" %}{% endif %}</td>
-                                        <td data-pro-jira-errors="{{ mapping.project_key }}">{% if mapping.errors and mapping.errors_url %}<a href="{{ mapping.errors_url }}" class="inline-flex items-center gap-1" title="{% trans 'Show the push errors of this Jira project key.' %}"><i class="fa-solid fa-triangle-exclamation" style="color: var(--dd-warn);" aria-hidden="true"></i>{{ mapping.errors }}</a>{% elif mapping.errors_url %}<a href="{{ mapping.errors_url }}">0</a>{% else %}0{% endif %}</td>
-                                    </tr>
-                                {% endfor %}
-                                </tbody>
-                            </table>
-                        </div>
-                        {% if item.mappings_total > item.mappings|length %}<p class="text-sm text-text-muted m-0 mt-1">{% blocktrans with shown=item.mappings|length total=item.mappings_total %}Showing {{ shown }} of {{ total }}.{% endblocktrans %}</p>{% endif %}
-                    </details>
-                    {% endif %}
                 </div>
                 {% if item.menu %}
                 <div class="ml-auto relative" data-pro-menu>

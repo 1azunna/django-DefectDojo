@@ -13,27 +13,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from django.db.models import Count, F, Q, Window
-from django.db.models.functions import RowNumber
+from django.db.models import Count, Q
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
 from dojo.authorization.authorization import user_has_configuration_permission
-from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Issue, JIRA_Project
 from dojo.notifications.models import Notification_Webhooks
-from dojo.pro.archived import live
-from dojo.pro.connectors import jira_errors
+from dojo.pro.connectors import jira_errors, jira_routing
 from dojo.pro.connectors.constants import DOWNSTREAM_CHANGE_PERMISSION
 from dojo.pro.connectors.downstream_registry import BY_TYPE
 from dojo.pro.connectors.models import DownstreamConnector, DownstreamSettings
-from dojo.product.queries import get_authorized_products
 from dojo.system_settings.models import System_Settings
 
 VIEW_PERMISSION = "dojo.view_jira_instance"
 JIRA_CHANGE_PERMISSION = "dojo.change_jira_instance"
 JIRA_DELETE_PERMISSION = "dojo.delete_jira_instance"
-MAPPINGS_SHOWN = 25
 
 TICKETING = _("Ticketing")
 INCIDENT = _("Incident Management")
@@ -94,6 +89,8 @@ class Line:
     icon: str = "fa-solid fa-circle-info"
     tone: str = ""  # "" | ok | warn | danger
     title: object = ""
+    url: str = ""  # the line links here when set
+    key: str = ""  # a stable name for the line (data-pro-line)
 
 
 @dataclass
@@ -111,8 +108,6 @@ class Configured:
     description: object
     lines: list[Line] = field(default_factory=list)
     menu: list[MenuItem] = field(default_factory=list)
-    mappings: list[dict] = field(default_factory=list)
-    mappings_total: int = 0
 
     @property
     def title(self):
@@ -140,35 +135,13 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
     tickets = dict(JIRA_Issue.objects.filter(jira_project__jira_instance__in=instances)
                    .values("jira_project__jira_instance_id").annotate(n=Count("id"))
                    .values_list("jira_project__jira_instance_id", "n"))
-    mappings: dict[int, list[dict]] = {}
-    # Only the assets the viewer may see are named, and at most MAPPINGS_SHOWN rows per instance are loaded.
-    visible = live(get_authorized_products(Permissions.Product_View, user)).order_by().values("id")
-    shown = (JIRA_Project.objects.filter(jira_instance__in=instances)
-             .filter(Q(product__in=visible) | Q(engagement__product__in=visible))
-             .annotate(position=Window(RowNumber(), partition_by=[F("jira_instance_id")], order_by=F("id").asc()))
-             .filter(position__lte=MAPPINGS_SHOWN))
-    # Total Errors: the push errors the viewer may see, per instance and project key (Pro's mapping), in one query
+    # Summary counts only (owner decision 2026-12-08): Ticket Routing lists the mappings. Issue Tracker Mappings are
+    # the project keys of the Jira projects the viewer may see there (jira_routing.projects), in one query.
+    mapping_counts = dict(jira_routing.projects(user).filter(jira_instance__in=instances).order_by()
+                          .values("jira_instance_id").annotate(n=Count("project_key", distinct=True))
+                          .values_list("jira_instance_id", "n"))
+    # Open push errors the viewer may see, per instance and project key, in one query
     error_counts = jira_errors.counts_by_project(user, [instance.id for instance in instances])
-    for project in shown.select_related("product", "engagement__product").order_by("jira_instance_id", "id"):
-        rows = mappings.setdefault(project.jira_instance_id, [])
-        if len(rows) >= MAPPINGS_SHOWN:
-            continue
-        if project.engagement_id:
-            target, kind = project.engagement, _("Engagement")
-            url = reverse("view_engagement", args=[project.engagement_id])
-            name = f"{project.engagement.product.name} / {project.engagement.name}"
-        elif project.product_id:
-            target, kind = project.product, _("Asset")
-            url = reverse("view_product", args=[project.product_id])
-            name = project.product.name
-        else:
-            continue
-        rows.append({"kind": kind, "name": name, "url": url, "project_key": project.project_key,
-                     "push_all": project.push_all_issues, "enabled": project.enabled, "target": target,
-                     "errors": error_counts.get((project.jira_instance_id, project.project_key), 0),
-                     "errors_url": reverse("pro_connectors_downstream_jira_errors",
-                                           args=[project.jira_instance_id, project.project_key])
-                     if project.project_key else ""})
     result = []
     # The permissions the OSS edit_jira and delete_jira pages check
     can_edit = user_has_configuration_permission(user, JIRA_CHANGE_PERMISSION)
@@ -182,19 +155,24 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
                                          "on an asset or an engagement to start pushing.")),
             Line(_plural(n_tickets, _("%(count)s Linked Ticket"), _("%(count)s Linked Tickets")), "fa-solid fa-ticket"),
         ]
+        routing_url = f"{reverse('pro_connectors_downstream_jira_routing')}?instance={instance.id}"
+        n_mappings = mapping_counts.get(instance.id, 0)
+        lines.append(Line(_plural(n_mappings, _("%(count)s Issue Tracker Mapping"),
+                                  _("%(count)s Issue Tracker Mappings")),
+                          "fa-solid fa-route", "",
+                          _("The Jira project keys you can see on this instance. Ticket Routing lists them with "
+                            "their assignments."), url=routing_url, key="mappings"))
         n_errors = sum(n for (instance_id, _key), n in error_counts.items() if instance_id == instance.id)
-        if n_errors:
-            lines.append(Line(_plural(n_errors, _("%(count)s Error"), _("%(count)s Errors")),
-                              "fa-solid fa-triangle-exclamation", "danger",
-                              _("Pushes to this Jira instance failed. Total Errors on each mapping opens them.")))
+        lines.append(Line(_plural(n_errors, _("%(count)s Error"), _("%(count)s Errors")),
+                          "fa-solid fa-triangle-exclamation", "danger" if n_errors else "",
+                          _("Open push errors you can see on this instance. Total Errors on each Ticket Routing "
+                            "mapping opens them."), url=routing_url, key="errors"))
         if not settings.enable_jira:
             lines.insert(0, Line(_("Jira Integration Is Turned Off"), "fa-solid fa-triangle-exclamation", "warn",
                                  _("Enable JIRA integration in System Settings: until then nothing is pushed to "
                                    "this instance.")))
         # Ticket Routing first: Pro's "Manage Configuration" button opens the Jira mappings and assignments
-        menu = [MenuItem(_("Manage Mappings and Assignments"),
-                         f"{reverse('pro_connectors_downstream_jira_routing')}?instance={instance.id}",
-                         "fa-solid fa-diagram-project")]
+        menu = [MenuItem(_("Manage Mappings and Assignments"), routing_url, "fa-solid fa-diagram-project")]
         if can_edit:
             menu.append(MenuItem(_("Edit Configuration"), reverse("edit_jira", args=[instance.id]),
                                  "fa-solid fa-pencil"))
@@ -204,7 +182,7 @@ def _jira(settings: System_Settings, user) -> list[Configured]:
         result.append(Configured(
             entry=ENTRIES["jira"], label=instance.configuration_name or host_of(instance.url) or str(instance.id),
             description=_("Pushes findings to %(host)s as Jira issues.") % {"host": host_of(instance.url)},
-            lines=lines, menu=menu, mappings=mappings.get(instance.id, []), mappings_total=n_projects))
+            lines=lines, menu=menu))
     return result
 
 

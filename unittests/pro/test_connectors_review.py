@@ -13,7 +13,6 @@ from dojo.jira.models import JIRA_Instance, JIRA_Project
 from dojo.models import Development_Environment, Test
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import OperationStatus, OperationType
-from dojo.pro.connectors.downstream import MAPPINGS_SHOWN
 from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector
 from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
@@ -143,7 +142,10 @@ class SecretRetargetReviewTest(ConnectorWorldMixin, DojoTestCase):
 
 class DownstreamMappingScopeReviewTest(ProWorldMixin, DojoTestCase):
 
-    """The Jira card lists which assets push to an instance: only assets the viewer may see, and a bounded page."""
+    """
+    The Jira card counts the mappings (project keys) the viewer may see and lists none (owner decision 2026-12-08:
+    Ticket Routing replaces the inline list); no ``JIRA_Project`` row is loaded however many there are.
+    """
 
     @classmethod
     def setUpTestData(cls):
@@ -159,18 +161,20 @@ class DownstreamMappingScopeReviewTest(ProWorldMixin, DojoTestCase):
         JIRA_Project.objects.create(jira_instance=cls.instance, project_key="BBB", product=cls.asset_b)
 
     def mappings(self, user):
+        """The Issue Tracker Mappings count on the Jira tile."""
         self.client.force_login(user)
         response = self.client.get(reverse("pro_connectors_downstream"))
         self.assertEqual(200, response.status_code)
-        return [m["project_key"] for item in response.context["configured"] for m in item.mappings]
+        return [int(str(line.text).split()[0]) for item in response.context["configured"] for line in item.lines
+                if getattr(line, "key", "") == "mappings"]
 
     def test_mappings_are_scoped_to_the_viewer(self):
-        self.assertEqual(["AAA"], self.mappings(self.reader))
-        self.assertEqual(["AAA", "BBB"], self.mappings(self.admin))
+        self.assertEqual([1], self.mappings(self.reader))
+        self.assertEqual([2], self.mappings(self.admin))
 
     def test_mappings_are_fetched_a_page_at_a_time(self):
         JIRA_Project.objects.bulk_create(JIRA_Project(jira_instance=self.instance, project_key=f"P{i}",
-                                                      product=self.asset_a) for i in range(MAPPINGS_SHOWN + 10))
+                                                      product=self.asset_a) for i in range(35))
         loaded = []
 
         def count(sender, instance, **kwargs):
@@ -178,10 +182,10 @@ class DownstreamMappingScopeReviewTest(ProWorldMixin, DojoTestCase):
 
         post_init.connect(count, sender=JIRA_Project)
         try:
-            self.assertEqual(MAPPINGS_SHOWN, len(self.mappings(self.admin)))
+            self.assertEqual([37], self.mappings(self.admin))
         finally:
             post_init.disconnect(count, sender=JIRA_Project)
-        self.assertLessEqual(len(loaded), MAPPINGS_SHOWN)
+        self.assertEqual([], loaded)
 
 
 class McpVulnerabilityIdReviewTest(ProWorldMixin, DojoTestCase):

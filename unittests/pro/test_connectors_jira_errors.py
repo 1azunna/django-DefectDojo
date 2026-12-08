@@ -4,9 +4,9 @@ Jira push errors (connectors-import.md "Jira push errors", P9 9.5).
 A failed push to Jira is recorded through the two `Pro:` lines in dojo/jira/helper.py (log_jira_alert and
 log_jira_cannot_be_pushed_reason) into pro_connectors.JiraPushError, one row per target and error with an attempt
 count, its message stripped of credentials and bounded; a later successful push (the OSS helper saves the
-JIRA_Issue) clears the target's rows. The rows are shown per Jira instance and project key on the Downstream
-Connectors page (Total Errors) and its errors page, only for the findings, finding groups and engagements the
-viewer can see. Jira is faked at the HTTP transport (requests.Session.send), so the OSS helper and the jira client
+JIRA_Issue) clears the target's rows. The rows are counted per Jira instance on the Downstream Connectors Jira tile
+(its Errors line, linking to Ticket Routing) and listed per Jira instance and project key on the errors page, only for
+the findings, finding groups and engagements the viewer can see. Jira is faked at the HTTP transport (requests.Session.send), so the OSS helper and the jira client
 run for real.
 """
 import base64
@@ -471,12 +471,13 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
                                       "HTTP 400 url: https://acme.example.com/rest/api/2/issue"):
         hooks.jira_push_failed(message, finding, kind="push_failed")
 
-    def total_errors_cell(self, response):
-        """The Total Errors cell of the SEC mapping row the viewer sees on the Downstream Connectors page."""
-        content = response.content.decode()
-        match = re.search(r'data-pro-jira-errors="SEC"[^>]*>(.*?)</td>', content, re.DOTALL)
-        self.assertIsNotNone(match, "no Total Errors cell for SEC")
-        return re.sub(r"<[^>]+>", "", match.group(1)).strip()
+    def tile_errors(self, response):
+        """The open push errors the viewer sees on the instance's Jira tile of the Downstream Connectors page."""
+        tiles = [row for row in response.context["configured"] if row.entry.key == "jira"]
+        self.assertEqual(1, len(tiles), "one Jira tile")
+        lines = [line for line in tiles[0].lines if getattr(line, "key", "") == "errors"]
+        self.assertEqual(1, len(lines), "no errors line on the Jira tile")
+        return int(str(lines[0].text).split()[0])
 
     def test_errors_are_scoped_to_viewable_findings(self):
         visible = self.finding(self.asset_a, "Visible")
@@ -489,7 +490,7 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
         rows = push_error_model().objects
         self.assertEqual([rows.get(finding=visible).id], self.row_ids(response))
         self.assertNotContains(response, "Hidden")
-        self.assertEqual("1", self.total_errors_cell(self.client.get(reverse("pro_connectors_downstream"))))
+        self.assertEqual(1, self.tile_errors(self.client.get(reverse("pro_connectors_downstream"))))
         self.client.force_login(self.admin)
         self.assertEqual(2, len(self.row_ids(self.client.get(self.errors_url()))))
 
@@ -515,7 +516,7 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
         self.client.force_login(self.reader)
         self.assertEqual([push_error_model().objects.get(finding=visible).id],
                          self.row_ids(self.client.get(self.errors_url())))
-        self.assertEqual("1", self.total_errors_cell(self.client.get(reverse("pro_connectors_downstream"))))
+        self.assertEqual(1, self.tile_errors(self.client.get(reverse("pro_connectors_downstream"))))
         self.client.force_login(self.admin)
         self.assertEqual(2, len(self.row_ids(self.client.get(self.errors_url()))))
 
@@ -553,7 +554,7 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
         Finding.objects.filter(id=archived.id).update(archived_at=timezone.now())
         self.assertEqual({rows.get(finding=kept).id, rows.get(engagement=engagement).id},
                          set(self.row_ids(self.client.get(self.errors_url()))))
-        self.assertEqual("2", self.total_errors_cell(self.client.get(reverse("pro_connectors_downstream"))))
+        self.assertEqual(2, self.tile_errors(self.client.get(reverse("pro_connectors_downstream"))))
         # Archiving the engagement hides its own row and its findings' rows
         Engagement.objects.filter(id=engagement.id).update(archived_at=timezone.now())
         self.assertEqual([], self.row_ids(self.client.get(self.errors_url())))
@@ -591,8 +592,9 @@ class JiraPushErrorPagesTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, Jira
         table = self.client.get(self.errors_url())
         self.assertEqual(4, table.context["page"].paginator.count)
         downstream = self.client.get(reverse("pro_connectors_downstream"))
-        self.assertEqual("4", self.total_errors_cell(downstream))
-        self.assertContains(downstream, f'href="{self.errors_url()}"')
+        self.assertEqual(4, self.tile_errors(downstream))
+        # The tile links to Ticket Routing, whose Total Errors opens this page
+        self.assertContains(downstream, f'href="{reverse("pro_connectors_downstream_jira_routing")}?instance={self.instance.id}"')
 
     def test_errors_page_filters_by_message_and_error_type(self):
         vendor = self.finding(self.asset_a, "Vendor")

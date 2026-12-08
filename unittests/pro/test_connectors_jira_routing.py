@@ -11,6 +11,7 @@ import re
 
 from django.contrib.auth.models import Permission
 from django.db import connection
+from django.db.models.signals import post_init
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
@@ -21,6 +22,7 @@ from dojo.authorization.roles_permissions import Permissions
 from dojo.jira.models import JIRA_Instance, JIRA_Project
 from dojo.models import Dojo_User, Engagement, Product, System_Settings
 from dojo.pro import hooks
+from dojo.pro.connectors import jira_errors
 from dojo.pro.rbac.models import Product_Member, Role, RolePermission
 from dojo.pro.shell import services as shell_services
 from unittests.dojo_test_case import DojoTestCase
@@ -32,6 +34,7 @@ from unittests.pro.test_connectors_jira_errors import (
     WRITE_SQL,
     JiraErrorsWorld,
     assert_denied,
+    push_error_model,
 )
 
 ROUTING = "pro_connectors_downstream_jira_routing"
@@ -302,6 +305,152 @@ def tile_menu_urls(response, instance):
     return None
 
 
+def tile_summary(response, instance):
+    """
+    {line key: (count, url)} of the summary lines ("mappings", "errors") on ``instance``'s Jira tile of the Downstream
+    page, or None when it has no tile.
+    """
+    for row in response.context["configured"]:
+        if row.entry.key == "jira" and any(f"?instance={instance.id}" in item.url for item in row.menu):
+            return {line.key: (int(str(line.text).split()[0]), line.url)
+                    for line in row.lines if getattr(line, "key", "") in {"mappings", "errors"}}
+    return None
+
+
+def errors_url(iid, key):
+    return reverse("pro_connectors_downstream_jira_errors", args=[iid, key])
+
+
+def fresh_get(test, user, *urls):
+    """Each URL fetched by ``user`` in a new session, so breadcrumbs an earlier page stored cannot differ."""
+    responses = []
+    for url in urls:
+        test.client.logout()
+        test.client.force_login(user)
+        responses.append(test.client.get(url))
+    return responses
+
+
+class TicketRoutingDecisionsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, RoutingWorld, DojoTestCase):
+
+    """
+    Owner decisions 2026-12-08: the Jira tile summarizes (mappings the viewer can see, open push errors) and links to
+    Ticket Routing instead of listing mappings; archived Jira projects hide their errors page and their errors.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.build_routing()
+
+    def setUp(self):
+        super().setUp()
+        self.enable_jira()
+
+    def downstream(self, user):
+        self.client.force_login(user)
+        response = self.client.get(reverse("pro_connectors_downstream"))
+        self.assertEqual(200, response.status_code)
+        return response
+
+    def test_tile_counts_the_viewers_mappings_and_errors_and_links_to_ticket_routing(self):
+        # OSS pushes a finding through its engagement's Jira project: OPS for A (seen), HID for B (hidden)
+        hooks.jira_push_failed("JiraError HTTP 400", self.finding(self.asset_a, "Visible"), kind="push_failed")
+        hooks.jira_push_failed("JiraError HTTP 400", self.finding(self.asset_b, "Hidden"), kind="push_failed")
+        acme, other = routing_url(instance=self.instance.id), routing_url(instance=self.other.id)
+        response = self.downstream(self.reader)
+        self.assertEqual({"mappings": (2, acme), "errors": (1, acme)}, tile_summary(response, self.instance))
+        self.assertEqual({"mappings": (1, other), "errors": (0, other)}, tile_summary(response, self.other))
+        # Rendered as links to Ticket Routing
+        self.assertContains(response, f'<a href="{acme}">2 Issue Tracker Mappings</a>')
+        self.assertContains(response, f'<a href="{acme}">1 Error</a>')
+        self.assertContains(response, f'<a href="{other}">1 Issue Tracker Mapping</a>')
+        # The superuser also sees B's key HID and its error
+        self.assertEqual({"mappings": (3, acme), "errors": (2, acme)},
+                         tile_summary(self.downstream(self.admin), self.instance))
+
+    def test_tile_lists_no_mapping_and_loads_no_jira_project(self):
+        loaded = []
+
+        def count(sender, instance, **kwargs):
+            loaded.append(instance)
+
+        post_init.connect(count, sender=JIRA_Project)
+        try:
+            response = self.downstream(self.reader)
+        finally:
+            post_init.disconnect(count, sender=JIRA_Project)
+        self.assertEqual([], loaded)
+        content = response.content.decode()
+        for listed in (self.asset_a.name, self.asset_c.name, self.engagement_a.name, "data-pro-jira-errors"):
+            self.assertNotIn(listed, content)
+
+    def test_tile_mapping_count_leaves_out_archived_and_keyless_projects(self):
+        JIRA_Project.objects.filter(id=self.project_other.id).update(archived_at=timezone.now())
+        asset = Product.objects.create(name="Routing Keyless", prod_type=self.asset_a.prod_type, description="k")
+        asset.authorized_users.add(self.reader)
+        JIRA_Project.objects.create(jira_instance=self.instance, project_key="", product=asset, enabled=True)
+        response = self.downstream(self.reader)
+        self.assertEqual(2, tile_summary(response, self.instance)["mappings"][0])
+        self.assertEqual(0, tile_summary(response, self.other)["mappings"][0])
+
+    def test_downstream_query_count_does_not_grow_with_mappings(self):
+        self.client.force_login(self.reader)
+        url = reverse("pro_connectors_downstream")
+        self.client.get(url)  # warm per-process caches
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(200, self.client.get(url).status_code)
+        before = len(queries)
+        for index in range(6):
+            asset = Product.objects.create(name=f"Tile More {index}", prod_type=self.asset_a.prod_type,
+                                           description="m")
+            asset.authorized_users.add(self.reader)
+            JIRA_Project.objects.create(jira_instance=self.instance, project_key=f"T{index}", product=asset)
+            JIRA_Project.objects.create(jira_instance=self.other, project_key=f"U{index}", product=asset)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url)
+        self.assertEqual(8, tile_summary(response, self.instance)["mappings"][0])
+        self.assertEqual(before, len(queries), [query["sql"] for query in queries.captured_queries])
+
+    def test_archived_jira_project_hides_its_errors_page_and_errors(self):
+        # Reader sees asset A's SEC project only; B's SEC project is live and hidden from it
+        # Different codes: the same instance, key and code would be one row (pro_conn_jira_err_unique)
+        hooks.jira_push_failed("JiraError HTTP 503", self.project_a, kind="push_failed")
+        hooks.jira_push_failed("JiraError HTTP 502", self.project_b, kind="push_failed")
+        self.client.force_login(self.reader)
+        self.assertEqual(200, self.client.get(errors_url(self.instance.id, "SEC")).status_code)
+        self.assertEqual({(self.instance.id, "SEC"): 1}, jira_errors.counts_by_project(self.reader, [self.instance.id]))
+        JIRA_Project.objects.filter(id=self.project_a.id).update(archived_at=timezone.now())
+        archived, unknown = fresh_get(self, self.reader, errors_url(self.instance.id, "SEC"),
+                                      errors_url(self.instance.id, "NOPE"))
+        self.client.force_login(self.reader)
+        self.assertEqual((404, 404), (archived.status_code, unknown.status_code))
+        self.assertEqual(per_request_noise_removed(unknown.content.decode()),
+                         per_request_noise_removed(archived.content.decode()))
+        self.assertEqual({}, jira_errors.counts_by_project(self.reader, [self.instance.id]))
+        self.assertEqual(0, tile_summary(self.downstream(self.reader), self.instance)["errors"][0])
+        # The superuser keeps B's live SEC project: its page lists B's row only, and every count agrees
+        self.client.force_login(self.admin)
+        b_row = push_error_model().objects.get(jira_project=self.project_b)
+        response = self.client.get(errors_url(self.instance.id, "SEC"))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([b_row.id], [row.id for row in response.context["page"].object_list])
+        self.assertEqual({(self.instance.id, "SEC"): 1}, jira_errors.counts_by_project(self.admin, [self.instance.id]))
+        self.assertEqual(1, self.client.get(mapping_url(self.instance.id, "SEC")).context["errors"])
+        self.assertEqual(1, tile_summary(self.downstream(self.admin), self.instance)["errors"][0])
+
+    def test_archived_jira_project_hides_its_finding_errors(self):
+        # A finding of asset A pushes through its engagement's project OPS; archiving OPS hides its row everywhere
+        finding = self.finding(self.asset_a, "On OPS")
+        hooks.jira_push_failed("JiraError HTTP 400", finding, kind="push_failed")
+        self.client.force_login(self.admin)
+        self.assertEqual(1, len(self.client.get(errors_url(self.instance.id, "OPS")).context["page"].object_list))
+        JIRA_Project.objects.filter(id=self.project_ops.id).update(archived_at=timezone.now())
+        self.assertEqual(404, self.client.get(errors_url(self.instance.id, "OPS")).status_code)
+        self.assertEqual([], list(jira_errors.authorized_errors(self.admin)))
+        self.assertEqual(0, tile_summary(self.downstream(self.admin), self.instance)["errors"][0])
+        self.assertEqual(1, push_error_model().objects.count())  # hidden, not deleted
+
+
 class TicketRoutingFollowupsTest(PinnedMfaClockMixin, PinnedRulesListenerMixin, RoutingWorld, DojoTestCase):
 
     """Instance id parsing, Jira projects with no instance, credentials never rendered, tile Edit/Delete links."""
@@ -512,6 +661,65 @@ class TicketRoutingRbacTest(RbacShadowMixin, PinnedRulesListenerMixin, JiraError
         self.client.force_login(self.viewer)
         self.assertIn((self.instance.id, "RBD"), rows_of(self.client.get(routing_url())))
         self.assertEqual(200, self.client.get(mapping_url(self.instance.id, "RBD")).status_code)
+        self.assertEqual(200, self.client.get(errors_url(self.instance.id, "RBD")).status_code)
+
+    def asset_only_viewer(self, name):
+        """A user whose custom role on A1 grants Product_View but not Engagement_View."""
+        role = Role.objects.create(name=f"{name} role")
+        RolePermission.objects.create(role=role, permission=Permissions.Product_View)
+        viewer = Dojo_User.objects.create(username=name)
+        viewer.user_permissions.add(Permission.objects.get(codename="view_jira_instance"))
+        Product_Member.objects.create(product=self.a1, user=viewer, role=role)
+        return viewer
+
+    def test_dual_populated_project_errors_need_engagement_view(self):
+        # A project-level error of a row stored with both an asset and an engagement is the engagement's
+        engagement = Engagement.objects.create(name="jrout dual errors", product=self.a1,
+                                               target_start=timezone.now(), target_end=timezone.now())
+        dual = JIRA_Project.objects.create(jira_instance=self.instance, project_key="RBD", product=self.a1,
+                                           engagement=engagement, enabled=True)
+        hooks.jira_push_failed("JiraError HTTP 503", dual, kind="push_failed")
+        row = push_error_model().objects.get(jira_project=dual)
+        viewer = self.asset_only_viewer("jrout-asset-only-dual-errors")
+        self.assertNotIn(row, jira_errors.authorized_errors(viewer))
+        self.assertNotIn((self.instance.id, "RBD"), jira_errors.counts_by_project(viewer, [self.instance.id]))
+        self.client.force_login(viewer)
+        self.assertEqual(0, tile_summary(self.client.get(reverse("pro_connectors_downstream")),
+                                         self.instance)["errors"][0])
+        # The Reader of A1 holds Engagement_View: the errors page lists the row
+        self.client.force_login(self.viewer)
+        response = self.client.get(errors_url(self.instance.id, "RBD"))
+        self.assertEqual(200, response.status_code)
+        self.assertEqual([row.id], [item.id for item in response.context["page"].object_list])
+        self.assertEqual(1, tile_summary(self.client.get(reverse("pro_connectors_downstream")),
+                                         self.instance)["errors"][0])
+
+    def test_tile_counts_follow_rbac(self):
+        hooks.jira_push_failed("JiraError HTTP 400", self.findings[self.a1.pk], kind="push_failed")
+        hooks.jira_push_failed("JiraError HTTP 400", self.findings[self.b1.pk], kind="push_failed")
+        acme = routing_url(instance=self.instance.id)
+        self.client.force_login(self.viewer)  # Reader of A1: RB and RBE, A1's error only
+        self.assertEqual({"mappings": (2, acme), "errors": (1, acme)},
+                         tile_summary(self.client.get(reverse("pro_connectors_downstream")), self.instance))
+        self.client.force_login(self.asset_only_viewer("jrout-asset-only-tile"))  # no Engagement_View: RB only
+        self.assertEqual(1, tile_summary(self.client.get(reverse("pro_connectors_downstream")),
+                                         self.instance)["mappings"][0])
+
+    def test_archived_jira_project_hides_its_errors_page_and_errors(self):
+        project = JIRA_Project.objects.get(jira_instance=self.instance, project_key="RB", product=self.a1)
+        hooks.jira_push_failed("JiraError HTTP 503", project, kind="push_failed")
+        self.client.force_login(self.viewer)
+        self.assertEqual(200, self.client.get(errors_url(self.instance.id, "RB")).status_code)
+        JIRA_Project.objects.filter(id=project.id).update(archived_at=timezone.now())
+        archived, unknown = fresh_get(self, self.viewer, errors_url(self.instance.id, "RB"),
+                                      errors_url(self.instance.id, "NOPE"))
+        self.client.force_login(self.viewer)
+        self.assertEqual((404, 404), (archived.status_code, unknown.status_code))
+        self.assertEqual(per_request_noise_removed(unknown.content.decode()),
+                         per_request_noise_removed(archived.content.decode()))
+        self.assertEqual({}, jira_errors.counts_by_project(self.viewer, [self.instance.id]))
+        self.assertEqual(0, tile_summary(self.client.get(reverse("pro_connectors_downstream")),
+                                         self.instance)["errors"][0])
 
     def test_tile_edit_and_delete_follow_the_oss_jira_permissions(self):
         edit, delete = reverse("edit_jira", args=[self.instance.id]), reverse("delete_jira", args=[self.instance.id])
