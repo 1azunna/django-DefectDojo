@@ -21,6 +21,7 @@ from dojo.pro.identity.constants import (
     SERVICE_TOKEN_KEYWORD,
     SERVICE_TOKEN_RATE_GROUP,
 )
+from dojo.system_settings.behaviour import get_setting as get_behaviour_setting
 from dojo.user.authentication import DojoBasicAuthentication
 
 
@@ -59,7 +60,8 @@ class ServiceUserTokenAuthentication(BaseAuthentication):
       SERVICE_TOKEN_FAILURE_RATE per client address; over the limit every service token from that address gets 429
       before the database is read. A refused token never falls through to another class.
     * An inactive (disabled) service user and an expired token are refused.
-    * While DD_API_TOKENS_ENABLED is off, service tokens are not accepted either.
+    * While API tokens are off for this instance (System Settings, seeded from DD_API_TOKENS_ENABLED), service
+      tokens are not accepted either.
 
     The token is never logged. Refusals answer 403, as OSS token refusals do (SessionAuthentication, listed first,
     has no WWW-Authenticate header).
@@ -69,7 +71,7 @@ class ServiceUserTokenAuthentication(BaseAuthentication):
         parts = get_authorization_header(request).split()
         if len(parts) == 2 and parts[0].lower() == SERVICE_TOKEN_KEYWORD.encode() \
                 and service_users.is_service_token(parts[1].decode("latin-1")):
-            if not getattr(settings, "API_TOKENS_ENABLED", True):
+            if not get_behaviour_setting("API_TOKENS_ENABLED"):
                 return None
             return self.authenticate_token(request, parts[1].decode("latin-1"))
         return None

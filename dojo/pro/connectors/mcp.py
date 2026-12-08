@@ -69,6 +69,7 @@ from dojo.pro.remediation.queries import authorized_actions
 from dojo.pro.remediation.services import OPEN_FINDING_Q
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
+from dojo.system_settings.behaviour import get_setting as get_behaviour_setting
 from dojo.user.authentication import ExpiringTokenAuthentication
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,8 @@ INTERNAL_ERROR = -32603
 
 
 def mcp_enabled() -> bool:
-    return bool(getattr(settings, "API_TOKENS_ENABLED", True)) and McpServiceSettings.load().enabled
+    # API tokens on for this instance: its System Settings, seeded from DD_API_TOKENS_ENABLED (upstream 3.6.0)
+    return bool(get_behaviour_setting("API_TOKENS_ENABLED")) and McpServiceSettings.load().enabled
 
 
 # --------------------------------------------------------------------------------------------------
@@ -839,6 +841,9 @@ class McpTokenAuthentication(ExpiringTokenAuthentication):
     """The REST API token as the last part of the Authorization header: Token, Bearer, Bearer Token or bare."""
 
     def authenticate(self, request):
+        # The same gate as ExpiringTokenAuthentication.authenticate, which this method replaces
+        if not get_behaviour_setting("API_TOKENS_ENABLED"):
+            return None
         header = request.headers.get("Authorization", "").strip()
         if not header:
             return None

@@ -9,7 +9,6 @@ nothing is written. Nothing here logs the request body.
 """
 import json
 
-from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.db.models import Q
 from django.utils import timezone
@@ -24,6 +23,7 @@ from dojo.pro.ai_guardrails import engine
 from dojo.pro.ai_guardrails.constants import AGENT_CLAUDE_CODE, BODY_MAX_BYTES, NAME_MAX_LENGTH, Event
 from dojo.pro.ai_guardrails.models import GuardrailPolicy, GuardrailSettings, PromptEvent
 from dojo.pro.identity.authentication import ServiceUserTokenAuthentication
+from dojo.system_settings.behaviour import get_setting as get_behaviour_setting
 from dojo.user.authentication import ExpiringTokenAuthentication
 
 
@@ -86,9 +86,10 @@ class ClaudeCodeHook(APIView):
     http_method_names = ["post", "options"]
 
     def get_authenticators(self):
-        # A user's API token (only while DD_API_TOKENS_ENABLED) or a service user's token; never the session.
+        # A user's API token (only while API tokens are on in System Settings) or a service user's token; never the
+        # session.
         authenticators = [ServiceUserTokenAuthentication()]
-        if settings.API_TOKENS_ENABLED:
+        if get_behaviour_setting("API_TOKENS_ENABLED"):
             authenticators.append(ExpiringTokenAuthentication())
         return authenticators
 
