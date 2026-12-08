@@ -56,9 +56,13 @@ class LoginSettingsServiceTest(TestCase):
             self.assertTrue(settings_by_key[key].reason)
 
     def test_other_sections_name_their_variables(self):
-        for group in (services.session_settings(), services.protection_settings(), services.api_token_settings()):
+        for group in (services.session_settings(), services.protection_settings()):
             for setting in group:
                 self.assertTrue(setting.env.startswith("DD_"), setting.key)
+        # Kept in System Settings since upstream 3.6.0: the variable only seeded the stored value
+        for setting in services.api_token_settings():
+            self.assertEqual(("", "system_settings"), (setting.env, setting.source), setting.key)
+            self.assertIn("DD_API_TOKEN", setting.reason, setting.key)
 
 
 class ProviderCatalogTest(DojoTestCase):

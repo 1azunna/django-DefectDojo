@@ -28,6 +28,7 @@ from dojo.pro.governance.constants import (
     UsageDimension,
     UsageEventType,
 )
+from dojo.system_settings.behaviour import get_setting as get_behaviour_setting
 
 # ---------------------------------------------------------------------------
 # Usage metering
@@ -234,7 +235,7 @@ class EffectiveSetting:
     display: str
     help: str
     env: str = ""                 # the environment variable that sets it ("" when nothing does)
-    source: str = ""              # "environment" | "default" | "fixed" | "unavailable"
+    source: str = ""              # "environment" | "default" | "system_settings" | "fixed" | "unavailable"
     kind: str = "bool"            # "bool" | "text"
     reason: str = ""              # why it cannot be set here (fixed / unavailable)
 
@@ -261,6 +262,16 @@ def _env_setting(key, label, env, value, help_text, kind="bool", display=None):
         display = (str(_("On")) if value else str(_("Off"))) if kind == "bool" else str(value)
     return EffectiveSetting(key=key, label=label, value=value, display=display, help=help_text, env=env,
                             source=source, kind=kind)
+
+
+def _system_setting(key, label, name, env, help_text, kind="bool", display=None):
+    """A behaviour setting upstream keeps in System Settings (3.6.0): the stored value, first taken from ``env``."""
+    value = get_behaviour_setting(name)
+    if display is None:
+        display = (str(_("On")) if value else str(_("Off"))) if kind == "bool" else str(value)
+    reason = _("Set in System Settings (first taken from %(env)s)") % {"env": env}
+    return EffectiveSetting(key=key, label=label, value=value, display=display, help=help_text,
+                            source="system_settings", kind=kind, reason=reason)
 
 
 def configured_sso_providers():
@@ -469,16 +480,18 @@ def protection_settings():
 
 
 def api_token_settings():
-    expiry = int(getattr(settings, "API_TOKEN_DEFAULT_EXPIRY_DAYS", 0) or 0)
+    # Kept in System Settings since upstream 3.6.0 (#17109); the environment only seeds them
+    expiry = int(get_behaviour_setting("API_TOKEN_DEFAULT_EXPIRY_DAYS") or 0)
     return [
-        _env_setting("api_tokens", _("API Tokens"), "DD_API_TOKENS_ENABLED", bool(settings.API_TOKENS_ENABLED),
-                     _("When on, users can authenticate to the API with a personal token.")),
-        _env_setting("api_token_auth", _("Token Endpoint"), "DD_API_TOKEN_AUTH_ENDPOINT_ENABLED",
-                     bool(settings.API_TOKEN_AUTH_ENDPOINT_ENABLED),
-                     _("When on, /api/v2/api-token-auth/ exchanges a username and password for a token.")),
-        _env_setting("api_token_expiry", _("Default Token Lifetime"), "DD_API_TOKEN_DEFAULT_EXPIRY_DAYS", expiry,
-                     _("How long a newly issued API token stays valid. 0 means tokens do not expire."), kind="text",
-                     display=(f"{expiry} day{'s' if expiry != 1 else ''}" if expiry else str(_("Never expires")))),
+        _system_setting("api_tokens", _("API Tokens"), "API_TOKENS_ENABLED", "DD_API_TOKENS_ENABLED",
+                        _("When on, users can authenticate to the API with a personal token.")),
+        _system_setting("api_token_auth", _("Token Endpoint"), "API_TOKEN_AUTH_ENDPOINT_ENABLED",
+                        "DD_API_TOKEN_AUTH_ENDPOINT_ENABLED",
+                        _("When on, /api/v2/api-token-auth/ exchanges a username and password for a token.")),
+        _system_setting("api_token_expiry", _("Default Token Lifetime"), "API_TOKEN_DEFAULT_EXPIRY_DAYS",
+                        "DD_API_TOKEN_DEFAULT_EXPIRY_DAYS",
+                        _("How long a newly issued API token stays valid. 0 means tokens do not expire."), kind="text",
+                        display=(f"{expiry} day{'s' if expiry != 1 else ''}" if expiry else str(_("Never expires")))),
     ]
 
 

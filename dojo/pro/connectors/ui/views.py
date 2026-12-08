@@ -10,7 +10,6 @@ import json
 import logging
 from urllib.parse import quote
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
@@ -58,6 +57,7 @@ from dojo.pro.mcp_oauth import metadata as mcp_oauth_metadata
 from dojo.pro.mcp_oauth.ui.views import management_context as mcp_oauth_context
 from dojo.product.queries import get_authorized_products
 from dojo.product_type.queries import get_authorized_product_types
+from dojo.system_settings.behaviour import get_setting as get_behaviour_setting
 from dojo.utils import add_breadcrumb
 
 logger = logging.getLogger(__name__)
@@ -612,7 +612,7 @@ def add_findings_options(request):
 # --------------------------------------------------------------------------------------------------
 
 def _optional_url(name):
-    # api_v2_key is routed only while DD_API_TOKENS_ENABLED is on
+    # A route that is not mounted (a missing optional URL) reads as None
     try:
         return reverse(name)
     except NoReverseMatch:
@@ -625,8 +625,8 @@ def external_tools(request):
     """DefectDojo-maintained tools for this instance, from a static registry; no outbound request, no token shown."""
     return render(request, "pro/connectors/external_tools.html", {
         "tools": tool_registry.registered_tools(),
-        # The page reads the setting itself: the api_v2_key route, once loaded, outlives an API_TOKENS_ENABLED change
-        "api_key_url": _optional_url("api_v2_key") if settings.API_TOKENS_ENABLED else None,
+        # API tokens on for this instance: its System Settings, seeded from DD_API_TOKENS_ENABLED (upstream 3.6.0)
+        "api_key_url": _optional_url("api_v2_key") if get_behaviour_setting("API_TOKENS_ENABLED") else None,
         "api_docs_url": _optional_url("swagger-ui_oa3"),
         "placeholder_token": tool_registry.PLACEHOLDER_TOKEN,
         "placeholder_url": tool_registry.PLACEHOLDER_URL,
@@ -689,7 +689,7 @@ def mcp_service(request):
         "mcp_api_url": mcp_oauth_metadata.endpoint("api/v2/mcp/"),
         "has_token": Token.objects.filter(user=request.user).exists(),
         "api_key_url": reverse("api_v2_key"),
-        "tokens_enabled": bool(getattr(settings, "API_TOKENS_ENABLED", True)),
+        "tokens_enabled": bool(get_behaviour_setting("API_TOKENS_ENABLED")),
         "tools": TOOLS,
         "toolsets": _mcp_toolsets(McpServiceSettings.load()),
         "toolset_tools": [{"name": t.name, "description": t.description, "toolset": TOOLSETS[t.toolset],

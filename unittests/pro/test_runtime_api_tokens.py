@@ -19,6 +19,7 @@ from dojo.middleware import SYSTEM_SETTINGS_CACHE_KEY
 from dojo.models import System_Settings
 from dojo.pro.connectors.mcp import McpTokenAuthentication, mcp_enabled
 from dojo.pro.connectors.models import McpServiceSettings
+from dojo.pro.governance import services as governance
 from dojo.pro.identity import service_users
 from unittests.dojo_test_case import DojoTestCase
 from unittests.pro.test_ai_guardrails import HOOK, prompt_event
@@ -103,3 +104,29 @@ class RuntimeApiTokensTest(ProWorldMixin, DojoTestCase):
             self.assertEqual(self.reader.pk, McpTokenAuthentication().authenticate(request)[0].pk)
             set_runtime_tokens(False)
             self.assertIsNone(McpTokenAuthentication().authenticate(request))
+
+    def test_external_tools_and_mcp_pages_follow_the_runtime_setting(self):
+        self.client.force_login(self.admin)
+        with override_settings(API_TOKENS_ENABLED=True):
+            set_runtime_tokens(False)
+            tools = self.client.get(reverse("pro_external_tools"))
+            self.assertIsNone(tools.context["api_key_url"])
+            self.assertFalse(self.client.get(reverse("pro_mcp_service")).context["tokens_enabled"])
+        with override_settings(API_TOKENS_ENABLED=False):
+            set_runtime_tokens(True)
+            self.assertEqual(reverse("api_v2_key"), self.client.get(reverse("pro_external_tools")).context["api_key_url"])
+            self.assertTrue(self.client.get(reverse("pro_mcp_service")).context["tokens_enabled"])
+
+    def test_governance_shows_the_api_token_settings_in_force(self):
+        with override_settings(API_TOKENS_ENABLED=True, API_TOKEN_AUTH_ENDPOINT_ENABLED=True,
+                               API_TOKEN_DEFAULT_EXPIRY_DAYS=0):
+            System_Settings.objects.update(api_tokens_enabled=False, api_token_auth_endpoint_enabled=False,
+                                           api_token_default_expiry_days=30)
+            set_runtime_tokens(False)
+            rows = {row.key: row for row in governance.api_token_settings()}
+        self.assertEqual((False, False, 30), (rows["api_tokens"].value, rows["api_token_auth"].value,
+                                              rows["api_token_expiry"].value))
+        self.assertEqual("30 days", rows["api_token_expiry"].display)
+        for row in rows.values():
+            self.assertEqual(("", "system_settings"), (row.env, row.source), row.key)
+            self.assertIn("System Settings", row.reason, row.key)
