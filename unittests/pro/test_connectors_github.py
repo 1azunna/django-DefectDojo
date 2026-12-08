@@ -796,8 +796,7 @@ class GitHubConnectorsTest(ConnectorWorldMixin, DojoTestCase):
     def test_http_location_fails_connector_check_without_sending_the_token(self):
         connector = self._make_ghas_connector()
         # A row saved before this check existed: the form would refuse it today.
-        tool_config = connector.tool_configuration
-        type(tool_config).objects.filter(pk=tool_config.pk).update(url="http://ghe.example/api/v3")
+        type(connector).objects.filter(pk=connector.pk).update(location="http://ghe.example/api/v3")
         calls = []
 
         def transport(self, method, url, **kwargs):

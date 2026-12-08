@@ -188,11 +188,6 @@
                 {% csrf_token %}
                 <button type="submit" class="dd-btn dd-btn--outlined dd-btn--sm" title="{% blocktrans with tool=display_name %}Fetch assets from {{ tool }} that can be mapped to DefectDojo.{% endblocktrans %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Discover" %}</button>
             </form>
-            {% else %}
-            <span class="dd-btn dd-btn--outlined dd-btn--sm opacity-50 cursor-not-allowed" aria-disabled="true" title="{% blocktrans with tool=display_name %}The open-source {{ tool }} client cannot list projects, so records are added by their key.{% endblocktrans %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> {% trans "Discover" %}</span>
-            {% endif %}
-            {% if spec.engine == "oss_api" %}
-            <button type="button" class="dd-btn dd-btn--primary dd-btn--sm" data-pro-open-dialog="pro-add-record"><i class="fa-solid fa-plus" aria-hidden="true"></i> {% trans "Add Record" %}</button>
             {% endif %}
         </div>
         {% endif %}
@@ -259,7 +254,7 @@
         {% include "pro/connectors/_pager.html" with page=unmapped param="unmapped_page" extra=pager_extra %}
         {% else %}
             <div class="dd-empty"><i class="dd-empty__icon fa-solid fa-object-ungroup" aria-hidden="true"></i><p class="dd-empty__title">{% trans "No unmapped records found." %}</p>
-                <p class="dd-empty__text">{% if spec.engine == "oss_api" %}{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects, or add a record by its key." %}{% elif spec %}{% blocktrans with key=spec.record_key.label|default:"key" %}Add a record by its {{ key }} and map it to an asset to start importing.{% endblocktrans %}{% endif %}{% elif spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects." %}{% endif %}</p>
+                <p class="dd-empty__text">{% if spec.supports_discovery %}{% trans "Run a discovery to list the tool's projects." %}{% endif %}</p>
                 {% if search or selected_states %}<a class="dd-btn dd-btn--text dd-btn--sm" href="{% url 'pro_connectors_upstream_records' cid=connector.id %}">{% trans "Clear Filters" %}</a>{% endif %}</div>
         {% endif %}
     </div>
@@ -334,36 +329,6 @@
     </form>
 </dialog>
 
-{% if spec.engine == "oss_api" %}
-<dialog class="dd-dialog m-auto" id="pro-add-record" aria-labelledby="pro-add-record-title">
-    <form method="post" action="{% url 'pro_connectors_upstream_record_add' cid=connector.id %}">
-        {% csrf_token %}
-        <div class="dd-dialog__header"><h2 class="dd-dialog__title" id="pro-add-record-title">{% trans "Add Record" %}</h2><button type="button" class="dd-btn dd-btn--text dd-btn--icon" data-pro-close-dialog aria-label="{% trans 'Close' %}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
-        <div class="dd-dialog__body flex flex-col gap-4">
-            {% for field in add_form %}
-                {% if field.name == "product" %}
-                    <label class="flex flex-col gap-1"><span class="font-semibold">{{ field.label }}<span style="color: var(--dd-danger);" aria-hidden="true">*</span></span>
-                        <select name="product" class="dd-select" required data-pro-product-select>
-                            <option value="">{% trans "Select Asset Name" %}</option>
-                            {% for product in products %}<option value="{{ product.id }}">{{ product.name }}</option>{% endfor %}
-                        </select>
-                    </label>
-                {% elif field.name == "engagement" %}
-                    <label class="flex flex-col gap-1"><span class="font-semibold">{{ field.label }}</span>
-                        <select name="engagement" class="dd-select">
-                            <option value="">{% trans "Create a connector engagement on the first sync" %}</option>
-                            {% for engagement in engagements %}<option value="{{ engagement.id }}" data-product="{{ engagement.product_id }}">{{ engagement.name }}</option>{% endfor %}
-                        </select>
-                    </label>
-                {% else %}
-                    {% include "pro/connectors/_field.html" %}
-                {% endif %}
-            {% endfor %}
-        </div>
-        <div class="dd-dialog__footer"><button type="button" class="dd-btn dd-btn--outlined" data-pro-close-dialog>{% trans "Cancel" %}</button><button type="submit" class="dd-btn dd-btn--primary">{% trans "Add Record" %}</button></div>
-    </form>
-</dialog>
-{% endif %}
 {% endif %}
 
 {% else %}

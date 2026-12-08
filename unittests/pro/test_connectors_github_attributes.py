@@ -168,7 +168,7 @@ class GitHubAttributeNamesTest(ConnectorWorldMixin, DojoTestCase):
         github = self._connector("github", auto_map=False)
         ghas = self._connector("github-security", organization="test-org", issue_labels="security",
                                default_issue_severity="Medium")
-        cobalt = self.make_connector()
+        other_connector = self.make_connector()
         user_attrs = {"REPO_ID": "401", "FULL_NAME": "alice/my-tool", "DESCRIPTION": "A tool",
                       "HTML_URL": "https://github.com/alice/my-tool", "OWNER": "alice", "OWNER_TYPE": "User",
                       "VISIBILITY": "public", "ARCHIVED": False, "_lifecycle": "production"}
@@ -186,7 +186,7 @@ class GitHubAttributeNamesTest(ConnectorWorldMixin, DojoTestCase):
                                                  attributes=org_attrs),
             "ghas": UpstreamRecord.objects.create(connector=ghas, vendor_id="101", vendor_name="repo-1",
                                                   attributes=ghas_attrs),
-            "other": UpstreamRecord.objects.create(connector=cobalt, vendor_id="x-1", vendor_name="x",
+            "other": UpstreamRecord.objects.create(connector=other_connector, vendor_id="x-1", vendor_name="x",
                                                    attributes=other_attrs),
         }
         originals = {key: dict(record.attributes) for key, record in records.items()}

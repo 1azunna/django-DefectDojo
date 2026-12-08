@@ -465,21 +465,16 @@ class ArchivedBackgroundWorkTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
         self.assertEqual("The finding is archived, so nothing was sent.", str(refused.exception))
 
     def test_a_connector_sync_leaves_records_on_archived_rows_out(self):
-        from dojo.models import Product_API_Scan_Configuration  # noqa: PLC0415 -- test-only import
         from dojo.pro.connectors.constants import RecordState  # noqa: PLC0415 -- test-only import
         from dojo.pro.connectors.models import UpstreamRecord, UpstreamRecordTest  # noqa: PLC0415
         from dojo.pro.connectors.services import syncable_records  # noqa: PLC0415 -- test-only import
         from unittests.pro.test_connectors_upstream import ConnectorWorldMixin  # noqa: PLC0415
 
-        connector = ConnectorWorldMixin.make_connector.__func__(type(self))
-        configs = [Product_API_Scan_Configuration.objects.create(
-            product=product, tool_configuration=connector.tool_configuration, service_key_1=key)
-            for product, key in ((self.asset_a, "a"), (self.asset_b, "b"))]
+        connector = ConnectorWorldMixin.make_connector.__func__(type(self), "cloudflare")
         on_a = UpstreamRecord.objects.create(connector=connector, vendor_id="a", state=RecordState.GOOD,
-                                             product=self.asset_a, engagement=self.test_a.engagement,
-                                             api_scan_configuration=configs[0])
+                                             product=self.asset_a, engagement=self.test_a.engagement)
         on_b = UpstreamRecord.objects.create(connector=connector, vendor_id="b", state=RecordState.GOOD,
-                                             product=self.asset_b, api_scan_configuration=configs[1])
+                                             product=self.asset_b)
         UpstreamRecordTest.objects.create(record=on_b, subtype="default", test=self.test_b)
         self.assertEqual({on_a.id, on_b.id}, set(syncable_records(connector).values_list("id", flat=True)))
         archive.archive(self.admin, ArchiveModel.ENGAGEMENT, [self.test_a.engagement_id], "Closed out")

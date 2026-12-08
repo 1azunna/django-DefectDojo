@@ -45,7 +45,6 @@ from dojo.pro.connectors.constants import (
     RECORD_STATE_TAGS,
     VIEW_PERMISSION,
     DownstreamErrorType,
-    Engine,
     OperationType,
     RecordState,
     RemapMode,
@@ -54,7 +53,7 @@ from dojo.pro.connectors.mcp import TOOLS, TOOLSETS, mcp_enabled, toolset_tools
 from dojo.pro.connectors.models import DownstreamSettings, McpServiceSettings, UpstreamConnector, UpstreamRecord
 from dojo.pro.connectors.queries import connector_operations, connector_records, connector_tiles
 from dojo.pro.connectors.registry import catalog, get_spec
-from dojo.pro.connectors.ui.forms import AddFindingsForm, AddRecordForm, RecordForm, UpstreamConnectorForm
+from dojo.pro.connectors.ui.forms import AddFindingsForm, RecordForm, UpstreamConnectorForm
 from dojo.pro.mcp_oauth import metadata as mcp_oauth_metadata
 from dojo.pro.mcp_oauth.ui.views import management_context as mcp_oauth_context
 from dojo.product.queries import get_authorized_products
@@ -72,7 +71,7 @@ NAME_LIST_LIMIT = 500
 # --------------------------------------------------------------------------------------------------
 
 def _connector_or_404(cid) -> UpstreamConnector:
-    return get_object_or_404(UpstreamConnector.objects.select_related("tool_configuration"), pk=cid)
+    return get_object_or_404(UpstreamConnector, pk=cid)
 
 
 def _editable_products(user):
@@ -232,7 +231,6 @@ def upstream_records(request, cid):
             "unmapped_rows": _record_rows(connector, unmapped),
             "products": products,
             "engagements": _engagement_choices(products, [*mapped.object_list, *unmapped.object_list]),
-            "add_form": AddRecordForm(spec=spec, products=products) if (spec and spec.engine == Engine.OSS_API) else None,
             "record_form": RecordForm(products=products, user=request.user),
         })
     add_breadcrumb(title=_("Upstream Connectors"), url=reverse("pro_connectors_upstream"), top_level=True,
@@ -292,38 +290,6 @@ def upstream_run(request, cid, operation):
                                 "the Operations view when it finishes.")
                      % {"noun": noun, "tool": connector.label})
     return redirect(_records_url(connector, "operations"))
-
-
-@require_POST
-@user_is_configuration_authorized(CHANGE_PERMISSION)
-def upstream_record_add(request, cid):
-    connector = _connector_or_404(cid)
-    spec = get_spec(connector.connector_key)
-    if spec is None or spec.engine in {Engine.FETCH, Engine.ASSETS}:
-        raise Http404
-    form = AddRecordForm(request.POST, spec=spec, products=_editable_products(request.user))
-    if not form.is_valid():
-        for field, errors in form.errors.items():
-            label = form.fields[field].label if field in form.fields else ""
-            messages.error(request, f"{label}: {' '.join(errors)}" if label else " ".join(errors))
-        return redirect(_records_url(connector))
-    data = form.cleaned_data
-    try:
-        new_record = services.add_record(
-            connector,
-            vendor_id=data["vendor_id"],
-            vendor_key_2=data.get("vendor_key_2") or "",
-            vendor_name=data.get("vendor_name") or "",
-            product=data["product"],
-            engagement=data.get("engagement"),
-        )
-        services.finalize(new_record, request.user)
-    except services.ConnectorError as exc:
-        messages.error(request, str(exc))
-    else:
-        messages.success(request, _("Record Added: it is mapped to %(asset)s and syncs with the connector.")
-                         % {"asset": data["product"].name})
-    return redirect(_records_url(connector))
 
 
 @require_POST

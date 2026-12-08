@@ -1,7 +1,6 @@
 """Tests for upstream record remap (Move / Start Fresh), asset creation, and permissions."""
 from __future__ import annotations
 
-import json
 from datetime import time
 from unittest.mock import patch
 
@@ -17,10 +16,9 @@ from dojo.models import (
     Finding,
     Notes,
     Product,
-    Product_API_Scan_Configuration,
     Risk_Acceptance,
     Test,
-    Tool_Configuration,
+    Test_Type,
 )
 from dojo.pro.connectors import services, tasks
 from dojo.pro.connectors.constants import (
@@ -37,11 +35,10 @@ from dojo.pro.connectors.models import (
     UpstreamRecord,
 )
 from dojo.pro.connectors.registry import SUPPORTED, ConnectorSpec, get_spec
-from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FAKE_KEY, FAKE_SCAN_TYPE
 from unittests.pro.test_connectors_framework import FAKE_SPEC, reset_fakes
 from unittests.pro.test_connectors_upstream import (
-    COBALT_SCAN,
     DISPATCH,
     SSRF_CHECK,
     ConnectorWorldMixin,
@@ -54,8 +51,6 @@ def counts():
         UpstreamConnector.objects.count(),
         UpstreamRecord.objects.count(),
         UpstreamOperation.objects.count(),
-        Tool_Configuration.objects.count(),
-        Product_API_Scan_Configuration.objects.count(),
         Engagement.objects.count(),
         Test.objects.count(),
         Finding.objects.count(),
@@ -75,8 +70,12 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         reset_fakes()
         self.addCleanup(reset_fakes)
 
-    def _make_cobalt_connector(self, label="Cobalt Remap"):
-        return self.make_connector("cobalt", label=label)
+    @staticmethod
+    def generic_test_type():
+        return Test_Type.objects.get_or_create(name=FAKE_SCAN_TYPE)[0]
+
+    def _make_generic_connector(self, label="Generic Remap"):
+        return self.make_connector(label=label)
 
     def _make_fetch_connector(self, label="Fetch Remap"):
         data = {
@@ -94,17 +93,16 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             return services.save_connector(FAKE_SPEC, data, user=self.admin)
 
     def _cf7_mapped_record(self, label, vendor_id, *, with_test=True):
-        connector = self._make_cobalt_connector(label)
+        connector = self._make_generic_connector(label)
         record = services.add_record(connector, vendor_id=vendor_id, product=self.asset_a)
         test = None
         if with_test:
-            eng = services._connector_engagement(connector, get_spec("cobalt"), record, self.admin)
+            eng = services._connector_engagement(connector, get_spec(FAKE_KEY), record, self.admin)
             test = Test.objects.create(
                 engagement=eng,
                 test_type=self.test_type,
                 target_start=timezone.now(),
                 target_end=timezone.now(),
-                api_scan_configuration=record.api_scan_configuration,
             )
             record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
         return connector, record, test
@@ -193,7 +191,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(record.engagement_id, record_engagement_id)
 
     def test_cf7_ignore_with_own_engagement_still_works(self):
-        connector = self._make_cobalt_connector("CF7 Ignore")
+        connector = self._make_generic_connector("CF7 Ignore")
         record = services.add_record(connector, vendor_id="cf7-ignore", product=self.asset_a,
                                      engagement=self.test_a.engagement)
         engagement_id = record.engagement_id
@@ -216,10 +214,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
                 op = services.execute_operation(
                     services.request_operation(connector, OperationType.SYNC, user=self.admin))
         else:
-            with patch.object(CobaltAPI, "get_findings", autospec=True,
-                              return_value=json.loads(COBALT_SCAN.read_text())), \
-                    patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                    patch(DISPATCH):
+            with patch(DISPATCH):
                 op = services.execute_operation(
                     services.request_operation(connector, OperationType.SYNC, user=self.admin))
         self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
@@ -363,16 +358,15 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIn(closed.id, [e.id for e in resp.context["engagements"]])
 
     def test_move_carries_test_findings_notes_and_endpoints(self):
-        connector = self._make_cobalt_connector("Move Test 1")
+        connector = self._make_generic_connector("Move Test 1")
         record = services.add_record(connector, vendor_id="rec-1", product=self.asset_a)
-        spec = get_spec("cobalt")
+        spec = get_spec(FAKE_KEY)
         eng = services._connector_engagement(connector, spec, record, self.admin)
         test = Test.objects.create(
             engagement=eng,
-            test_type=self.test_type,
+            test_type=self.generic_test_type(),  # the type the sync reimports
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=record.api_scan_configuration,
         )
         record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
 
@@ -411,8 +405,6 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(test, fg.test)
         self.assertEqual(1, test.finding_set.count())
         self.assertEqual(1, finding.notes.count())
-        self.assertEqual(self.asset_b, record.api_scan_configuration.product)
-        self.assertEqual(record.api_scan_configuration, test.api_scan_configuration)
         self._sync_reimports_into_moved_tests(connector, [test])
 
     def test_move_carries_every_subtype_test(self):
@@ -479,16 +471,15 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             self.assertEqual(RecordState.GOOD, record.state)
 
     def test_move_into_existing_connector_engagement(self):
-        connector = self._make_cobalt_connector("Move Into Existing")
+        connector = self._make_generic_connector("Move Into Existing")
         record = services.add_record(connector, vendor_id="rec-exist-1", product=self.asset_a)
-        spec = get_spec("cobalt")
+        spec = get_spec(FAKE_KEY)
         eng_a = services._connector_engagement(connector, spec, record, self.admin)
         test = Test.objects.create(
             engagement=eng_a,
-            test_type=self.test_type,
+            test_type=self.generic_test_type(),  # the type the sync reimports
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=record.api_scan_configuration,
         )
         record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
 
@@ -504,9 +495,9 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self._sync_reimports_into_moved_tests(connector, [test])
 
     def test_move_refuses_mixed_risk_acceptance(self):
-        connector = self._make_cobalt_connector("Mixed RA")
+        connector = self._make_generic_connector("Mixed RA")
         record = services.add_record(connector, vendor_id="rec-ra-1", product=self.asset_a)
-        spec = get_spec("cobalt")
+        spec = get_spec(FAKE_KEY)
         eng = services._connector_engagement(connector, spec, record, self.admin)
 
         test_1 = Test.objects.create(
@@ -514,7 +505,6 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             test_type=self.test_type,
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=record.api_scan_configuration,
         )
         record.tests.update_or_create(subtype="default", defaults={"test": test_1, "enabled": True})
         test_2 = Test.objects.create(
@@ -537,8 +527,8 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIn("A risk acceptance covers findings of other records", str(cm.exception))
 
     def test_move_removes_empty_old_engagement_but_keeps_one_with_notes(self):
-        connector = self._make_cobalt_connector("Clean Eng")
-        spec = get_spec("cobalt")
+        connector = self._make_generic_connector("Clean Eng")
+        spec = get_spec(FAKE_KEY)
 
         # 1. Empty engagement is removed after move
         rec1 = services.add_record(connector, vendor_id="rec-clean-1", product=self.asset_a)
@@ -549,7 +539,6 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             test_type=self.test_type,
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=rec1.api_scan_configuration,
         )
         rec1.tests.update_or_create(subtype="default", defaults={"test": test1, "enabled": True})
         # Pre-create target engagement on asset_b so tests move out of eng1, leaving it empty to be cleaned up
@@ -566,7 +555,6 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             test_type=self.test_type,
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=rec2.api_scan_configuration,
         )
         rec2.tests.update_or_create(subtype="default", defaults={"test": test2, "enabled": True})
         note = Notes.objects.create(entry="Important engagement note", author=self.admin)
@@ -577,8 +565,8 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertTrue(Engagement.objects.filter(id=eng2_id).exists())
 
     def test_start_fresh_closes_old_findings_with_a_note(self):
-        connector = self._make_cobalt_connector("Start Fresh")
-        spec = get_spec("cobalt")
+        connector = self._make_generic_connector("Start Fresh")
+        spec = get_spec(FAKE_KEY)
         record = services.add_record(connector, vendor_id="rec-fresh-1", product=self.asset_a)
         eng = services._connector_engagement(connector, spec, record, self.admin)
         test = Test.objects.create(
@@ -586,7 +574,6 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
             test_type=self.test_type,
             target_start=timezone.now(),
             target_end=timezone.now(),
-            api_scan_configuration=record.api_scan_configuration,
         )
         record.tests.update_or_create(subtype="default", defaults={"test": test, "enabled": True})
 
@@ -618,7 +605,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertFalse(record.tests.filter(test__isnull=False).exists())
 
     def test_remap_requires_edit_on_both_assets(self):
-        connector = self._make_cobalt_connector("Permissions Test")
+        connector = self._make_generic_connector("Permissions Test")
         perm = Permission.objects.get(codename="change_upstreamconnector")
         self.reader.user_permissions.add(perm)
         record_b = services.add_record(connector, vendor_id="rec-perm-b", product=self.asset_b)
@@ -643,7 +630,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(self.asset_a, record_a.product)
 
     def test_create_asset_requires_add_product_on_organization(self):
-        connector = self._make_cobalt_connector("Create Asset Perms")
+        connector = self._make_generic_connector("Create Asset Perms")
         # Reader does not have Product_Type_Add_Product on prod_type
         with self.assertRaises(services.ConnectorError) as cm:
             services.create_asset(name="Forbidden Asset", organization=self.prod_type, user=self.reader, connector=connector)
@@ -656,7 +643,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIn("Created by the", p.description)
 
     def test_get_records_page_has_no_writes(self):
-        connector = self._make_cobalt_connector("Read Only Check")
+        connector = self._make_generic_connector("Read Only Check")
         services.add_record(connector, vendor_id="rec-ro-1", product=self.asset_a)
         self.client.force_login(self.admin)
         before = counts()
@@ -665,7 +652,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(before, counts())
 
     def test_upstream_record_edit_permissions(self):
-        connector = self._make_cobalt_connector("Edit Perms")
+        connector = self._make_generic_connector("Edit Perms")
         record = services.add_record(connector, vendor_id="rec-perm-1", product=self.asset_a)
 
         # User without change permission gets denied
@@ -687,7 +674,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(self.asset_b, record.product)
 
     def test_remap_record_refused_during_running_sync(self):
-        connector = self._make_cobalt_connector("Sync Running")
+        connector = self._make_generic_connector("Sync Running")
         record = services.add_record(connector, vendor_id="rec-sync-1", product=self.asset_a)
         # Create a RUNNING sync operation
         UpstreamOperation.objects.create(
@@ -714,7 +701,7 @@ class ConnectorsRemapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(self.asset_a, record.product)
 
     def test_refused_remap_to_a_new_asset_leaves_no_orphan_asset(self):
-        connector = self._make_cobalt_connector("Orphan Asset")
+        connector = self._make_generic_connector("Orphan Asset")
         record = services.add_record(connector, vendor_id="rec-orphan-1", product=self.asset_a)
         UpstreamOperation.objects.create(
             connector=connector,

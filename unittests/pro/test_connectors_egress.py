@@ -34,6 +34,7 @@ from dojo.pro.connectors.constants import OperationStatus, OperationType
 from dojo.pro.connectors.models import UpstreamRecord
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FAKE_KEY, FakeFetcher
 from unittests.pro.test_connectors_upstream import ConnectorWorldMixin
 
 PUBLIC_IP = "93.184.216.34"
@@ -245,8 +246,9 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         for ip in ("10.20.0.5", "192.168.1.1", "172.16.0.1", "100.64.0.1", "fd00::1"):
             self.assertFalse(empty.allows("sonar.corp.example", ip), ip)
         self.assertTrue(empty.allows("sonar.example.com", PUBLIC_IP))
-        connector = self.make_connector("sonarqube", label="Sonar Private",
-                                        location="http://sonar.corp.example/api", issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Private",
+                                        location="http://sonar.corp.example/api")
+        FakeFetcher.http_path = "/components/search"
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
         op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.FAILED, op.status)
@@ -256,11 +258,12 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
 
     @override_settings(PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS=["10.20.0.0/16"])
     def test_allowlisted_private_address_is_accepted(self):
-        # The OSS SonarQube client builds its own requests.Session inside enforce(): it connects to the vetted address
+        # The fetcher builds its own requests.Session inside enforce(): it connects to the vetted address
         self.dns["sonar.corp.example"] = ["10.20.0.5"]
         self.served.add(("10.20.0.5", 80))
-        connector = self.make_connector("sonarqube", label="Sonar Private",
-                                        location="http://sonar.corp.example/api", issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Private",
+                                        location="http://sonar.corp.example/api")
+        FakeFetcher.http_path = "/components/search"
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
         op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
@@ -363,8 +366,7 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         # Native fetchers get services.fetch_context's session: pinned, and allowing the listed private hosts
         self.dns["gitlab.corp.example"] = ["10.4.4.4"]
         self.dns["other.example"] = ["10.5.5.5"]
-        connector = self.make_connector("sonarqube", label="Sonar Ctx", location="https://sonar.example.com/api",
-                                        issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Ctx", location="https://sonar.example.com/api")
         session = services.fetch_context(connector, services.spec_for(connector)).session
         with self.assertRaises(requests.ConnectionError):
             session.get("http://gitlab.corp.example/api/v4/projects", timeout=5)
@@ -373,10 +375,11 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         self.assert_refused(session.get, "http://other.example/", timeout=5)
 
     def test_dns_change_after_the_location_check_fails_the_operation(self):
-        # The pre-flight check sees a public address; the OSS client's own connection then resolves to a private one
+        # The pre-flight check sees a public address; the fetcher's own connection then resolves to a private one
         self.dns["sonar.example.com"] = [[PUBLIC_IP], ["10.9.9.9"]]
-        connector = self.make_connector("sonarqube", label="Sonar Rebind",
-                                        location="http://sonar.example.com/api", issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Rebind",
+                                        location="http://sonar.example.com/api")
+        FakeFetcher.http_path = "/components/search"
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
         op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.FAILED, op.status)
@@ -390,8 +393,9 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
         self.dns["internal.example"] = ["10.1.2.3"]
         self.served.add((PUBLIC_IP, 80))
         self.server.redirect_to = "http://internal.example/"
-        connector = self.make_connector("sonarqube", label="Sonar Redirect",
-                                        location="http://sonar.example.com/api", issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Redirect",
+                                        location="http://sonar.example.com/api")
+        FakeFetcher.http_path = "/components/search"
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
         op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.FAILED, op.status)
@@ -537,8 +541,9 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
 
     def test_malformed_entry_fails_the_operation_naming_it(self):
         self.dns["sonar.example.com"] = [PUBLIC_IP]
-        connector = self.make_connector("sonarqube", label="Sonar Bad Config",
-                                        location="http://sonar.example.com/api", issue_types=["VULNERABILITY"])
+        connector = self.make_connector(label="Sonar Bad Config",
+                                        location="http://sonar.example.com/api")
+        FakeFetcher.http_path = "/components/search"
         for overrides, entry in (
                 ({"PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS": ["10.0.0.0/8", "10.0.0.1/33"]}, "10.0.0.1/33"),
                 ({"PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS": ["10.0.0.1/8"]}, "10.0.0.1/8"),
@@ -556,13 +561,13 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
                 # The page still renders; it names the entry (page loads may fetch OSS's own message, so connects
                 # are not checked past this point)
                 self.client.force_login(self.admin)
-                response = self.client.get(reverse("pro_connectors_upstream_new", args=["sonarqube"]))
+                response = self.client.get(reverse("pro_connectors_upstream_new", args=[FAKE_KEY]))
                 self.assertEqual(200, response.status_code)
                 self.assertIn(repr(entry), response.context["egress_note"]["error"])
 
     def test_form_note_names_hosts_and_networks(self):
         self.client.force_login(self.admin)
-        url = reverse("pro_connectors_upstream_new", args=["sonarqube"])
+        url = reverse("pro_connectors_upstream_new", args=[FAKE_KEY])
         response = self.client.get(url)
         self.assertIsNone(response.context["egress_note"])
         self.assertNotContains(response, "data-egress-note")
@@ -570,8 +575,7 @@ class EgressPolicyTest(EgressNetworkMixin, ConnectorWorldMixin, DojoTestCase):
                                PRO_CONNECTORS_ALLOWED_PRIVATE_NETWORKS=["10.20.0.0/16"]):
             response = self.client.get(url)
             edit = self.client.get(reverse("pro_connectors_upstream_edit", args=[
-                self.make_connector("sonarqube", label="Sonar Note", location="https://sonar.example.com/api",
-                                    issue_types=["VULNERABILITY"]).id]))
+                self.make_connector(label="Sonar Note", location="https://sonar.example.com/api").id]))
         self.assertEqual({"hosts": ["sonar.corp.example", "*.build.example"], "networks": ["10.20.0.0/16"]},
                          response.context["egress_note"])
         for page in (response, edit):

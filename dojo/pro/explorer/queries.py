@@ -349,7 +349,7 @@ def connectors_by_product(product_ids):
     if record is None or not product_ids:
         return result
     rows = (record.objects.filter(product_id__in=product_ids)
-            .values_list("product_id", "connector__tool_configuration__name").distinct().order_by("product_id", "connector__tool_configuration__name"))
+            .values_list("product_id", "connector__label").distinct().order_by("product_id", "connector__label"))
     for product_id, name in rows:
         result.setdefault(product_id, []).append(name)
     return result
@@ -370,9 +370,9 @@ def needs_attention_summary(user):
     record = _connector_record_model()
     if record is not None:
         by_connector = list(record.objects.filter(product__in=flagged.values("id"))
-                            .values("connector_id", "connector__tool_configuration__name")
+                            .values("connector_id", "connector__label")
                             .annotate(count=Count("product_id", distinct=True))
-                            .order_by("connector__tool_configuration__name"))
+                            .order_by("connector__label"))
     by_field = {field: counts.get(f"missing_{field}", 0) for field in PRIORITY_FIELDS}
     return {
         "total": counts["total"],
@@ -382,7 +382,7 @@ def needs_attention_summary(user):
         "by_field": by_field,
         "by_organization": [{"id": row["prod_type_id"], "name": row["prod_type__name"], "count": row["count"]}
                             for row in by_organization],
-        "by_connector": [{"id": row["connector_id"], "name": row["connector__tool_configuration__name"],
+        "by_connector": [{"id": row["connector_id"], "name": row["connector__label"],
                           "count": row["count"]} for row in by_connector],
     }
 

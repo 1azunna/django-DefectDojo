@@ -76,7 +76,7 @@ def _manager_or_403(user):
 
 def _visible_source_or_404(user, pk):
     """The source, only through what ``user`` may see: a hidden or unknown id is the same 404."""
-    source = (queries.visible_sources(user).select_related("connector__tool_configuration", "rule", "product")
+    source = (queries.visible_sources(user).select_related("connector", "rule", "product")
               .filter(pk=pk).first())
     if source is None:
         raise Http404

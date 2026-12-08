@@ -13,7 +13,6 @@ transaction or the next handler.
 
 The module also hosts context-scoped controls:
 - ``import_in_progress()``: signals skip per-save work while an importer writes findings.
-- ``strict_api_pull()`` / ``api_pull_is_strict()``: connector syncs raise on partial failures.
 
 ``record_parser_extras`` is the importers' second call site: it keeps what a parser reported beyond the Finding's
 own fields (``unsaved_reachability``, and the container images among ``unsaved_locations``, which OSS drops) on the
@@ -33,7 +32,6 @@ unchanged; with no handler registered it returns at once.
 (Imports Follow Renames and Moves): the resolver an app registered (``register_import_name_resolver``; the hierarchy
 app's ``identity.follow_renames_and_moves``) may rewrite the import's names to current ones before any lookup.
 """
-import contextlib
 import contextvars
 import logging
 from collections.abc import Callable
@@ -62,26 +60,6 @@ def unmark_import_in_progress(token: contextvars.Token) -> None:
 
 def import_in_progress() -> bool:
     return _import_in_progress.get()
-
-
-# Set during upstream connector syncs so API pulls raise on partial failures instead of
-# silently continuing and closing unreturned findings.
-_strict_api_pull = contextvars.ContextVar("pro_strict_api_pull", default=False)
-
-
-@contextlib.contextmanager
-def strict_api_pull():
-    """Context manager setting strict API pull mode for the duration of the block."""
-    token = _strict_api_pull.set(True)
-    try:
-        yield
-    finally:
-        _strict_api_pull.reset(token)
-
-
-def api_pull_is_strict() -> bool:
-    """Return whether strict API pull mode is currently enabled."""
-    return _strict_api_pull.get()
 
 
 @dataclass(frozen=True)

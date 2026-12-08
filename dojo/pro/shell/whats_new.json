@@ -10,7 +10,7 @@
     },
     {
       "area": "Connectors",
-      "text": "Upstream connectors pull findings and assets from GitHub, GitLab, SonarQube, Wiz, Google Cloud, Cloudflare and Backstage on a schedule. Each connection has a records page, records can be moved to another asset, and a sync that fails part way never closes findings.",
+      "text": "Upstream connectors pull findings and assets from GitHub, GitLab, Wiz, Google Cloud, Cloudflare and Backstage on a schedule. Each connection has a records page, records can be moved to another asset, and a sync that fails part way never closes findings.",
       "nav_key": "upstream"
     },
     {

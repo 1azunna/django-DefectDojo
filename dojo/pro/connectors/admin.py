@@ -20,10 +20,10 @@ from dojo.pro.connectors.models import (
 @admin.register(UpstreamConnector)
 class UpstreamConnectorAdmin(admin.ModelAdmin):
     # The encrypted secret is not editable and never listed; it is set through the connector form only.
-    list_display = ("id", "connector_key", "tool_configuration", "enabled", "sync_interval_hours", "updated")
+    list_display = ("id", "connector_key", "label", "enabled", "sync_interval_hours", "updated")
     list_filter = ("connector_key", "enabled")
     exclude = ("secret",)
-    raw_id_fields = ("tool_configuration", "created_by")
+    raw_id_fields = ("created_by",)
 
 
 class UpstreamRecordTestInline(admin.TabularInline):
@@ -36,7 +36,7 @@ class UpstreamRecordTestInline(admin.TabularInline):
 class UpstreamRecordAdmin(admin.ModelAdmin):
     list_display = ("id", "connector", "vendor_id", "vendor_key_2", "vendor_name", "kind", "state", "product")
     list_filter = ("kind", "state")
-    raw_id_fields = ("connector", "product", "engagement", "api_scan_configuration")
+    raw_id_fields = ("connector", "product", "engagement")
     inlines = (UpstreamRecordTestInline,)
 
 

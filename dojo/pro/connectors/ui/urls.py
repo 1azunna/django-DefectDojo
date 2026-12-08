@@ -13,8 +13,6 @@ urlpatterns = [
          name="pro_connectors_upstream_apply_subtype_defaults"),
     path("connections/upstream/<int:cid>/run/<slug:operation>", views.upstream_run,
          name="pro_connectors_upstream_run"),
-    path("connections/upstream/<int:cid>/records/add", views.upstream_record_add,
-         name="pro_connectors_upstream_record_add"),
     path("connections/upstream/<int:cid>/records/<int:rid>/edit", views.upstream_record_edit,
          name="pro_connectors_upstream_record_edit"),
     path("connections/upstream/<int:cid>/records/<int:rid>/subtypes/<slug:subtype>",

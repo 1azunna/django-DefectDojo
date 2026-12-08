@@ -46,7 +46,7 @@
                         {% if can_change and tile.spec %}<a class="dd-menu__item" role="menuitem" href="{% url 'pro_connectors_upstream_edit' cid=connector.id %}"><i class="fa-solid fa-pencil" aria-hidden="true"></i>{% trans "Edit Configuration" %}</a>{% endif %}
                         {% if can_delete %}
                         <div class="dd-menu__sep" role="separator"></div>
-                        <form method="post" action="{% url 'pro_connectors_upstream_delete' cid=connector.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this configuration? Its records and API scan configurations are deleted; findings already imported are kept.' %}">
+                        <form method="post" action="{% url 'pro_connectors_upstream_delete' cid=connector.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this configuration? Its records are deleted; findings already imported are kept.' %}">
                             {% csrf_token %}
                             <button type="submit" class="dd-menu__item dd-menu__item--danger" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>{% trans "Delete Configuration" %}</button>
                         </form>

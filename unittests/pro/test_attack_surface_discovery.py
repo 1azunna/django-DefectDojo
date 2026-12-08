@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from dojo.location.models import LocationProductReference
 from dojo.location.status import ProductLocationStatus
-from dojo.models import Dojo_User, Product, Product_Type, Test_Type, Tool_Configuration, Tool_Type
+from dojo.models import Dojo_User, Product, Product_Type, Test_Type
 from dojo.pro.attack_surface import ai
 from dojo.pro.attack_surface.models import Certificate, CertificateAsset, CertificateFinding
 from dojo.pro.connectors.constants import RecordKind, RecordState
@@ -103,10 +103,8 @@ class DiscoveryWorld(AttackSurfaceWorld):
 
     @classmethod
     def connector(cls, key):
-        tool_type, _ = Tool_Type.objects.get_or_create(name=f"AS4 {key}")
-        configuration = Tool_Configuration.objects.create(name=f"AS4 {key} connector", tool_type=tool_type,
-                                                          url="https://tool.example.com")
-        return UpstreamConnector.objects.create(tool_configuration=configuration, connector_key=key)
+        return UpstreamConnector.objects.create(label=f"AS4 {key} connector", location="https://tool.example.com",
+                                                connector_key=key)
 
     @classmethod
     def cloud_record(cls, connector, project, product, *, kind=RecordKind.PROJECT, state=RecordState.GOOD,

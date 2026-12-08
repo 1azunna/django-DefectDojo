@@ -245,18 +245,15 @@ class SuggestionRulesTest(SuggestionMixin, DojoTestCase):
     def test_unmapped_records_per_connector_for_superusers(self):
         from dojo.pro.connectors.constants import RecordState  # noqa: PLC0415 -- test-only import
         from dojo.pro.connectors.models import UpstreamConnector, UpstreamRecord  # noqa: PLC0415 -- test-only import
-        from dojo.tool_config.models import Tool_Configuration  # noqa: PLC0415 -- test-only import
-        from dojo.tool_type.models import Tool_Type  # noqa: PLC0415 -- test-only import
 
-        tool = Tool_Configuration.objects.create(name="AH Cobalt", tool_type=Tool_Type.objects.create(name="AH Tool"),
-                                                 url="https://tool.example.com")
-        connector = UpstreamConnector.objects.create(tool_configuration=tool, connector_key="cobalt")
+        connector = UpstreamConnector.objects.create(label="AH Cloudflare", location="https://tool.example.com",
+                                                     connector_key="cloudflare")
         for i, state in enumerate((RecordState.NEW, RecordState.NEW, RecordState.GOOD)):
             UpstreamRecord.objects.create(connector=connector, vendor_id=f"v{i}", vendor_name=f"AH record {i}",
                                           state=state)
         self.run_checks("connector_config", connector.id)
         suggestion = self.one("h17", None)
-        self.assertEqual(("unmapped_records", "connector_config", connector.id, 2, {"connector_name": "AH Cobalt",
+        self.assertEqual(("unmapped_records", "connector_config", connector.id, 2, {"connector_name": "AH Cloudflare",
                                                                                      "count": 2}),
                          (suggestion.kind, suggestion.scope_type, suggestion.scope_id, suggestion.assets_affected,
                           suggestion.params))

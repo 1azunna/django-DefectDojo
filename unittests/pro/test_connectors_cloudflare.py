@@ -346,9 +346,8 @@ class CloudflareConnectorTest(ConnectorWorldMixin, DojoTestCase):
         for location in ("https://api.cloudflare.example.com/client/v4", "https://user:pass@api.cloudflare.com/client/v4",
                          "http://api.cloudflare.com/client/v4", "https://api.cloudflare.com/client/v4?x=1"):
             with self.subTest(location):
-                tool = connector.tool_configuration
-                tool.url = location
-                tool.save()
+                connector.location = location
+                connector.save(update_fields=["location"])
                 fake = CloudflareFake([])
                 op = self.run_operation(connector, OperationType.DISCOVER, fake)
                 self.assertEqual(op.status, OperationStatus.FAILED)

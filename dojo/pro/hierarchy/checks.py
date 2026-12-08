@@ -816,7 +816,7 @@ def run(run_id):
                              deadline):
                     result["organizations_checked"] += 1
         if run.scope_type in {ScopeType.INSTANCE, ScopeType.CONNECTOR_CONFIG}:
-            connectors = UpstreamConnector.objects.select_related("tool_configuration").order_by("id")
+            connectors = UpstreamConnector.objects.order_by("id")
             if run.scope_type == ScopeType.CONNECTOR_CONFIG:
                 connectors = connectors.filter(id=run.scope_id)
             connectors = list(connectors[:MAX_RUN_CONNECTORS + 1])

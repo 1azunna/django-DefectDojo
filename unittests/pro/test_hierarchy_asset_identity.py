@@ -482,7 +482,7 @@ class ConnectorAutoMapIdentityTest(FreshSwitchMixin, ConnectorWorldMixin, DojoTe
     @classmethod
     def setUpTestData(cls):
         cls.build_world()
-        cls.connector = cls.make_connector("cobalt", label="Ident Automap", auto_map=True,
+        cls.connector = cls.make_connector(label="Ident Automap", auto_map=True,
                                            auto_map_organization=cls.prod_type)
         cls.old_name = cls.asset_a.name
         rename(cls.asset_a, "Pro Asset A Renamed")

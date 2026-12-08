@@ -12,10 +12,10 @@ from dojo.models import Dojo_User, Product, Product_Type
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import OperationStatus, OperationType, RecordState
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamRecord
-from dojo.pro.connectors.registry import get_spec
+from dojo.pro.connectors.registry import DiscoveredRecord, get_spec
 from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
-from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FAKE_KEY, FakeFetcher
 from unittests.pro.test_connectors_upstream import (
     SECRET,
     SSRF_CHECK,
@@ -23,11 +23,11 @@ from unittests.pro.test_connectors_upstream import (
 )
 
 
-def _cobalt_post_data(**overrides):
+def _post_data(**overrides):
     data = {
-        "label": "Cobalt Automap Form",
+        "label": "Automap Form",
         "secret": SECRET,
-        "location": "https://api.cobalt.io",
+        "location": "https://tool.example.com",
         "minimum_severity": "Info",
         "enabled": "on",
         "auto_map": "on",
@@ -50,7 +50,7 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
     def setUpTestData(cls):
         cls.build_world()
         cls.connector = cls.make_connector(
-            "cobalt",
+            FAKE_KEY,
             label="Cobalt Automap",
             auto_map=True,
             auto_map_organization=cls.prod_type,
@@ -63,10 +63,9 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.addCleanup(self.ssrf_patcher.stop)
 
     def test_discovery_maps_by_name(self):
-        assets = [{"resource": {"id": "asset-alpha", "title": self.asset_a.name.lower()}}]
+        FakeFetcher.records = [DiscoveredRecord("asset-alpha", self.asset_a.name.lower())]
         op = services.request_operation(self.connector, OperationType.DISCOVER, user=self.admin)
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets):
-            op = services.execute_operation(op.id)
+        op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         self.assertEqual(1, (op.summary or {}).get("matched"))
@@ -78,10 +77,9 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIsNotNone(rec.mapped_at)
 
     def test_discovery_creates_asset_in_configured_organization(self):
-        assets = [{"resource": {"id": "asset-brand-new", "title": "Brand New Microservice"}}]
+        FakeFetcher.records = [DiscoveredRecord("asset-brand-new", "Brand New Microservice")]
         op = services.request_operation(self.connector, OperationType.DISCOVER, user=self.admin)
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets):
-            op = services.execute_operation(op.id)
+        op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         self.assertEqual(1, (op.summary or {}).get("created"))
@@ -89,7 +87,7 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
 
         prod = Product.objects.get(name="Brand New Microservice")
         self.assertEqual(self.prod_type.id, prod.prod_type_id)
-        expected_desc = f'Created by the Cobalt.io upstream connector "{self.connector.label}".'
+        expected_desc = f'Created by the Test Tool upstream connector "{self.connector.label}".'
         self.assertEqual(expected_desc, prod.description)
 
         rec = UpstreamRecord.objects.get(connector=self.connector, vendor_id="asset-brand-new")
@@ -108,7 +106,7 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         Product.objects.create(name="Uneditable Asset", prod_type=pt_forbidden, description="forbidden")
 
         connector = self.make_connector(
-            "cobalt",
+            FAKE_KEY,
             label="Restricted Connector",
             auto_map=True,
             auto_map_organization=pt_allowed,
@@ -116,10 +114,9 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         connector.created_by = restricted
         connector.save(update_fields=["created_by"])
 
-        assets = [{"resource": {"id": "asset-uneditable", "title": "Uneditable Asset"}}]
+        FakeFetcher.records = [DiscoveredRecord("asset-uneditable", "Uneditable Asset")]
         op = services.request_operation(connector, OperationType.DISCOVER, user=restricted)
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets):
-            op = services.execute_operation(op.id)
+        op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         rec = UpstreamRecord.objects.get(connector=connector, vendor_id="asset-uneditable")
@@ -136,15 +133,14 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_auto_map_off_leaves_records_new(self):
         connector = self.make_connector(
-            "cobalt",
+            FAKE_KEY,
             label="AutoMap Off Connector",
             auto_map=False,
             auto_map_organization=self.prod_type,
         )
-        assets = [{"resource": {"id": "asset-off", "title": self.asset_a.name}}]
+        FakeFetcher.records = [DiscoveredRecord("asset-off", self.asset_a.name)]
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets):
-            op = services.execute_operation(op.id)
+        op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         rec = UpstreamRecord.objects.get(connector=connector, vendor_id="asset-off")
@@ -156,7 +152,7 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_manual_remap_is_not_overridden_by_next_discovery(self):
         connector = self.make_connector(
-            "cobalt",
+            FAKE_KEY,
             label="Manual Remap Stays",
             auto_map=True,
             auto_map_organization=self.prod_type,
@@ -165,10 +161,9 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(RecordState.GOOD, rec.state)
         self.assertEqual(self.asset_b.id, rec.product_id)
 
-        assets = [{"resource": {"id": "rec-manual", "title": "Manual Asset"}}]
+        FakeFetcher.records = [DiscoveredRecord("rec-manual", "Manual Asset")]
         op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets):
-            op = services.execute_operation(op.id)
+        op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         rec.refresh_from_db()
@@ -187,16 +182,8 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertIsInstance(add_field.field.default, bool)
         self.assertFalse(add_field.field.default)
 
-        from dojo.models import Tool_Configuration  # noqa: PLC0415
-        tool = Tool_Configuration.objects.create(
-            name="Migration Test Tool",
-            tool_type=self.connector.tool_configuration.tool_type,
-        )
-        conn = UpstreamConnector.objects.create(
-            connector_key="cobalt",
-            tool_configuration=tool,
-            created_by=self.admin,
-        )
+        conn = UpstreamConnector.objects.create(connector_key=FAKE_KEY, label="Migration Test Tool",
+                                                created_by=self.admin)
         self.assertFalse(conn.auto_map)
         self.assertIsNone(conn.auto_map_organization)
 
@@ -206,27 +193,27 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         pt_forbidden = Product_Type.objects.create(name="Scoped Forbidden PT")
         pt_allowed.authorized_users.add(user)
 
-        spec = get_spec("cobalt")
+        spec = get_spec(FAKE_KEY)
         form = UpstreamConnectorForm(spec=spec, user=user)
         allowed_ids = list(form.fields["auto_map_organization"].queryset.values_list("id", flat=True))
         self.assertIn(pt_allowed.id, allowed_ids)
         self.assertNotIn(pt_forbidden.id, allowed_ids)
 
-        post_data = _cobalt_post_data(auto_map_organization=str(pt_forbidden.id))
+        post_data = _post_data(auto_map_organization=str(pt_forbidden.id))
         bound_form = UpstreamConnectorForm(post_data, spec=spec, user=user)
         self.assertFalse(bound_form.is_valid())
         self.assertIn("auto_map_organization", bound_form.errors)
 
     def test_organization_required_when_auto_map_is_checked(self):
-        spec = get_spec("cobalt")
-        post_data = _cobalt_post_data(auto_map="on", auto_map_organization="")
+        spec = get_spec(FAKE_KEY)
+        post_data = _post_data(auto_map="on", auto_map_organization="")
         bound_form = UpstreamConnectorForm(post_data, spec=spec, user=self.admin)
         self.assertFalse(bound_form.is_valid())
         self.assertIn("auto_map_organization", bound_form.errors)
 
     def test_new_and_edit_form_pages_render_auto_map(self):
         self.client.force_login(self.admin)
-        new_url = reverse("pro_connectors_upstream_new", args=["cobalt"])
+        new_url = reverse("pro_connectors_upstream_new", args=[FAKE_KEY])
         response = self.client.get(new_url)
         self.assertEqual(200, response.status_code)
         self.assertContains(response, 'name="auto_map"')
@@ -235,7 +222,7 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertContains(response, "data-pro-auto-map-org-wrap")
 
         conn = self.make_connector(
-            "cobalt",
+            FAKE_KEY,
             label="Edit Test Connector",
             auto_map=False,
             auto_map_organization=self.prod_type,
@@ -245,19 +232,12 @@ class ConnectorsAutoMapTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(200, edit_response.status_code)
         self.assertContains(edit_response, 'name="auto_map"')
 
-    def test_non_discovery_spec_strips_auto_map_fields(self):
-        spec = get_spec("vulners")
-        self.assertFalse(spec.supports_discovery)
-        form = UpstreamConnectorForm(spec=spec, user=self.admin)
-        self.assertNotIn("auto_map", form.fields)
-        self.assertNotIn("auto_map_organization", form.fields)
-
     def test_no_asset_created_by_get(self):
         self.client.force_login(self.admin)
         before_count = Product.objects.count()
 
         self.client.get(reverse("pro_connectors_upstream"))
-        self.client.get(reverse("pro_connectors_upstream_new", args=["cobalt"]))
+        self.client.get(reverse("pro_connectors_upstream_new", args=[FAKE_KEY]))
         self.client.get(reverse("pro_connectors_upstream_edit", args=[self.connector.id]))
         self.client.get(reverse("pro_connectors_upstream_records", args=[self.connector.id]))
 

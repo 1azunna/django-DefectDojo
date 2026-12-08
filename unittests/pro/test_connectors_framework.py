@@ -10,7 +10,7 @@ from unittest.mock import patch
 import requests
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.exceptions import ValidationError
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 
 from dojo.models import Finding, Product, Product_Type, Test
@@ -927,15 +927,10 @@ class ConnectorFrameworkTest(ConnectorWorldMixin, DojoTestCase):
                                    connection_path="repository.vulnerabilityAlerts"))
             self.assertIn("not found in response", str(cm.exception))
 
-    def test_add_record_by_key_is_refused_for_fetch_specs(self):
-        connector = self._make_fetch_connector()
-        self.client.force_login(self.admin)
-        with patch.dict(SUPPORTED, {"fake_fetch": FAKE_SPEC}):
-            response = self.client.post(
-                reverse("pro_connectors_upstream_record_add", kwargs={"cid": connector.id}),
-                data={"vendor_id": "manual-1", "product": self.asset_a.id},
-            )
-        self.assertEqual(404, response.status_code)
+    def test_there_is_no_add_record_by_key_route(self):
+        # Records come from discovery: adding one by its key served only the OSS API importers upstream 3.6.0 removed
+        with self.assertRaises(NoReverseMatch):
+            reverse("pro_connectors_upstream_record_add", kwargs={"cid": 1})
 
     def test_views_never_call_a_fetcher(self):
         connector = self._make_fetch_connector()

@@ -14,11 +14,10 @@ from dojo.models import Development_Environment, Test
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import OperationStatus, OperationType
 from dojo.pro.connectors.models import McpServiceSettings, UpstreamConnector
-from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FakeFetcher, finding
 from unittests.pro.test_connectors_add_findings import scan_file
 from unittests.pro.test_connectors_upstream import (
-    COBALT_SCAN,
     DISPATCH,
     SSRF_CHECK,
     ConnectorWorldMixin,
@@ -80,23 +79,20 @@ class SyncPermissionReviewTest(ConnectorWorldMixin, DojoTestCase):
         with patch(DISPATCH), self.captureOnCommitCallbacks(execute=True):
             self.client.post(reverse("pro_connectors_upstream_run", kwargs={"cid": connector.id, "operation": "sync"}))
         op = connector.operations.get()
-        with patch.object(CobaltAPI, "get_findings", autospec=True,
-                          side_effect=lambda *_a: json.loads(COBALT_SCAN.read_text())), \
-                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                patch(SSRF_CHECK), patch(DISPATCH):
+        FakeFetcher.findings["asset-b"] = [finding("SQL injection")]
+        with patch(SSRF_CHECK), patch(DISPATCH):
             op = services.execute_operation(op.id)
         self.assertEqual(before, Test.objects.filter(engagement__product=self.asset_b).count())
         self.assertEqual(OperationStatus.FAILED, op.status)
-        self.assertFalse(op.imports.get().succeeded)
+        self.assertFalse(op.imports.filter(succeeded=True).exists())
+        self.assertIn("is not allowed to import findings into", op.errors[0])
 
     def test_sync_by_an_authorized_user_still_imports(self):
         connector = self.make_connector()
         services.add_record(connector, vendor_id="asset-a", vendor_name="A site", product=self.asset_a)
         op = services.request_operation(connector, OperationType.SYNC, user=self.reader)
-        with patch.object(CobaltAPI, "get_findings", autospec=True,
-                          side_effect=lambda *_a: json.loads(COBALT_SCAN.read_text())), \
-                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                patch(SSRF_CHECK), patch(DISPATCH):
+        FakeFetcher.findings["asset-a"] = [finding("SQL injection")]
+        with patch(SSRF_CHECK), patch(DISPATCH):
             op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         self.assertTrue(op.imports.get().succeeded)
@@ -116,7 +112,7 @@ class SecretRetargetReviewTest(ConnectorWorldMixin, DojoTestCase):
     def setUp(self):
         super().setUp()
         self.client.force_login(self.staff)
-        self.connector = self.make_connector("sonarqube", label="Sonar", location="https://sonar.example.com/api")
+        self.connector = self.make_connector(label="Sonar", location="https://sonar.example.com/api")
         self.edit_url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
 
     def test_new_host_without_the_secret_is_refused(self):
@@ -126,7 +122,7 @@ class SecretRetargetReviewTest(ConnectorWorldMixin, DojoTestCase):
         self.assertEqual(200, response.status_code)
         self.assertIn("secret", response.context["form"].errors)
         connector = UpstreamConnector.objects.get(pk=self.connector.pk)
-        self.assertEqual("https://sonar.example.com/api", connector.tool_configuration.url)
+        self.assertEqual("https://sonar.example.com/api", connector.location)
         self.assertEqual(stored, connector.secret)
 
     def test_same_host_or_new_secret_is_accepted(self):
@@ -137,7 +133,7 @@ class SecretRetargetReviewTest(ConnectorWorldMixin, DojoTestCase):
                                                                    secret="a-new-secret", label="Sonar"))  # noqa: S106 -- test value
         self.assertEqual(302, response.status_code)
         self.assertEqual("https://sonar2.example.com/api",
-                         UpstreamConnector.objects.get(pk=self.connector.pk).tool_configuration.url)
+                         UpstreamConnector.objects.get(pk=self.connector.pk).location)
 
 
 class DownstreamMappingScopeReviewTest(ProWorldMixin, DojoTestCase):

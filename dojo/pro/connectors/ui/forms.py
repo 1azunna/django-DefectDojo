@@ -1,7 +1,7 @@
 """Forms of the Connect area. They validate input only; the services do the work."""
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -20,7 +20,6 @@ from dojo.pro.connectors.constants import (
     RecordState,
     RemapMode,
 )
-from dojo.tools.factory import requires_tool_type
 
 if TYPE_CHECKING:
     from dojo.pro.connectors.registry import ConnectorSpec
@@ -287,27 +286,12 @@ class UpstreamConnectorForm(forms.Form):
         return field
 
     def _initial_from(self, connector) -> dict:
-        tool = connector.tool_configuration
-        initial = {"label": tool.name, "location": tool.url or "", "minimum_severity": connector.minimum_severity,
+        initial = {"label": connector.label, "location": connector.location, "minimum_severity": connector.minimum_severity,
                    "enabled": connector.enabled}
         if self.spec.supports_discovery:
             initial["auto_map"] = connector.auto_map
             initial["auto_map_organization"] = connector.auto_map_organization_id
-        if self.spec.engine == "oss_api":
-            initial.update(self.spec.initial_from_extras(tool.extras))
-            if self.spec.parse_options:
-                opts = self.spec.initial_from_options(connector.options or {})
-                if "hotspots" in opts:
-                    types = list(initial.get("issue_types") or [])
-                    if not types and "hotspots" not in (connector.options or {}):
-                        types = ["VULNERABILITY"]
-                    if opts["hotspots"] and "HOTSPOT" not in types:
-                        types.append("HOTSPOT")
-                    elif not opts["hotspots"] and "HOTSPOT" in types:
-                        types.remove("HOTSPOT")
-                    initial["issue_types"] = types
-        else:
-            initial.update(self.spec.initial_from_options(connector.options or {}))
+        initial.update(self.spec.initial_from_options(connector.options or {}))
         for prefix, _noun in self.schedules:
             hour, minute, ampm = split_time(getattr(connector, f"{prefix}_time"))
             initial.update({f"{prefix}_interval_hours": getattr(connector, f"{prefix}_interval_hours"),
@@ -357,17 +341,11 @@ class UpstreamConnectorForm(forms.Form):
                 )
         return value
 
-    def clean_opened_after(self):
-        value = self.cleaned_data.get("opened_after")
-        if isinstance(value, date) and value > date.today():
-            raise forms.ValidationError(_("The date cannot be in the future."))
-        return value
-
     def clean(self):
         cleaned = super().clean()
         location = cleaned.get("location")
         if (self.connector is not None and self.connector.has_secret and location and not cleaned.get("secret")
-                and _origin(location) != _origin(self.connector.tool_configuration.url)):
+                and _origin(location) != _origin(self.connector.location)):
             # The stored secret is write-only: it may not follow the connector to another host unseen
             self.add_error("secret", _("Enter the secret again to send it to a different location host."))
         for prefix, _noun in self.schedules:
@@ -408,19 +386,14 @@ class UpstreamConnectorForm(forms.Form):
             except Exception as exc:
                 raise forms.ValidationError(str(exc)) from exc
 
-        if self.spec.engine == "oss_api":
-            extras = self.spec.extras_for(cleaned) if not self.errors else None
-            if extras and len(extras) > 255:
-                raise forms.ValidationError(_("The import options are too long to be stored (255 characters at most)."))
-        else:
-            opts = self.spec.options_for(cleaned) if not self.errors else {}
-            import json  # noqa: PLC0415
-            try:
-                encoded = json.dumps(opts)
-                if len(encoded) > 16384:
-                    raise forms.ValidationError(_("The import options are too long to be stored (16 KB at most)."))
-            except TypeError as exc:
-                raise forms.ValidationError(_("The import options cannot be serialized to JSON: %(err)s") % {"err": exc})
+        opts = self.spec.options_for(cleaned) if not self.errors else {}
+        import json  # noqa: PLC0415
+        try:
+            encoded = json.dumps(opts)
+            if len(encoded) > 16384:
+                raise forms.ValidationError(_("The import options are too long to be stored (16 KB at most)."))
+        except TypeError as exc:
+            raise forms.ValidationError(_("The import options cannot be serialized to JSON: %(err)s") % {"err": exc})
 
         if self.spec.supports_discovery:
             if cleaned.get("auto_map") and not cleaned.get("auto_map_organization"):
@@ -582,42 +555,6 @@ class RecordForm(forms.Form):
         return cleaned
 
 
-class AddRecordForm(forms.Form):
-
-    """Add a record by its key in the tool, for tools whose OSS client cannot list projects."""
-
-    vendor_id = forms.CharField(max_length=200, strip=True)
-    vendor_key_2 = forms.CharField(max_length=200, strip=True, required=False)
-    vendor_name = forms.CharField(max_length=500, strip=True, required=False, label=_("Display Name"),
-                                  help_text=_("Optional: how the record is named in DefectDojo."))
-    product = forms.ModelChoiceField(queryset=None, label=_("Asset in DefectDojo"), empty_label=_("Select Asset Name"))
-    engagement = forms.ModelChoiceField(queryset=Engagement.objects.none(), label=_("Engagement"), required=False,
-                                        empty_label=_("Create a connector engagement on the first sync"))
-
-    def __init__(self, *args, spec: ConnectorSpec, products, **kwargs):
-        super().__init__(*args, **kwargs)
-        key = spec.record_key
-        self.fields["vendor_id"].label = key.label if key else _("Key")
-        self.fields["vendor_id"].help_text = key.help_text if key else ""
-        self.fields["vendor_id"].widget.attrs["placeholder"] = key.placeholder if key else ""
-        if spec.record_key_2:
-            self.fields["vendor_key_2"].label = spec.record_key_2.label
-            self.fields["vendor_key_2"].help_text = spec.record_key_2.help_text
-            self.fields["vendor_key_2"].required = spec.record_key_2.required
-        else:
-            del self.fields["vendor_key_2"]
-        self.fields["product"].queryset = products
-        self.fields["engagement"].queryset = live(Engagement.objects.filter(product__in=products))
-        style_widgets(self)
-
-    def clean(self):
-        cleaned = super().clean()
-        product, engagement = cleaned.get("product"), cleaned.get("engagement")
-        if engagement is not None and product is not None and engagement.product_id != product.id:
-            self.add_error("engagement", _("The engagement does not belong to the selected asset."))
-        return cleaned
-
-
 class AddFindingsForm(ImportScanForm):
 
     """
@@ -637,9 +574,8 @@ class AddFindingsForm(ImportScanForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # The endpoints and API scan configuration choices belong to one asset; this page is not scoped to one.
-        for name in ("endpoints", "api_scan_configuration"):
-            self.fields.pop(name, None)
+        # The endpoint choices belong to one asset; this page is not scoped to one.
+        self.fields.pop("endpoints", None)
         self.fields["scan_date"].label = _("Scan Date")
         self.fields["scan_date"].help_text = _("When empty, findings keep the dates in the report, or today's date "
                                                "when the report has none.")
@@ -653,9 +589,7 @@ class AddFindingsForm(ImportScanForm):
         self.fields["environment"].to_field_name = "name"
         self.fields["environment"].empty_label = None
         self.fields["scan_type"].label = _("Scan Type")
-        # API imports pull from a tool through an API Scan Configuration: they are run by Upstream Connectors
-        self.fields["scan_type"].choices = [("", _("Select Scan Type"))] + [
-            (value, label) for value, label in self.fields["scan_type"].choices if not requires_tool_type(value)]
+        self.fields["scan_type"].choices = [("", _("Select Scan Type")), *self.fields["scan_type"].choices]
         self.fields["file"].required = True
         self.fields["tags"].label = _("Tags")
         self.fields["endpoints_to_add"].label = _("Endpoints to Add")

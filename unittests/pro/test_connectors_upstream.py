@@ -1,7 +1,5 @@
 """Upstream connectors: catalog, configuration (secrets), records, sync through the OSS importer, health."""
-import json
 from datetime import datetime, time, timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import Permission
@@ -10,23 +8,24 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from dojo.models import Engagement, Product_API_Scan_Configuration, Test, Test_Import, Tool_Configuration
+from dojo.models import Engagement, Test, Test_Import
 from dojo.pro.connectors import services
 from dojo.pro.connectors.constants import Engine, Health, OperationStatus, OperationTrigger, OperationType, RecordState
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamOperation, UpstreamRecord
 from dojo.pro.connectors.queries import connector_tiles, health_of
-from dojo.pro.connectors.registry import SUPPORTED, catalog, get_spec
-from dojo.tools.api_cobalt.api_client import CobaltAPI
+from dojo.pro.connectors.registry import SUPPORTED, DiscoveredRecord, catalog, get_spec
 from dojo.utils import prepare_for_view
 from dojo.utils_ssrf import SSRFError
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FAKE_KEY, FAKE_SCAN_TYPE, FakeFetcher, fake_supported, finding
 from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
-SECRET = "cobalt-test-secret-value"
+SECRET = "connector-test-secret-value"
 DISPATCH = "dojo.pro.connectors.services.dojo_dispatch_task"
 SSRF_CHECK = "dojo.pro.connectors.egress.check_url"
-COBALT_SCAN = Path(__file__).resolve().parent.parent / "scans" / "api_cobalt" / "cobalt_api_many_vul.json"
+# Upstream 3.6.0 removed the OSS API importers these connectors pulled through (Vulners was offered only for it)
+RETIRED_KEYS = {"blackduck", "bugcrowd", "cobalt", "edgescan", "sonarqube"}
 
 
 def assert_denied(test, response):
@@ -36,13 +35,12 @@ def assert_denied(test, response):
 
 def counts():
     return (UpstreamConnector.objects.count(), UpstreamRecord.objects.count(), UpstreamOperation.objects.count(),
-            Tool_Configuration.objects.count(), Product_API_Scan_Configuration.objects.count(),
             Engagement.objects.count(), Test.objects.count())
 
 
 def connector_data(**overrides):
-    data = {"secret": SECRET, "location": "", "label": "Cobalt Prod", "minimum_severity": "Info", "enabled": "on",
-            "organization_token": "org-token-1", "issue_types": ["VULNERABILITY", "HOTSPOT"],
+    data = {"secret": SECRET, "location": "https://tool.example.com", "label": "Test Prod", "minimum_severity": "Info",
+            "enabled": "on", "organization_token": "org-token-1",
             "discovery_interval_hours": "24", "discovery_hour": "12",
             "discovery_minute": "0", "discovery_ampm": "AM", "sync_interval_hours": "6", "sync_hour": "1",
             "sync_minute": "15", "sync_ampm": "AM"}
@@ -52,7 +50,16 @@ def connector_data(**overrides):
 
 class ConnectorWorldMixin(ProWorldMixin):
     @classmethod
-    def make_connector(cls, key="cobalt", label="Cobalt Prod", **extra):
+    def setUpClass(cls):
+        cls.enterClassContext(fake_supported())
+        super().setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        FakeFetcher.reset()
+
+    @classmethod
+    def make_connector(cls, key=FAKE_KEY, label="Test Prod", **extra):
         spec = get_spec(key)
         data = {"label": label, "location": spec.location_default or "https://tool.example.com",
                 "secret": SECRET, "minimum_severity": "Info", "enabled": True, "sync_interval_hours": 24,
@@ -66,18 +73,25 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
     def setUpTestData(cls):
         cls.build_world()
 
-    def test_registry_maps_every_oss_api_importer(self):
-        from dojo.tool_config.factory import SCAN_APIS  # noqa: PLC0415 -- test-only import
-        from dojo.tools.factory import PARSERS, requires_tool_type  # noqa: PLC0415 -- test-only import
-
-        oss_specs = [spec for spec in SUPPORTED.values() if spec.engine == Engine.OSS_API]
-        self.assertEqual(set(SCAN_APIS), {spec.tool_type_name for spec in oss_specs})
-        for spec in oss_specs:
-            self.assertIn(spec.scan_type, PARSERS)
-            self.assertEqual(spec.tool_type_name, requires_tool_type(spec.scan_type))
+    def test_every_supported_connector_pulls_through_a_fetcher(self):
+        real = {key: spec for key, spec in SUPPORTED.items() if key != FAKE_KEY}
+        for spec in real.values():
+            self.assertIn(spec.engine, {Engine.FETCH, Engine.ASSETS}, spec.key)
+            self.assertTrue(spec.available, spec.key)
         entries = catalog()
         self.assertGreater(len(entries), 140)
-        self.assertEqual(len(SUPPORTED), sum(1 for e in entries if e.available))
+        self.assertEqual(len(real), sum(1 for e in entries if e.available))
+
+    def test_tools_whose_oss_importer_upstream_removed_are_not_offered(self):
+        entries = {e.key: e for e in catalog()}
+        for key in RETIRED_KEYS:
+            self.assertIsNone(get_spec(key), key)
+            self.assertFalse(entries[key].available, key)
+        self.assertNotIn("vulners", entries)
+        self.client.force_login(self.admin)
+        for key in (*RETIRED_KEYS, "vulners"):
+            self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": key}))
+                             .status_code, key)
 
     def test_catalog_renders_real_state_without_writes(self):
         self.make_connector()
@@ -85,9 +99,9 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
         self.client.force_login(self.admin)
         response = self.client.get(reverse("pro_connectors_upstream"))
         self.assertEqual(200, response.status_code)
-        self.assertContains(response, "Cobalt.io Connector - Cobalt Prod")
+        self.assertContains(response, "Test Tool Connector - Test Prod")
         self.assertContains(response, "No Operations Run Yet")
-        self.assertContains(response, reverse("pro_connectors_upstream_new", kwargs={"key": "sonarqube"}))
+        self.assertContains(response, reverse("pro_connectors_upstream_new", kwargs={"key": "cloudflare"}))
         self.assertNotContains(response, reverse("pro_connectors_upstream_new", kwargs={"key": "42crunch"}))
         self.assertContains(response, "42Crunch Connector")
         self.assertNotContains(response, SECRET)
@@ -118,7 +132,7 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
         before = counts()
         self.client.force_login(self.reader)
         for url in (reverse("pro_connectors_upstream"),
-                    reverse("pro_connectors_upstream_new", kwargs={"key": "cobalt"}),
+                    reverse("pro_connectors_upstream_new", kwargs={"key": FAKE_KEY}),
                     reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id}),
                     reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id})):
             assert_denied(self, self.client.get(url))
@@ -126,7 +140,7 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
             assert_denied(self, self.client.post(
                 reverse("pro_connectors_upstream_run", kwargs={"cid": connector.id, "operation": "sync"})))
             dispatch.assert_not_called()
-        assert_denied(self, self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "cobalt"}),
+        assert_denied(self, self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": FAKE_KEY}),
                                              connector_data(label="sneaky")))
         assert_denied(self, self.client.post(reverse("pro_connectors_upstream_delete", kwargs={"cid": connector.id})))
         self.assertEqual(before, counts())
@@ -145,17 +159,13 @@ class ConfigurationTest(ConnectorWorldMixin, DojoTestCase):
         super().setUp()
         self.client.force_login(self.admin)
 
-    def test_create_encrypts_secret_and_reuses_tool_configuration(self):
-        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "cobalt"}), connector_data())
+    def test_create_encrypts_secret_and_keeps_label_and_location_on_the_connector(self):
+        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": FAKE_KEY}), connector_data())
         connector = UpstreamConnector.objects.get()
         self.assertRedirects(response, reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}),
                              fetch_redirect_response=False)
-        tool = connector.tool_configuration
-        self.assertEqual("Cobalt Prod", tool.name)
-        self.assertEqual("Cobalt.io", tool.tool_type.name)
-        self.assertEqual("https://api.cobalt.io", tool.url)  # fixed for the Cobalt client
-        self.assertEqual("org-token-1", tool.extras)
-        self.assertIsNone(tool.api_key)  # never stored in clear in the OSS model
+        self.assertEqual(("Test Prod", "https://tool.example.com"), (connector.label, connector.location))
+        self.assertEqual({"organization_token": "org-token-1"}, connector.options)
         self.assertNotEqual(SECRET, connector.secret)
         self.assertNotIn(SECRET, connector.secret)
         self.assertEqual(SECRET, prepare_for_view(connector.secret))
@@ -179,7 +189,7 @@ class ConfigurationTest(ConnectorWorldMixin, DojoTestCase):
         self.client.post(edit_url, connector_data(secret="", label="Renamed"))
         connector.refresh_from_db()
         self.assertEqual(stored, connector.secret)
-        self.assertEqual("Renamed", connector.tool_configuration.name)
+        self.assertEqual("Renamed", connector.label)
         rotated = "rotated-" + SECRET
         self.client.post(edit_url, connector_data(secret=rotated))
         connector.refresh_from_db()
@@ -187,35 +197,26 @@ class ConfigurationTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_invalid_location_and_missing_secret_are_rejected(self):
         before = counts()
-        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "sonarqube"}),
+        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": FAKE_KEY}),
                                     connector_data(location="file:///etc/passwd", secret=""))
         self.assertEqual(200, response.status_code)
         self.assertIn("location", response.context["form"].errors)
         self.assertIn("secret", response.context["form"].errors)
-        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "sonarqube"}),
-                                    connector_data(location="https://user:pw@sonar.example.com/api"))
+        response = self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": FAKE_KEY}),
+                                    connector_data(location="https://user:pw@tool.example.com/api"))
         self.assertIn("location", response.context["form"].errors)
         self.assertEqual(before, counts())
-
-    def test_sonarqube_options_use_the_oss_extras_format(self):
-        self.client.post(reverse("pro_connectors_upstream_new", kwargs={"key": "sonarqube"}), connector_data(
-            location="https://sonar.example.com/api", issue_types=["VULNERABILITY", "BUG"], organization="acme"))
-        tool = UpstreamConnector.objects.get().tool_configuration
-        self.assertEqual("VULNERABILITY,BUG|OrgID=acme", tool.extras)
-        self.assertEqual({"issue_types": ["VULNERABILITY", "BUG"], "organization": "acme"},
-                         get_spec("sonarqube").initial_from_extras(tool.extras))
 
     def test_delete_keeps_imported_tests(self):
         connector = self.make_connector()
         record = services.add_record(connector, vendor_id="asset-1", product=self.asset_a)
         test = Test.objects.create(engagement=self.test_a.engagement, test_type=self.test_type,
-                                   target_start=timezone.now(), target_end=timezone.now(),
-                                   api_scan_configuration=record.api_scan_configuration)
+                                   target_start=timezone.now(), target_end=timezone.now())
+        record.test = test
         self.client.post(reverse("pro_connectors_upstream_delete", kwargs={"cid": connector.id}))
         self.assertFalse(UpstreamConnector.objects.exists())
-        self.assertFalse(Tool_Configuration.objects.filter(pk=connector.tool_configuration_id).exists())
-        test.refresh_from_db()
-        self.assertIsNone(test.api_scan_configuration)
+        self.assertFalse(UpstreamRecord.objects.exists())
+        self.assertTrue(Test.objects.filter(pk=test.pk).exists())
 
 
 class RecordsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldMixin, DojoTestCase):
@@ -223,19 +224,16 @@ class RecordsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
     def setUpTestData(cls):
         cls.build_world()
 
-    def test_add_record_maps_asset_with_an_api_scan_configuration(self):
+    def test_add_record_maps_asset_with_one_test_row_per_subtype(self):
         connector = self.make_connector()
+        record = services.add_record(connector, vendor_id="asset-1", vendor_name="Main site", product=self.asset_a)
+        self.assertEqual((RecordState.GOOD, self.asset_a.id), (record.state, record.product_id))
+        self.assertEqual(["default"], list(record.tests.values_list("subtype", flat=True)))
         self.client.force_login(self.admin)
-        self.client.post(reverse("pro_connectors_upstream_record_add", kwargs={"cid": connector.id}),
-                         {"vendor_id": "asset-1", "vendor_name": "Main site", "product": self.asset_a.id})
-        record = UpstreamRecord.objects.get()
-        self.assertEqual(RecordState.GOOD, record.state)
-        config = record.api_scan_configuration
-        self.assertEqual((self.asset_a.id, connector.tool_configuration_id, "asset-1"),
-                         (config.product_id, config.tool_configuration_id, config.service_key_1))
         response = self.client.get(reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}))
         self.assertContains(response, "Main site")
         self.assertContains(response, self.asset_a.name)
+        self.assertNotContains(response, "pro-add-record")
 
     def test_records_and_operations_pages_do_not_query_per_row(self):
         connector = self.make_connector()
@@ -265,19 +263,21 @@ class RecordsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
 
     def test_record_cannot_target_an_asset_the_user_cannot_edit(self):
         connector = self.make_connector()
+        record = UpstreamRecord.objects.create(connector=connector, vendor_id="asset-2")
         # A non-staff user granted the connector permissions, with access to asset A only
         self.reader.user_permissions.add(*Permission.objects.filter(
             content_type__app_label="pro_connectors", codename__in=["view_upstreamconnector",
                                                                     "change_upstreamconnector"]))
         before = counts()
         self.client.force_login(self.reader)
-        self.client.post(reverse("pro_connectors_upstream_record_add", kwargs={"cid": connector.id}),
-                         {"vendor_id": "asset-2", "product": self.asset_b.id})
+        edit = reverse("pro_connectors_upstream_record_edit", kwargs={"cid": connector.id, "rid": record.id})
+        self.client.post(edit, {"state": RecordState.GOOD, "product": self.asset_b.id})
         self.assertEqual(before, counts())
+        record.refresh_from_db()
+        self.assertIsNone(record.product_id)
         page = self.client.get(reverse("pro_connectors_upstream_records", kwargs={"cid": connector.id}))
         self.assertEqual([self.asset_a.id], [p.id for p in page.context["products"]])
-        self.client.post(reverse("pro_connectors_upstream_record_add", kwargs={"cid": connector.id}),
-                         {"vendor_id": "asset-2", "product": self.asset_a.id})
+        self.client.post(edit, {"state": RecordState.GOOD, "product": self.asset_a.id})
         self.assertEqual(self.asset_a.id, UpstreamRecord.objects.get().product_id)
 
     def test_ignore_and_delete_record(self):
@@ -292,12 +292,11 @@ class RecordsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
         self.client.post(reverse("pro_connectors_upstream_record_delete", kwargs={"cid": connector.id,
                                                                                   "rid": record.id}))
         self.assertFalse(UpstreamRecord.objects.exists())
-        self.assertFalse(Product_API_Scan_Configuration.objects.exists())
 
     def test_deleted_asset_reads_as_stale(self):
         connector = self.make_connector()
         record = services.add_record(connector, vendor_id="asset-1", product=self.asset_b)
-        UpstreamRecord.objects.filter(pk=record.pk).update(product=None, api_scan_configuration=None)
+        UpstreamRecord.objects.filter(pk=record.pk).update(product=None)
         record.refresh_from_db()
         self.assertEqual(RecordState.STALE, record.effective_state)
 
@@ -312,17 +311,11 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
         self.connector = self.make_connector()
         self.record = services.add_record(self.connector, vendor_id="asset-1", vendor_name="Main site",
                                           product=self.asset_a)
-        self.seen = []
-
-    def fake_findings(self, client, asset_id):
-        self.seen.append((client.api_token, client.org_token, asset_id))
-        return json.loads(COBALT_SCAN.read_text())
+        FakeFetcher.findings["asset-1"] = [finding("SQL injection"), finding("Reflected XSS", "Medium")]
 
     def run_sync(self):
         op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
-        with patch.object(CobaltAPI, "get_findings", autospec=True, side_effect=self.fake_findings), \
-                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                patch(SSRF_CHECK):
+        with patch(SSRF_CHECK):
             return services.execute_operation(op.id)
 
     def test_sync_button_enqueues_a_real_operation(self):
@@ -348,20 +341,19 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
         with patch(DISPATCH):
             op = self.run_sync()
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
-        self.assertEqual([(SECRET, "org-token-1", "asset-1")], self.seen)  # decrypted only in memory
+        # decrypted only in memory, for the fetcher
+        self.assertEqual([(SECRET, {"organization_token": "org-token-1"}, "asset-1")], FakeFetcher.calls)
         self.record.refresh_from_db()
         test = self.record.test
-        self.assertEqual("Cobalt.io API Import", test.test_type.name)
+        self.assertEqual(FAKE_SCAN_TYPE, test.test_type.name)
         self.assertEqual(self.asset_a.id, test.engagement.product_id)
-        self.assertEqual("Cobalt.io Connector - Cobalt Prod", test.engagement.name)
-        created = test.finding_set.count()
-        self.assertGreater(created, 0)
+        self.assertEqual("Test Tool Connector - Test Prod", test.engagement.name)
+        self.assertEqual(2, test.finding_set.count())
         item = op.imports.get()
         self.assertTrue(item.succeeded)
         self.assertFalse(item.reimport)
-        self.assertEqual(created, item.findings_new)
+        self.assertEqual(2, item.findings_new)
         self.assertEqual(Test_Import.objects.get(test=test, type=Test_Import.IMPORT_TYPE).id, item.test_import_id)
-        self.assertIsNone(Tool_Configuration.objects.get(pk=self.connector.tool_configuration_id).api_key)
 
         with patch(DISPATCH):
             second = self.run_sync()
@@ -377,7 +369,7 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
         self.assertContains(response, reverse("view_test", args=[test.id]))
         self.assertContains(response, "reimport")
 
-    def test_failed_oss_api_import_cleanup_keeps_another_records_empty_test_of_the_same_title(self):
+    def test_failed_import_cleanup_keeps_another_records_empty_test_of_the_same_title(self):
         for vendor_id in ("dup-1", "dup-2"):
             services.add_record(self.connector, vendor_id=vendor_id, vendor_name="Same Name", product=self.asset_a)
         real_import = services.import_scan
@@ -394,9 +386,7 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
             return result
 
         op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
-        with patch.object(CobaltAPI, "get_findings", autospec=True, return_value={"data": []}), \
-                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                patch(SSRF_CHECK), patch(DISPATCH), \
+        with patch(SSRF_CHECK), patch(DISPATCH), \
                 patch("dojo.pro.connectors.services.import_scan", side_effect=import_scan):
             op = services.execute_operation(op.id)
 
@@ -414,25 +404,21 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
         return self.client
 
     def test_failed_tool_call_is_reported_not_hidden(self):
-        op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
-        with patch.object(CobaltAPI, "test_product_connection", autospec=True,
-                          side_effect=Exception("Unable to connect due to 401 - token rejected")), \
-                patch(SSRF_CHECK):
-            op = services.execute_operation(op.id)
+        FakeFetcher.error = RuntimeError("Unable to connect due to 401 - token rejected")
+        op = self.run_sync()
         self.assertEqual(OperationStatus.FAILED, op.status)
         self.assertIn("401", op.errors[0])
         self.assertFalse(op.imports.get().succeeded)
         self.assertEqual(Health.ERROR, connector_tiles([self.connector])[0].health)
-        self.assertFalse(Test.objects.filter(test_type__name="Cobalt.io API Import").exists())
+        self.assertFalse(Test.objects.filter(test_type__name=FAKE_SCAN_TYPE).exists())
 
     def test_private_location_is_refused(self):
         op = services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
-        with patch(SSRF_CHECK, side_effect=SSRFError("private address")), \
-                patch.object(CobaltAPI, "get_findings") as get_findings:
+        with patch(SSRF_CHECK, side_effect=SSRFError("private address")):
             op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.FAILED, op.status)
         self.assertIn("refused", op.errors[0])
-        get_findings.assert_not_called()
+        self.assertEqual([], FakeFetcher.calls)
 
     def test_sync_without_mapped_records_is_refused(self):
         services.set_record_state(self.record, RecordState.IGNORED)
@@ -440,9 +426,9 @@ class SyncTest(ConnectorWorldMixin, DojoTestCase):
             services.request_operation(self.connector, OperationType.SYNC, user=self.admin)
 
     def test_discovery_creates_new_records_and_flags_missing(self):
+        FakeFetcher.records = [DiscoveredRecord("asset-2", "API"), DiscoveredRecord("asset-3", "Web")]
         op = services.request_operation(self.connector, OperationType.DISCOVER, user=self.admin)
-        assets = [{"resource": {"id": "asset-2", "title": "API"}}, {"resource": {"id": "asset-3", "title": "Web"}}]
-        with patch.object(CobaltAPI, "get_assets", autospec=True, return_value=assets), patch(SSRF_CHECK):
+        with patch(SSRF_CHECK):
             op = services.execute_operation(op.id)
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
         states = dict(UpstreamRecord.objects.values_list("vendor_id", "state"))
@@ -513,39 +499,3 @@ class HealthAndScheduleTest(ConnectorWorldMixin, DojoTestCase):
         sync(0, 10)
         tile = connector_tiles([connector], now=now)[0]
         self.assertEqual(2, tile.zero_results.runs)
-
-
-class SonarQubeDiscoveryTest(ConnectorWorldMixin, DojoTestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.build_world()
-
-    def test_discovery_pages_through_components_search(self):
-        connector = self.make_connector("sonarqube", label="Sonar", location="https://sonar.example.com/api",
-                                        issue_types=["VULNERABILITY"], organization="acme")
-        calls = []
-
-        class FakeResponse:
-            ok = True
-
-            def __init__(self, page):
-                self.page = page
-
-            def json(self):
-                if self.page == 1:
-                    return {"paging": {"total": 501}, "components": [{"key": f"p{i}", "name": f"Project {i}"}
-                                                                     for i in range(500)]}
-                return {"paging": {"total": 501}, "components": [{"key": "p500", "name": "Last"}]}
-
-        def fake_get(session, url, params=None, **kwargs):
-            calls.append((url, params, session.auth))
-            return FakeResponse(params["p"])
-
-        op = services.request_operation(connector, OperationType.DISCOVER, user=self.admin)
-        with patch("requests.Session.get", autospec=True, side_effect=fake_get), patch(SSRF_CHECK):
-            op = services.execute_operation(op.id)
-        self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)
-        self.assertEqual(501, UpstreamRecord.objects.filter(connector=connector, state=RecordState.NEW).count())
-        self.assertEqual(2, len(calls))
-        self.assertEqual(("https://sonar.example.com/api/components/search", "acme", (SECRET, "")),
-                         (calls[0][0], calls[0][1]["organization"], calls[0][2]))

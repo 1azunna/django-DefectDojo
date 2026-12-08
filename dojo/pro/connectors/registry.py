@@ -2,10 +2,9 @@
 The upstream connector catalog.
 
 Upstream connectors pull findings or asset inventory from external vendor tools into DefectDojo.
-The framework supports three pulling engines:
+The framework supports two pulling engines (upstream DefectDojo 3.6.0 removed the OSS API importers, the
+``Tool_Configuration`` and the ``Product_API_Scan_Configuration`` the former third engine pulled through):
 
-* ``Engine.OSS_API``: pulls through an OSS API importer (``dojo/tools/api_*``) driven by a
-  ``Tool_Configuration`` and per-record ``Product_API_Scan_Configuration``.
 * ``Engine.FETCH``: a connector fetcher subclassing ``dojo.pro.connectors.fetchers.base.Fetcher``
   communicates directly with the vendor API, returning complete reports per record and subtype.
   Reports are imported via scan parsers using ``ConnectorImporter`` and ``ConnectorReImporter``.
@@ -20,7 +19,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from django.utils.translation import gettext_lazy as _
@@ -121,7 +120,7 @@ class ConnectorSpec:
     display_name: str
     connector_type: str = ConnectorType.FINDINGS
     icon: str = "fa-solid fa-gears"
-    engine: str = Engine.OSS_API
+    engine: str = Engine.FETCH
     fetcher: str | None = None
     subtypes: tuple[SubtypeSpec, ...] = ()
     custom_attribute_keys: tuple[str, ...] = ()
@@ -130,28 +129,17 @@ class ConnectorSpec:
     normalize_location: Callable[[str], str] | None = None
     missing_grace: timedelta = timedelta(0)
     immutable_fields: tuple[str, ...] = ()
-    # Only set for tools this edition can pull from
-    scan_type: str | None = None
-    tool_type_name: str | None = None
     secret_help: object = ""
     location_default: str = ""
     location_fixed: bool = False
     location_help: object = ""
     import_fields: tuple[FieldSpec, ...] = ()
-    build_extras: Callable[[dict], str | None] | None = None
-    parse_extras: Callable[[str | None], dict] | None = None
-    build_options: Callable[[dict], dict] | None = None
-    parse_options: Callable[[dict], dict] | None = None
     validate_form: str | None = None
     validate_discovery: str | None = None
     dynamic_attribute_keys: str | None = None
     tenant_covers_projects: bool = False
     record_key: KeySpec | None = None
     record_key_2: KeySpec | None = None
-    # False when the OSS importer does not read service_key_1 (the record key is only a label)
-    record_key_is_service_key: bool = True
-    discover: Callable[[object], list[DiscoveredRecord]] | None = None
-    oss_only: bool = False  # not in Pro's catalog, offered because the OSS importer exists
     notes: tuple[object, ...] = field(default_factory=tuple)
     default_organization: str = ""
     refresh_assets: bool = True
@@ -161,25 +149,17 @@ class ConnectorSpec:
 
     @property
     def available(self) -> bool:
-        if self.engine == Engine.OSS_API:
-            return self.scan_type is not None
         return self.fetcher is not None
 
     @property
     def supports_discovery(self) -> bool:
-        if self.engine in {Engine.FETCH, Engine.ASSETS}:
-            return True
-        return self.discover is not None
+        return self.available
 
     @property
     def effective_subtypes(self) -> tuple[SubtypeSpec, ...]:
         if self.connector_type == ConnectorType.ASSETS or self.engine == Engine.ASSETS:
             return ()
-        if self.subtypes:
-            return self.subtypes
-        if self.scan_type:
-            return (SubtypeSpec("default", self.display_name, self.scan_type),)
-        return ()
+        return self.subtypes
 
     @property
     def sync_help(self) -> object:
@@ -199,46 +179,12 @@ class ConnectorSpec:
     def type_label(self):
         return ConnectorType(self.connector_type).label
 
-    def extras_for(self, cleaned: dict) -> str | None:
-        return self.build_extras(cleaned) if self.build_extras else None
-
-    def initial_from_extras(self, extras: str | None) -> dict:
-        return self.parse_extras(extras) if self.parse_extras else {}
-
     def options_for(self, cleaned: dict) -> dict:
-        if self.engine in {Engine.FETCH, Engine.ASSETS}:
-            opts = {}
-            for f in self.import_fields:
-                if f.name in cleaned:
-                    opts[f.name] = cleaned[f.name]
-            return opts
-        if self.build_options:
-            return self.build_options(cleaned) or {}
-        return {}
+        return {f.name: cleaned[f.name] for f in self.import_fields if f.name in cleaned}
 
     def initial_from_options(self, options: dict) -> dict:
-        if self.engine in {Engine.FETCH, Engine.ASSETS}:
-            opts = {}
-            for f in self.import_fields:
-                if f.name in options:
-                    opts[f.name] = options[f.name]
-            return opts
-        if self.parse_options:
-            return self.parse_options(options) or {}
-        return {}
+        return {f.name: options[f.name] for f in self.import_fields if f.name in options}
 
-
-# --------------------------------------------------------------------------------------------------
-# Tool options, stored in Tool_Configuration.extras in the format each OSS client parses
-# --------------------------------------------------------------------------------------------------
-
-SONARQUBE_ISSUE_TYPES = (
-    ("VULNERABILITY", _("Security Vulnerabilities")),
-    ("HOTSPOT", _("Security Hotspots")),
-    ("BUG", _("Bugs")),
-    ("CODE_SMELL", _("Code Smells")),
-)
-OSS_SONARQUBE_ISSUE_TYPES = {"VULNERABILITY", "BUG", "CODE_SMELL"}
 
 SEVERITY_CHOICES = (
     ("Critical", _("Critical")),
@@ -320,15 +266,6 @@ def validate_issue_severity_labels(value: str | None) -> None:
             seen_labels[lbl_lower] = sev_lower
 
 
-def normalize_sonarqube_location(url: str) -> str:
-    cleaned = (url or "").strip().rstrip("/")
-    if not cleaned:
-        return ""
-    if cleaned.endswith("/api"):
-        return cleaned
-    return f"{cleaned}/api"
-
-
 def normalize_wiz_location(url: str) -> str:
     cleaned = (url or "").strip().rstrip("/")
     if not cleaned:
@@ -352,19 +289,6 @@ EMPTY_WIZ_VULNERABILITIES_CSV = (
     b"CloudProviderURL,CloudPlatform,SubscriptionExternalId,SubscriptionId,"
     b"SubscriptionName,Tags\r\n"
 )
-
-
-def validate_sonarqube_form(cleaned: dict, user=None) -> None:
-    from urllib.parse import urlparse  # noqa: PLC0415 -- keeps registry import-light
-
-    from django.core.exceptions import ValidationError  # noqa: PLC0415
-    from django.utils.translation import gettext as _  # noqa: PLC0415
-
-    location = cleaned.get("location") or ""
-    parsed = urlparse(location)
-    host = (parsed.hostname or "").lower()
-    if (host == "sonarcloud.io" or host.endswith(".sonarcloud.io")) and not (cleaned.get("organization") or "").strip():
-        raise ValidationError({"organization": _("SonarCloud needs the organization key.")})
 
 
 def validate_github_security_form(cleaned: dict, user=None) -> None:
@@ -469,223 +393,11 @@ def normalize_google_location(url: str) -> str:
     return (url or "").strip().rstrip("/")
 
 
-def _sonarqube_extras(cleaned: dict) -> str | None:
-    # dojo/tools/api_sonarqube/api_client.py: "<TYPES>|OrgID=<org>", "OrgID=<org>" or "<TYPES>"
-    # HOTSPOT is handled via UpstreamConnector.options and must never be written to Tool_Configuration.extras.
-    parts = []
-    selected = cleaned.get("issue_types") or []
-    if types := [t for t, _label in SONARQUBE_ISSUE_TYPES if t in selected and t in OSS_SONARQUBE_ISSUE_TYPES]:
-        parts.append(",".join(types))
-    if organization := (cleaned.get("organization") or "").strip():
-        parts.append(f"OrgID={organization}")
-    return "|".join(parts) or None
-
-
-def _sonarqube_parse(extras: str | None) -> dict:
-    result = {"issue_types": [], "organization": ""}
-    for raw in (extras or "").split("|"):
-        part = raw.strip()
-        if part.startswith("OrgID="):
-            result["organization"] = part.removeprefix("OrgID=")
-        elif part:
-            result["issue_types"] = [t for t in part.split(",") if t and t in OSS_SONARQUBE_ISSUE_TYPES]
-    return result
-
-
-def _sonarqube_build_options(cleaned: dict) -> dict:
-    return {"hotspots": "HOTSPOT" in (cleaned.get("issue_types") or [])}
-
-
-def _sonarqube_parse_options(options: dict) -> dict:
-    from django.conf import settings  # noqa: PLC0415 -- lazy import, keeps registry import-light
-
-    if "hotspots" in options:
-        return {"hotspots": bool(options["hotspots"])}
-    return {"hotspots": getattr(settings, "SONARQUBE_API_PARSER_HOTSPOTS", True)}
-
-
-def _raw_extras(name: str) -> tuple[Callable, Callable]:
-    def build(cleaned: dict) -> str | None:
-        return (cleaned.get(name) or "").strip() or None
-
-    def parse(extras: str | None) -> dict:
-        return {name: extras or ""}
-
-    return build, parse
-
-
-def _edgescan_extras(cleaned: dict) -> str | None:
-    # dojo/tools/api_edgescan/api_client.py reads a JSON object; "date" filters on date_opened_after
-    opened_after = cleaned.get("opened_after")
-    if isinstance(opened_after, date):
-        return json.dumps({"date": opened_after.isoformat()})
-    return None
-
-
-def _edgescan_parse(extras: str | None) -> dict:
-    try:
-        data = json.loads(extras) if extras else {}
-    except (TypeError, ValueError):
-        data = {}
-    return {"opened_after": data.get("date", "") if isinstance(data, dict) else ""}
-
-
-_cobalt_build, _cobalt_parse = _raw_extras("organization_token")
-
-
-# --------------------------------------------------------------------------------------------------
-# Discovery through the OSS API clients
-# --------------------------------------------------------------------------------------------------
-
-def _discover_cobalt(tool_configuration) -> list[DiscoveredRecord]:
-    from dojo.tools.api_cobalt.api_client import CobaltAPI  # noqa: PLC0415 -- lazy import, heavy client module
-
-    records = []
-    for asset in CobaltAPI(tool_configuration).get_assets() or []:
-        resource = asset.get("resource") or {}
-        if resource.get("id"):
-            records.append(DiscoveredRecord(str(resource["id"]), str(resource.get("title") or resource["id"])))
-    return records
-
-
-def _discover_blackduck(tool_configuration) -> list[DiscoveredRecord]:
-    from dojo.tools.api_blackduck.api_client import BlackduckAPI  # noqa: PLC0415 -- lazy import, heavy client module
-
-    api = BlackduckAPI(tool_configuration)
-    records = []
-    for project in api.client.get_resource("projects"):
-        for version in api.client.get_resource("versions", project):
-            name, version_name = project.get("name"), version.get("versionName")
-            if name and version_name:
-                records.append(DiscoveredRecord(str(name), f"{name} {version_name}", str(version_name)))
-    return records
-
-
-SONARQUBE_PAGE_SIZE = 500
-SONARQUBE_MAX_PAGES = 20
-
-
-def _discover_sonarqube(tool_configuration) -> list[DiscoveredRecord]:
-    """The projects the token can browse: the OSS client's authenticated session on api/components/search."""
-    from django.conf import settings  # noqa: PLC0415 -- lazy import, keeps the registry import-light
-
-    from dojo.tools.api_sonarqube.api_client import SonarQubeAPI  # noqa: PLC0415 -- lazy import, heavy client module
-
-    api = SonarQubeAPI(tool_configuration)
-    records = []
-    org = str(api.org_id or "")
-    for page in range(1, SONARQUBE_MAX_PAGES + 1):
-        params = {"qualifiers": "TRK", "p": page, "ps": SONARQUBE_PAGE_SIZE}
-        if api.org_id:
-            params["organization"] = api.org_id
-        response = api.session.get(f"{api.sonar_api_url}/components/search", params=params,
-                                   headers=api.default_headers, timeout=settings.REQUESTS_TIMEOUT)
-        if not response.ok:
-            msg = f"Unable to list SonarQube projects due to {response.status_code}"
-            raise RuntimeError(msg)
-        data = response.json()
-        for c in data.get("components", []):
-            if not c.get("key"):
-                continue
-            key = str(c["key"])
-            name = str(c.get("name") or c["key"])
-            records.append(DiscoveredRecord(
-                vendor_id=key,
-                vendor_name=name,
-                vendor_key_2="",
-                attributes={"COMPONENT_KEY": key, "ORGANIZATION_KEY": org, "COMPONENT_NAME": name},
-            ))
-        if page * SONARQUBE_PAGE_SIZE >= int((data.get("paging") or {}).get("total", 0)):
-            break
-    return records
-
-
 # --------------------------------------------------------------------------------------------------
 # Supported tools
 # --------------------------------------------------------------------------------------------------
 
 SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
-    ConnectorSpec(
-        key="blackduck", display_name="Black Duck", scan_type="BlackDuck API", tool_type_name="BlackDuck API",
-        secret_help=_("A Black Duck API token. It is exchanged for a bearer token on every sync."),
-        location_help=_("The Black Duck server URL, for example https://blackduck.example.com."),
-        record_key=KeySpec(_("Project Name"), _("The Black Duck project to import findings from.")),
-        record_key_2=KeySpec(_("Version Name"), _("The project version to import findings from.")),
-        discover=_discover_blackduck,
-    ),
-    ConnectorSpec(
-        key="bugcrowd", display_name="Bugcrowd", scan_type="Bugcrowd API Import", tool_type_name="Bugcrowd API",
-        secret_help=_("A Bugcrowd API token, in the form username:password."),
-        location_default="https://api.bugcrowd.com", location_fixed=True,
-        location_help=_("The Bugcrowd API client always connects to https://api.bugcrowd.com."),
-        record_key=KeySpec(_("Program Code"), _("The Bugcrowd program to import submissions from.")),
-        record_key_2=KeySpec(_("Target"), _("Optional: only import submissions for this target of the program."),
-                             required=False),
-    ),
-    ConnectorSpec(
-        key="cobalt", display_name="Cobalt.io", scan_type="Cobalt.io API Import", tool_type_name="Cobalt.io",
-        secret_help=_("A Cobalt.io personal API token."),
-        location_default="https://api.cobalt.io", location_fixed=True,
-        location_help=_("The Cobalt.io API client always connects to https://api.cobalt.io."),
-        import_fields=(FieldSpec("organization_token", _("Organization Token"),
-                                 _("The token of the Cobalt.io organization, sent as X-Org-Token."), required=True),),
-        build_extras=_cobalt_build, parse_extras=_cobalt_parse,
-        record_key=KeySpec(_("Asset ID"), _("The Cobalt.io asset to import findings from.")),
-        discover=_discover_cobalt,
-    ),
-    ConnectorSpec(
-        key="edgescan", display_name="Edgescan", scan_type="Edgescan Scan", tool_type_name="Edgescan",
-        secret_help=_("An Edgescan API key."),
-        location_default="https://live.edgescan.com",
-        location_help=_("The Edgescan portal URL. Leave the default unless you use a dedicated instance."),
-        import_fields=(FieldSpec("opened_after", _("Opened After"),
-                                 _("Optional: only import vulnerabilities opened after this date."), kind="date"),),
-        build_extras=_edgescan_extras, parse_extras=_edgescan_parse,
-        record_key=KeySpec(_("Asset IDs"), _("One Edgescan asset ID, or several separated by commas."),
-                           placeholder="1234,5678"),
-    ),
-    ConnectorSpec(
-        key="sonarqube", display_name="SonarQube", scan_type="SonarQube API Import", tool_type_name="SonarQube",
-        secret_help=_(
-            "A SonarQube user token (My Account > Security > Generate Token) that can browse the projects, their "
-            "issues and their security hotspots.",
-        ),
-        location_help=_(
-            "The SonarQube server URL, for example https://sonarcloud.io/ or https://sonarqube.example.com/. /api is "
-            "added when missing.",
-        ),
-        normalize_location=normalize_sonarqube_location,
-        validate_form="dojo.pro.connectors.registry.validate_sonarqube_form",
-        custom_attribute_keys=("COMPONENT_KEY", "ORGANIZATION_KEY", "COMPONENT_NAME"),
-        import_fields=(
-            FieldSpec("issue_types", _("Security Issue Types"),
-                      _("The SonarQube issue types to import."),
-                      kind="multichoice", choices=SONARQUBE_ISSUE_TYPES,
-                      required=True, default=["VULNERABILITY", "HOTSPOT"]),
-            FieldSpec("organization", _("Organization"),
-                      _("SonarCloud only: the organization key the projects belong to."), placeholder="my-org"),
-        ),
-        build_extras=_sonarqube_extras, parse_extras=_sonarqube_parse,
-        build_options=_sonarqube_build_options, parse_options=_sonarqube_parse_options,
-        subtypes=(
-            SubtypeSpec("default", _("SonarQube"), "SonarQube API Import",
-                        parser="dojo.pro.connectors.parsers.sonarqube.SonarQubeConnectorParser"),
-        ),
-        record_key=KeySpec(_("Project Key"), _("The key of the SonarQube project to import issues from.")),
-        record_key_2=KeySpec(_("Organization"), _("SonarCloud only: overrides the connector's organization."),
-                             required=False),
-        discover=_discover_sonarqube,
-    ),
-    ConnectorSpec(
-        key="vulners", display_name="Vulners", scan_type="Vulners", tool_type_name="Vulners",
-        secret_help=_("A Vulners API key."),
-        location_default="https://vulners.com",
-        location_help=_("The Vulners API URL. Leave the default unless you use a dedicated instance."),
-        record_key=KeySpec(_("Label"), _("Vulners imports the account's whole audit report, so this only names the "
-                                         "mapping."), placeholder="All hosts"),
-        record_key_is_service_key=False,
-        oss_only=True,
-    ),
     ConnectorSpec(
         key="github-security",
         display_name="GitHub Advanced Security",
@@ -848,7 +560,6 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         connector_type=ConnectorType.ASSETS,
         engine=Engine.ASSETS,
         fetcher="dojo.pro.connectors.fetchers.backstage.BackstageFetcher",
-        tool_type_name="Backstage",
         secret_help=_("The static external access token defined under backend.auth.externalAccess."),
         location_help=_("The Backstage backend root URL, for example https://backstage.example.com. /api/catalog is "
                         "appended."),
@@ -1164,10 +875,9 @@ def get_spec(key: str) -> ConnectorSpec | None:
 
 
 def catalog() -> list[ConnectorSpec]:
-    """Every catalog entry (Pro's plus OSS-only ones), alphabetical by display name."""
+    """Every entry of Pro's catalog, alphabetical by display name."""
     entries = {key: SUPPORTED.get(key) or ConnectorSpec(key=key, display_name=name, connector_type=ctype)
                for key, name, ctype in PRO_CATALOG}
-    entries.update({key: spec for key, spec in SUPPORTED.items() if spec.oss_only})
     specs = [replace(spec, icon=BRAND_ICONS[spec.key]) if spec.key in BRAND_ICONS else spec
              for spec in entries.values()]
     return sorted(specs, key=lambda s: s.display_name.lower())

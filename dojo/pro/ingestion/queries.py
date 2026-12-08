@@ -90,7 +90,7 @@ def can_edit(user, source) -> bool:
 def with_names(sources):
     """Annotate ``display_name``: the connector's label, the rule's name, or "Asset / Scan Type"."""
     return sources.annotate(display_name=Case(
-        When(kind=SourceKind.CONNECTOR, then=F("connector__tool_configuration__name")),
+        When(kind=SourceKind.CONNECTOR, then=F("connector__label")),
         When(kind=SourceKind.SCHEDULED_RULE, then=F("rule__name")),
         default=Concat(F("product__name"), Value(" / "), F("scan_type")),
         output_field=CharField()))

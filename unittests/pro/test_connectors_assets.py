@@ -11,7 +11,6 @@ from dojo.models import (
     Dojo_User,
     Finding,
     Product,
-    Product_API_Scan_Configuration,
     Product_Type,
     Test,
     Test_Import,
@@ -102,8 +101,6 @@ class ConnectorsAssetsTest(ConnectorWorldMixin, DojoTestCase):
 
         self.assertEqual(rec.state, RecordState.GOOD)
         self.assertEqual(rec.product_id, self.asset_a.id)
-        self.assertIsNone(rec.api_scan_configuration)
-        self.assertEqual(Product_API_Scan_Configuration.objects.filter(product=self.asset_a).count(), 0)
         self.assertEqual(rec.tests.count(), 0)
         self.assertIsNone(rec.primary_test)
 

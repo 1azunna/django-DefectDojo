@@ -103,7 +103,7 @@
                 {% endif %}{% endwith %}
                 <div class="dd-alert dd-alert--info"><i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                     <div>
-                        <p class="m-0">{% if spec.engine == "oss_api" %}{% blocktrans with tool=spec.display_name scan_type=spec.scan_type %}Findings are imported with the open-source "{{ scan_type }}" importer, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% else %}{% blocktrans with tool=spec.display_name %}Findings are retrieved and imported from {{ tool }}, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}{% endif %}</p>
+                        <p class="m-0">{% blocktrans with tool=spec.display_name %}Findings are retrieved and imported from {{ tool }}, one test per record, and every sync reimports into the same test so deduplication and close-old-findings apply.{% endblocktrans %}</p>
                         {% if spec.record_key %}<p class="m-0 mt-1">{% blocktrans with key=spec.record_key.label %}After saving, add the records to import from (by {{ key }}) and map each one to an asset.{% endblocktrans %}{% if spec.supports_discovery %} {% trans "Discovery lists them for you." %}{% endif %}</p>{% elif spec.supports_discovery %}<p class="m-0 mt-1">{% trans "After saving, discover records and map each one to an asset." %}</p>{% endif %}
                         {% for note in spec.notes %}<p class="m-0 mt-1">{{ note }}</p>{% endfor %}
                     </div>

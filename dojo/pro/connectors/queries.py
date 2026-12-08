@@ -117,7 +117,7 @@ def _zero_results(connector_ids, now):
 def connector_tiles(connectors=None, now=None) -> list[ConnectorTile]:
     now = now or timezone.now()
     connectors = list(connectors if connectors is not None
-                      else UpstreamConnector.objects.select_related("tool_configuration").order_by("id"))
+                      else UpstreamConnector.objects.order_by("id"))
     ids = [c.id for c in connectors]
     counts = _record_counts(ids)
     last = _last_operations(ids)

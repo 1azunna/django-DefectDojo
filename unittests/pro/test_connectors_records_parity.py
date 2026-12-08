@@ -13,6 +13,7 @@ from dojo.pro.connectors.constants import RecordState
 from dojo.pro.connectors.models import UpstreamRecord
 from dojo.pro.connectors.registry import SubtypeSpec, get_spec
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FAKE_KEY
 from unittests.pro.test_connectors_upstream import (
     SSRF_CHECK,
     ConnectorWorldMixin,
@@ -25,8 +26,8 @@ class ConnectorsRecordsParityTest(ConnectorWorldMixin, DojoTestCase):
     def setUpTestData(cls):
         cls.build_world()
         cls.connector = cls.make_connector(
-            "cobalt",
-            label="Cobalt Parity",
+            FAKE_KEY,
+            label="Generic Parity",
             minimum_severity="Medium",
         )
 
@@ -79,8 +80,8 @@ class ConnectorsRecordsParityTest(ConnectorWorldMixin, DojoTestCase):
 
     def test_auto_mapping_does_not_finalize(self):
         connector = self.make_connector(
-            "cobalt",
-            label="Cobalt AutoMap Finalize Test",
+            FAKE_KEY,
+            label="AutoMap Finalize Test",
             auto_map=True,
             auto_map_organization=self.prod_type,
         )
@@ -155,11 +156,11 @@ class ConnectorsRecordsParityTest(ConnectorWorldMixin, DojoTestCase):
             SubtypeSpec("sast", "SAST", "SonarQube Scan"),
             SubtypeSpec("sca", "SCA", "Dependency-Track"),
         )
-        patched_spec = replace(get_spec("cobalt"), subtypes=fake_subtypes)
+        patched_spec = replace(get_spec(FAKE_KEY), subtypes=fake_subtypes)
         record = services.add_record(self.connector, vendor_id="p-sub", product=self.asset_a)
         self.client.force_login(self.admin)
 
-        with patch.dict("dojo.pro.connectors.registry.SUPPORTED", {"cobalt": patched_spec}):
+        with patch.dict("dojo.pro.connectors.registry.SUPPORTED", {FAKE_KEY: patched_spec}):
             url = reverse(
                 "pro_connectors_upstream_record_subtype",
                 kwargs={"cid": self.connector.id, "rid": record.id, "subtype": "sast"},
@@ -204,7 +205,7 @@ class ConnectorsRecordsParityTest(ConnectorWorldMixin, DojoTestCase):
         fake_subtypes = (
             SubtypeSpec("sast", "SAST", "SonarQube Scan"),
         )
-        patched_spec = replace(get_spec("cobalt"), subtypes=fake_subtypes)
+        patched_spec = replace(get_spec(FAKE_KEY), subtypes=fake_subtypes)
         # Give reader configuration permissions only
         self.reader.user_permissions.add(*Permission.objects.filter(
             content_type__app_label="pro_connectors",
@@ -213,7 +214,7 @@ class ConnectorsRecordsParityTest(ConnectorWorldMixin, DojoTestCase):
         record_b = services.add_record(self.connector, vendor_id="p-asset-b", product=self.asset_b)
 
         self.client.force_login(self.reader)
-        with patch.dict("dojo.pro.connectors.registry.SUPPORTED", {"cobalt": patched_spec}):
+        with patch.dict("dojo.pro.connectors.registry.SUPPORTED", {FAKE_KEY: patched_spec}):
             url = reverse(
                 "pro_connectors_upstream_record_subtype",
                 kwargs={"cid": self.connector.id, "rid": record_b.id, "subtype": "sast"},

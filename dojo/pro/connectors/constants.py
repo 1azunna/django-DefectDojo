@@ -6,7 +6,6 @@ from django.utils.translation import gettext_lazy as _
 
 
 class Engine(models.TextChoices):
-    OSS_API = "oss_api", _("OSS API")
     FETCH = "fetch", _("Fetch")
     ASSETS = "assets", _("Assets")
 
@@ -144,9 +143,6 @@ VIEW_PERMISSION = "pro_connectors.view_upstreamconnector"
 ADD_PERMISSION = "pro_connectors.add_upstreamconnector"
 CHANGE_PERMISSION = "pro_connectors.change_upstreamconnector"
 DELETE_PERMISSION = "pro_connectors.delete_upstreamconnector"
-
-# Shown in the Tool Configuration that backs every connector, so the OSS pages explain where it came from.
-MANAGED_DESCRIPTION = "Managed by Upstream Connectors. The secret is stored encrypted by the connector."
 
 
 # --------------------------------------------------------------------------------------------------

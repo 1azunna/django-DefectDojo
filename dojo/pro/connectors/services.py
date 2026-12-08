@@ -2,16 +2,13 @@
 Upstream connector business logic (no request, form or HTTP concerns).
 
 Every pull goes through the OSS import pipeline, as the user who started it (the connector's creator for scheduled
-runs) and only into assets that user may import into: a sync imports each mapped record with
-``dojo.importers.services.import_scan`` the first time and reimports into the same test afterwards
-(``reimport_scan``), passing the record's ``Product_API_Scan_Configuration`` so the OSS API parser
-(``dojo/tools/api_*``) fetches the findings. Deduplication, close-old-findings, Test_Import history,
-notifications and the Pro post-import hooks therefore behave exactly as for any other import.
-Findings are never constructed here.
+runs) and only into assets that user may import into: a sync fetches each mapped record's report per subtype and
+imports it with ``dojo.importers.services.import_scan`` the first time and reimports into the same test afterwards
+(``reimport_scan``). Deduplication, close-old-findings, Test_Import history, notifications and the Pro post-import
+hooks therefore behave exactly as for any other import. Findings are never constructed here.
 
-Credentials: the OSS ``Tool_Configuration`` keeps API keys in clear text, so a connector never writes one
-there. Its secret is stored encrypted (``dojo_crypto_encrypt``) on ``UpstreamConnector`` and decrypted
-only inside the Celery task, into an in-memory copy of the Tool_Configuration that refuses to be saved.
+Credentials: the secret is stored encrypted (``dojo_crypto_encrypt``) on ``UpstreamConnector`` and decrypted only
+inside the Celery task, into the fetcher's context.
 
 External calls (discovery, sync) run only in Celery (``tasks.run_operation``), queued through
 ``request_operation`` by an explicit admin action or by the scheduler (``dispatch_due``).
@@ -38,19 +35,14 @@ from dojo.models import (
     Engagement,
     Finding,
     Product,
-    Product_API_Scan_Configuration,
     Product_Type,
     Test,
-    Tool_Configuration,
-    Tool_Type,
 )
-from dojo.pro import hooks
 from dojo.pro.archived import is_live, live, live_q
 from dojo.pro.connectors import egress, locations
 from dojo.pro.connectors.constants import (
     ATTRIBUTE_VALUE_MAX,
     ATTRIBUTES_MAX_BYTES,
-    MANAGED_DESCRIPTION,
     OPERATION_BUDGET,
     STALLED_AFTER,
     UNFINISHED_STATUSES,
@@ -83,7 +75,6 @@ from dojo.pro.connectors.registry import ConnectorSpec, get_spec, subtype_on
 from dojo.pro.diagnostics.constants import Source, Status, Trigger
 from dojo.pro.diagnostics.services import record_event, redact_text
 from dojo.pro.rbac import mode as rbac_mode
-from dojo.tool_config.factory import create_API
 from dojo.utils import dojo_crypto_encrypt, prepare_for_view
 from dojo.utils_ssrf import SSRFError
 
@@ -160,45 +151,25 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
     sync_interval_hours, sync_time, discovery_interval_hours, discovery_time, plus the spec's import fields.
     """
     if connector is None:
-        tool_type_name = spec.tool_type_name or f"{spec.display_name} Connector"
-        tool_type = (Tool_Type.objects.filter(name=tool_type_name).order_by("id").first()
-                     or Tool_Type.objects.create(name=tool_type_name,
-                                                 description=f"{spec.display_name} (API import)"))
-        tool = Tool_Configuration(tool_type=tool_type)
         connector = UpstreamConnector(connector_key=spec.key, created_by=user)
-    else:
-        tool = connector.tool_configuration
 
     data = dict(data)
     for f in spec.import_fields:
         if f.name not in data and f.default is not None:
             data[f.name] = f.default
 
-    tool.name = data["label"]
+    connector.label = data["label"]
     loc = spec.location_default if spec.location_fixed else data["location"]
     if spec.normalize_location and loc:
         loc = spec.normalize_location(loc)
-    tool.url = loc
-    tool.authentication_type = "API"
-    tool.description = MANAGED_DESCRIPTION
-    tool.api_key = None  # the connector holds the secret, encrypted
+    connector.location = loc or ""
 
-    if spec.engine in {Engine.FETCH, Engine.ASSETS}:
-        opts = spec.options_for(data)
-        if connector.pk:
-            for f in spec.import_fields:
-                if f.immutable and f.name in (connector.options or {}):
-                    opts[f.name] = connector.options[f.name]
-        connector.options = opts
-        tool.extras = None
-    else:
-        tool.extras = spec.extras_for(data)
-        if spec.build_options:
-            opts = spec.options_for(data)
-            connector.options = opts
-
-    tool.save()
-    connector.tool_configuration = tool
+    opts = spec.options_for(data)
+    if connector.pk:
+        for f in spec.import_fields:
+            if f.immutable and f.name in (connector.options or {}):
+                opts[f.name] = connector.options[f.name]
+    connector.options = opts
     if data.get("secret"):
         connector.secret = dojo_crypto_encrypt(data["secret"])
 
@@ -229,15 +200,8 @@ def save_connector(spec: ConnectorSpec, data: dict, *, user, connector: Upstream
 
 @transaction.atomic
 def delete_connector(connector: UpstreamConnector) -> None:
-    """
-    Delete the connector, its records, its API Scan Configurations and its Tool Configuration.
-
-    Imported tests and findings are kept: they are detached from the configuration first, because the OSS
-    foreign keys cascade (deleting an API Scan Configuration would delete every test imported through it).
-    """
-    tool = connector.tool_configuration
-    Test.objects.filter(api_scan_configuration__tool_configuration=tool).update(api_scan_configuration=None)
-    tool.delete()  # cascades: API Scan Configurations, the connector, its records and operations
+    """Delete the connector, its records and operations. Imported tests and findings are kept."""
+    connector.delete()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -273,49 +237,20 @@ def apply_subtype_defaults(connector: UpstreamConnector) -> int:
     return changed
 
 
-def _detach_configuration(config: Product_API_Scan_Configuration | None) -> None:
-    if config is None:
-        return
-    Test.objects.filter(api_scan_configuration=config).update(api_scan_configuration=None)
-    config.delete()
-
-
 @transaction.atomic
 def map_record(record: UpstreamRecord, *, product, engagement=None) -> UpstreamRecord:
     """
     Map a record to an asset (and optionally an engagement of that asset): it becomes GOOD and gets the
-    API Scan Configuration the OSS importer reads. The caller has checked Product_Edit on ``product``.
+    test row per subtype. The caller has checked Product_Edit on ``product``.
     """
     if engagement is not None and engagement.product_id != product.id:
         raise ConnectorError(_("The engagement does not belong to the selected asset."))
     connector = record.connector
     spec = spec_for(connector)
     if spec.connector_type == ConnectorType.ASSETS or spec.engine == Engine.ASSETS:
-        _detach_configuration(record.api_scan_configuration)
-        record.api_scan_configuration = None
         record.tests.all().delete()
         engagement = None
-    elif spec.engine == Engine.OSS_API:
-        config = record.api_scan_configuration
-        if record.product_id and record.product_id != product.id and config is not None:
-            raise ConnectorError(_("This record is already mapped to another asset. Delete it and map it again."))
-        if config is None or config.product_id != product.id:
-            config = Product_API_Scan_Configuration.objects.create(
-                product=product,
-                tool_configuration=connector.tool_configuration,
-                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
-                service_key_2=record.vendor_key_2 or None,
-            )
-        record.api_scan_configuration = config
-        for subtype in spec.effective_subtypes:
-            UpstreamRecordTest.objects.get_or_create(
-                record=record,
-                subtype=subtype.key,
-                defaults=subtype_default(connector, subtype.key),
-            )
     else:
-        _detach_configuration(record.api_scan_configuration)
-        record.api_scan_configuration = None
         for subtype in spec.effective_subtypes:
             if subtype.attribute is not None:
                 val = (record.attributes or {}).get(subtype.attribute)
@@ -739,15 +674,6 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
     tests = _record_tests(record)
 
     if not tests:
-        if spec.engine == Engine.OSS_API:
-            _detach_configuration(record.api_scan_configuration)
-            new_config = Product_API_Scan_Configuration.objects.create(
-                product=product,
-                tool_configuration=record.connector.tool_configuration,
-                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
-                service_key_2=record.vendor_key_2 or None,
-            )
-            record.api_scan_configuration = new_config
         record.product = product
         record.engagement = engagement
         record.mapped_at = timezone.now()
@@ -763,13 +689,10 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
 
     if mode == RemapMode.START_FRESH:
         finding_ids = list(Finding.objects.filter(test__in=tests, active=True).values_list("id", flat=True))
-        if spec.engine == Engine.OSS_API:
-            _detach_configuration(record.api_scan_configuration)
-            record.api_scan_configuration = None
         record.tests.update(test=None, imported_at=None)
         record.engagement = None
         record.product = None
-        record.save(update_fields=["engagement", "product", "api_scan_configuration"])
+        record.save(update_fields=["engagement", "product"])
         record = map_record(record, product=product, engagement=engagement)
         transaction.on_commit(lambda: dojo_dispatch_task(tasks.close_remapped_findings, finding_ids, user.id, record.id))
     else:  # RemapMode.MOVE
@@ -785,20 +708,6 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
                     if diff:
                         raise ConnectorError(_("A risk acceptance covers findings of other records. Split it first, or use Start Fresh."))
                     risk_acceptances_to_move.append((eng, ra))
-
-        if spec.engine == Engine.OSS_API:
-            old_config = record.api_scan_configuration
-            new_config = Product_API_Scan_Configuration.objects.create(
-                product=product,
-                tool_configuration=record.connector.tool_configuration,
-                service_key_1=record.vendor_id if spec.record_key_is_service_key else None,
-                service_key_2=record.vendor_key_2 or None,
-            )
-            record.api_scan_configuration = new_config
-            for t in tests:
-                t.api_scan_configuration = new_config
-                t.save(update_fields=["api_scan_configuration"])
-            _detach_configuration(old_config)
 
         old_eng = tests[0].engagement if len(old_engagements) == 1 else None
         target_connector_eng = engagement or connector_engagement(record.connector, spec, product, user, create=False)
@@ -858,7 +767,7 @@ def remap_record(record: UpstreamRecord, *, product, mode: str = RemapMode.MOVE,
         record.engagement = target_engagement
         record.state = RecordState.GOOD
         record.mapped_at = timezone.now()
-        record.save(update_fields=["product", "engagement", "state", "mapped_at", "api_scan_configuration"])
+        record.save(update_fields=["product", "engagement", "state", "mapped_at"])
 
     transaction.on_commit(lambda: schedule_product_grade(old.id))
     transaction.on_commit(lambda: schedule_product_grade(product.id))
@@ -883,11 +792,8 @@ def set_record_state(record: UpstreamRecord, state: str, *, user=None) -> Upstre
     if state == RecordState.IGNORED:
         record.state = RecordState.IGNORED
     elif state in {RecordState.GOOD, RecordState.NEW}:
-        spec = spec_for(record.connector)
-        if spec.engine in {Engine.FETCH, Engine.ASSETS}:
-            record.state = RecordState.GOOD if record.product_id else RecordState.NEW
-        else:
-            record.state = RecordState.GOOD if (record.api_scan_configuration_id and record.product_id) else RecordState.NEW
+        spec_for(record.connector)
+        record.state = RecordState.GOOD if record.product_id else RecordState.NEW
         if record.state == RecordState.NEW:
             record.mapped_at = None
     else:
@@ -906,8 +812,7 @@ def set_record_state(record: UpstreamRecord, state: str, *, user=None) -> Upstre
 
 @transaction.atomic
 def delete_record(record: UpstreamRecord) -> None:
-    """Delete the record and its API Scan Configuration; imported tests and findings are kept."""
-    _detach_configuration(record.api_scan_configuration)
+    """Delete the record; imported tests and findings are kept."""
     record.delete()
 
 
@@ -920,14 +825,10 @@ def syncable_records(connector: UpstreamConnector):
     The records a sync imports. Never one whose asset, engagement or test is archived (P3 3.7): a reimport would close
     archived findings, and archiving never changes a finding's state. The first sync after the restore imports them.
     """
-    spec = get_spec(connector.connector_key)
-    qs = (connector.records.filter(state=RecordState.GOOD, product__isnull=False)
-          .filter(live_q(Product, "product__"))
-          .filter(Q(engagement__isnull=True) | live_q(Engagement, "engagement__"))
-          .exclude(tests__test__in=Test.objects.exclude(live_q(Test)).values("id")))
-    if spec and spec.engine == Engine.OSS_API:
-        qs = qs.filter(api_scan_configuration__isnull=False)
-    return qs
+    return (connector.records.filter(state=RecordState.GOOD, product__isnull=False)
+            .filter(live_q(Product, "product__"))
+            .filter(Q(engagement__isnull=True) | live_q(Engagement, "engagement__"))
+            .exclude(tests__test__in=Test.objects.exclude(live_q(Test)).values("id")))
 
 
 def request_operation(connector: UpstreamConnector, operation: str, *, user=None,
@@ -971,27 +872,6 @@ def _refused(exc: SSRFError) -> str:
     return _("The location was refused: %(reason)s") % {"reason": exc}
 
 
-def _runtime_tool_configuration(connector: UpstreamConnector) -> Tool_Configuration:
-    """An in-memory copy of the connector's Tool_Configuration carrying the decrypted secret. Never saved."""
-    tool = Tool_Configuration.objects.select_related("tool_type").get(pk=connector.tool_configuration_id)
-    tool.api_key = prepare_for_view(connector.secret) if connector.secret else None
-    tool.authentication_type = "API"
-
-    def refuse_save(*args, **kwargs):
-        msg = "A Tool_Configuration carrying a decrypted secret must never be saved."
-        raise RuntimeError(msg)
-
-    tool.save = refuse_save
-    return tool
-
-
-def _runtime_api_scan_configuration(record: UpstreamRecord, tool: Tool_Configuration,
-                                    ) -> Product_API_Scan_Configuration:
-    config = Product_API_Scan_Configuration.objects.select_related("product").get(pk=record.api_scan_configuration_id)
-    config.tool_configuration = tool  # cached on the instance: the OSS API client reads the in-memory secret
-    return config
-
-
 def connector_engagement(connector: UpstreamConnector, spec: ConnectorSpec, product, user, *,
                          create: bool = True) -> Engagement | None:
     """Find or create the canonical CI/CD connector engagement on an asset."""
@@ -1017,48 +897,6 @@ def _connector_engagement(connector: UpstreamConnector, spec: ConnectorSpec, rec
     record.engagement = engagement
     record.save(update_fields=["engagement"])
     return engagement
-
-
-def _preflight(tool: Tool_Configuration, config: Product_API_Scan_Configuration) -> None:
-    """
-    Check the record against the tool before importing, with the OSS client's own connection test.
-
-    Some OSS API parsers (SonarQube) log a failed request and import nothing instead of raising, which would
-    read as a successful sync with zero findings; the connection test raises instead.
-    """
-    api = create_API(tool)
-    if api is not None and hasattr(api, "test_product_connection"):
-        api.test_product_connection(config)
-
-
-def _import_record(connector: UpstreamConnector, spec: ConnectorSpec, record: UpstreamRecord, tool, user):
-    config = _runtime_api_scan_configuration(record, tool)
-    _preflight(tool, config)
-    engagement = _connector_engagement(connector, spec, record, user)
-    row, _ = record.tests.get_or_create(subtype="default", defaults={"enabled": True})
-    test = row.test if row.test_id and row.test and row.test.engagement_id == engagement.id else None
-    # auto_create_context only lets the facade create the "Development" environment when it is missing
-    options = {"user": user, "scan_file": None, "scan_type": spec.scan_type, "api_scan_configuration": config,
-               "minimum_severity": _minimum_severity(row, connector), "environment": "Development",
-               "auto_create_context": True}
-    first_subtype = spec.effective_subtypes[0] if spec.effective_subtypes else None
-    if first_subtype and first_subtype.parser:
-        parser_inst = import_string(first_subtype.parser)(options=connector.options or {})
-        options["importer_class"] = ConnectorImporter
-        options["reimporter_class"] = ConnectorReImporter
-        options["parser"] = parser_inst
-
-    with hooks.strict_api_pull():
-        if test is not None:
-            test.api_scan_configuration = config  # the reimporter keeps the test's instance when the pks match
-            result = reimport_scan(test=test, close_old_findings=True, **options)
-        else:
-            result = import_scan(engagement=engagement, test_title=record.display_name[:255], **options)
-    if row.test_id != result.test.id:
-        row.test = result.test
-        row.imported_at = timezone.now()
-        row.save(update_fields=["test", "imported_at"])
-    return result
 
 
 def _tests_titled(engagement, title: str) -> set[int]:
@@ -1364,8 +1202,6 @@ def _run_asset_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
         if res.warnings:
             op.warnings.extend(res.warnings)
         found = fetcher.discover()
-    elif spec.discover:
-        found = spec.discover(_runtime_tool_configuration(connector))
     else:
         found = []
 
@@ -1416,55 +1252,7 @@ def _run_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: Connect
     if spec.engine == Engine.ASSETS or spec.connector_type == ConnectorType.ASSETS:
         _run_asset_sync(op, connector, spec)
         return
-    if spec.engine == Engine.FETCH:
-        _run_fetch_sync(op, connector, spec)
-        return
-
-    user = op.requested_by or connector.created_by
-    if user is None:
-        raise ConnectorError(_("No user to attribute the imports to: the connector's creator was deleted."))
-    tool = _runtime_tool_configuration(connector)
-    records = list(syncable_records(connector).select_related("product", "engagement").prefetch_related("tests__test"))
-    for record in records:
-        outcome = UpstreamOperationImport(operation=op, record=record, record_label=record.display_name[:500],
-                                          subtype="default")
-        engagement = _connector_engagement(connector, spec, record, user)
-        row = record.test_for_subtype("default") or record.tests.filter(subtype="default").first()
-        had_test = bool(row and row.test_id and row.test and row.test.engagement_id == engagement.id)
-        existing_ids = set() if had_test else _tests_titled(engagement, record.display_name[:255])
-        try:
-            # The import runs as this user: it may only write where they could import by hand
-            if not user_has_permission(user, record.product, Permissions.Import_Scan_Result):
-                raise ConnectorError(_("%(user)s is not allowed to import findings into %(asset)s.")
-                                     % {"user": user.username, "asset": record.product.name})
-            with crum.impersonate(user):
-                result = _import_record(connector, spec, record, tool, user)
-        except SoftTimeLimitExceeded:
-            raise
-        except Exception as exc:
-            logger.warning("Upstream connector %s: import of record %s failed", connector.id, record.id,
-                           exc_info=True)
-            outcome.error = _safe_error(exc)
-            op.errors.append(f"{record.display_name}: {outcome.error}")
-            if not had_test:
-                _cleanup_empty_test_on_failure(engagement, record.display_name[:255], existing_ids)
-        else:
-            outcome.succeeded = True
-            outcome.reimport = result.mode_resolved == "reimport"
-            outcome.test = result.test
-            outcome.test_import = result.test_import
-            outcome.findings_new = result.new
-            outcome.findings_closed = result.closed
-            outcome.findings_reactivated = result.reactivated
-            outcome.findings_untouched = result.untouched
-            op.findings_new += result.new
-            op.findings_closed += result.closed
-            op.findings_reactivated += result.reactivated
-            op.findings_untouched += result.untouched
-            record.last_synced_at = timezone.now()
-            record.save(update_fields=["last_synced_at"])
-        outcome.save()
-        op.records_processed += 1
+    _run_fetch_sync(op, connector, spec)
 
 
 def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: ConnectorSpec) -> None:
@@ -1477,18 +1265,14 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
         # Before the fetcher runs, so a refused run changes no record, asset or organization
         import_string(spec.validate_discovery)(connector, op.requested_by or connector.created_by)
 
-    if spec.engine in {Engine.FETCH, Engine.ASSETS}:
-        fetcher_cls = import_string(spec.fetcher)
-        ctx = fetch_context(connector, spec)
-        fetcher = fetcher_cls(ctx)
-        res = fetcher.check()
-        op.summary["visible"] = res.visible
-        if res.warnings:
-            op.warnings.extend(res.warnings)
-        found = fetcher.discover()
-    else:
-        found = spec.discover(_runtime_tool_configuration(connector))
-    found = list(found)
+    fetcher_cls = import_string(spec.fetcher)
+    ctx = fetch_context(connector, spec)
+    fetcher = fetcher_cls(ctx)
+    res = fetcher.check()
+    op.summary["visible"] = res.visible
+    if res.warnings:
+        op.warnings.extend(res.warnings)
+    found = list(fetcher.discover())
 
     now = timezone.now()
     existing = {(r.vendor_id, r.vendor_key_2): r for r in connector.records.all()}
@@ -1614,7 +1398,7 @@ def execute_operation(operation_or_id: int | UpstreamOperation) -> UpstreamOpera
         status=OperationStatus.RUNNING, start_time=timezone.now())
     if not claimed:
         return None
-    op = UpstreamOperation.objects.select_related("connector__tool_configuration", "requested_by",
+    op = UpstreamOperation.objects.select_related("connector", "requested_by",
                                                   "connector__created_by").get(pk=operation_id)
     connector = op.connector
     try:
@@ -1713,8 +1497,7 @@ def dispatch_due(now: datetime | None = None) -> list[UpstreamOperation]:
     """Queue the scheduled syncs and discoveries whose slot has passed (Celery beat, every few minutes)."""
     now = now or timezone.now()
     queued = []
-    for connector in UpstreamConnector.objects.filter(enabled=True).exclude(secret="").select_related(
-            "tool_configuration", "created_by"):
+    for connector in UpstreamConnector.objects.filter(enabled=True).exclude(secret="").select_related("created_by"):
         spec = get_spec(connector.connector_key)
         if spec is None:
             continue

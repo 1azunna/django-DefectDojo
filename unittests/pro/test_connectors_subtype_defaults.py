@@ -1,7 +1,6 @@
 """Per-subtype minimum severity (Per Scan Type defaults), the 'cannot be modified' help and editable GHAS severity."""
 from __future__ import annotations
 
-import json
 from datetime import time
 from unittest.mock import patch
 
@@ -14,10 +13,11 @@ from dojo.pro.connectors.constants import OperationStatus, OperationType
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamRecord
 from dojo.pro.connectors.registry import SUPPORTED, get_spec
 from dojo.pro.connectors.ui.forms import IMMUTABLE_HELP, UpstreamConnectorForm
-from dojo.tools.api_cobalt.api_client import CobaltAPI
 from unittests.dojo_test_case import DojoTestCase
+from unittests.pro.connector_fakes import FakeFetcher as GenericFakeFetcher
+from unittests.pro.connector_fakes import finding
 from unittests.pro.test_connectors_framework import FAKE_SPEC, FakeFetcher, reset_fakes
-from unittests.pro.test_connectors_upstream import COBALT_SCAN, SSRF_CHECK, ConnectorWorldMixin
+from unittests.pro.test_connectors_upstream import SSRF_CHECK, ConnectorWorldMixin
 
 GHAS_SUBTYPES = ("code_scanning", "dependabot", "secret_scanning", "issues")
 
@@ -89,15 +89,14 @@ class SubtypeDefaultsTest(ConnectorWorldMixin, DojoTestCase):
         # FakeForkParser reports one Medium finding, below the row's High
         self.assertFalse(Finding.objects.filter(test=fork_import.test).exists())
 
-    def test_oss_api_sync_imports_at_the_stricter_row_minimum(self):
-        connector = self.make_connector()  # cobalt, minimum severity Info
+    def test_single_subtype_sync_imports_at_the_stricter_row_minimum(self):
+        connector = self.make_connector()  # the generic test connector, minimum severity Info
         record = services.add_record(connector, vendor_id="asset-1", vendor_name="Main site", product=self.asset_a)
         record.tests.filter(subtype="default").update(minimum_severity="Critical")
+        GenericFakeFetcher.findings["asset-1"] = [finding("RCE", "Critical"), finding("XSS", "Medium"),
+                                                  finding("Banner", "Info")]
         op = services.request_operation(connector, OperationType.SYNC, user=self.admin)
-        with patch.object(CobaltAPI, "get_findings", autospec=True,
-                          return_value=json.loads(COBALT_SCAN.read_text())), \
-                patch.object(CobaltAPI, "test_product_connection", autospec=True, return_value="ok"), \
-                patch("dojo.pro.connectors.services.dojo_dispatch_task"):
+        with patch(SSRF_CHECK), patch("dojo.pro.connectors.services.dojo_dispatch_task"):
             op = services.execute_operation(op.id)
 
         self.assertEqual(OperationStatus.SUCCESS, op.status, op.errors)

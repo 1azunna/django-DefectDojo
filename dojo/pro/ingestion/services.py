@@ -471,7 +471,7 @@ def summarize(counts) -> str:
 
 def source_name(source) -> str:
     if source.kind == SourceKind.CONNECTOR:
-        return source.connector.tool_configuration.name
+        return source.connector.label
     if source.kind == SourceKind.SCHEDULED_RULE:
         return source.rule.name
     return f"{source.product.name} / {source.scan_type}"
@@ -551,7 +551,7 @@ def claim_alerts(now, limit) -> list:
                    .values_list("id", flat=True)[:limit])
         IngestionAnomaly.objects.filter(id__in=ids).update(notified_at=now)
     return list(IngestionAnomaly.objects.filter(id__in=ids).select_related(
-        "source__connector__tool_configuration", "source__rule", "source__product").order_by("detected_at", "id"))
+        "source__connector", "source__rule", "source__product").order_by("detected_at", "id"))
 
 
 def send_anomaly_alerts(now, limit=MAX_ALERTS_PER_RUN) -> int:

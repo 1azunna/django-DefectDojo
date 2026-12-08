@@ -21,7 +21,7 @@
                 </a>
             {% endif %}
         {% endfor %}
-        <form method="post" action="{% url 'pro_connectors_upstream_record_delete' cid=connector.id rid=record.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this record? Its API scan configuration is deleted; findings already imported are kept.' %}">
+        <form method="post" action="{% url 'pro_connectors_upstream_record_delete' cid=connector.id rid=record.id %}" class="dd-menu__form" data-pro-confirm="{% trans 'Delete this record? Findings already imported are kept.' %}">
             {% csrf_token %}
             <button type="submit" class="dd-menu__item dd-menu__item--danger" role="menuitem"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>{% trans "Delete Record" %}</button>
         </form>

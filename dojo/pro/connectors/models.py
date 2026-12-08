@@ -1,15 +1,13 @@
 """
 Connectors models.
 
-An upstream connector reuses the OSS integration models instead of duplicating them:
-
-``UpstreamConnector``  side table of one OSS ``Tool_Configuration`` (label = name, location = url, tool options =
-                       extras). It adds what the OSS model lacks: the secret, encrypted with ``dojo_crypto_encrypt``
-                       (the OSS model keeps API keys in clear text, so the connector never writes one there), the
-                       import's minimum severity and the discovery and synchronization schedules.
-``UpstreamRecord``     one project/asset of the tool. A mapped (GOOD) record owns the OSS
-                       ``Product_API_Scan_Configuration`` the importer reads, plus the engagement and test it imports
-                       into, so every sync after the first reimports into the same test.
+``UpstreamConnector``  one configured connector: its label and location, the secret (encrypted with
+                       ``dojo_crypto_encrypt``), the tool options, the import's minimum severity and the discovery
+                       and synchronization schedules. Until upstream 3.6.0 removed them, the label and location lived
+                       on an OSS ``Tool_Configuration``; migration 0015 copied them here.
+``UpstreamRecord``     one project/asset of the tool. A mapped (GOOD) record carries the asset and engagement it
+                       imports into, and one test per subtype, so every sync after the first reimports into the same
+                       tests.
 ``UpstreamOperation``  one discovery or sync run (queued, running, finished) with its errors.
 ``UpstreamOperationImport`` one record's import within a sync, linked to the OSS ``Test_Import`` it produced.
 ``ConnectorLocation``  one cloud resource a connector reported for a record (Connector Location Inventory): it sits
@@ -63,8 +61,8 @@ from dojo.pro.connectors.constants import (
 
 
 class UpstreamConnector(models.Model):
-    tool_configuration = models.OneToOneField("dojo.Tool_Configuration", on_delete=models.CASCADE,
-                                              related_name="pro_upstream_connector")
+    label = models.CharField(max_length=200, default="", verbose_name=_("Label"))
+    location = models.CharField(max_length=2000, blank=True, default="", verbose_name=_("Location"))
     connector_key = models.CharField(max_length=64, db_index=True,
                                      help_text=_("The catalog entry this connector was created from."))
     secret = models.TextField(blank=True, default="", editable=False,
@@ -95,23 +93,15 @@ class UpstreamConnector(models.Model):
         return f"{self.connector_key}: {self.label}"
 
     @property
-    def label(self):
-        return self.tool_configuration.name
-
-    @property
-    def location(self):
-        return self.tool_configuration.url or ""
-
-    @property
     def has_secret(self):
         return bool(self.secret)
 
 
 class UpstreamRecord(models.Model):
     connector = models.ForeignKey(UpstreamConnector, on_delete=models.CASCADE, related_name="records")
-    vendor_id = models.CharField(max_length=200, help_text=_("Stored as Service key 1 of the API Scan Configuration."))
+    vendor_id = models.CharField(max_length=200, help_text=_("The record's key in the tool."))
     vendor_key_2 = models.CharField(max_length=200, blank=True, default="",
-                                    help_text=_("Stored as Service key 2 of the API Scan Configuration."))
+                                    help_text=_("The record's second key in the tool, when it has one."))
     vendor_name = models.CharField(max_length=500, blank=True, default="")
     kind = models.CharField(max_length=16, choices=RecordKind.choices, default=RecordKind.PROJECT)
     attributes = models.JSONField(default=dict, blank=True)
@@ -119,8 +109,6 @@ class UpstreamRecord(models.Model):
     product = models.ForeignKey("dojo.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     engagement = models.ForeignKey("dojo.Engagement", null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
-    api_scan_configuration = models.ForeignKey("dojo.Product_API_Scan_Configuration", null=True, blank=True,
-                                               on_delete=models.SET_NULL, related_name="+")
     first_seen = models.DateTimeField(default=timezone.now)
     last_seen = models.DateTimeField(null=True, blank=True, help_text=_("When discovery last found the record."))
     last_synced_at = models.DateTimeField(null=True, blank=True)
@@ -147,7 +135,7 @@ class UpstreamRecord(models.Model):
 
     @property
     def effective_state(self):
-        """GOOD whose asset or API Scan Configuration was deleted reads as STALE (the FKs were nulled)."""
+        """GOOD whose asset was deleted reads as STALE (the FK was nulled)."""
         from dojo.pro.connectors.registry import get_spec  # noqa: PLC0415
 
         spec = get_spec(self.connector.connector_key) if self.connector_id else None
@@ -156,12 +144,8 @@ class UpstreamRecord(models.Model):
                 return RecordState.NEW
             return self.state
 
-        if self.state == RecordState.GOOD:
-            if spec and spec.engine == Engine.FETCH:
-                if not self.product_id:
-                    return RecordState.STALE
-            elif not (self.api_scan_configuration_id and self.product_id):
-                return RecordState.STALE
+        if self.state == RecordState.GOOD and not self.product_id:
+            return RecordState.STALE
         return self.state
 
     @property
