@@ -66,7 +66,7 @@
         <div class="dd-card__actions">
             <label class="dd-input-icon" style="width: 14rem;"><span class="sr-only">{% trans "Search connectors" %}</span><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" class="dd-input dd-input--sm" placeholder="{% trans 'Search connectors' %}" data-pro-tile-search></label>
         </div>
-        <p class="dd-card__subtitle">{% blocktrans with count=available_count total=entries|length %}{{ count }} of {{ total }} tools can be pulled from in this edition: those with an open-source API importer. The others are listed as not available.{% endblocktrans %}</p>
+        <p class="dd-card__subtitle">{% blocktrans with count=available_count total=entries|length %}{{ count }} of {{ total }} tools can be pulled from in this edition. The others are listed as not available.{% endblocktrans %}</p>
     </div>
     <div class="dd-card__body flex flex-col gap-3">
         {% for group_label, group_entries in entry_groups %}
@@ -80,13 +80,13 @@
                         <h3 class="text-xl font-bold m-0 leading-tight">{% blocktrans with tool=entry.display_name %}{{ tool }} Connector{% endblocktrans %}</h3>
                         {% if entry.connector_type == "assets" %}<i class="fa-solid fa-fw fa-boxes-stacked" title="{% trans 'Asset Connector' %}" aria-label="{% trans 'Asset Connector' %}"></i>{% else %}<i class="fa-solid fa-fw fa-flag" title="{% trans 'Finding Connector' %}" aria-label="{% trans 'Finding Connector' %}"></i>{% endif %}
                     </div>
-                    <p class="italic m-0 mt-0.5">{% if entry.available %}{% blocktrans with tool=entry.display_name %}Configure a new {{ tool }} connector.{% endblocktrans %}{% else %}{% blocktrans with tool=entry.display_name %}{{ tool }} has no API importer in this edition.{% endblocktrans %}{% endif %}</p>
+                    <p class="italic m-0 mt-0.5">{% if entry.available %}{% blocktrans with tool=entry.display_name %}Configure a new {{ tool }} connector.{% endblocktrans %}{% else %}{% blocktrans with tool=entry.display_name %}{{ tool }} has no connector in this edition.{% endblocktrans %}{% endif %}</p>
                 </div>
                 <div class="ml-auto">
                     {% if entry.available %}
                         {% if can_add %}<a class="dd-btn dd-btn--primary" href="{% url 'pro_connectors_upstream_new' key=entry.key %}">{% trans "Add Configuration" %}</a>{% endif %}
                     {% else %}
-                        <span class="dd-tag dd-tag--locked" title="{% trans 'DefectDojo Pro pulls from this tool. This edition has no API importer for it; import its report files from Add Findings instead.' %}"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Not available" %}</span>
+                        <span class="dd-tag dd-tag--locked" title="{% trans 'DefectDojo Pro pulls from this tool. This edition has no connector for it; import its report files from Add Findings instead.' %}"><i class="fa-solid fa-lock" aria-hidden="true"></i> {% trans "Not available" %}</span>
                     {% endif %}
                 </div>
             </div></article>

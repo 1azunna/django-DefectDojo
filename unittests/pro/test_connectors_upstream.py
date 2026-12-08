@@ -104,6 +104,8 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
         self.assertContains(response, reverse("pro_connectors_upstream_new", kwargs={"key": "cloudflare"}))
         self.assertNotContains(response, reverse("pro_connectors_upstream_new", kwargs={"key": "42crunch"}))
         self.assertContains(response, "42Crunch Connector")
+        # Upstream 3.6.0 removed the OSS API importers: availability no longer means having one
+        self.assertNotContains(response, "API importer")
         self.assertNotContains(response, SECRET)
         self.assertEqual(before, counts())
 
