@@ -25,7 +25,7 @@ from dojo.pro.sensei import advisor, constants, tasks
 from dojo.pro.sensei.models import AdvisorAnalysis, AdvisorRecommendation, AIModelSettings, SenseiRun
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin, SeededBehaviourSettingsMixin
 from unittests.pro.sensei_fakes import ConnectRecorder, LlmTransport, fake_dns, message, sse
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 from unittests.pro.test_prioritization_views import assert_denied
@@ -58,7 +58,7 @@ def cross_item(fields, title="Merge by vulnerability id", scan_types=(ALPHA, BET
 
 
 @override_settings(HASHCODE_FIELDS_PER_SCANNER=HASHCODE, DEDUPLICATION_ALGORITHM_PER_PARSER=ALGORITHMS)
-class SenseiAdvisorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class SenseiAdvisorTest(SeededBehaviourSettingsMixin, PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

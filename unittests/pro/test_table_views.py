@@ -25,7 +25,7 @@ from dojo.pro.shell import defaults, table_views
 from dojo.pro.shell.constants import MAX_TABLE_VIEWS_PER_TABLE, TABLES, UI_DEFAULTS_CACHE_KEY
 from dojo.pro.shell.models import DefaultProfile, TableView, TableViewDefault, UiDefaults
 from unittests.dojo_test_case import DojoTestCase
-from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin, SeededBehaviourSettingsMixin
 from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 
 # pghistory prefixes each audited write with "SELECT set_config(...);", so match after a semicolon too.
@@ -37,7 +37,7 @@ def fresh(user):
     return Dojo_User.objects.get(pk=user.pk)
 
 
-class TableViewsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
+class TableViewsTest(SeededBehaviourSettingsMixin, PinnedRulesListenerMixin, PinnedMfaClockMixin, ProWorldMixin, DojoTestCase):
     @classmethod
     def setUpTestData(cls):
         cls.build_world()

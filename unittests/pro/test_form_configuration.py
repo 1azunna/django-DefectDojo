@@ -38,7 +38,7 @@ from dojo.product_type.ui.forms import Product_TypeForm
 from dojo.risk_acceptance.ui.forms import RiskAcceptanceForm
 from dojo.test.ui.forms import TestForm
 from unittests.dojo_test_case import DojoTestCase, versioned_fixtures
-from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin
+from unittests.pro.query_counts import PinnedMfaClockMixin, PinnedRulesListenerMixin, SeededBehaviourSettingsMixin
 
 PASSWORD = "not-a-real-secret"
 # pghistory prefixes each audited write with "SELECT set_config(...);", so search the whole statement.
@@ -117,7 +117,7 @@ class FormConfigBase(DojoTestCase):
 
 @versioned_fixtures
 @override_settings(V3_FEATURE_LOCATIONS=False)
-class FormConfigurationTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, FormConfigBase):
+class FormConfigurationTest(SeededBehaviourSettingsMixin, PinnedRulesListenerMixin, PinnedMfaClockMixin, FormConfigBase):
 
     # --- no configuration ------------------------------------------------
 

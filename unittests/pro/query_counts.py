@@ -42,3 +42,22 @@ class PinnedRulesListenerMixin:
         self.enterContext(patch.object(rules_signals, "LISTENER_CACHE_SECONDS", float("inf")))
         self.enterContext(patch.object(rules_signals, "_listener_checked_at", monotonic()))
         super()._callSetUp()
+
+
+class SeededBehaviourSettingsMixin:
+
+    """
+    Seeds System Settings' behaviour fields from the environment before the test, as a running instance has.
+
+    Since upstream 3.6.0 (dojo.system_settings.behaviour) the first read of an empty behaviour field writes the
+    environment's value into it, once per instance. The test database's row starts empty and each test's changes are
+    rolled back, so without this the first request of every test makes that one-time write, and a test asserting that
+    a GET writes nothing would see it.
+    """
+
+    def _callSetUp(self):
+        from dojo.models import System_Settings  # noqa: PLC0415 -- the app registry is ready only once tests run
+        from dojo.system_settings.behaviour import seed_from_environment  # noqa: PLC0415 -- same
+
+        seed_from_environment(System_Settings.objects.get(no_cache=True))
+        super()._callSetUp()
