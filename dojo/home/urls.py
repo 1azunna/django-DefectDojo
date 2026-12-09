@@ -6,5 +6,5 @@ urlpatterns = [
     #  dojo home pages
     re_path(r"^$", views.home, name="home"),
     re_path(r"^dashboard$", views.dashboard, name="dashboard"),
-    re_path(r"^support$", views.support, name="support"),
+    # Pro: owner decision 2026-12-09, no OSS Support page: its route, view and template are removed in the fork.
 ]

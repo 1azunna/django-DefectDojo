@@ -21,11 +21,7 @@ class DashboardTest(BaseTestCase):
         driver.get(self.base_url + "dashboard")
         self.assertTrue(self.is_text_present_on_page(text="Active Engagements"))
 
-    @on_exception_html_source_logger
-    def test_support_page_loads(self):
-        driver = self.driver
-        driver.get(self.base_url + "support")
-        self.assertTrue(self.is_text_present_on_page(text="Support"))
+    # Pro: owner decision 2026-12-09, no OSS Support page: test_support_page_loads is removed in the fork.
 
     @on_exception_html_source_logger
     def test_dashboard_contains_widgets(self):
@@ -53,7 +49,6 @@ def suite():
     suite.addTest(ProductTest("test_add_product_finding"))
     suite.addTest(DashboardTest("test_dashboard_loads"))
     suite.addTest(DashboardTest("test_dashboard_explicit_url"))
-    suite.addTest(DashboardTest("test_support_page_loads"))
     suite.addTest(DashboardTest("test_dashboard_contains_widgets"))
     suite.addTest(DashboardTest("test_dashboard_with_product_data"))
     suite.addTest(ProductTest("test_delete_product"))

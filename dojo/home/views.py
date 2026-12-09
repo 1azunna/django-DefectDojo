@@ -68,9 +68,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
     })
 
 
-def support(request: HttpRequest) -> HttpResponse:
-    add_breadcrumb(title="Support", top_level=not len(request.GET), request=request)
-    return render(request, "dojo/support.html", {})
+# Pro: owner decision 2026-12-09, no OSS Support page: the support view is removed in the fork.
 
 
 def get_severities_all(findings) -> dict[str, int]:

@@ -691,10 +691,6 @@ def _settings() -> NavSection:
                     keywords=("workers", "queue"),
                     description=_("Whether the background workers are reachable and processing tasks.")),
         )),
-        NavItem("license_support", _("License & Support"), "fa-headset", children=(
-            NavItem("license_support.support", _("Support"), "fa-life-ring", ("support",), keywords=("upgrade",),
-                    description=_("Community and commercial support options for DefectDojo.")),
-        )),
     ))
 
 

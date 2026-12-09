@@ -2,7 +2,7 @@
 from crum import impersonate
 from django.contrib.messages import constants as message_constants
 from django.test import RequestFactory
-from django.urls import reverse
+from django.urls import NoReverseMatch, Resolver404, resolve, reverse
 
 from dojo.models import Dojo_User, Engagement, Finding, Product, Test
 from dojo.pro.shell import services
@@ -174,3 +174,35 @@ class AccountMenuNoGetProTests(DojoTestCase):
                              "fa-level-up"):
                     self.assertNotIn(text, menu)
                     self.assertNotContains(response, text)
+
+
+@versioned_fixtures
+class SupportPageRemovedTests(DojoTestCase):
+
+    """Owner decision 2026-12-09: the fork has no OSS Support page: no route, no view, no template and no link to it."""
+
+    fixtures = ["dojo_testdata.json"]
+
+    def setUp(self):
+        self.admin = Dojo_User.objects.get(username="admin")
+        self.client.force_login(self.admin)
+
+    def test_support_route_does_not_resolve_and_404s(self):
+        with self.assertRaises(NoReverseMatch):
+            reverse("support")
+        with self.assertRaises(Resolver404):
+            resolve("/support")
+        self.assertEqual(404, self.client.get("/support").status_code)
+
+    def test_no_page_or_nav_item_links_to_support(self):
+        nodes = [node for section in services.build_nav(user=self.admin)["sections"]
+                 for node in services._walk(section["items"])]
+        self.assertFalse([node["key"] for node in nodes if node["key"].startswith("license_support")])
+        self.assertFalse([node["key"] for node in nodes if (node.get("href") or "").rstrip("/").endswith("/support")])
+        for url in (reverse("dashboard"), reverse("pro_settings_all"), reverse("open_findings")):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(200, response.status_code)
+                content = response.content.decode()
+                self.assertNotRegex(content, r'href="[^"]*/support"')
+                self.assertNotIn("License &amp; Support", content)
