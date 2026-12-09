@@ -58,6 +58,12 @@ _SENSITIVE_WORDS = frozenset({
     "signature", "otp", "pin", "bearer", "privatekey", "clientsecret", "accesskey", "secretkey",
 })
 _SENSITIVE_VALUE = (
+    # A bearer token of any visible ASCII (a Cobalt.io personal API token), before the narrower rule below, which
+    # stops at the first other character and would leave the rest
+    re.compile(r"(?i)\bbearer\s+[\x21-\x7e]+"),
+    # Cobalt.io organization tokens: the X-Org-Token header, and "token" in an echoed GET /orgs answer
+    re.compile(r"(?i)\bx-org-token[\"']?\s*[:=]\s*[\"']?[\x21-\x7e]+"),
+    re.compile(r"(?i)\"[a-z0-9_\-]*token\"\s*:\s*\"[^\"]*\""),
     re.compile(r"(?i)\bbearer\s+[a-z0-9\-._~+/]+=*"),
     # "Token <username>:<password>" (Bugcrowd), any visible ASCII on both sides, before "token <value>" below, which
     # stops at the colon and would leave the password

@@ -1844,6 +1844,7 @@ HASHCODE_FIELDS_PER_SCANNER.update({
     "SonarQube - Connectors Import": ["unique_id_from_tool"],  # Pro: native SonarQube connector (owner decision 2026-12-08)
     "Black Duck - Connectors Import": ["unique_id_from_tool"],  # Pro: native Black Duck connector (owner decision 2026-12-08)
     "Bugcrowd - Connectors Import": ["unique_id_from_tool"],  # Pro: native Bugcrowd connector (owner decision 2026-12-08)
+    "Cobalt.io - Connectors Import": ["unique_id_from_tool"],  # Pro: native Cobalt.io connector (owner decision 2026-12-08)
 })
 HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
 
@@ -2318,6 +2319,10 @@ DEDUPLICATION_ALGORITHM_PER_PARSER.update({
     # Pro: tests a Bugcrowd connector imported before upstream 3.6.0 are reimported into the same test, matching by
     # the submission ID both importers set as unique_id_from_tool
     "Bugcrowd API Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
+    "Cobalt.io - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,  # Pro: native Cobalt.io connector
+    # Pro: tests a Cobalt.io connector imported before upstream 3.6.0 are reimported into the same test, matching by
+    # the finding ID both importers set as unique_id_from_tool
+    "Cobalt.io API Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
 })
 DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
 

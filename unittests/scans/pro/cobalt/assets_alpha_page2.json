@@ -1,0 +1,21 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "as_Mob0003",
+        "title": "Alpha Mobile",
+        "description": "Alpha Mobile (placeholder)",
+        "asset_type": "mobile"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJhc3NldCI6IntpfSJ9"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": null,
+    "prev_page": "/assets?cursor=YXNzZXRzLTE&limit=2"
+  }
+}

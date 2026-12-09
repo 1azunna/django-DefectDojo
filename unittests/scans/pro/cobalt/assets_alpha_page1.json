@@ -1,0 +1,34 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "as_Web0001",
+        "title": "Alpha Web",
+        "description": "Alpha Web (placeholder)",
+        "asset_type": "web"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJhc3NldCI6IntpfSJ9"
+        }
+      }
+    },
+    {
+      "resource": {
+        "id": "as_Api0002",
+        "title": "Alpha API",
+        "description": "Alpha API (placeholder)",
+        "asset_type": "api"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJhc3NldCI6IntpfSJ9"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": "/assets?cursor=YXNzZXRzLTI&limit=2",
+    "prev_page": null
+  }
+}

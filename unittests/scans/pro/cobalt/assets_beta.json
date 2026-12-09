@@ -1,0 +1,21 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "as_Bet0004",
+        "title": "Beta Portal",
+        "description": "Beta Portal (placeholder)",
+        "asset_type": "web"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJhc3NldCI6IntpfSJ9"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": null,
+    "prev_page": null
+  }
+}

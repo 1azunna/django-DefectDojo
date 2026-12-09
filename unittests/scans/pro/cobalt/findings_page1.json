@@ -1,0 +1,102 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "vl_Find0001",
+        "tag": "#PT1001_1",
+        "title": "SQL injection in login",
+        "description": "SQL injection in login: placeholder description.",
+        "type_category": "Injection",
+        "labels": [
+          {
+            "name": "placeholder"
+          }
+        ],
+        "impact": 5,
+        "likelihood": 4,
+        "severity": "high",
+        "affected_targets": [
+          "https://alpha.example.com/login"
+        ],
+        "proof_of_concept": "Steps for SQL injection in login.",
+        "severity_justification": "Placeholder justification.",
+        "suggested_fix": "Fix SQL injection in login.",
+        "prerequisites": "",
+        "pentest_id": "pt_Alpha01",
+        "http_request": "",
+        "asset_id": "as_Web0001",
+        "log": [
+          {
+            "action": "created",
+            "timestamp": "2026-10-01T09:00:00.000Z"
+          },
+          {
+            "action": "state_changed",
+            "value": "need_fix",
+            "timestamp": "2026-10-05T10:00:00.000Z"
+          }
+        ],
+        "state": "need_fix",
+        "created_at": "2026-10-01T09:00:00.000Z",
+        "updated_at": "2026-10-05T10:00:00.000Z",
+        "attachments": []
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJmaW5kaW5nIjoie30ifQ1"
+        }
+      }
+    },
+    {
+      "resource": {
+        "id": "vl_Find0002",
+        "tag": "#PT1001_2",
+        "title": "Reflected XSS in search",
+        "description": "Reflected XSS in search: placeholder description.",
+        "type_category": null,
+        "labels": [
+          {
+            "name": "placeholder"
+          }
+        ],
+        "impact": 3,
+        "likelihood": 2,
+        "severity": "medium",
+        "affected_targets": [
+          "https://alpha.example.com/search"
+        ],
+        "proof_of_concept": "Steps for Reflected XSS in search.",
+        "severity_justification": "Placeholder justification.",
+        "suggested_fix": "Fix Reflected XSS in search.",
+        "prerequisites": "",
+        "pentest_id": "pt_Alpha01",
+        "http_request": "",
+        "asset_id": "as_Web0001",
+        "log": [
+          {
+            "action": "created",
+            "timestamp": "2026-10-02T09:00:00.000Z"
+          },
+          {
+            "action": "state_changed",
+            "value": "check_fix",
+            "timestamp": "2026-10-05T10:00:00.000Z"
+          }
+        ],
+        "state": "check_fix",
+        "created_at": "2026-10-02T09:00:00.000Z",
+        "updated_at": "2026-10-05T10:00:00.000Z",
+        "attachments": []
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJmaW5kaW5nIjoie30ifQ2"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": "/findings?cursor=ZmluZGluZ3MtMg&limit=2",
+    "prev_page": null
+  }
+}

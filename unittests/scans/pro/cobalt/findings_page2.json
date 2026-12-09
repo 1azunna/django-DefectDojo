@@ -1,0 +1,55 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "vl_Find0003",
+        "tag": "#PT1001_3",
+        "title": "Verbose server banner",
+        "description": "Verbose server banner: placeholder description.",
+        "type_category": null,
+        "labels": [
+          {
+            "name": "placeholder"
+          }
+        ],
+        "impact": 3,
+        "likelihood": 2,
+        "severity": "informational",
+        "affected_targets": [
+          "https://alpha.example.com/"
+        ],
+        "proof_of_concept": "Steps for Verbose server banner.",
+        "severity_justification": "Placeholder justification.",
+        "suggested_fix": "Fix Verbose server banner.",
+        "prerequisites": "",
+        "pentest_id": "pt_Alpha01",
+        "http_request": "",
+        "asset_id": "as_Web0001",
+        "log": [
+          {
+            "action": "created",
+            "timestamp": "2026-10-03T09:00:00.000Z"
+          },
+          {
+            "action": "state_changed",
+            "value": "new",
+            "timestamp": "2026-10-05T10:00:00.000Z"
+          }
+        ],
+        "state": "new",
+        "created_at": "2026-10-03T09:00:00.000Z",
+        "updated_at": "2026-10-05T10:00:00.000Z",
+        "attachments": []
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJmaW5kaW5nIjoie30ifQ3"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": null,
+    "prev_page": "/findings?cursor=ZmluZGluZ3MtMQ&limit=2"
+  }
+}

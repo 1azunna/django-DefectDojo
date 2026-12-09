@@ -192,7 +192,8 @@ class UpstreamConnectorForm(forms.Form):
             self.fields[field_spec.name] = self._import_field(field_spec)
             if connector is not None and field_spec.immutable:
                 self.fields[field_spec.name].disabled = True
-            if (connector is not None and field_spec.required and not field_spec.disabled_reason
+            if (connector is not None and (field_spec.required or field_spec.ask_if_missing)
+                    and not field_spec.disabled_reason
                     and field_spec.name not in (connector.options or {})):
                 # Saved before the field existed (a connector from before upstream 3.6.0): ask, never assume
                 field = self.fields[field_spec.name]

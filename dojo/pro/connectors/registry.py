@@ -46,6 +46,8 @@ class FieldSpec:
     disabled_reason: object = ""
     disabled_choices: dict[str, str] = field(default_factory=dict)
     validate: str | None = None
+    # An optional field a connector saved before it existed must still choose (the edit form asks, as for a required one)
+    ask_if_missing: bool = False
 
 
 @dataclass(frozen=True)
@@ -366,6 +368,39 @@ BUGCROWD_STATES = (
     ("not_reproducible", _("Not Reproducible")),
     ("out_of_scope", _("Out of Scope")),
 )
+
+
+def normalize_cobalt_location(url: str) -> str:
+    """The API root, scheme lower-cased, no trailing slash."""
+    cleaned = (url or "").strip().rstrip("/")
+    scheme, sep, rest = cleaned.partition("://")
+    return f"{scheme.lower()}{sep}{rest}" if sep else cleaned
+
+
+def validate_cobalt_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
+    from dojo.pro.connectors.parsers.cobalt import is_cobalt_id  # noqa: PLC0415 -- keeps registry import-light
+
+    try:
+        https_root(cleaned.get("location") or "")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+    organization = (cleaned.get("organization_id") or "").strip()
+    if organization and not is_cobalt_id(organization):
+        raise ValidationError({"organization_id": _("A Cobalt.io organization ID is letters, digits, _ and -, at most "
+                                                    "64 characters.")})
+    cleaned["organization_id"] = organization
+
+
+def validate_cobalt_token(secret: str) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.cobalt import token_ok  # noqa: PLC0415 -- keeps registry import-light
+
+    if not token_ok(secret):
+        raise ValidationError(_("A Cobalt.io API token has no spaces or other characters outside visible ASCII."))
 
 
 def validate_sonarqube_form(cleaned: dict, user=None) -> None:
@@ -869,6 +904,37 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         # Records saved before upstream 3.6.0 may name a target; Discover lists programs only and must not drop them
         key_2_pins_within_key_1=True,
         parser_sets_status=True,  # Pro's state mapping: New not verified, Resolved and the rejected states inactive
+    ),
+    ConnectorSpec(
+        key="cobalt",
+        display_name="Cobalt.io",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.cobalt.CobaltFetcher",
+        location_default="https://api.cobalt.io",
+        location_help=_("The Cobalt.io API URL: https://api.cobalt.io, or your regional host (for example "
+                        "https://api.us.cobalt.io)."),
+        normalize_location=normalize_cobalt_location,
+        validate_form="dojo.pro.connectors.registry.validate_cobalt_form",
+        secret=SecretSpec(help_text=_("A Cobalt.io personal API token (Settings > API Tokens in Cobalt.io). It is sent "
+                                      "as an Authorization: Bearer header; each organization's token is read from "
+                                      "Cobalt.io on every run and never stored."),
+                          validate="dojo.pro.connectors.registry.validate_cobalt_token"),
+        custom_attribute_keys=("ASSET_ID", "ASSET_TITLE", "ORG_ID", "ORG_NAME"),
+        import_fields=(
+            FieldSpec("organization_id", _("Organization ID"),
+                      _("Optional: only import the assets of this Cobalt.io organization (its ID, as GET /orgs lists "
+                        "it). Leave blank for every organization the API token can access."),
+                      default="", ask_if_missing=True),
+        ),
+        # "default": the key every Cobalt.io record row got before upstream 3.6.0, so those tests are reimported
+        subtypes=(
+            SubtypeSpec("default", _("Cobalt.io"), "Cobalt.io - Connectors Import",
+                        parser="dojo.pro.connectors.parsers.cobalt.CobaltConnectorParser",
+                        empty_report=b"[]", file_name="cobalt.json"),
+        ),
+        record_key=KeySpec(_("Asset ID"), _("The Cobalt.io asset to import findings from.")),
+        parser_sets_status=True,  # the removed importer's state mapping: New and Triaging not verified, Valid Fix closed
     ),
     ConnectorSpec(
         key="sonarqube",

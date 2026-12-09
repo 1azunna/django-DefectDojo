@@ -500,7 +500,7 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck and Bugcrowd are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector) and [Bugcrowd connector](#bugcrowd-connector), "Built as (native, after upstream 3.6.0)"), the other two follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck, Bugcrowd and Cobalt.io are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector) and [Cobalt.io connector](#cobaltio-connector), "Built as (native, after upstream 3.6.0)"), Edgescan follows in a later slice. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
 
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
@@ -1963,6 +1963,122 @@ only; nothing is re-added.
 - Tests: `unittests/pro/test_connectors_bugcrowd.py` (42) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
+## Cobalt.io connector
+
+**Pro reference.** https://docs.defectdojo.com/connectors/toolreference/cobalt_io/ (read 2026-12-09): "The Cobalt.io
+connector uses the Cobalt.io API (v2)"; Location "https://api.cobalt.io (or your regional host, for example
+https://api.us.cobalt.io)"; the Secret is a personal API token (Settings > API Tokens in Cobalt.io); "Optionally, enter
+an Organization Token to pin the sync to a single organization", otherwise the connector "discovers every organization
+your API token can access"; a separate Record for each asset. The page names the states valid_fix, wont_fix and
+invalid as driving DefectDojo's status; no full state table, severity mapping or rate limit is given. The
+`/toolreference/cobalt/` and `/cobaltio/` paths answered 404. Pro demo: not compared (no capture in this slice).
+
+**Retired with the upstream 3.6.0 merge (2026-12-08), rebuilt natively (owner decision 2026-12-08, part 4).** The
+pre-3.6.0 connector pulled through the OSS `dojo/tools/api_cobalt` importer (`CobaltAPI`), which upstream removed with
+`Tool_Configuration` (6156006d0, #17149): location fixed at https://api.cobalt.io, a required Organization Token kept
+in the `Tool_Configuration`'s `extras` (`registry._cobalt_build`), record key Asset ID, discovery of `GET /assets`,
+scan type "Cobalt.io API Import", `Accept: application/vnd.cobalt.v1+json`, `GET /findings?limit=1000&asset=<id>` (one
+page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour only; nothing is re-added.
+
+**Built as (native, after upstream 3.6.0).** Commit `feat(pro): Cobalt.io is a native Pro connector again (owner decision 2026-12-08)`.
+- Spec `registry.SUPPORTED["cobalt"]`: `Engine.FETCH`, fetcher `dojo.pro.connectors.fetchers.cobalt.CobaltFetcher`,
+  one subtype keyed `"default"` (the key pre-3.6.0 rows carry) with scan type "Cobalt.io - Connectors Import" and parser
+  `dojo.pro.connectors.parsers.cobalt.CobaltConnectorParser`. Location defaults to https://api.cobalt.io and is
+  editable, as on Pro (`normalize_cobalt_location`: trailing `/` stripped, scheme lower-cased; `validate_cobalt_form`
+  runs `base.https_root`: https only, a host and a valid port, no user info, query, fragment, backslash, whitespace or
+  control character). The secret is the personal API token, encrypted and write-only like every connector secret; the
+  form (`validate_cobalt_token`) and the fetcher (`token_ok`, before anything is sent) accept only visible ASCII
+  0x21-0x7E, at most 900 characters, so a value never smuggles a header. Import field Organization ID
+  (`organization_id`, optional, `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`, default blank = every organization). Record key
+  Asset ID. Attributes `ASSET_ID`, `ASSET_TITLE`, `ORG_ID`, `ORG_NAME`. `parser_sets_status` (the first import keeps
+  the parser's state mapping).
+- **Organization tokens are never stored.** Pro asks for an Organization Token; here the connector stores only the
+  organization's ID and reads every organization's token from `GET /orgs` on each run, in memory only (the framework
+  has one encrypted secret per connector, and `options` are plain JSON rendered back into the edit form). The token
+  goes only into the `X-Org-Token` header of that organization's `/assets` and `/findings` requests. Owner question
+  below.
+- Authentication is proven before anything is listed: `GET /orgs` (API token only, no `X-Org-Token`) must name at
+  least one organization with a Cobalt.io ID and a token of 1-512 visible ASCII characters (organization tokens are
+  given only to members). A 401, a 403, a malformed answer or one with none (as a server answering a caller it does
+  not know with empty lists would give) is an AuthError: "Cobalt.io did not accept the API token. Create a new
+  personal API token (Settings > API Tokens in Cobalt.io) and save it on the connector." Nothing is then pulled,
+  nothing closed, and Discover marks nothing missing. A rate-limited 403 (`X-RateLimit-Remaining: 0`) defers the run
+  instead. A pinned organization the token cannot see fails the run ("The API token cannot access the Cobalt.io
+  organization <id>.") before anything is listed or marked missing.
+- API, all through `base.get_json` to the configured server only (no redirect off the host), each request with exactly
+  `Authorization: Bearer <token>`, `Accept: application/vnd.cobalt.v2+json` and, for an organization's data,
+  `X-Org-Token`: `GET /orgs` (the proof), `GET /assets` (Discover, every organization or the pinned one; the sync's
+  lookup by exact `resource.id`, stopping at the page that holds it), `GET /findings?asset=<id>`. Each listing sends
+  `limit` (100) and is cursor-paged: the connector reads only the `cursor` query value of `pagination.next_page`,
+  which must name the same listing and hold exactly one cursor of 1-512 visible ASCII characters not used before in
+  that listing, and sends it with its own request; the host or other parameters in `next_page` and every `links` URL
+  are never followed. Sources (accessed 2026-12-09): the Pro page above; https://github.com/cobalthq/cobalt-product-public-docs
+  (`content/en/Cobalt-API/_index.md`: the personal API token, `X-Org-Token`; `get-organization-token.md`: `GET /orgs`,
+  `data[].resource` {id, name, token}; `get-findings.md`: `GET /findings`, the v2 `Accept` header, the finding fields,
+  `pagination.next_page` `/findings?cursor=...`); the removed OSS importer (6156006d0^: `GET /assets`, the `asset`
+  and `limit` parameters, the states). https://docs.cobalt.io/api/ answered 429 and its generated v2 reference
+  (`Documentation/v2.md` is a shortcode) could not be read, so `GET /assets` on v2, the `asset` and `limit`
+  parameters on v2, the maximum `limit`, the error bodies, 429 and Retry-After are not confirmed against Cobalt's
+  reference or a live server. Fixtures are doc-derived (`unittests/scans/pro/cobalt/README.md`).
+- Records: Discover lists the assets of every organization the token can access (or the pinned one), one record per
+  asset ID (an asset in two organizations is kept once), named by its title (NUL stripped, at most 200 characters, the
+  ID when empty); an item whose resource is not an object or whose ID is not a Cobalt.io ID is skipped. A sync uses
+  the record's `ORG_ID` (set by Discover), else the pinned organization, else searches every organization's assets
+  (records saved before 3.6.0 have no attributes); a record whose `ORG_ID` is not the pinned organization fails ("...
+  belongs to another Cobalt.io organization than the connector's Organization ID."), an asset no longer listed is
+  RecordGone ("Cobalt.io has no asset <id> in <organization>."): the record goes MISSING and nothing is closed. A
+  record whose key is blank or not a Cobalt.io ID is RecordGone at once, with no request.
+- Each finding must be of the record's asset (`resource.asset_id` equal to the record key); a missing, null or other
+  value fails the record before the import ("Cobalt.io returned a finding of another asset for ...").
+- Partial failure, as for every native connector: a page that fails, is not JSON, is not an object, lacks a `data`
+  list or a `pagination` object, holds a non-object item, has a `next_page` that is not a string or null, names
+  another listing, has no cursor, two cursors, an odd or a repeated cursor, or comes back empty with a next page; an
+  auth error; more than 10,000 findings ("Cobalt.io lists more than 10,000 findings for <record>; the connector
+  imports at most 10,000."), 10,000 assets or 1,000 organizations, counted on the items actually returned (Cobalt.io
+  reports no total, so the total-based rules of the other connectors (negative, bool or shrinking totals, an empty
+  page before the total) have no counterpart here); a finding without a usable ID (resource an object, ID
+  `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`); or a state the connector does not know raises before the import, so nothing is
+  closed. A 429 whose Retry-After is a finite 0-60 s is retried up to twice inside the run's budget; otherwise
+  RateLimited fails the record and defers the rest. Reports go through `ReportBuffer`; the report keeps only the ID,
+  the read fields and the link. Every error leaves the fetcher as fixed text ("Cobalt.io answered <path> with HTTP
+  <status>.", "Cobalt.io returned an unusable response from <path>.", "Authentication failed (<status>).", "Rate limit
+  exceeded at Cobalt.io."), with no vendor body, header or redirect target and no chained exception.
+- Findings (every vendor value validated before the importer runs): title as on Cobalt.io (whitespace collapsed, cut
+  to 511 with "...", "Cobalt.io finding <id>" when empty); severity informational / low / medium / high / critical ->
+  Info / Low / Medium / High / Critical from those lower-case strings only (anything else, a bool included, is Info);
+  description = the finding's description, then State, Impact and Likelihood (integers 0-1,000 only, not bools; a
+  huge number is dropped), Tag, Type, Pentest, Affected targets (strings only, at most 50, each 2,000), Severity
+  justification and the Cobalt.io link; mitigation the suggested fix; steps to reproduce the proof of concept; text
+  fields NUL-stripped, non-strings "", description, fix and proof cut to 10,000 characters; date from `created_at`
+  only when a string of at most 64 characters; dynamic finding; `unique_id_from_tool` the finding ID. The link
+  (`links.ui.url`, also in `references`) is kept only when it is an https URL of at most 2,000 visible ASCII
+  characters on the configured server; it is shown, never requested. States as the removed importer: every state
+  but valid_fix, invalid and out_of_scope active; new and triaging not verified; valid_fix mitigated, invalid false
+  positive, out_of_scope out of scope, wont_fix risk accepted, duplicate marked duplicate. DefectDojo itself closes a
+  false positive or out-of-scope finding (mitigated, not verified; `finding/helper.py`), as it did for the old
+  importer. A finding that leaves the list or turns valid_fix, invalid or out_of_scope is closed by the reimport.
+  Dedupe: the Pro block in `settings.dist.py` gives "Cobalt.io - Connectors Import" `unique_id_from_tool` (hash fields
+  `unique_id_from_tool`).
+- Diagnostics redaction (`dojo/pro/diagnostics/services.py`): a bearer value of any visible ASCII (before the narrower
+  bearer rule, which stops at the first other character), an `X-Org-Token` header value, and a JSON `"...token":
+  "..."` pair (an echoed `GET /orgs` answer).
+- Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; their Organization Token was
+  in the dropped `Tool_Configuration` and is gone; options are empty): sync and Discover are refused until the
+  organization is chosen ("Set the Organization ID on the connector's edit page (or leave it blank for every
+  organization the API token can access) and save it before the connector can run.", nothing sent); the edit form asks
+  for it ("Not set for this connector yet: choose a value.", through the new `FieldSpec.ask_if_missing`, read in
+  `UpstreamConnectorForm`), and saving it, blank included, is the choice. A location 0015 copied blank, or a move to
+  another host, needs the secret again (the framework's rule). Their records have no `ORG_ID`, so a sync finds the
+  asset in the pinned organization or searches every organization; Discover then sets the attributes. The first native
+  sync reimports into the record's existing "Cobalt.io API Import" test: its keys are the same finding IDs, so a Pro
+  line gives the retired scan type `unique_id_from_tool` and the old findings continue; the ones no longer listed are
+  mitigated.
+- Not built: endpoints or locations from `affected_targets` (the old importer added them; here they are in the
+  description only), `last_status_update` from the log, labels, attachments, pentests as records, and a separate Test
+  Connection button (Discover's token proof runs in Celery).
+- Tests: `unittests/pro/test_connectors_cobalt.py` (46) and the changed retired-keys check in
+  `unittests/pro/test_connectors_upstream.py`.
+
 ## Later connectors
 
 **Pro reference.** The rest of Pro's catalog (`registry.PRO_CATALOG`; setup per tool at
@@ -1975,9 +2091,9 @@ connectors.
 - **Pullable today through the OSS API importers** (engine OSS_API, `registry.SUPPORTED`): Black Duck (`blackduck`),
   Bugcrowd (`bugcrowd`), Cobalt.io (`cobalt`), Edgescan (`edgescan`), plus the fork-only Vulners (`vulners`). Open
   work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan). Since the upstream 3.6.0 merge
-  (2026-12-08) this group no longer exists: SonarQube, Black Duck and Bugcrowd are native connectors again
-  ([Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector)); Cobalt.io and Edgescan
-  are not available until their slices; Vulners is gone.
+  (2026-12-08) this group no longer exists: SonarQube, Black Duck, Bugcrowd and Cobalt.io are native connectors
+  again ([Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector),
+  [Cobalt.io connector](#cobaltio-connector)); Edgescan is not available until its slice; Vulners is gone.
 - **OSS already has a parser that mirrors Pro's connector** (its scan type, or a comment in the parser, says so;
   the fetcher only has to produce that parser's input): 42Crunch (`fortytwocrunch`), AccuKnox (`accuknox`), Action1
   (`action1`), Akto (`akto`), Automox (`automox`), Beagle Security (`beagle`), BigID (`bigid`), Bright Security
@@ -2038,7 +2154,7 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
 
 ### Discovery for Bugcrowd and Edgescan
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck and Bugcrowd are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector) and [Bugcrowd connector](#bugcrowd-connector), "Built as (native, after upstream 3.6.0)"), the other two follow in later slices.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck, Bugcrowd and Cobalt.io are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector) and [Cobalt.io connector](#cobaltio-connector), "Built as (native, after upstream 3.6.0)"), Edgescan follows in a later slice.
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding

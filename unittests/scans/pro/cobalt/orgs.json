@@ -1,0 +1,32 @@
+{
+  "data": [
+    {
+      "resource": {
+        "id": "or_Alpha01",
+        "name": "Alpha Org",
+        "token": "EXAMPLE-org-token-alpha-0000000000000001"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJ0eXBlIjoib3JnYW5pemF0aW9uIn0"
+        }
+      }
+    },
+    {
+      "resource": {
+        "id": "or_Beta002",
+        "name": "Beta Org",
+        "token": "EXAMPLE-org-token-beta-00000000000000002"
+      },
+      "links": {
+        "ui": {
+          "url": "https://api.cobalt.io/links/eyJ0eXBlIjoib3JnYW5pemF0aW9uMiJ9"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "next_page": null,
+    "prev_page": null
+  }
+}
