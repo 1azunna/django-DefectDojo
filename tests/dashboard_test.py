@@ -49,6 +49,7 @@ def suite():
     suite.addTest(ProductTest("test_add_product_finding"))
     suite.addTest(DashboardTest("test_dashboard_loads"))
     suite.addTest(DashboardTest("test_dashboard_explicit_url"))
+    # Pro: owner decision 2026-12-09, no OSS Support page: its test_support_page_loads entry is removed in the fork.
     suite.addTest(DashboardTest("test_dashboard_contains_widgets"))
     suite.addTest(DashboardTest("test_dashboard_with_product_data"))
     suite.addTest(ProductTest("test_delete_product"))

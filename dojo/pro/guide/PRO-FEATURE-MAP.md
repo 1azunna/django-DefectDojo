@@ -811,7 +811,7 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
 - **Account menu: no "Get Pro" and no "Book a Pro demo" item.** The OSS item "Get Pro from $100/mo" behind
   `SHOW_PLG_LINK` is removed from `dojo/templates/base.html`; upstream 3.6.0's "Book a Pro demo" replacement is not
   added. One `{# Pro: owner decision 2026-12-08, no Get Pro / Book a Pro demo item #}` marker keeps the next merge
-  resolving the same way. The OSS `support` page was left as it was then; it is removed since 2026-12-09 (below).
+  resolving the same way. The OSS `support` page was left as it was then; it is removed since 2026-12-09 (above).
 
 - **Connectors retired by upstream 3.6.0 come back as native Pro connectors.** SonarQube, Black Duck, Bugcrowd,
   Cobalt.io and Edgescan are rebuilt one slice at a time as native fetchers (`Engine.FETCH`) under
