@@ -30,6 +30,8 @@ from dojo.pro.connectors.constants import OperationStatus, OperationType, Record
 from dojo.pro.connectors.models import UpstreamConnector, UpstreamOperation, UpstreamRecord, UpstreamRecordTest
 from dojo.pro.connectors.registry import catalog, get_spec
 from dojo.pro.connectors.ui.forms import UpstreamConnectorForm
+from dojo.pro.diagnostics.models import DiagnosticEvent
+from dojo.pro.diagnostics.services import redact_text
 from dojo.pro.rbac import shadow
 from dojo.utils import dojo_crypto_encrypt
 from unittests.dojo_test_case import DojoTestCase
@@ -55,7 +57,7 @@ ALL_UIDS = {S1, S2, S3}
 ALL_STATES = ["new", "triaged", "unresolved", "resolved", "informational", "not_applicable", "not_reproducible",
               "out_of_scope"]
 TOKEN_REFUSED = ("Bugcrowd did not accept the API token, or this server's address is not on the token's allowlist. "
-                 "Create a new API token (username:password) and save it on the connector.")
+                 "Create a new API token, in the form username:password, and save it on the connector.")
 
 
 def load(name):
@@ -478,7 +480,7 @@ class BugcrowdSyncTest(BugcrowdWorldMixin, DojoTestCase):
 
         self.assertEqual(op.status, OperationStatus.FAILED)
         self.assertEqual(len(op.errors), 1)
-        self.assertIn("API request failed with status 500", op.errors[0])
+        self.assertIn("Bugcrowd answered /submissions with HTTP 500.", op.errors[0])
         self.assertEqual((op.findings_new, op.findings_closed), (0, 0))
         self.assertEqual(len(self.findings(product, active=True)), 3)
 
@@ -1046,3 +1048,133 @@ class SyncOrderTest(BugcrowdWorldMixin, DojoTestCase):
         programs = [c["params"]["filter[program]"][0] for _i, c in fake.made if c["url"] == SUBMISSIONS]
         self.assertEqual(programs, ["alpha-web", "beta-api"])
         self.assertEqual(self.findings(alpha), {})
+
+
+SYMBOL_TOKEN = "alice:Pw.d+/=!@x:Yq7#Zr$Tm%Kv"  # placeholders: every visible-ASCII kind token_ok accepts, a second ":"
+SHORT_TOKEN = "al:Zq9!"
+ECHO = "Authorization: Token "
+
+
+def boundary_body(token):
+    """An error body whose 200-character cut falls inside the echoed password."""
+    head = ECHO + token.split(":", 1)[0] + ":"
+    return ("e" * (200 - len(head) - 6) + head + token.split(":", 1)[1]).encode()
+
+
+class BugcrowdSecretLeakTest(BugcrowdWorldMixin, DojoTestCase):
+
+    """Review fix (2026-12-09): no part of the token's password leaves the fetcher, whatever the server echoes."""
+
+    def leaked(self, connector, token, table):
+        UpstreamConnector.objects.filter(pk=connector.pk).update(secret=dojo_crypto_encrypt(token))
+        connector.refresh_from_db()
+        records = []
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler = Keep(level=logging.DEBUG)
+        loggers = [logging.getLogger(), logging.getLogger("dojo")]
+        for logger in loggers:
+            logger.addHandler(handler)
+        events_before = set(DiagnosticEvent.objects.values_list("id", flat=True))
+        try:
+            op = self.run_operation(connector, OperationType.SYNC, BugcrowdFake(table, token=token))
+        finally:
+            for logger in loggers:
+                logger.removeHandler(handler)
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        events = DiagnosticEvent.objects.exclude(id__in=events_before)
+        self.assertTrue(events.exists())
+        texts = [json.dumps([op.errors, op.warnings, op.summary]), *(logging.Formatter().format(r) for r in records)]
+        texts += [json.dumps([e.summary, e.detail_message, e.detail]) for e in events]
+        return op, "\n".join(texts)
+
+    def test_error_bodies_never_carry_the_password(self):
+        connector = self.make_bugcrowd()
+        self.mapped(connector)
+        for token in (SYMBOL_TOKEN, SHORT_TOKEN):
+            password = token.split(":", 1)[1]
+            cases = {
+                "400 echo cut at 200": [organizations(), *lookup(),
+                                        get(SUBMISSIONS, submission_params(1), status=400, raw=boundary_body(token))],
+                "500 full echo": [organizations(), *lookup(),
+                                  get(SUBMISSIONS, submission_params(1), status=500,
+                                      raw=f"{ECHO}{token} was refused".encode())],
+                "500 bare password": [organizations(), *lookup(),
+                                      get(SUBMISSIONS, submission_params(1), {"errors": [{"detail": password}]}, 500)],
+                "proof 400 echo": [get(ORGANIZATIONS, page(1), status=400, raw=boundary_body(token))],
+            }
+            for name, table in cases.items():
+                with self.subTest(name, token=token[:4]):
+                    op, text = self.leaked(connector, token, table)
+                    self.assertNotIn(password[:4], text)
+                    self.assertNotIn(password[-4:], text)
+                    self.assertRegex(op.errors[0], r"Bugcrowd answered /(submissions|organizations) with HTTP (400|500)\.")
+
+    def test_token_after_the_token_keyword_is_redacted_whatever_its_characters(self):
+        for token in (SYMBOL_TOKEN, SHORT_TOKEN, "alice:Pw.d+/"):
+            password = token.split(":", 1)[1]
+            for text in (f"{ECHO}{token}", f"token {token} refused", f'"Authorization": "Token {token}"'):
+                with self.subTest(text=text):
+                    redacted, changed = redact_text(text)
+                    self.assertTrue(changed)
+                    self.assertNotIn(password, redacted)
+
+    def test_hashes_and_commit_ids_are_not_redacted(self):
+        for text in ("sha256:" + "0123456789abcdef" * 4, "sha512:" + "0123456789abcdef" * 8,
+                     "commit:" + "0123456789abcdef0123456789abcdef01234567", "SHA256:" + "0123456789ABCDEF" * 4):
+            with self.subTest(text=text[:10]):
+                self.assertEqual(redact_text(text), (text, False))
+
+
+class BugcrowdReviewFollowupsTest(BugcrowdWorldMixin, DojoTestCase):
+
+    """Review (2026-12-09), non-blocking items."""
+
+    def test_a_rate_limited_403_on_the_proof_defers_instead_of_refusing_the_token(self):
+        connector = self.make_bugcrowd()
+        op = self.run_operation(connector, OperationType.DISCOVER, BugcrowdFake([
+            get(ORGANIZATIONS, page(1), {"errors": [{"detail": "slow down"}]}, 403,
+                {"X-RateLimit-Remaining": "0", "Retry-After": "120"})]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertNotIn(TOKEN_REFUSED, op.errors)
+        self.assertIn("Rate limit exceeded", op.errors[0])
+        self.assertFalse(op.summary.get("auth_refused"))
+
+    def test_a_later_page_that_shrinks_the_total_fails_the_record(self):
+        connector = self.make_bugcrowd()
+        product = self.mapped(connector)
+        self.full_sync(connector)
+        first = load("submissions_page1.json")
+        first["meta"]["total_hits"] = 5  # 2 items read, 3 more announced
+        third = load("submissions_page2.json")
+        cases = {
+            "empty page, total now 0": {"data": [], "included": [], "meta": {"total_hits": 0}},
+            "total below what was read": {**third, "meta": {"total_hits": 1}},
+            "empty page at the offset reached": {"data": [], "included": [], "meta": {"total_hits": 2}},
+        }
+        for name, second in cases.items():
+            with self.subTest(name):
+                op = self.run_operation(connector, OperationType.SYNC, BugcrowdFake(
+                    [organizations(), *lookup(), get(SUBMISSIONS, submission_params(1), first),
+                     get(SUBMISSIONS, submission_params(2), second)]))
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertEqual((op.findings_new, op.findings_closed), (0, 0))
+                self.assertEqual(set(self.findings(product, active=True)), ALL_UIDS)
+                self.assertIn("Bugcrowd returned an unexpected response from /submissions", op.errors[0])
+
+    def test_a_record_without_a_program_code_is_gone_without_a_request(self):
+        connector = self.make_bugcrowd()
+        record = UpstreamRecord.objects.create(connector=connector, vendor_id="   ", vendor_name="Blank",
+                                               state=RecordState.GOOD)
+        services.map_record(record, product=Product.objects.create(name="Blank", prod_type=self.prod_type,
+                                                                   description="b"))
+        fake = BugcrowdFake([])
+        op = self.run_operation(connector, OperationType.SYNC, fake)
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertEqual(fake.made, [])
+        self.assertIn("The record has no Bugcrowd program code.", op.errors[0])
+        record.refresh_from_db()
+        self.assertEqual(record.state, RecordState.MISSING)

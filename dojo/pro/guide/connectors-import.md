@@ -1901,7 +1901,7 @@ only; nothing is re-added.
   `organization` with a Bugcrowd ID. A 401, a 403 (also Bugcrowd's answer to an address not on the token's allowlist),
   or an answer without one (as a server answering a caller it does not know with empty lists would give) is an
   AuthError: "Bugcrowd did not accept the API token, or this server's address is not on the token's allowlist. Create a
-  new API token (username:password) and save it on the connector." Nothing is then pulled, nothing closed, and Discover
+  new API token, in the form username:password, and save it on the connector." Nothing is then pulled, nothing closed, and Discover
   marks nothing missing.
 - API, all through `base.get_json` to the configured server only (no redirect off the host), each request with exactly
   `Authorization: Token <username>:<password>` and `Accept: application/vnd.bugcrowd+json` (no `Bugcrowd-Version`: the

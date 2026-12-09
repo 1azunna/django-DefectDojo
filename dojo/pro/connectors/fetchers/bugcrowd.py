@@ -40,6 +40,7 @@ rate-limit pages answered 404, so the organizations endpoint, ``meta.total_hits`
 from __future__ import annotations
 
 import time
+import urllib.parse
 from typing import TYPE_CHECKING
 
 from django.utils.translation import gettext as _
@@ -79,7 +80,8 @@ SUBMISSIONS_PATH = "/submissions"
 ATTRIBUTES = ("title", "description", "remediation_advice", "severity", "state", "submitted_at", "bug_url", "vrt_id")
 
 TOKEN_REFUSED = _("Bugcrowd did not accept the API token, or this server's address is not on the token's allowlist. "
-                  "Create a new API token (username:password) and save it on the connector.")
+                  "Create a new API token, in the form username:password, and save it on the connector.")
+RATE_LIMITED = _("Rate limit exceeded at Bugcrowd.")
 NO_STATES = _("Choose the Submission States on the connector's edit page before it can sync.")
 
 
@@ -130,8 +132,15 @@ class BugcrowdFetcher(Fetcher):
         self._first_program_page = None
 
     def _call(self, url: str, params: dict):
-        """get_json with the token, retrying a 429 whose Retry-After is usable within the run's budget."""
+        """
+        get_json with the token, retrying a 429 whose Retry-After is usable within the run's budget.
+
+        Every error leaves with a fixed message (status and path only): a vendor's error body, its Content-Type or a
+        redirect Location never reaches op.errors, logs or diagnostics, since a server (a hostile or mistyped Location
+        included) may echo the token, or a part of it cut at any length, which no redaction pattern can recognise.
+        """
         headers = {"Authorization": f"Token {self.ctx.secret}", "Accept": ACCEPT}
+        path = urllib.parse.urlsplit(url).path.removeprefix(urllib.parse.urlsplit(self.api).path) or "/"
         attempt = 0
         while True:
             try:
@@ -139,9 +148,19 @@ class BugcrowdFetcher(Fetcher):
             except RateLimited as exc:
                 wait = retry_after_seconds(exc)
                 if attempt >= MAX_RETRIES or wait is None or time.monotonic() + wait > self.ctx.deadline:
-                    raise
+                    raise RateLimited(RATE_LIMITED, status=exc.status,
+                                      retry_after=None if wait is None else f"{wait:g}") from None
                 attempt += 1
                 time.sleep(wait)
+            except AuthError as exc:
+                msg = _("Authentication failed (%(status)s).") % {"status": exc.status or 401}
+                raise AuthError(msg, status=exc.status) from None
+            except FetchError as exc:
+                if exc.status and exc.status >= 400:
+                    msg = _("Bugcrowd answered %(path)s with HTTP %(status)s.") % {"path": path, "status": exc.status}
+                else:
+                    msg = _("Bugcrowd returned an unusable response from %(path)s.") % {"path": path}
+                raise FetchError(msg, status=exc.status) from None
 
     def _prove(self) -> None:
         """Once per run: the token must belong to at least one Bugcrowd organization, else TOKEN_REFUSED."""
@@ -151,6 +170,8 @@ class BugcrowdFetcher(Fetcher):
             raise AuthError(TOKEN_REFUSED)
         try:
             data = self._call(f"{self.api}/organizations", {"page[limit]": PAGE_SIZE, "page[offset]": 0})
+        except RateLimited:
+            raise  # a rate-limited 403 defers the run; it says nothing about the token
         except AuthError:
             raise AuthError(TOKEN_REFUSED) from None
         except FetchError as exc:
@@ -192,6 +213,7 @@ class BugcrowdFetcher(Fetcher):
         """
         offset = 0
         pages = 0
+        first_total = None
         max_pages = cap // PAGE_SIZE + 2
         while True:
             if time.monotonic() > self.ctx.deadline:
@@ -208,6 +230,12 @@ class BugcrowdFetcher(Fetcher):
                 raise self._unexpected(path)
             if total > cap or offset + len(items) > cap:
                 raise too_many(max(total, offset + len(items)))
+            if first_total is None:
+                first_total = total
+            # A later page whose total drops below what was already read, or an empty page before the first
+            # page's total, is a listing that changed or lies: never a reason to close the rest
+            elif total < offset or (not items and offset < first_total):
+                raise self._unexpected(path)
             index = {(inc.get("type"), inc.get("id")): inc for inc in included
                      if isinstance(inc.get("type"), str) and isinstance(inc.get("id"), str)}
             for item in items:
@@ -266,6 +294,9 @@ class BugcrowdFetcher(Fetcher):
 
     def _program(self, code: str) -> str:
         """The ID of the program whose code is exactly ``code``; RecordGone when there is none."""
+        if not code.strip():
+            msg = _("The record has no Bugcrowd program code.")
+            raise RecordGone(msg)
         for program, _included in self._pages(PROGRAMS_PATH, {}, cap=MAX_PROGRAMS, too_many=self._too_many_programs):
             attrs = program.get("attributes")
             if isinstance(attrs, dict) and _text(attrs.get("code")).strip() == code:
