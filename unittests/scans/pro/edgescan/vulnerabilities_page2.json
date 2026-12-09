@@ -1,0 +1,30 @@
+{
+    "total": 3,
+    "count": 1,
+    "vulnerabilities": [
+        {
+            "id": 21583,
+            "asset_id": 60,
+            "name": "Server version disclosed",
+            "definition_id": 18,
+            "location": "https://app.alpha.example.com/",
+            "asset_name": "Alpha Web",
+            "label": null,
+            "status": "open",
+            "date_opened": "2026-10-07 10:00:00 UTC",
+            "date_closed": null,
+            "risk": 1,
+            "severity": 1,
+            "threat": 1,
+            "layer": "application",
+            "remediation": "Remove the version banner.",
+            "description": "Placeholder description of a version banner.",
+            "cwes": [],
+            "cves": [],
+            "cvss_score": 0,
+            "cvss_vector": null,
+            "cvss_version": 2,
+            "asset_tags": ""
+        }
+    ]
+}

@@ -48,6 +48,9 @@ class FieldSpec:
     validate: str | None = None
     # An optional field a connector saved before it existed must still choose (the edit form asks, as for a required one)
     ask_if_missing: bool = False
+    # With ask_if_missing: the label of the box that chooses the blank value ("every ...") for such a connector. The
+    # edit form then refuses a blank value without the box, so saving the form never makes that choice silently.
+    blank_choice_label: object = ""
 
 
 @dataclass(frozen=True)
@@ -401,6 +404,46 @@ def validate_cobalt_token(secret: str) -> None:
 
     if not token_ok(secret):
         raise ValidationError(_("A Cobalt.io API token has no spaces or other characters outside visible ASCII."))
+
+
+def normalize_edgescan_location(url: str) -> str:
+    """The server root, scheme lower-cased, no trailing slash."""
+    cleaned = (url or "").strip().rstrip("/")
+    scheme, sep, rest = cleaned.partition("://")
+    return f"{scheme.lower()}{sep}{rest}" if sep else cleaned
+
+
+def validate_edgescan_form(cleaned: dict, user=None) -> None:
+    import re  # noqa: PLC0415
+    from datetime import date  # noqa: PLC0415
+
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
+
+    try:
+        https_root(cleaned.get("location") or "")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+    opened_after = (cleaned.get("opened_after") or "").strip()
+    if opened_after:
+        valid = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", opened_after) is not None
+        try:
+            valid = valid and bool(date.fromisoformat(opened_after))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValidationError({"opened_after": _("Enter a date as YYYY-MM-DD.")})
+    cleaned["opened_after"] = opened_after
+
+
+def validate_edgescan_token(secret: str) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.edgescan import token_ok  # noqa: PLC0415 -- keeps registry import-light
+
+    if not token_ok(secret):
+        raise ValidationError(_("An Edgescan API token has no spaces or other characters outside visible ASCII."))
 
 
 def validate_sonarqube_form(cleaned: dict, user=None) -> None:
@@ -935,6 +978,35 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
         ),
         record_key=KeySpec(_("Asset ID"), _("The Cobalt.io asset to import findings from.")),
         parser_sets_status=True,  # the removed importer's state mapping: New and Triaging not verified, Valid Fix closed
+    ),
+    ConnectorSpec(
+        key="edgescan",
+        display_name="Edgescan",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.edgescan.EdgescanFetcher",
+        location_default="https://live.edgescan.com",
+        location_help=_("The Edgescan URL: https://live.edgescan.com for the hosted platform, or your tenant's host."),
+        normalize_location=normalize_edgescan_location,
+        validate_form="dojo.pro.connectors.registry.validate_edgescan_form",
+        secret=SecretSpec(help_text=_("An Edgescan API token (Account settings > API tokens in Edgescan; it is shown "
+                                      "only once). It is sent as the X-API-TOKEN header."),
+                          validate="dojo.pro.connectors.registry.validate_edgescan_token"),
+        custom_attribute_keys=("ASSET_ID", "ASSET_NAME"),
+        import_fields=(
+            FieldSpec("opened_after", _("Opened After"),
+                      _("Optional: only import open vulnerabilities opened after this date (YYYY-MM-DD). Leave blank "
+                        "for every open vulnerability."),
+                      default="", placeholder="YYYY-MM-DD", ask_if_missing=True,
+                      blank_choice_label=_("Any date")),
+        ),
+        # "default": the key every Edgescan record row got before upstream 3.6.0, so those tests are reimported
+        subtypes=(
+            SubtypeSpec("default", _("Edgescan"), "Edgescan - Connectors Import",
+                        parser="dojo.pro.connectors.parsers.edgescan.EdgescanConnectorParser",
+                        empty_report=b"[]", file_name="edgescan.json"),
+        ),
+        record_key=KeySpec(_("Asset ID"), _("The Edgescan asset to import open vulnerabilities from.")),
     ),
     ConnectorSpec(
         key="sonarqube",

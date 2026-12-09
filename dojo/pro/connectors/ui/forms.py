@@ -113,6 +113,13 @@ class SecretTextarea(forms.Textarea):
 
 
 IMMUTABLE_HELP = _("This cannot be modified after creating a connection.")
+
+
+def blank_choice_name(field_spec) -> str:
+    """The form field of the box that chooses an import field's blank value (FieldSpec.blank_choice_label)."""
+    return f"{field_spec.name}__all"
+
+
 MISSING_OPTION_HELP = _("Not set for this connector yet: choose a value.")
 
 
@@ -199,6 +206,12 @@ class UpstreamConnectorForm(forms.Form):
                 field = self.fields[field_spec.name]
                 field.initial = None
                 field.help_text = f"{MISSING_OPTION_HELP} {field.help_text}".strip()
+                if field_spec.blank_choice_label and not field_spec.required:
+                    # Blank means "every ..." here: only the box chooses it, so saving the form never does silently
+                    self.fields[blank_choice_name(field_spec)] = forms.BooleanField(
+                        label=field_spec.blank_choice_label, required=False, initial=False,
+                        help_text=_("Tick this, or enter a value above, to choose: the connector does not run until "
+                                    "one is saved."))
 
         self.schedules = [("sync", _("Synchronization"))]
         if spec.supports_discovery:
@@ -363,6 +376,14 @@ class UpstreamConnectorForm(forms.Form):
 
         for field_spec in self.spec.import_fields:
             val = cleaned.get(field_spec.name)
+            box = blank_choice_name(field_spec)
+            if box in self.fields:
+                if val in {None, ""} and not cleaned.get(box):
+                    self.add_error(field_spec.name, _("Enter a value, or tick %(label)s.")
+                                   % {"label": field_spec.blank_choice_label})
+                elif val not in {None, ""} and cleaned.get(box):
+                    self.add_error(field_spec.name, _("Enter a value or tick %(label)s, not both.")
+                                   % {"label": field_spec.blank_choice_label})
             if field_spec.kind == "json" and val:
                 import json  # noqa: PLC0415
                 try:
@@ -446,7 +467,12 @@ class UpstreamConnectorForm(forms.Form):
         return rows
 
     def import_bound_fields(self):
-        return [self[f.name] for f in self.spec.import_fields]
+        bound = []
+        for field_spec in self.spec.import_fields:
+            bound.append(self[field_spec.name])
+            if blank_choice_name(field_spec) in self.fields:
+                bound.append(self[blank_choice_name(field_spec)])
+        return bound
 
 
 class RecordProductChoiceField(forms.ModelChoiceField):

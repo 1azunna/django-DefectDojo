@@ -64,6 +64,9 @@ _SENSITIVE_VALUE = (
     # Cobalt.io organization tokens: the X-Org-Token header, and "token" in an echoed GET /orgs answer
     re.compile(r"(?i)\bx-org-token[\"']?\s*[:=]\s*[\"']?[\x21-\x7e]+"),
     re.compile(r"(?i)\"[a-z0-9_\-]*token\"\s*:\s*\"[^\"]*\""),
+    # The Edgescan API token: the X-API-TOKEN header with a value of any visible ASCII (the generic key=value rule
+    # below stops at a quote, comma or semicolon and would leave the rest)
+    re.compile(r"(?i)\bx-api-token[\"']?\s*[:=]\s*[\"']?[\x21-\x7e]+"),
     re.compile(r"(?i)\bbearer\s+[a-z0-9\-._~+/]+=*"),
     # "Token <username>:<password>" (Bugcrowd), any visible ASCII on both sides, before "token <value>" below, which
     # stops at the colon and would leave the password

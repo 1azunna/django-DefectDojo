@@ -24,8 +24,9 @@ from unittests.pro.test_prioritization_fixtures import ProWorldMixin
 SECRET = "connector-test-secret-value"
 DISPATCH = "dojo.pro.connectors.services.dojo_dispatch_task"
 SSRF_CHECK = "dojo.pro.connectors.egress.check_url"
-# Upstream 3.6.0 removed the OSS API importers these connectors pulled through (Vulners was offered only for it)
-RETIRED_KEYS = {"edgescan"}  # SonarQube, Black Duck, Bugcrowd and Cobalt.io are native again (owner decision 2026-12-08)
+# Upstream 3.6.0 removed the OSS API importers these connectors pulled through; all five are native again (owner
+# decision 2026-12-08), so none stays retired. Vulners was offered only for its OSS importer and is gone.
+REBUILT_KEYS = ("blackduck", "bugcrowd", "cobalt", "edgescan", "sonarqube")
 
 
 def assert_denied(test, response):
@@ -84,14 +85,25 @@ class CatalogTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, ConnectorWorldM
 
     def test_tools_whose_oss_importer_upstream_removed_are_not_offered(self):
         entries = {e.key: e for e in catalog()}
-        for key in RETIRED_KEYS:
-            self.assertIsNone(get_spec(key), key)
-            self.assertFalse(entries[key].available, key)
+        for key in REBUILT_KEYS:
+            self.assertIsNotNone(get_spec(key), key)
+            self.assertTrue(entries[key].available, key)
         self.assertNotIn("vulners", entries)
         self.client.force_login(self.admin)
-        for key in (*RETIRED_KEYS, "vulners"):
-            self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": key}))
-                             .status_code, key)
+        self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_new", kwargs={"key": "vulners"}))
+                         .status_code)
+        # A row of a type this edition cannot pull from (a Vulners connector saved before 3.6.0) stays list/delete
+        # only: listed, its edit page 404, every operation refused before anything runs
+        row = UpstreamConnector.objects.create(connector_key="vulners", label="Legacy Vulners",
+                                               location="https://vulners.example.com", created_by=self.admin)
+        self.assertContains(self.client.get(reverse("pro_connectors_upstream")), "Legacy Vulners")
+        self.assertEqual(404, self.client.get(reverse("pro_connectors_upstream_edit", kwargs={"cid": row.id}))
+                         .status_code)
+        for operation in (OperationType.SYNC, OperationType.DISCOVER):
+            with self.assertRaisesMessage(services.ConnectorError, "This connector type is not available in this "
+                                                                   "edition."):
+                services.request_operation(row, operation, user=self.admin)
+        self.assertFalse(UpstreamOperation.objects.filter(connector=row).exists())
 
     def test_catalog_renders_real_state_without_writes(self):
         self.make_connector()

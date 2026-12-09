@@ -1845,6 +1845,7 @@ HASHCODE_FIELDS_PER_SCANNER.update({
     "Black Duck - Connectors Import": ["unique_id_from_tool"],  # Pro: native Black Duck connector (owner decision 2026-12-08)
     "Bugcrowd - Connectors Import": ["unique_id_from_tool"],  # Pro: native Bugcrowd connector (owner decision 2026-12-08)
     "Cobalt.io - Connectors Import": ["unique_id_from_tool"],  # Pro: native Cobalt.io connector (owner decision 2026-12-08)
+    "Edgescan - Connectors Import": ["unique_id_from_tool"],  # Pro: native Edgescan connector (owner decision 2026-12-08)
 })
 HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
 
@@ -2323,6 +2324,10 @@ DEDUPLICATION_ALGORITHM_PER_PARSER.update({
     # Pro: tests a Cobalt.io connector imported before upstream 3.6.0 are reimported into the same test, matching by
     # the finding ID both importers set as unique_id_from_tool
     "Cobalt.io API Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
+    "Edgescan - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,  # Pro: native Edgescan connector
+    # Pro: tests an Edgescan connector imported before upstream 3.6.0 are reimported into the same test, matching by
+    # the vulnerability ID both importers set as unique_id_from_tool
+    "Edgescan Scan": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
 })
 DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
 

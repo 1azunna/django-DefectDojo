@@ -500,7 +500,7 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck, Bugcrowd and Cobalt.io are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector) and [Cobalt.io connector](#cobaltio-connector), "Built as (native, after upstream 3.6.0)"), Edgescan follows in a later slice. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); all five are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector), [Cobalt.io connector](#cobaltio-connector) and [Edgescan connector](#edgescan-connector), "Built as (native, after upstream 3.6.0)"). The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
 
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
@@ -2079,6 +2079,123 @@ page, no paging), `unique_id_from_tool` the finding ID. Reference for behaviour 
 - Tests: `unittests/pro/test_connectors_cobalt.py` (46) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
+## Edgescan connector
+
+**Pro reference.** https://docs.defectdojo.com/connectors/toolreference/edgescan/ (read 2026-12-09, page labelled
+3.6.0): "The Edgescan connector uses the Edgescan REST API to import open vulnerabilities across your whole Edgescan
+account. DefectDojo enumerates every Edgescan **asset** and creates a Record for each one, then imports that asset's
+open vulnerabilities as findings — there is no per-asset configuration." Location `https://live.edgescan.com` "for the
+standard hosted platform, or your tenant's host"; the Secret is an API token (Account settings > API tokens, shown
+only once) "sent as the `X-API-TOKEN` header"; the only option is Minimum Severity; severity "mapped from Edgescan's
+numeric scale (1–5) to DefectDojo's Info–Critical"; "CVE references, the CWE, and a CVSS v3 vector are included where
+Edgescan provides them". The page gives no dedupe key, status mapping, endpoints, paging or rate limit. Pro demo: not
+compared (no capture in this slice).
+
+**Retired with the upstream 3.6.0 merge (2026-12-08), rebuilt natively (owner decision 2026-12-08, part 5).** The
+pre-3.6.0 connector pulled through the OSS `dojo/tools/api_edgescan` importer (`EdgescanAPI`), which upstream removed
+with `Tool_Configuration` (6156006d0, #17149): location default https://live.edgescan.com, the API key as
+`X-API-TOKEN`, an optional Opened After date kept in the `Tool_Configuration`'s `extras` (`{"date": ...}`, sent as
+`c[date_opened_after]`), record key "Asset IDs" (one asset ID or several separated by commas, sent as
+`c[asset_id_in]`), no discovery, scan type "Edgescan Scan", one unpaged `GET /api/v1/vulnerabilities/export.json?...
+&c[status]=open`, severity 1-5 -> Info..Critical, `unique_id_from_tool` the vulnerability ID, CWEs, CVEs, the CVSS v3
+vector, endpoints from `location`, tags from `asset_tags`. Reference for behaviour only; nothing is re-added.
+
+**Built as (native, after upstream 3.6.0).** Commit `feat(pro): Edgescan is a native Pro connector again (owner decision 2026-12-08)`.
+- Spec `registry.SUPPORTED["edgescan"]`: `Engine.FETCH`, fetcher `dojo.pro.connectors.fetchers.edgescan.EdgescanFetcher`,
+  one subtype keyed `"default"` (the key pre-3.6.0 rows carry) with scan type "Edgescan - Connectors Import" and parser
+  `dojo.pro.connectors.parsers.edgescan.EdgescanConnectorParser`. Location defaults to https://live.edgescan.com and
+  is editable, as on Pro (`normalize_edgescan_location`: trailing `/` stripped, scheme lower-cased;
+  `validate_edgescan_form` runs `base.https_root`: https only, a host and a valid port, no user info, query, fragment,
+  backslash, whitespace or control character; a trailing `/api` is dropped by the fetcher). The secret is the API
+  token, encrypted and write-only like every connector secret; the form (`validate_edgescan_token`) and the fetcher
+  (`token_ok`, before anything is sent) accept only visible ASCII 0x21-0x7E, at most 900 characters, so a value never
+  smuggles a header. Import field Opened After (`opened_after`, optional, `YYYY-MM-DD` checked with
+  `date.fromisoformat`, default blank = every open vulnerability); Pro has no such option, it is kept because
+  connectors saved before 3.6.0 had it. Record key Asset ID. Attributes `ASSET_ID`, `ASSET_NAME`.
+- Authentication is proven before anything is listed or written. Edgescan's guides document no endpoint that names
+  the caller (`api/v1/users.json`, which the XSOAR integration calls, is an account user listing whose permission is
+  not documented), so the proof is the asset listing itself: the first `GET /api/v1/assets.json` page of the run must
+  be a well-formed listing (an object with an `assets` list of objects and a non-negative integer `total`) holding at
+  least one asset with an Edgescan ID (an integer 1..10^12, not a bool). A 401, a 403 (Edgescan answers every
+  unauthorized action with 403), a malformed first page or one with no usable asset (as a server answering a caller
+  it does not know with empty lists would give) is an AuthError: "Edgescan did not accept the API token. Create a new
+  API token (Account settings > API tokens in Edgescan) and save it on the connector." Nothing is then pulled,
+  nothing closed, and Discover marks nothing missing. A rate-limited 403 (`X-RateLimit-Remaining: 0`) defers the run
+  instead. Consequence: an account with no asset at all cannot run the connector (it would have nothing to import).
+- API, all through `base.get_json` to the configured server only (no redirect off the host), each request with exactly
+  `X-API-TOKEN: <token>` and `Accept: application/json`: `GET /api/v1/assets.json` (the proof, Discover, and the
+  sync's lookup by exact ID, stopping once every asset the record names is seen) and
+  `GET /api/v1/vulnerabilities.json?c[asset_id]=<id>&c[status]=open` (`c[asset_id_in]=<id>,<id>` for a record of
+  several assets; `c[date_opened_after]=<date>` when Opened After is set). Every listing sends `l` (100), `o` (the
+  offset) and `s[id]=asc` (a stable order) and pages up to the listing's `total`; no link or URL in a response is
+  followed. Sources (accessed 2026-12-09): Edgescan API Guide v1.3
+  (https://live-cdn.edgescan.com/docs/api-guide-latest.pdf, PDF created 2019-09-17: the API root, `X-API-TOKEN`
+  (HTTP Basic with the token as the password is the guide's preferred method; Pro and the removed importer use the
+  header), 403 "Unauthorized", the endpoint table, `{"total", "count", "assets" | "vulnerabilities"}`, integer IDs,
+  `c[asset_id]`, `c[asset_id_in]`, `c[status]`, `c[date_opened_after]`, `limit`); Edgescan Advanced API Guide v1.8
+  (https://s3-eu-west-1.amazonaws.com/live-cdn-content/docs/advanced-api-guide-latest.pdf, created 2019-09-17: `l`,
+  `o` and `s[<field>]` on index endpoints, "Total is the total number of events which match your request regardless
+  of the number returned if limiting or offsetting the request"); the Pro page above; the XSOAR integration
+  (github.com/demisto/content `Packs/Edgescan/Integrations/Edgescan/Edgescan.py` at 7e3db051b: `X-API-TOKEN`, `l`/`o`
+  paging with `total`); the removed OSS importer (6156006d0^). Not confirmed against Edgescan's reference or a live
+  server: the maximum page size, `s[id]` as a sort key, rate limits, 429 and Retry-After, and whether the index (as
+  opposed to `vulnerabilities/export.json`, which the removed importer read unpaged) carries `description`,
+  `remediation`, `cwes` and `cves` (the guide's index examples omit them; the parser reads them when present).
+  Fixtures are doc-derived (`unittests/scans/pro/edgescan/README.md`).
+- Records: Discover lists every asset the token can see, one record per asset ID, named by its name (NUL stripped, at
+  most 200 characters, the ID when empty); an asset whose ID is not an Edgescan ID is skipped. A sync looks each asset
+  the record names up by exact ID; one no longer listed is RecordGone ("Edgescan has no asset <id>."): the record
+  goes MISSING and nothing is closed. A record key that is blank, not digits, longer than 12 digits, names more than
+  50 assets, or has an empty part ("60,") is RecordGone at once, with no request.
+- Each vulnerability must be of one of the record's assets (`asset_id` an Edgescan ID equal to one the record names)
+  and open (`status == "open"`); a missing, null, other or non-integer `asset_id`, or another status, fails the
+  record before the import ("Edgescan returned a vulnerability of another asset for ...", "... that is not open for
+  ..."). The status check also catches a server that ignored the `c[status]` filter.
+- Partial failure, as for every native connector: a page that fails, is not JSON, is not an object, lacks its list,
+  holds a non-object item, has no `total` or a negative, bool or non-integer one, comes back empty before the first
+  page's total, or reports a total below what was already read; an auth error; more than 10,000 vulnerabilities
+  ("Edgescan reports <n> open vulnerabilities for <record>; the connector imports at most 10,000.") or 10,000 assets,
+  counted on the total and on the items actually returned; a vulnerability without a usable ID: each raises before
+  the import, so nothing is closed. A 429 whose Retry-After is a finite 0-60 s is retried up to twice inside the run's
+  budget; otherwise RateLimited fails the record and defers the rest. Reports go through `ReportBuffer`; the report
+  keeps only the ID, the asset and the read fields. Every error leaves the fetcher as fixed text ("Edgescan answered
+  <path> with HTTP <status>.", "Edgescan returned an unusable response from <path>.", "Edgescan returned an
+  unexpected response from <path>.", "Authentication failed (<status>).", "Rate limit exceeded at Edgescan."), with
+  no vendor body, header or redirect target and no chained exception.
+- Findings (every vendor value validated before the importer runs): title the vulnerability name (whitespace
+  collapsed, cut to 511 with "...", "Edgescan vulnerability <id>" when empty); severity 1-5 -> Info / Low / Medium /
+  High / Critical from those integers only (anything else, a bool included, is Info); description = Edgescan's
+  description, then Status, Location (2,000), Layer, Label (500 each), Risk and Threat (integers 0-1,000 only, not
+  bools; a huge number is dropped), CVSS score (a finite 0-10); mitigation the remediation; text fields NUL-stripped,
+  non-strings "", description and remediation cut to 10,000 characters; CWE the first `CWE-<n>` string of `cwes`
+  (`unsaved_cwes` all of them, at most 50 read), CVEs the `CVE-YYYY-N` strings of `cves` (at most 50), the CVSS v3
+  vector only when `cvss_version` is 3 and the `cvss` library parses it (cleaned, at most 117 characters); date from
+  `date_opened` only when a string of at most 64 characters; active dynamic finding, verified as every non-status
+  connector import; `unique_id_from_tool` the vulnerability ID as text. A vulnerability that closes leaves the open
+  listing, so the reimport mitigates its finding. Dedupe: the Pro block in `settings.dist.py` gives "Edgescan -
+  Connectors Import" `unique_id_from_tool` (hash fields `unique_id_from_tool`).
+- Diagnostics redaction (`dojo/pro/diagnostics/services.py`): an `X-API-TOKEN` header value of any visible ASCII
+  (the generic key=value rule stops at a quote, comma or semicolon); a JSON `"X-API-TOKEN": "..."` pair is covered by
+  the existing `"...token": "..."` rule.
+- Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; their Opened After date was
+  in the dropped `Tool_Configuration` and is gone; options are empty): sync is refused until the choice is saved
+  ("Set Opened After on the connector's edit page (or tick Any date to import every open vulnerability) and save it
+  before the connector can sync.", nothing sent); Discover runs (the date does not narrow assets). The edit form asks
+  for it ("Not set for this connector yet: choose a value.", `FieldSpec.ask_if_missing`) and, through the new
+  `FieldSpec.blank_choice_label`, offers an "Any date" box: a blank date without the box (or a date with it) is
+  refused, so saving the form for another reason never chooses "every open vulnerability" silently. A location 0015
+  copied blank, or a move to another host, needs the secret again (the framework's rule). Their records keep their
+  key: one asset ID, or several separated by commas (synced together into the record's one test, each looked up,
+  `c[asset_id_in]`); records have no attributes until Discover. The first native sync reimports into the record's
+  existing "Edgescan Scan" test: its keys are the same vulnerability IDs, so a Pro line gives the retired scan type
+  `unique_id_from_tool` (it lost its OSS dedupe line in 3.6.0) and the old findings continue; the ones no longer
+  open are mitigated.
+- Not built: endpoints or locations from `location` (the old importer added them; here it is in the description),
+  tags from `asset_tags`, `date_closed`, annotations, the vulnerability detail and definition endpoints, HTTP Basic
+  authentication, and a separate Test Connection button (Discover's token proof runs in Celery).
+- Tests: `unittests/pro/test_connectors_edgescan.py` (44) and the rewritten retired-catalog check in
+  `unittests/pro/test_connectors_upstream.py`.
+
 ## Later connectors
 
 **Pro reference.** The rest of Pro's catalog (`registry.PRO_CATALOG`; setup per tool at
@@ -2093,7 +2210,7 @@ connectors.
   work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan). Since the upstream 3.6.0 merge
   (2026-12-08) this group no longer exists: SonarQube, Black Duck, Bugcrowd and Cobalt.io are native connectors
   again ([Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector),
-  [Cobalt.io connector](#cobaltio-connector)); Edgescan is not available until its slice; Vulners is gone.
+  [Cobalt.io connector](#cobaltio-connector), [Edgescan connector](#edgescan-connector)); Vulners is gone.
 - **OSS already has a parser that mirrors Pro's connector** (its scan type, or a comment in the parser, says so;
   the fetcher only has to produce that parser's input): 42Crunch (`fortytwocrunch`), AccuKnox (`accuknox`), Action1
   (`action1`), Akto (`akto`), Automox (`automox`), Beagle Security (`beagle`), BigID (`bigid`), Bright Security
@@ -2154,13 +2271,15 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
 
 ### Discovery for Bugcrowd and Edgescan
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck, Bugcrowd and Cobalt.io are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector) and [Cobalt.io connector](#cobaltio-connector), "Built as (native, after upstream 3.6.0)"), Edgescan follows in a later slice.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); all five are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector), [Cobalt.io connector](#cobaltio-connector) and [Edgescan connector](#edgescan-connector), "Built as (native, after upstream 3.6.0)").
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding
 connector discovers its projects.
 
-**Bugcrowd: built natively (owner decision 2026-12-08, part 3).** Bugcrowd discovers its programs through the native fetcher ([Bugcrowd connector](#bugcrowd-connector)); the `registry._discover_bugcrowd` plan below, written for the removed OSS client, is history. Edgescan stays not available until its slice.
+**Bugcrowd: built natively (owner decision 2026-12-08, part 3).** Bugcrowd discovers its programs through the native fetcher ([Bugcrowd connector](#bugcrowd-connector)); the `registry._discover_bugcrowd` plan below, written for the removed OSS client, is history.
+
+**Edgescan: built natively (owner decision 2026-12-08, part 5).** Edgescan discovers its assets through the native fetcher ([Edgescan connector](#edgescan-connector)): `GET /api/v1/assets.json`, one record per asset ID, as step 2 below planned (confirmed against Edgescan's API Guide v1.3; the fixtures are doc-derived, not recorded). The `registry._discover_edgescan` plan, written for the removed OSS client, is history.
 
 **Current state.** `registry.SUPPORTED` sets `discover` for Black Duck, Cobalt.io and SonarQube only. Bugcrowd,
 Edgescan and Vulners records are added by key (`AddRecordForm`), and `upstream_records.html` shows a disabled

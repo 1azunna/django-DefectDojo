@@ -1,0 +1,36 @@
+{
+    "total": 3,
+    "count": 2,
+    "assets": [
+        {
+            "id": 60,
+            "name": "Alpha Web",
+            "hostname": "app.alpha.example.com",
+            "priority": 7,
+            "type": "app",
+            "authenticated": true,
+            "host_count": 1,
+            "created_at": "2026-09-05T14:52:50.000Z",
+            "updated_at": "2026-11-01T15:02:24.376Z",
+            "location_specifiers": [
+                {"id": 1, "location": "app.alpha.example.com", "location_type": "hostname"}
+            ],
+            "tags": ["Critical Asset", "pci"]
+        },
+        {
+            "id": 61,
+            "name": "Beta Net",
+            "hostname": "192.0.2.0/24",
+            "priority": 5,
+            "type": "net",
+            "authenticated": false,
+            "host_count": 256,
+            "created_at": "2026-09-05T15:31:43.000Z",
+            "updated_at": "2026-11-07T15:37:52.661Z",
+            "location_specifiers": [
+                {"id": 2, "location": "192.0.2.0/24", "location_type": "cidr"}
+            ],
+            "tags": ["Internal"]
+        }
+    ]
+}
