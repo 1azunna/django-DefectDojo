@@ -8,13 +8,18 @@ the server root for permalinks; ``dojo.pro.connectors.parsers.sonarqube`` turns 
 
 Every request goes through ``base.get_json``, so the token never follows a redirect to another host. SonarQube Server
 before 10.2 works too (owner decision 2026-12-09): a run first reads ``api/server/version`` once (plain text, no
-credentials sent, redirects not followed; SonarQube Cloud is not probed). Before 10.0 the token goes as the HTTP Basic
-user name with an empty password, SonarQube's legacy token scheme (the 9.9 docs document no bearer scheme, and a header
-an old server ignores would leave the run anonymous); from 10.0, or when the version is unknown, the run tries the
-bearer scheme and falls back to Basic when ``api/authentication/validate`` refuses it (401, or ``valid`` not true).
+credentials sent, redirects not followed, streamed and read to at most VERSION_MAX_BYTES; a 429 is retried or defers
+the run like every other call; SonarQube Cloud is not probed). Before 10.0 the token goes as the HTTP Basic user name
+with an empty password, SonarQube's legacy token scheme (the 9.9 docs document no bearer scheme); from 10.0, or when
+the version is unknown, the run tries the bearer scheme and falls back to Basic. A scheme is accepted only when
+``api/users/current`` answers ``isLoggedIn: true``: ``api/authentication/validate`` answers ``valid: true`` to an
+anonymous caller when the server does not force authentication, and 9.9 ignores a bearer header, so trusting it ran the
+sync anonymously, read empty lists and closed every finding (review fix 2026-12-09). Neither scheme logged in is
+TOKEN_REFUSED and nothing is pulled.
 Before 10.2 the searches name the project with ``componentKeys`` (issues) and ``projectKey`` (hotspots), from 10.2
 with ``components`` and ``project``; a first page that answers 400 to the current name is asked again with the legacy
-one. An item of another project fails the record (a server that ignored the project parameter). A page that fails, is not JSON or lacks its list raises,
+one. An item whose ``project`` is not the record's (another key, missing or null) fails the record (a server that ignored
+the project parameter). A page that fails, is not JSON or lacks its list raises,
 so the record's import never runs and nothing is closed. SonarQube answers at most 10,000 results per search; a
 larger total fails the record with a message to narrow the Security Issue Types (owner answer VC8, 2026-11-03). A 429
 with a Retry-After of at most RETRY_AFTER_MAX seconds is retried up to MAX_RETRIES times within the run's budget;
@@ -74,7 +79,8 @@ BEARER_SINCE = (10, 0)  # before it, the token goes as the Basic user name
 CURRENT_PARAMS_SINCE = (10, 2)  # before it, componentKeys / projectKey
 ISSUE_PROJECT_PARAM = {False: "components", True: "componentKeys"}  # keyed by "legacy"
 HOTSPOT_PROJECT_PARAM = {False: "project", True: "projectKey"}
-VERSION_RE = re.compile(r"\d{1,5}(?:\.\d{1,12}){0,4}")
+# Leading numbers, then an optional suffix such as -SNAPSHOT, -LTS or +build.7; ASCII digits only
+VERSION_RE = re.compile(r"(\d{1,5})(?:\.(\d{1,12}))?(?:\.\d{1,12}){0,3}(?:[-+][\x21-\x7e]{0,40})?", re.ASCII)
 VERSION_MAX_BYTES = 64
 
 TOKEN_REFUSED = _("SonarQube did not accept the token. Generate a new user token and save it on the connector.")
@@ -118,11 +124,14 @@ def _retry_after(exc: RateLimited) -> float | None:
 
 
 def parse_version(text) -> tuple[int, int] | None:
-    """(major, minor) of an api/server/version answer such as ``9.9.4.87374``, or None when it is not a version."""
-    if not isinstance(text, str) or not VERSION_RE.fullmatch(text.strip()):
+    """
+    (major, minor) of an api/server/version answer such as ``9.9.4.87374`` or ``9.9.4-SNAPSHOT``, read from its leading
+    numbers, or None when it is not a version.
+    """
+    match = VERSION_RE.fullmatch(text.strip()) if isinstance(text, str) else None
+    if match is None:
         return None
-    parts = [int(p) for p in text.strip().split(".")]
-    return parts[0], (parts[1] if len(parts) > 1 else 0)
+    return int(match.group(1)), int(match.group(2) or 0)
 
 
 def auth_header(secret: str, scheme: str) -> str:
@@ -148,24 +157,54 @@ class SonarQubeFetcher(Fetcher):
     def _headers(self, scheme: str) -> dict:
         return {"Authorization": auth_header(self.ctx.secret, scheme), "Accept": "application/json"}
 
-    def _read_version(self) -> tuple[int, int] | None:
-        """api/server/version, plain text and public: no credentials are sent and no redirect is followed."""
-        if is_sonarcloud(self.server):
-            return None
+    def _retrying(self, call):
+        """``call()``, retrying a 429 whose Retry-After is usable within the run's budget; else RateLimited."""
+        attempt = 0
+        while True:
+            try:
+                return call()
+            except RateLimited as exc:
+                wait = _retry_after(exc)
+                if attempt >= MAX_RETRIES or wait is None or time.monotonic() + wait > self.ctx.deadline:
+                    raise
+                attempt += 1
+                time.sleep(wait)
+
+    def _version_once(self) -> tuple[int, int] | None:
         timeout = getattr(settings, "REQUESTS_TIMEOUT", 30)
         resp = self.ctx.session.request("GET", f"{self.api}/server/version", headers={"Accept": "text/plain"},
-                                        timeout=timeout, allow_redirects=False)
-        if resp.status_code != 200:
-            return None
-        return parse_version(resp.content[:VERSION_MAX_BYTES].decode("ascii", "replace"))
+                                        timeout=timeout, allow_redirects=False, stream=True)
+        try:
+            if resp.status_code == 429:
+                retry_after = resp.headers.get("Retry-After")
+                msg = (_("Rate limit exceeded. Retry after %(retry)s.") % {"retry": retry_after} if retry_after
+                       else _("Rate limit exceeded."))
+                raise RateLimited(msg, status=429, retry_after=retry_after)
+            if resp.status_code != 200:
+                return None
+            body = b""
+            for chunk in resp.iter_content(chunk_size=VERSION_MAX_BYTES + 1):
+                body += chunk
+                if len(body) > VERSION_MAX_BYTES:
+                    return None  # too long to be a version
+        finally:
+            resp.close()
+        return parse_version(body.decode("ascii", "replace"))
 
-    def _credentials_valid(self, scheme: str) -> bool:
+    def _read_version(self) -> tuple[int, int] | None:
+        """api/server/version, plain text and public: no credentials sent, no redirect followed, a bounded read."""
+        if is_sonarcloud(self.server):
+            return None
+        return self._retrying(self._version_once)
+
+    def _logged_in(self, scheme: str) -> bool:
+        """True only when SonarQube says this scheme's caller is logged in, never for an anonymous one."""
         self.headers = self._headers(scheme)
         try:
-            verdict = self._get("/authentication/validate")
+            user = self._get("/users/current")
         except AuthError:
             return False
-        return verdict.get("valid") is True
+        return user.get("isLoggedIn") is True
 
     def _negotiate(self) -> None:
         """Once per run: the server version, the parameter names it takes and the token scheme it accepts."""
@@ -176,25 +215,15 @@ class SonarQubeFetcher(Fetcher):
         self.legacy = {"issues": legacy, "hotspots": legacy}
         old = self.version is not None and self.version < BEARER_SINCE
         schemes = ("basic",) if old else ("bearer", "basic")
-        if not any(self._credentials_valid(scheme) for scheme in schemes):
+        if not any(self._logged_in(scheme) for scheme in schemes):
             raise AuthError(TOKEN_REFUSED)
         self._negotiated = True
 
     def _get(self, path: str, params=None) -> dict:
-        attempt = 0
-        while True:
-            try:
-                data = get_json(self.ctx, f"{self.api}{path}", params=params, headers=self.headers)
-            except RateLimited as exc:
-                wait = _retry_after(exc)
-                if attempt >= MAX_RETRIES or wait is None or time.monotonic() + wait > self.ctx.deadline:
-                    raise
-                attempt += 1
-                time.sleep(wait)
-                continue
-            if not isinstance(data, dict):
-                raise self._unexpected(path)
-            return data
+        data = self._retrying(lambda: get_json(self.ctx, f"{self.api}{path}", params=params, headers=self.headers))
+        if not isinstance(data, dict):
+            raise self._unexpected(path)
+        return data
 
     @staticmethod
     def _unexpected(path: str) -> FetchError:
@@ -265,7 +294,7 @@ class SonarQubeFetcher(Fetcher):
             try:
                 for item in pages:
                     project = item.get("project")
-                    if project is not None and project != record.vendor_id:
+                    if project != record.vendor_id:  # another project's, missing or null
                         msg = _("SonarQube returned %(kind)s of another project (%(project)s) for %(record)s.") % {
                             "kind": _("an issue") if kind == "issues" else _("a hotspot"),
                             "project": _text(project)[:200] or "?", "record": label}

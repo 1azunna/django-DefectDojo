@@ -1,0 +1,13 @@
+{
+  "isLoggedIn": true,
+  "id": "mock-user-0001",
+  "login": "mock-user",
+  "name": "Mock User",
+  "email": "mock-user@example.com",
+  "local": true,
+  "externalIdentity": "mock-user",
+  "externalProvider": "sonarqube",
+  "groups": ["sonar-users"],
+  "scmAccounts": [],
+  "permissions": {"global": ["provisioning"]}
+}

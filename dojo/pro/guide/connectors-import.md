@@ -948,7 +948,8 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
   (SonarCloud only, overrides the connector's). Attributes `COMPONENT_KEY`, `ORGANIZATION_KEY`, `COMPONENT_NAME`.
   The secret is a user token, encrypted and write-only like every connector secret.
 - API (bearer token on every request, through `base.get_json`, so it never follows a redirect off the host):
-  `GET api/authentication/validate` (Discover's credential check: anything but `valid: true` is an AuthError),
+  `GET api/users/current` (the credential check of every Discover and sync: anything but `isLoggedIn: true` is an
+  AuthError; it replaced `api/authentication/validate` in the 2026-12-09 review fix below),
   `GET api/components/search?qualifiers=TRK` (projects as records; check reuses its first page for the visible count),
   `GET api/issues/search?components=<key>&types=<selected>&resolved=false`, `GET api/hotspots/search?project=<key>&status=TO_REVIEW`,
   each paged with `p`/`ps` (500) until `paging.total`, plus `organization` when set. Sources (accessed 2026-12-08):
@@ -959,18 +960,24 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
   against a live SonarQube; fixtures are doc-derived (`unittests/scans/pro/sonarqube/README.md`).
 - Older SonarQube Server (owner decision 2026-12-09: 9.9 LTS, 10.0 and 10.1 are supported). Once per run (one
   fetcher per operation), before any credentialed request, the fetcher reads `GET api/server/version` (plain text,
-  public: no Authorization header is sent and no redirect is followed; a non-200 or non-version answer leaves the
-  version unknown; SonarQube Cloud is not probed). Then:
+  public: no Authorization header is sent and no redirect is followed; streamed and read to at most 64 bytes, a longer
+  body being no version; a 429 is retried within the run's budget or defers the run like every other call; any other
+  non-200 or a non-version answer leaves the version unknown; SonarQube Cloud is not probed). A version is read from
+  its leading ASCII numbers, so a suffix (`9.9.4-SNAPSHOT`, `9.9.4.87374-LTS`, `9.9+build.7`) is accepted. Then:
   - **Before 10.0** the token goes only as HTTP Basic user name with an empty password (`Authorization: Basic
-    base64("<token>:")`), SonarQube's documented legacy token scheme; the bearer scheme is not tried, because a
-    server that ignores it would run the sync anonymously and `api/authentication/validate` can answer `valid: true`
-    for an anonymous caller. **10.0 and later, or an unknown version**: bearer first; when validate answers 401 or
-    `valid` is not true, Basic is tried; both refused is "SonarQube did not accept the token..." (AuthError, nothing
-    pulled). The sync now runs this credential check too (before: Discover only).
+    base64("<token>:")`), SonarQube's documented legacy token scheme; the bearer scheme is not tried (9.9 ignores
+    it). **10.0 and later, or an unknown version**: bearer first, then Basic. A scheme counts only when
+    `GET api/users/current` answers `isLoggedIn: true` (a 401 or `isLoggedIn` false refuses it); both refused is
+    "SonarQube did not accept the token..." (AuthError: the sync imports and closes nothing, Discover writes no record
+    and marks none missing). Review fix (Antigravity, blocking, 2026-12-09): the first build trusted
+    `api/authentication/validate`, which answers `valid: true` to an anonymous caller when the server does not force
+    authentication; on a 9.9 whose version read failed (404, 401/403, redirect, 5xx), bearer was ignored, the sync ran
+    anonymously, read empty lists and the reimport closed every finding. The sync runs this check too (before:
+    Discover only).
   - **Before 10.2** the searches send `componentKeys=<key>` (issues) and `projectKey=<key>` (hotspots); from 10.2
     (and for an unknown version) `components` / `project`. A first page answering 400 to the current name is asked
     again with the legacy name, which the run keeps for that search.
-  - An issue or hotspot whose `project` is another project's key fails the record before the import ("SonarQube
+  - An issue or hotspot whose `project` is not the record's key (another key, missing or null) fails the record before the import ("SonarQube
     returned an issue of another project (...) for ..."): a server that ignored the project parameter would answer
     with every project's findings, which would land in this record's asset.
   Neither the token nor either Authorization value is logged or shown in errors. Sources (accessed 2026-12-09):
@@ -978,7 +985,9 @@ Pro's Location format, Security Issue Types with hotspots as a choice, record at
   bearer scheme documented), https://docs.sonarsource.com/sonarqube-server/10.0/extension-guide/web-api/ (bearer and
   Basic), https://docs.sonarsource.com/sonarqube-server/10.2/extension-guide/web-api/, and SonarQube's own warning
   "'componentKeys' parameter is deprecated since 10.2" (https://community.sonarsource.com/t/sonarlint-sync-with-sonarqube-2026-1-fails-due-to-deprecated-api-parameters/180735). Fake-transport
-  tests: `unittests.pro.test_connectors_sonarqube.SonarQubeServerVersionTest`. Not verified against a live server.
+  tests: `unittests.pro.test_connectors_sonarqube.SonarQubeServerVersionTest`, `SonarQubeAnonymousAccessTest` and
+  `SonarQubeVersionProbeTest` (same module). `api/users/current` (`isLoggedIn`) is in the Web API reference of 9.9,
+  10.x, 2025.x and SonarQube Cloud. Not verified against a live server.
 - Partial failure, as for every native connector: a page that fails, is not JSON or lacks its list, an auth error, a
   search over 10,000 results (owner answer VC8: "Select fewer Security Issue Types, or split the project.") or no
   stored Security Issue Types raises before the import, so the record's test is not reimported and nothing is closed or
