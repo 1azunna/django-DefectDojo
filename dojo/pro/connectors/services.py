@@ -1312,6 +1312,8 @@ def _run_discovery(op: UpstreamOperation, connector: UpstreamConnector, spec: Co
     threshold = now - (spec.missing_grace or timedelta(0))
     for key, record in existing.items():
         if key not in seen and record.state == RecordState.GOOD:
+            if spec.key_2_pins_within_key_1 and key[1] and (key[0], "") in seen:
+                continue  # pinned to a second key (a version) of a record Discover still lists
             if record.last_seen is None or record.last_seen <= threshold:
                 record.state = RecordState.MISSING
                 updated.append(record)

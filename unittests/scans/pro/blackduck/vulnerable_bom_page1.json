@@ -1,0 +1,87 @@
+{
+  "totalCount": 3,
+  "items": [
+    {
+      "componentVersion": "https://blackduck.example.com/api/components/c432e751-ad85-4daa-8f4d-56043d6f8727/versions/f3b270e0-29b2-4923-8e75-83fe4dee30fd",
+      "componentName": "cdr/code-server",
+      "componentVersionName": "3.3.0-rc.27",
+      "componentVersionOriginName": "npmjs",
+      "componentVersionOriginId": "code-server/3.3.0-rc.27",
+      "ignored": false,
+      "license": {
+        "type": "DISJUNCTIVE",
+        "licenses": [],
+        "licenseDisplay": "MIT License"
+      },
+      "vulnerabilityWithRemediation": {
+        "vulnerabilityName": "BDSA-2021-2909",
+        "description": "code-server is vulnerable to a regular expression denial-of-service (ReDoS) issue.",
+        "vulnerabilityPublishedDate": "2021-10-01T13:56:00.711Z",
+        "vulnerabilityUpdatedDate": "2021-10-01T13:56:00.694Z",
+        "baseScore": 7.5,
+        "overallScore": 6.7,
+        "exploitabilitySubscore": 3.9,
+        "impactSubscore": 3.6,
+        "source": "BDSA",
+        "severity": "MEDIUM",
+        "remediationStatus": "NEW",
+        "cweId": "CWE-400",
+        "remediationCreatedAt": "2026-07-26T12:36:02.391Z",
+        "remediationUpdatedAt": "2026-07-26T12:36:02.391Z",
+        "relatedVulnerability": "https://blackduck.example.com/api/vulnerabilities/CVE-2021-3810",
+        "bdsaTags": []
+      },
+      "_meta": {
+        "allow": [
+          "GET",
+          "PUT"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2/components/c432e751-ad85-4daa-8f4d-56043d6f8727/versions/f3b270e0-29b2-4923-8e75-83fe4dee30fd/vulnerabilities/BDSA-2021-2909/remediation",
+        "links": []
+      }
+    },
+    {
+      "componentVersion": "https://blackduck.example.com/api/components/1b7e0c84-0000-4000-8000-000000000101/versions/2c8f1d95-0000-4000-8000-000000000102",
+      "componentName": "lodash",
+      "componentVersionName": "4.17.20",
+      "componentVersionOriginName": "npmjs",
+      "componentVersionOriginId": "lodash/4.17.20",
+      "ignored": false,
+      "license": {
+        "type": "DISJUNCTIVE",
+        "licenses": [],
+        "licenseDisplay": "MIT License"
+      },
+      "vulnerabilityWithRemediation": {
+        "vulnerabilityName": "CVE-2021-23337",
+        "description": "Lodash is vulnerable to command injection via the template function.",
+        "vulnerabilityPublishedDate": "2021-10-01T13:56:00.711Z",
+        "vulnerabilityUpdatedDate": "2021-10-01T13:56:00.694Z",
+        "baseScore": 7.5,
+        "overallScore": 6.7,
+        "exploitabilitySubscore": 3.9,
+        "impactSubscore": 3.6,
+        "source": "CVE",
+        "severity": "HIGH",
+        "remediationStatus": "NEEDS_REVIEW",
+        "cweId": "CWE-94",
+        "remediationCreatedAt": "2026-07-26T12:36:02.391Z",
+        "remediationUpdatedAt": "2026-07-26T12:36:02.391Z",
+        "relatedVulnerability": null,
+        "bdsaTags": []
+      },
+      "_meta": {
+        "allow": [
+          "GET",
+          "PUT"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2/components/1b7e0c84-0000-4000-8000-000000000101/versions/2c8f1d95-0000-4000-8000-000000000102/vulnerabilities/CVE-2021-23337/remediation",
+        "links": []
+      }
+    }
+  ],
+  "_meta": {
+    "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2/vulnerable-bom-components",
+    "links": []
+  }
+}

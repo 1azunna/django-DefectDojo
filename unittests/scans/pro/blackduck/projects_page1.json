@@ -1,0 +1,52 @@
+{
+  "totalCount": 3,
+  "items": [
+    {
+      "name": "Alpha Service",
+      "description": "Payments API",
+      "projectLevelAdjustments": true,
+      "source": "CUSTOM",
+      "createdAt": "2026-01-05T10:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001",
+        "links": [
+          {
+            "rel": "versions",
+            "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Beta Library",
+      "description": "",
+      "projectLevelAdjustments": true,
+      "source": "CUSTOM",
+      "createdAt": "2026-01-05T10:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000b002",
+        "links": [
+          {
+            "rel": "versions",
+            "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000b002/versions"
+          }
+        ]
+      }
+    }
+  ],
+  "appliedFilters": [],
+  "_meta": {
+    "allow": [
+      "GET",
+      "POST"
+    ],
+    "href": "https://blackduck.example.com/api/projects",
+    "links": []
+  }
+}

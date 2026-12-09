@@ -146,6 +146,8 @@ class ConnectorSpec:
     prune_vanished_new: bool = False
     prune_tags: bool = False
     asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
+    # A record with a second key (a version) stays present while Discover lists a record with its first key alone
+    key_2_pins_within_key_1: bool = False
 
     @property
     def available(self) -> bool:
@@ -308,6 +310,20 @@ def normalize_sonarqube_location(url: str) -> str:
     cleaned = (url or "").strip().rstrip("/").removesuffix("/api").rstrip("/")
     scheme, sep, rest = cleaned.partition("://")
     return f"{scheme.lower()}{sep}{rest}" if sep else cleaned
+
+
+normalize_blackduck_location = normalize_sonarqube_location  # the same rule: the server root, no /api
+
+
+def validate_blackduck_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
+
+    try:
+        https_root(cleaned.get("location") or "", "/api")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
 
 
 def validate_sonarqube_form(cleaned: dict, user=None) -> None:
@@ -752,6 +768,30 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                         file_name="cloudflare-insights.json"),
         ),
         record_key=KeySpec(_("Zone"), _("A Cloudflare zone, or the account record for insights not tied to a zone.")),
+    ),
+    ConnectorSpec(
+        key="blackduck",
+        display_name="Black Duck",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.blackduck.BlackDuckFetcher",
+        location_help=_("The Black Duck server URL, for example https://blackduck.example.com/ (no /api)."),
+        normalize_location=normalize_blackduck_location,
+        validate_form="dojo.pro.connectors.registry.validate_blackduck_form",
+        secret_help=_("A Black Duck API token (My Access Tokens > Create New Token) with read access. It is exchanged "
+                      "for a short-lived bearer token on every run."),
+        custom_attribute_keys=("PROJECT_ID", "PROJECT_NAME"),
+        # "default": the key every Black Duck record row got before upstream 3.6.0, so those tests are reimported
+        subtypes=(
+            SubtypeSpec("default", _("Black Duck"), "Black Duck - Connectors Import",
+                        parser="dojo.pro.connectors.parsers.blackduck.BlackDuckConnectorParser",
+                        empty_report=b"[]", file_name="blackduck.json"),
+        ),
+        record_key=KeySpec(_("Project Name"), _("The Black Duck project.")),
+        record_key_2=KeySpec(_("Version Name"), _("Optional: the project version to import. By default the released "
+                                                  "version, else the first version listed."), required=False),
+        # Records saved before upstream 3.6.0 name a version; Discover lists projects only and must not drop them
+        key_2_pins_within_key_1=True,
     ),
     ConnectorSpec(
         key="sonarqube",

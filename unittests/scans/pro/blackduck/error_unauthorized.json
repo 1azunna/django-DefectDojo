@@ -1,0 +1,6 @@
+{
+  "errorMessage": "Unauthorized",
+  "arguments": {},
+  "errors": [],
+  "errorCode": "{core.rest.unauthorized}"
+}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import time
 import urllib.parse
@@ -290,6 +291,64 @@ def get_json(ctx: FetchContext, url: str, *, params=None, headers=None, method: 
     if return_response:
         return data, resp
     return data
+
+
+RETRY_AFTER_MAX = 60  # seconds: a longer Retry-After defers the rest of the run instead of waiting
+
+
+def retry_after_seconds(exc: RateLimited, maximum: float = RETRY_AFTER_MAX) -> float | None:
+    """
+    Retry-After in seconds when it is a finite number from 0 to ``maximum``; None otherwise (absent, an HTTP date,
+    NaN, infinite, negative or too long), and the caller raises the RateLimited again so the run defers.
+    """
+    try:
+        wait = float(exc.retry_after) if exc.retry_after is not None else None
+    except ValueError:
+        return None
+    if wait is None or not math.isfinite(wait) or not 0 <= wait <= maximum:
+        return None
+    return wait
+
+
+def https_root(location: str, api_suffix: str = "") -> str:
+    """
+    The server root of a Location URL (``api_suffix``, e.g. ``/api``, and trailing slashes removed), scheme
+    lower-cased.
+
+    FetchError unless it is an https URL with a host and a valid port, and nothing that could move the secret
+    elsewhere or change the request: no user info, query string, fragment, backslash, whitespace or control character.
+    """
+    cleaned = (location or "").strip().rstrip("/")
+    if api_suffix:
+        cleaned = cleaned.removesuffix(api_suffix).rstrip("/")
+    if "\\" in cleaned:
+        msg = _("The Location URL must not contain a backslash.")
+        raise FetchError(msg)
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in cleaned):
+        msg = _("The Location URL must not contain spaces or control characters.")
+        raise FetchError(msg)
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        hostname = parsed.hostname
+    except ValueError:
+        hostname = None
+    if not hostname or parsed.scheme.lower() != "https":
+        msg = _("The Location URL must use https: the token would otherwise be sent in cleartext.")
+        raise FetchError(msg)
+    if "@" in parsed.netloc:
+        msg = _("The Location URL must not contain a user name or password; put the token in the Secret field.")
+        raise FetchError(msg)
+    if "?" in cleaned or "#" in cleaned:
+        msg = _("The Location URL must not contain a query string or fragment.")
+        raise FetchError(msg)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = 0
+    if port == 0 or (port is None and parsed.netloc.endswith(":")):
+        msg = _("The Location URL has an invalid port.")
+        raise FetchError(msg)
+    return urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path, "", ""))
 
 
 DEFAULT_PORTS = {"http": 80, "https": 443}

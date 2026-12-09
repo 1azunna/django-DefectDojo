@@ -20,7 +20,6 @@ hotspot/ws SearchAction), accessed 2026-12-08.
 """
 from __future__ import annotations
 
-import math
 import time
 import urllib.parse
 from typing import TYPE_CHECKING
@@ -36,6 +35,8 @@ from dojo.pro.connectors.fetchers.base import (
     Report,
     ReportBuffer,
     get_json,
+    https_root,
+    retry_after_seconds,
 )
 from dojo.pro.connectors.parsers.sonarqube import finding_key
 from dojo.pro.connectors.registry import DiscoveredRecord
@@ -64,40 +65,9 @@ NEEDS_ORGANIZATION = _("SonarCloud needs the organization key.")
 def sonarqube_server(location: str) -> str:
     """
     The server root (no ``/api``) of a Location URL, scheme lower-cased; a Location saved before upstream 3.6.0 ends
-    in ``/api``.
-
-    FetchError unless it is an https URL with a host and a valid port, and nothing that could move the token elsewhere
-    or change the request: no user info, query string, fragment, backslash, whitespace or control character.
+    in ``/api``. FetchError unless base.https_root accepts it.
     """
-    cleaned = (location or "").strip().rstrip("/").removesuffix(API_SUFFIX).rstrip("/")
-    if "\\" in cleaned:
-        msg = _("The Location URL must not contain a backslash.")
-        raise FetchError(msg)
-    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in cleaned):
-        msg = _("The Location URL must not contain spaces or control characters.")
-        raise FetchError(msg)
-    try:
-        parsed = urllib.parse.urlsplit(cleaned)
-        hostname = parsed.hostname
-    except ValueError:
-        hostname = None
-    if not hostname or parsed.scheme != "https":
-        msg = _("The Location URL must use https: the token would otherwise be sent in cleartext.")
-        raise FetchError(msg)
-    if "@" in parsed.netloc:
-        msg = _("The Location URL must not contain a user name or password; put the token in the Secret field.")
-        raise FetchError(msg)
-    if "?" in cleaned or "#" in cleaned:
-        msg = _("The Location URL must not contain a query string or fragment.")
-        raise FetchError(msg)
-    try:
-        port = parsed.port
-    except ValueError:
-        port = 0
-    if port == 0 or (port is None and parsed.netloc.endswith(":")):
-        msg = _("The Location URL has an invalid port.")
-        raise FetchError(msg)
-    return urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path, "", ""))
+    return https_root(location, API_SUFFIX)
 
 
 def _text(value) -> str:
@@ -124,17 +94,7 @@ def selected_issue_types(options: dict) -> list[str] | None:
 
 
 def _retry_after(exc: RateLimited) -> float | None:
-    """
-    Retry-After in seconds when it is a finite number from 0 to RETRY_AFTER_MAX; None otherwise (absent, an HTTP date,
-    NaN, infinite, negative or too long), and the RateLimited is raised again so the run defers.
-    """
-    try:
-        wait = float(exc.retry_after) if exc.retry_after is not None else None
-    except ValueError:
-        return None
-    if wait is None or not math.isfinite(wait) or not 0 <= wait <= RETRY_AFTER_MAX:
-        return None
-    return wait
+    return retry_after_seconds(exc, RETRY_AFTER_MAX)
 
 
 class SonarQubeFetcher(Fetcher):

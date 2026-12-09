@@ -500,7 +500,7 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube is built (see [SonarQube connector](#sonarqube-connector), "Built as (native, after upstream 3.6.0)"), the other four follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube and Black Duck are built (see [SonarQube connector](#sonarqube-connector) and [Black Duck connector](#black-duck-connector), "Built as (native, after upstream 3.6.0)"), the other three follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
 
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
@@ -1750,6 +1750,86 @@ GitLab syncs record nothing.
 inventory for GitHub, GitLab and Google Cloud (see above); Pro's per-reference Location rows in the OSS Locations
 tables, the Location Map's Cloud Resources region, and finding counts per resource.
 
+## Black Duck connector
+
+**Pro reference.** https://docs.defectdojo.com/connectors/toolreference/black_duck/ (read 2026-12-09): "Enter your
+Black Duck hub URL in the **Location** field", "Enter the API token in the **Secret** field", "Optionally, set a
+**Minimum Severity**"; no other options. The token is exchanged "for a short-lived bearer on each sync". "Each Black
+Duck project becomes a Record." "By default the connector imports the project's **released** version (falling back to
+its first version)", and "each vulnerable BOM component of that version becomes a finding, titled
+`{vulnerability} in {component}:{version}`". The token is created under My Access Tokens > Create New Token with at
+least read access. No severity mapping or rate limit is documented. Pro demo: not compared (no capture in this slice).
+
+**Retired with the upstream 3.6.0 merge (2026-12-08), rebuilt natively (owner decision 2026-12-08, part 2).** The
+pre-3.6.0 connector pulled through the OSS `dojo/tools/api_blackduck` importer (`blackduck.Client`), which upstream
+removed with `Tool_Configuration` (6156006d0, #17149); one record per project version (record key Project Name, key 2
+Version Name), scan type "BlackDuck API", `unique_id_from_tool` the advisory name alone. Reference for behaviour only;
+nothing is re-added.
+
+**Built as (native, after upstream 3.6.0).** Commit `feat(pro): Black Duck is a native Pro connector again (owner decision 2026-12-08)`.
+- Spec `registry.SUPPORTED["blackduck"]`: `Engine.FETCH`, fetcher `dojo.pro.connectors.fetchers.blackduck.BlackDuckFetcher`,
+  one subtype keyed `"default"` (the key pre-3.6.0 rows carry) with scan type "Black Duck - Connectors Import" and
+  parser `dojo.pro.connectors.parsers.blackduck.BlackDuckConnectorParser`. Location is the server root
+  (`normalize_blackduck_location`: trailing `/` and `/api` stripped, scheme lower-cased); `validate_blackduck_form`
+  runs `base.https_root`: https only, a host and a valid port, no user info, query, fragment, backslash, whitespace or
+  control character. No import fields (Pro has none); Minimum Severity is the framework's. Record key Project Name; key
+  2 Version Name (optional; only pre-3.6.0 rows set it). Attributes `PROJECT_ID`, `PROJECT_NAME`. The secret is the API
+  token, encrypted and write-only like every connector secret.
+- API, all through `base.get_json` to the configured server only (no redirect off the host): `POST api/tokens/authenticate`
+  with `Authorization: token <API token>` -> `bearerToken` (an answer without a non-empty string `bearerToken`, or a
+  401, is an AuthError: "Black Duck did not accept the API token. Create a new API token and save it on the
+  connector."); every other request sends `Authorization: Bearer <bearerToken>`. `GET api/projects` (Discover; check
+  reuses its first page for the visible count), `GET api/projects?q=name:<name>` (the sync's lookup, exact name match),
+  `GET api/projects/<id>/versions`, `GET api/projects/<id>/versions/<id>/vulnerable-bom-components` with
+  `Accept: application/vnd.blackducksoftware.bill-of-materials-6+json`; each paged with `limit` (100) / `offset` up to
+  `totalCount`. A `_meta.href` only supplies a project or version ID (read from its path; its host is never contacted;
+  a version href must name the same project). Sources (accessed 2026-12-09): the Pro page above;
+  https://github.com/blackducksoftware/hub-rest-api-python (`blackduck/Authentication.py`: the token exchange,
+  `bearerToken`, `expiresInMilliseconds`; `blackduck/Client.py`: limit/offset paging, the bill-of-materials media type);
+  the response shape of the removed OSS fixture `unittests/scans/api_blackduck/many_vulns.json` (6156006d0^). Black
+  Duck's own REST API pages (documentation.blackduck.com) redirected to the site root and could not be read, so the
+  endpoint paths, `q=name:` and the `-6` media type are taken from the client and the old importer, not the vendor
+  reference. Not verified against a live Black Duck; fixtures are doc-derived (`unittests/scans/pro/blackduck/README.md`).
+- Version: the record's Version Name when set; otherwise the first version listed with `phase` RELEASED, else the first
+  version listed (Pro's rule; listing order is the API's, no `sort` is sent). No such project, no such version, or a
+  project without versions raises RecordGone: the record goes MISSING and nothing is closed.
+- Partial failure, as for every native connector: a page that fails, is not JSON, is not an object, lacks `items`,
+  holds a non-object item, has a `totalCount` that is not a non-negative integer (or a bool), or comes back empty
+  before `totalCount` is reached; an auth error; more than 10,000 vulnerable components ("...; the connector imports at
+  most 10,000. Split the project version."), 1,000 versions or 10,000 projects; or a component without a usable key
+  raises before the import, so the record's test is not reimported and nothing is closed. A 429 whose Retry-After is a
+  finite 0-60 s is retried up to twice inside the run's budget (`base.retry_after_seconds`); NaN, inf, negative, over
+  60 s or an HTTP date re-raise RateLimited, which fails the record and defers the rest of the run. Reports go through
+  `ReportBuffer` (50 MB / finding caps).
+- Findings (every vendor value validated before the importer runs): title `<vulnerability> in <component>:<version>`
+  (cut to 511 with "..."), severity CRITICAL/HIGH/MEDIUM/LOW -> Critical/High/Medium/Low, else Info;
+  `unique_id_from_tool` = `<vulnerability>|<component id>/<component version id>[|<origin id>]`, refused (record
+  fails) when the vulnerability name is empty or holds `|`, the `componentVersion` path has no readable IDs, or the key
+  is over 500 characters, never truncated. The removed importer used the vulnerability name alone, so one advisory in
+  two components collided into one finding. `component_name` (500) and `component_version` (100) cut to their columns;
+  NUL bytes stripped; non-strings read as ""; `cwe` only from `CWE-<n>` with n in 1..2^31-1; vulnerability ids the
+  advisory name and the related vulnerability's ID (each `[A-Za-z0-9][A-Za-z0-9._:-]{0,49}`); `publish_date` only from a
+  string of at most 64 characters; Base/Overall Score in the description only when finite numbers; remediation status,
+  origin and source in the description. Every remediation status is imported (Pro's page and the old importer import
+  every vulnerable component; whether to close REMEDIATION_COMPLETE / PATCHED / MITIGATED / IGNORED items is an owner
+  question). Dedupe: the Pro block in `settings.dist.py` gives "Black Duck - Connectors Import" `unique_id_from_tool`
+  (hash fields `unique_id_from_tool`). A component that leaves the list is mitigated by the reimport.
+- Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; the dropped
+  `Tool_Configuration` held only the authentication type "API", which the native connector does not need, so no option
+  is asked for on edit): edit and sync work again; a location ending in `/` or `/api` is stored as the root on the next
+  save; moving to another host needs the secret again (the framework's rule). Their records keep their Version Name, so
+  each still syncs its version, and Discover (which lists projects with no version) keeps a version-pinned record
+  present while its project is listed (`ConnectorSpec.key_2_pins_within_key_1`, read in `services._run_discovery`).
+  The first native sync reimports into the record's existing "BlackDuck API" test: its old keys cannot match the new
+  ones, so the Pro block gives the retired scan type `legacy` (title + severity, the titles are unchanged), which keeps
+  the old findings that still exist and mitigates the rest. A finding whose severity changed in Black Duck is matched as
+  new once (old one mitigated).
+- Not built: bearer renewal inside one run (the token is exchanged once per operation; the client renews 5 minutes
+  before `expiresInMilliseconds`, and an expired bearer fails the record with an auth error), the matched-files and
+  upgrade guidance links, and a separate Test Connection button (Discover's token exchange runs in Celery).
+- Tests: `unittests/pro/test_connectors_blackduck.py` (34) and the changed retired-keys check in
+  `unittests/pro/test_connectors_upstream.py`.
+
 ## Later connectors
 
 **Pro reference.** The rest of Pro's catalog (`registry.PRO_CATALOG`; setup per tool at
@@ -1761,7 +1841,10 @@ connectors.
 **Current state.** Grouped by how much of the work OSS already holds:
 - **Pullable today through the OSS API importers** (engine OSS_API, `registry.SUPPORTED`): Black Duck (`blackduck`),
   Bugcrowd (`bugcrowd`), Cobalt.io (`cobalt`), Edgescan (`edgescan`), plus the fork-only Vulners (`vulners`). Open
-  work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan).
+  work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan). Since the upstream 3.6.0 merge
+  (2026-12-08) this group no longer exists: SonarQube and Black Duck are native connectors again
+  ([Black Duck connector](#black-duck-connector)); Bugcrowd, Cobalt.io and Edgescan are not available until their
+  slices; Vulners is gone.
 - **OSS already has a parser that mirrors Pro's connector** (its scan type, or a comment in the parser, says so;
   the fetcher only has to produce that parser's input): 42Crunch (`fortytwocrunch`), AccuKnox (`accuknox`), Action1
   (`action1`), Akto (`akto`), Automox (`automox`), Beagle Security (`beagle`), BigID (`bigid`), Bright Security
@@ -1822,7 +1905,7 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
 
 ### Discovery for Bugcrowd and Edgescan
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube is built (see [SonarQube connector](#sonarqube-connector), "Built as (native, after upstream 3.6.0)"), the other four follow in later slices.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube and Black Duck are built (see [SonarQube connector](#sonarqube-connector) and [Black Duck connector](#black-duck-connector), "Built as (native, after upstream 3.6.0)"), the other three follow in later slices.
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding

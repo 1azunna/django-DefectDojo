@@ -1,0 +1,35 @@
+{
+  "totalCount": 2,
+  "items": [
+    {
+      "versionName": "main",
+      "phase": "DEVELOPMENT",
+      "distribution": "EXTERNAL",
+      "createdAt": "2026-02-01T09:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e1",
+        "links": []
+      }
+    },
+    {
+      "versionName": "1.0",
+      "phase": "RELEASED",
+      "distribution": "EXTERNAL",
+      "createdAt": "2026-02-01T09:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2",
+        "links": []
+      }
+    }
+  ],
+  "_meta": {
+    "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions",
+    "links": []
+  }
+}

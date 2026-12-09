@@ -1,0 +1,48 @@
+{
+  "totalCount": 3,
+  "items": [
+    {
+      "componentVersion": "https://blackduck.example.com/api/components/3d9a2ea6-0000-4000-8000-000000000201/versions/4eab3fb7-0000-4000-8000-000000000202",
+      "componentName": "microsoft/vscode",
+      "componentVersionName": "1.60.0",
+      "componentVersionOriginName": "npmjs",
+      "componentVersionOriginId": "vscode/1.60.0",
+      "ignored": false,
+      "license": {
+        "type": "DISJUNCTIVE",
+        "licenses": [],
+        "licenseDisplay": "MIT License"
+      },
+      "vulnerabilityWithRemediation": {
+        "vulnerabilityName": "BDSA-2021-2909",
+        "description": "The same advisory, reached through another component.",
+        "vulnerabilityPublishedDate": "2021-10-01T13:56:00.711Z",
+        "vulnerabilityUpdatedDate": "2021-10-01T13:56:00.694Z",
+        "baseScore": 7.5,
+        "overallScore": 6.7,
+        "exploitabilitySubscore": 3.9,
+        "impactSubscore": 3.6,
+        "source": "BDSA",
+        "severity": "CRITICAL",
+        "remediationStatus": "NEW",
+        "cweId": "CWE-400",
+        "remediationCreatedAt": "2026-07-26T12:36:02.391Z",
+        "remediationUpdatedAt": "2026-07-26T12:36:02.391Z",
+        "relatedVulnerability": "https://blackduck.example.com/api/vulnerabilities/CVE-2021-3810",
+        "bdsaTags": []
+      },
+      "_meta": {
+        "allow": [
+          "GET",
+          "PUT"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2/components/3d9a2ea6-0000-4000-8000-000000000201/versions/4eab3fb7-0000-4000-8000-000000000202/vulnerabilities/BDSA-2021-2909/remediation",
+        "links": []
+      }
+    }
+  ],
+  "_meta": {
+    "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions/7a1c2d3e-0000-4000-8000-0000000000e2/vulnerable-bom-components",
+    "links": []
+  }
+}

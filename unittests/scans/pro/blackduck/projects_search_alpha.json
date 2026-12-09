@@ -1,0 +1,48 @@
+{
+  "totalCount": 2,
+  "items": [
+    {
+      "name": "Alpha Service Legacy",
+      "description": "",
+      "projectLevelAdjustments": true,
+      "source": "CUSTOM",
+      "createdAt": "2026-01-05T10:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000d004",
+        "links": [
+          {
+            "rel": "versions",
+            "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000d004/versions"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Alpha Service",
+      "description": "Payments API",
+      "projectLevelAdjustments": true,
+      "source": "CUSTOM",
+      "createdAt": "2026-01-05T10:00:00.000Z",
+      "_meta": {
+        "allow": [
+          "GET"
+        ],
+        "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001",
+        "links": [
+          {
+            "rel": "versions",
+            "href": "https://blackduck.example.com/api/projects/0f5e5b0c-0000-4000-8000-00000000a001/versions"
+          }
+        ]
+      }
+    }
+  ],
+  "appliedFilters": [],
+  "_meta": {
+    "href": "https://blackduck.example.com/api/projects",
+    "links": []
+  }
+}

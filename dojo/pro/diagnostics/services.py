@@ -65,6 +65,7 @@ _SENSITIVE_VALUE = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
     re.compile(r"(?i)\b(gh[pousr]_[a-z0-9]{20,}|glpat-[a-z0-9\-_]{20,}|xox[abpr]-[a-z0-9\-]{10,})"),  # forge/Slack
     re.compile(r"(?i)\bsq[uap]_[a-z0-9]{20,}"),                                             # SonarQube tokens
+    re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{98}==(?![A-Za-z0-9+/=])"),                  # Black Duck API token
     re.compile(r"(?i)(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                     # user:pass@host
     # key=value / key: value, including prefixed names (access_token, X-Auth-Token, aws_secret_access_key).
     # Name segments are bounded and separator-delimited, so matching stays linear on long messages.
