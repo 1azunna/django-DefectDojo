@@ -1798,8 +1798,8 @@ nothing is re-added.
   2 Version Name (optional; only pre-3.6.0 rows set it). Attributes `PROJECT_ID`, `PROJECT_NAME`. The secret is the API
   token, encrypted and write-only like every connector secret.
 - API, all through `base.get_json` to the configured server only (no redirect off the host): `POST api/tokens/authenticate`
-  with `Authorization: token <API token>` -> `bearerToken` (an answer without a non-empty string `bearerToken`, or a
-  401, is an AuthError: "Black Duck did not accept the API token. Create a new API token and save it on the
+  with `Authorization: token <API token>` -> `bearerToken` (an answer without a `bearerToken` of 1-8,192 visible ASCII
+  characters 0x21-0x7E (review follow-up 2026-12-09), or a 401, is an AuthError: "Black Duck did not accept the API token. Create a new API token and save it on the
   connector."); every other request sends `Authorization: Bearer <bearerToken>`. `GET api/projects` (Discover; check
   reuses its first page for the visible count), `GET api/projects?q=name:<name>` (the sync's lookup, exact name match),
   `GET api/projects/<id>/versions`, `GET api/projects/<id>/versions/<id>/vulnerable-bom-components` with
@@ -1818,7 +1818,9 @@ nothing is re-added.
 - Partial failure, as for every native connector: a page that fails, is not JSON, is not an object, lacks `items`,
   holds a non-object item, has a `totalCount` that is not a non-negative integer (or a bool), or comes back empty
   before `totalCount` is reached; an auth error; more than 10,000 vulnerable components ("...; the connector imports at
-  most 10,000. Split the project version."), 1,000 versions or 10,000 projects; or a component without a usable key
+  most 10,000. Split the project version."), 1,000 versions or 10,000 projects (each cap counts the items actually
+  returned as well as `totalCount`, so a page whose `totalCount` lies cannot carry more; review follow-up
+  2026-12-09); or a component without a usable key
   raises before the import, so the record's test is not reimported and nothing is closed. A 429 whose Retry-After is a
   finite 0-60 s is retried up to twice inside the run's budget (`base.retry_after_seconds`); NaN, inf, negative, over
   60 s or an HTTP date re-raise RateLimited, which fails the record and defers the rest of the run. Reports go through
@@ -1831,7 +1833,8 @@ nothing is re-added.
   two components collided into one finding. `component_name` (500) and `component_version` (100) cut to their columns;
   NUL bytes stripped; non-strings read as ""; `cwe` only from `CWE-<n>` with n in 1..2^31-1; vulnerability ids the
   advisory name and the related vulnerability's ID (each `[A-Za-z0-9][A-Za-z0-9._:-]{0,49}`); `publish_date` only from a
-  string of at most 64 characters; Base/Overall Score in the description only when finite numbers; remediation status,
+  string of at most 64 characters; Base/Overall Score in the description only when finite numbers a float can hold (an
+  integer such as 10**400 is dropped, not an OverflowError; review follow-up 2026-12-09); remediation status,
   origin and source in the description. Every remediation status is imported (Pro's page and the old importer import
   every vulnerable component; whether to close REMEDIATION_COMPLETE / PATCHED / MITIGATED / IGNORED items is an owner
   question). Dedupe: the Pro block in `settings.dist.py` gives "Black Duck - Connectors Import" `unique_id_from_tool`

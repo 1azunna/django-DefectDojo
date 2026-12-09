@@ -59,10 +59,14 @@ def _date(value):
 
 
 def _score(value) -> str:
-    """A CVSS score as text when it is a finite number (not a bool), else ""."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-        return f"{value:g}"
-    return ""
+    """A CVSS score as text when it is a finite number (not a bool) a float can hold, else ""."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return ""
+    try:
+        number = float(value)  # an int too large for a float (JSON allows 10**400) raises OverflowError
+    except OverflowError:
+        return ""
+    return f"{value:g}" if math.isfinite(number) else ""
 
 
 def _cwe(value) -> int | None:

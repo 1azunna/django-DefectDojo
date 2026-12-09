@@ -58,6 +58,7 @@ MAX_PROJECTS = 10_000  # a Discover (or a project lookup) that lists more fails 
 MAX_VERSIONS = 1_000
 MAX_COMPONENTS = 10_000
 MAX_RETRIES = 2
+BEARER_MAX = 8192  # characters; a bearer token is visible ASCII (0x21-0x7E) of at most this length
 RECORD_KEY_MAX = 200  # UpstreamRecord.vendor_id / vendor_key_2: a longer name is never cut into another project's
 JSON_TYPE = "application/json"
 BOM_TYPE = "application/vnd.blackducksoftware.bill-of-materials-6+json"
@@ -123,7 +124,8 @@ class BlackDuckFetcher(Fetcher):
         except AuthError:
             raise AuthError(TOKEN_REFUSED) from None
         bearer = data.get("bearerToken") if isinstance(data, dict) else None
-        if not isinstance(bearer, str) or not bearer or any(ord(ch) <= 32 or ord(ch) == 127 for ch in bearer):
+        if (not isinstance(bearer, str) or not bearer or len(bearer) > BEARER_MAX
+                or any(not 0x21 <= ord(ch) <= 0x7E for ch in bearer)):
             raise AuthError(TOKEN_REFUSED)
         self._bearer = bearer
 
@@ -152,7 +154,7 @@ class BlackDuckFetcher(Fetcher):
                first: dict | None = None):
         """
         Page through a listing (limit/offset up to totalCount). FetchError on a malformed or short page, and
-        ``too_many(total)`` when totalCount is above ``cap``.
+        ``too_many(total)`` when totalCount, or the items actually returned (a totalCount can lie), go above ``cap``.
         """
         offset = 0
         pages = 0
@@ -168,8 +170,8 @@ class BlackDuckFetcher(Fetcher):
             # A short or malformed page must never pass as the whole listing: the reimport would close the rest
             if not isinstance(items, list) or total is None or not all(isinstance(item, dict) for item in items):
                 raise self._unexpected(url)
-            if total > cap:
-                raise too_many(total)
+            if total > cap or offset + len(items) > cap:
+                raise too_many(max(total, offset + len(items)))
             yield from items
             offset += len(items)
             pages += 1

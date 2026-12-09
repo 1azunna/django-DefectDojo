@@ -878,3 +878,67 @@ class RetiredBlackDuckConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixi
         self.client.post(url, {**data, "secret": TOKEN.replace("MDAw", "OTk5")})
         self.connector.refresh_from_db()
         self.assertEqual(self.connector.location, "https://blackduck.other.example.com")
+
+
+class BlackDuckReviewFollowupsTest(BlackDuckWorldMixin, DojoTestCase):
+
+    """Black Duck review, non-blocking items (2026-12-09): caps hold against a lying totalCount, odd scores and bearers."""
+
+    def test_a_lying_total_count_cannot_list_more_projects_than_the_cap(self):
+        connector = self.make_blackduck()
+        page1 = load("projects_page1.json")
+        page1["items"] += load("projects_page2.json")["items"]
+        page1["totalCount"] = 1  # three projects on the page
+        with patch("dojo.pro.connectors.fetchers.blackduck.MAX_PROJECTS", 2):
+            op = self.run_operation(connector, OperationType.DISCOVER, BlackDuckFake(
+                [authenticate(), get(PROJECTS, page(1), page1)]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertIn("more than 2 projects", op.errors[0])
+        self.assertEqual(connector.records.count(), 0)
+
+    def test_a_lying_total_count_cannot_import_more_components_than_the_cap(self):
+        connector = self.make_blackduck()
+        product = self.mapped(connector)
+        self.full_sync(connector)
+        items = load("vulnerable_bom_page1.json")["items"]
+        with patch("dojo.pro.connectors.fetchers.blackduck.MAX_COMPONENTS", 1):
+            op = self.run_operation(connector, OperationType.SYNC, BlackDuckFake(
+                [authenticate(), lookup(), *versions(), get(bom_url(), page(1), bom_page(*items, total=1))]))
+        self.assertEqual(op.status, OperationStatus.FAILED)
+        self.assertIn("vulnerable components for Alpha Service version 1.0; the connector imports at most 1.",
+                      op.errors[0])
+        self.assertEqual((op.findings_new, op.findings_closed), (0, 0))
+        self.assertEqual(set(self.findings(product, active=True)), ALL_UIDS)
+
+    def test_huge_integer_scores_are_dropped_like_other_invalid_scores(self):
+        connector = self.make_blackduck()
+        product = self.mapped(connector)
+        huge = first_item(vulnerabilityName="BDSA-2026-0002", baseScore=10**400, overallScore=-(10**400))
+        fine = first_item(vulnerabilityName="BDSA-2026-0003", baseScore=7.5, overallScore=8)
+        op = self.run_operation(connector, OperationType.SYNC, BlackDuckFake(
+            [authenticate(), lookup(), *versions(), get(bom_url(), page(1), bom_page(huge, fine))]))
+
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        found = {uid.split("|", 1)[0]: f for uid, f in self.findings(product, active=True).items()}
+        self.assertEqual(set(found), {"BDSA-2026-0002", "BDSA-2026-0003"})
+        self.assertNotIn("Score", found["BDSA-2026-0002"].description)
+        self.assertIn("**Base Score:** 7.5", found["BDSA-2026-0003"].description)
+        self.assertIn("**Overall Score:** 8", found["BDSA-2026-0003"].description)
+
+    def test_bearer_token_must_be_visible_ascii_and_bounded(self):
+        connector = self.make_blackduck()
+        for bearer in ("bd-bearer-\u00e9", "bd\u2028bearer", "bd-bearer-\u00a0", "b" * 8193):
+            with self.subTest(bearer=bearer[:12]):
+                fake = BlackDuckFake([authenticate({"bearerToken": bearer, "expiresInMilliseconds": 7199998})],
+                                     bearer=bearer)
+                op = self.run_operation(connector, OperationType.DISCOVER, fake)
+                self.assertEqual(op.status, OperationStatus.FAILED)
+                self.assertEqual(op.errors, [("Black Duck did not accept the API token. Create a new API token and "
+                                              "save it on the connector.")])
+                self.assertEqual(len(fake.made), 1)  # nothing is sent with that bearer
+                self.assertEqual(connector.records.count(), 0)
+        # The longest accepted bearer still works
+        fake = BlackDuckFake([authenticate({"bearerToken": "b" * 8192, "expiresInMilliseconds": 7199998}),
+                              *projects()], bearer="b" * 8192)
+        op = self.run_operation(connector, OperationType.DISCOVER, fake)
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
