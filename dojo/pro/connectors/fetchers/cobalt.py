@@ -86,8 +86,8 @@ ORGANIZATION_OPTION = "organization_id"
 TOKEN_REFUSED = _("Cobalt.io did not accept the API token. Create a new personal API token (Settings > API Tokens in "
                   "Cobalt.io) and save it on the connector.")
 RATE_LIMITED = _("Rate limit exceeded at Cobalt.io.")
-NO_ORG_CHOICE = _("Set the Organization ID on the connector's edit page (or leave it blank for every organization the "
-                  "API token can access) and save it before the connector can run.")
+NO_ORG_CHOICE = _("Set the Organization ID on the connector's edit page (or tick All organizations for every "
+                  "organization the API token can access) and save it before the connector can run.")
 
 
 def cobalt_server(location: str) -> str:

@@ -59,8 +59,8 @@ ALL_UIDS = {F1, F2, F3}
 ATTRIBUTES = {"ASSET_ID": ASSET, "ASSET_TITLE": "Alpha Web", "ORG_ID": ALPHA, "ORG_NAME": "Alpha Org"}
 TOKEN_REFUSED = ("Cobalt.io did not accept the API token. Create a new personal API token (Settings > API Tokens in "
                  "Cobalt.io) and save it on the connector.")
-NO_ORG_CHOICE = ("Set the Organization ID on the connector's edit page (or leave it blank for every organization the "
-                 "API token can access) and save it before the connector can run.")
+NO_ORG_CHOICE = ("Set the Organization ID on the connector's edit page (or tick All organizations for every "
+                 "organization the API token can access) and save it before the connector can run.")
 
 
 def load(name):
@@ -1066,7 +1066,7 @@ class RetiredCobaltConnectorTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, 
         self.client.force_login(self.admin)
         url = reverse("pro_connectors_upstream_edit", kwargs={"cid": self.connector.id})
         UpstreamConnector.objects.filter(pk=self.connector.pk).update(location="")  # 0015 copied a blank URL
-        data = self.edit_data(location="https://api.us.cobalt.io", organization_id="")
+        data = self.edit_data(location="https://api.us.cobalt.io", organization_id="", organization_id__all="on")
         refused = self.client.post(url, data)
         self.assertEqual(refused.status_code, 200)
         self.assertEqual(refused.context["form"].errors["secret"],
@@ -1137,3 +1137,75 @@ class CobaltSecretLeakTest(CobaltWorldMixin, DojoTestCase):
         self.assertNotIn(TOKEN_REFUSED, op.errors)
         self.assertIn("Rate limit exceeded", op.errors[0])
         self.assertFalse(op.summary.get("auth_refused"))
+
+
+class CobaltReviewFollowupsTest(PinnedRulesListenerMixin, PinnedMfaClockMixin, SeededBehaviourSettingsMixin,
+                                CobaltWorldMixin, DojoTestCase):
+
+    """The Cobalt.io review's follow-ups (2026-12-09)."""
+
+    def test_a_malformed_link_is_dropped_and_the_finding_imported(self):
+        connector = self.make_cobalt()
+        product = self.mapped(connector)
+        odd = first_item()
+        odd["links"] = {"ui": {"url": "https://[invalid/x"}}  # urlsplit raises ValueError: Invalid IPv6 URL
+        op = self.sync_page(connector, find_page(odd))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)
+        finding = self.findings(product)[F1]
+        self.assertIsNone(finding.references)
+        self.assertNotIn("**Cobalt.io link:**", finding.description)
+
+    def test_url_origin_refuses_a_malformed_url_as_a_fetch_error(self):
+        from dojo.pro.connectors.fetchers.base import FetchError, require_same_origin, url_origin  # noqa: PLC0415
+
+        for url in ("https://[invalid/x", "https://[::1/x", "https://a]b/"):
+            for check in (url_origin, lambda u: require_same_origin(u, API)):
+                with self.subTest(url=url):
+                    try:
+                        check(url)
+                    except FetchError:
+                        continue
+                    except ValueError as exc:  # what urlsplit raises: it must not leave the helper as is
+                        self.fail(f"ValueError left the helper: {exc}")
+                    self.fail("a malformed URL was accepted")
+
+    def test_a_json_token_with_escaped_quotes_is_redacted_whole(self):
+        for text in ('{"token": "ab\\"cd-SECRETTAIL"}', '{"resource": {"token": "x\\\\y\\"SECRETTAIL"}}',
+                     '{"access_token": "\\"SECRETTAIL\\""}'):
+            with self.subTest(text=text):
+                redacted, changed = redact_text(text)
+                self.assertTrue(changed)
+                self.assertNotIn("SECRETTAIL", redacted)
+
+    def test_saving_a_retired_connector_blank_does_not_choose_every_organization(self):
+        connector = UpstreamConnector.objects.create(
+            connector_key="cobalt", label="Legacy Cobalt", location=API, created_by=self.admin,
+            secret=dojo_crypto_encrypt(TOKEN), options={})
+        self.client.force_login(self.admin)
+        url = reverse("pro_connectors_upstream_edit", kwargs={"cid": connector.id})
+        data = {"location": API, "label": "Renamed", "minimum_severity": "Info", "enabled": "on",
+                "discovery_interval_hours": "24", "discovery_hour": "12", "discovery_minute": "0",
+                "discovery_ampm": "AM", "sync_interval_hours": "24", "sync_hour": "12", "sync_minute": "15",
+                "sync_ampm": "AM", "organization_id": ""}
+        self.assertIn("organization_id__all", self.client.get(url).context["form"].fields)
+        refused = self.client.post(url, data)
+        self.assertEqual(refused.status_code, 200)
+        self.assertIn("organization_id", refused.context["form"].errors)
+        connector.refresh_from_db()
+        self.assertEqual((connector.label, connector.options), ("Legacy Cobalt", {}))
+        fake = CobaltFake([])
+        op = self.run_operation(connector, OperationType.DISCOVER, fake)
+        self.assertTrue(op.errors[0].endswith(NO_ORG_CHOICE), op.errors)
+        self.assertEqual(fake.made, [])
+        # A pin and the box together are no choice either
+        both = self.client.post(url, {**data, "organization_id": ALPHA, "organization_id__all": "on"})
+        self.assertEqual(both.status_code, 200)
+        self.assertIn("organization_id", both.context["form"].errors)
+        # All organizations, ticked: an explicit choice, and Discover runs
+        saved = self.client.post(url, {**data, "organization_id__all": "on"})
+        self.assertEqual(saved.status_code, 302)
+        connector.refresh_from_db()
+        self.assertEqual((connector.label, connector.options), ("Renamed", {"organization_id": ""}))
+        op = self.run_operation(connector, OperationType.DISCOVER, CobaltFake([orgs(), *alpha_assets(),
+                                                                               *beta_assets()]))
+        self.assertEqual(op.status, OperationStatus.SUCCESS, op.errors)

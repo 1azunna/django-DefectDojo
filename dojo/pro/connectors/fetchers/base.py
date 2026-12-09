@@ -355,8 +355,15 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def url_origin(url: str) -> tuple[str, str, int | None]:
-    """(scheme, hostname, port) of an absolute URL, default ports filled in; FetchError for user:pass@ or a bad port."""
-    parts = urllib.parse.urlsplit(url)
+    """
+    (scheme, hostname, port) of an absolute URL, default ports filled in; FetchError for user:pass@, a bad port or a
+    URL urlsplit cannot read (a malformed IPv6 host such as https://[invalid/x raises ValueError there).
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        msg = _("A link that cannot be read is refused.")
+        raise FetchError(msg) from None
     try:
         port = parts.port
     except ValueError:

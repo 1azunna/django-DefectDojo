@@ -968,7 +968,7 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
             FieldSpec("organization_id", _("Organization ID"),
                       _("Optional: only import the assets of this Cobalt.io organization (its ID, as GET /orgs lists "
                         "it). Leave blank for every organization the API token can access."),
-                      default="", ask_if_missing=True),
+                      default="", ask_if_missing=True, blank_choice_label=_("All organizations")),
         ),
         # "default": the key every Cobalt.io record row got before upstream 3.6.0, so those tests are reimported
         subtypes=(
