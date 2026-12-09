@@ -59,6 +59,8 @@ _SENSITIVE_WORDS = frozenset({
 })
 _SENSITIVE_VALUE = (
     re.compile(r"(?i)\bbearer\s+[a-z0-9\-._~+/]+=*"),
+    # Bugcrowd API token (<username>:<password>), before "token <value>" below, which stops at the colon
+    re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{6,64}:[A-Za-z0-9_\-]{32,256}(?![A-Za-z0-9_\-])"),
     re.compile(r"(?i)\b(basic|token)\s+[a-z0-9+/=]{12,}"),
     re.compile(r"\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}"),           # JWT
     re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b"),                                             # AWS key id

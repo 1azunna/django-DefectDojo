@@ -1,0 +1,33 @@
+{
+  "data": [
+    {
+      "id": "fd3d5a81-0000-4000-8000-0000000000a1",
+      "type": "program",
+      "attributes": {
+        "code": "alpha-web",
+        "name": "Alpha Web"
+      },
+      "links": {
+        "self": "/programs/fd3d5a81-0000-4000-8000-0000000000a1"
+      }
+    },
+    {
+      "id": "fd3d5a81-0000-4000-8000-0000000000b2",
+      "type": "program",
+      "attributes": {
+        "code": "beta-api",
+        "name": "Beta API"
+      },
+      "links": {
+        "self": "/programs/fd3d5a81-0000-4000-8000-0000000000b2"
+      }
+    }
+  ],
+  "links": {
+    "next": "/programs?page[limit]=2&page[offset]=2"
+  },
+  "meta": {
+    "count": 2,
+    "total_hits": 3
+  }
+}

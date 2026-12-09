@@ -148,6 +148,8 @@ class ConnectorSpec:
     asset_sync_help: object = _("Update the mapped assets from %(tool)s.")
     # A record with a second key (a version) stays present while Discover lists a record with its first key alone
     key_2_pins_within_key_1: bool = False
+    # The parser sets each finding's active/verified from the vendor's status: the first import does not force both on
+    parser_sets_status: bool = False
 
     @property
     def available(self) -> bool:
@@ -324,6 +326,46 @@ def validate_blackduck_form(cleaned: dict, user=None) -> None:
         https_root(cleaned.get("location") or "", "/api")
     except FetchError as exc:
         raise ValidationError({"location": str(exc)}) from exc
+
+
+def normalize_bugcrowd_location(url: str) -> str:
+    """The API root, scheme lower-cased, no trailing slash."""
+    cleaned = (url or "").strip().rstrip("/")
+    scheme, sep, rest = cleaned.partition("://")
+    return f"{scheme.lower()}{sep}{rest}" if sep else cleaned
+
+
+def validate_bugcrowd_form(cleaned: dict, user=None) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.base import FetchError, https_root  # noqa: PLC0415 -- keeps registry import-light
+
+    try:
+        https_root(cleaned.get("location") or "")
+    except FetchError as exc:
+        raise ValidationError({"location": str(exc)}) from exc
+
+
+def validate_bugcrowd_token(secret: str) -> None:
+    from django.core.exceptions import ValidationError  # noqa: PLC0415
+
+    from dojo.pro.connectors.fetchers.bugcrowd import token_ok  # noqa: PLC0415 -- keeps registry import-light
+
+    if not token_ok(secret):
+        raise ValidationError(_("A Bugcrowd API token is <username>:<password>, without spaces or other characters "
+                                "outside visible ASCII."))
+
+
+BUGCROWD_STATES = (
+    ("new", _("New")),
+    ("triaged", _("Triaged")),
+    ("unresolved", _("Unresolved")),
+    ("resolved", _("Resolved")),
+    ("informational", _("Informational")),
+    ("not_applicable", _("Not Applicable")),
+    ("not_reproducible", _("Not Reproducible")),
+    ("out_of_scope", _("Out of Scope")),
+)
 
 
 def validate_sonarqube_form(cleaned: dict, user=None) -> None:
@@ -792,6 +834,41 @@ SUPPORTED: dict[str, ConnectorSpec] = {spec.key: spec for spec in (
                                                   "version, else the first version listed."), required=False),
         # Records saved before upstream 3.6.0 name a version; Discover lists projects only and must not drop them
         key_2_pins_within_key_1=True,
+    ),
+    ConnectorSpec(
+        key="bugcrowd",
+        display_name="Bugcrowd",
+        connector_type=ConnectorType.FINDINGS,
+        engine=Engine.FETCH,
+        fetcher="dojo.pro.connectors.fetchers.bugcrowd.BugcrowdFetcher",
+        location_default="https://api.bugcrowd.com",
+        location_help=_("The Bugcrowd API URL: https://api.bugcrowd.com."),
+        normalize_location=normalize_bugcrowd_location,
+        validate_form="dojo.pro.connectors.registry.validate_bugcrowd_form",
+        secret=SecretSpec(help_text=_("A Bugcrowd API token (API Credentials in Bugcrowd), in the form "
+                                      "username:password. It is sent as an Authorization: Token header."),
+                          validate="dojo.pro.connectors.registry.validate_bugcrowd_token"),
+        custom_attribute_keys=("PROGRAM_ID", "PROGRAM_CODE", "PROGRAM_NAME"),
+        import_fields=(
+            FieldSpec("submission_states", _("Submission States"),
+                      _("Import submissions in these states. Triaging submissions and duplicates are never imported."),
+                      kind="multichoice", choices=BUGCROWD_STATES, required=True,
+                      default=[key for key, _label in BUGCROWD_STATES]),
+            FieldSpec("skip_blocked", _("Skip Blocked Submissions"),
+                      _("Leave out submissions Bugcrowd marks as blocked."), kind="bool", default=False),
+        ),
+        # "default": the key every Bugcrowd record row got before upstream 3.6.0, so those tests are reimported
+        subtypes=(
+            SubtypeSpec("default", _("Bugcrowd"), "Bugcrowd - Connectors Import",
+                        parser="dojo.pro.connectors.parsers.bugcrowd.BugcrowdConnectorParser",
+                        empty_report=b"[]", file_name="bugcrowd.json"),
+        ),
+        record_key=KeySpec(_("Program Code"), _("The Bugcrowd program to import submissions from.")),
+        record_key_2=KeySpec(_("Target"), _("Optional: only import submissions for this target of the program."),
+                             required=False),
+        # Records saved before upstream 3.6.0 may name a target; Discover lists programs only and must not drop them
+        key_2_pins_within_key_1=True,
+        parser_sets_status=True,  # Pro's state mapping: New not verified, Resolved and the rejected states inactive
     ),
     ConnectorSpec(
         key="sonarqube",

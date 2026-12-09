@@ -1,0 +1,67 @@
+{
+  "data": [
+    {
+      "id": "a4201d47-0000-4000-8000-000000000003",
+      "type": "submission",
+      "attributes": {
+        "bug_url": "api.alpha.example.com",
+        "custom_fields": {},
+        "description": "The Server header names the exact version.",
+        "duplicate": false,
+        "extra_info": null,
+        "http_request": null,
+        "remediation_advice": "Hide the banner.",
+        "severity": 5,
+        "source": "external_form",
+        "state": "new",
+        "submitted_at": "2026-10-03T10:30:00.000Z",
+        "title": "Verbose server banner",
+        "vrt_id": "server_security_misconfiguration.fingerprinting_banner_disclosure",
+        "vrt_version": "1.10.1",
+        "vulnerability_references": ""
+      },
+      "relationships": {
+        "program": {
+          "data": {
+            "id": "fd3d5a81-0000-4000-8000-0000000000a1",
+            "type": "program"
+          },
+          "links": {
+            "related": {
+              "href": "/programs/fd3d5a81-0000-4000-8000-0000000000a1"
+            }
+          }
+        },
+        "target": {
+          "data": {
+            "id": "7e0f1a2b-0000-4000-8000-0000000000d2",
+            "type": "target"
+          },
+          "links": {
+            "related": {
+              "href": "/targets/7e0f1a2b-0000-4000-8000-0000000000d2"
+            }
+          }
+        }
+      },
+      "links": {
+        "self": "/submissions/a4201d47-0000-4000-8000-000000000003"
+      }
+    }
+  ],
+  "included": [
+    {
+      "id": "7e0f1a2b-0000-4000-8000-0000000000d2",
+      "type": "target",
+      "attributes": {
+        "name": "api.alpha.example.com",
+        "category": "website"
+      }
+    }
+  ],
+  "links": {},
+  "meta": {
+    "count": 1,
+    "total_hits": 3
+  }
+}

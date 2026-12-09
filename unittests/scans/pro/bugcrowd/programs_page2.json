@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "id": "fd3d5a81-0000-4000-8000-0000000000c3",
+      "type": "program",
+      "attributes": {
+        "code": "gamma-mobile",
+        "name": "Gamma Mobile"
+      },
+      "links": {
+        "self": "/programs/fd3d5a81-0000-4000-8000-0000000000c3"
+      }
+    }
+  ],
+  "links": {},
+  "meta": {
+    "count": 1,
+    "total_hits": 3
+  }
+}

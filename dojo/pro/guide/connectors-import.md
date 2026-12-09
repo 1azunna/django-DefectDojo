@@ -500,7 +500,7 @@ membership list.
 
 ## Partial-failure guard for API pulls
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube and Black Duck are built (see [SonarQube connector](#sonarqube-connector) and [Black Duck connector](#black-duck-connector), "Built as (native, after upstream 3.6.0)"), the other three follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck and Bugcrowd are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector) and [Bugcrowd connector](#bugcrowd-connector), "Built as (native, after upstream 3.6.0)"), the other two follow in later slices. The guard's hook (`strict_api_pull`) and the three `Pro:` lines in `dojo/tools/api_sonarqube/importer.py` went with them.
 
 **Pro reference.** A sync either succeeds or is reported as failed: the operation row reads Success or Error, and
 the connector tile's health line reads "Last Sync Failed" (`fa-circle-xmark`, red) with the first error message as
@@ -1864,6 +1864,105 @@ nothing is re-added.
 - Tests: `unittests/pro/test_connectors_blackduck.py` (34) and the changed retired-keys check in
   `unittests/pro/test_connectors_upstream.py`.
 
+## Bugcrowd connector
+
+**Pro reference.** https://docs.defectdojo.com/connectors/toolreference/bugcrowd/ (read 2026-12-09): "Enter
+`https://api.bugcrowd.com` in the **Location** field", "Enter your Bugcrowd API token in the **Secret** field. It is sent
+as an `Authorization: Token` header"; options Minimum Severity, **Submission States** (all selected by default) and
+**Skip Blocked Submissions** (off by default). "Each Bugcrowd **program** becomes a Record, and its submissions are
+imported as findings with the Bugcrowd severity preserved." "Duplicate submissions are excluded." State mapping: New
+active, not verified; Triaged active, verified; Unresolved ("To fix") active, verified; Resolved ("Fixed") inactive,
+mitigated; Informational inactive; Not Applicable inactive, severity Info; Not Reproducible inactive, false positive;
+Out of Scope inactive, out of scope; "Triaging" submissions are never imported. The page names the token's place as
+"Organization settings > API credentials"; Bugcrowd's own page opens API Credentials from the profile menu
+(https://tracker.bugcrowd.com/user/api_credentials). Pro demo: not compared (no capture in this slice).
+
+**Retired with the upstream 3.6.0 merge (2026-12-08), rebuilt natively (owner decision 2026-12-08, part 3).** The
+pre-3.6.0 connector pulled through the OSS `dojo/tools/api_bugcrowd` importer (`BugcrowdAPI`), which upstream removed
+with `Tool_Configuration` (6156006d0, #17149): location fixed at https://api.bugcrowd.com, record key Program Code, key
+2 Target (optional), scan type "Bugcrowd API Import", `unique_id_from_tool` the submission ID. Reference for behaviour
+only; nothing is re-added.
+
+**Built as (native, after upstream 3.6.0).** Commit `feat(pro): Bugcrowd is a native Pro connector again (owner decision 2026-12-08)`.
+- Spec `registry.SUPPORTED["bugcrowd"]`: `Engine.FETCH`, fetcher `dojo.pro.connectors.fetchers.bugcrowd.BugcrowdFetcher`,
+  one subtype keyed `"default"` (the key pre-3.6.0 rows carry) with scan type "Bugcrowd - Connectors Import" and parser
+  `dojo.pro.connectors.parsers.bugcrowd.BugcrowdConnectorParser`. Location defaults to https://api.bugcrowd.com and is
+  editable, as on Pro (`normalize_bugcrowd_location`: trailing `/` stripped, scheme lower-cased; `validate_bugcrowd_form`
+  runs `base.https_root`: https only, a host and a valid port, no user info, query, fragment, backslash, whitespace or
+  control character). Import fields: Submission States (`submission_states`, multichoice of the eight states, required,
+  all by default) and Skip Blocked Submissions (`skip_blocked`, off). Record key Program Code; key 2 Target (optional,
+  the target's name, as the old importer's `filter[target]`). Attributes `PROGRAM_ID`, `PROGRAM_CODE`, `PROGRAM_NAME`.
+  The secret is the API token `<username>:<password>`, encrypted and write-only like every connector secret; the form
+  (`validate_bugcrowd_token`) and the fetcher (`token_ok`, before anything is sent) accept only visible ASCII 0x21-0x7E,
+  both parts non-empty, at most 900 characters, so a value never smuggles a header. `ConnectorSpec.parser_sets_status`
+  (new, read in `services._run_fetch_sync`): the first import passes `active=None, verified=None` so the parser's
+  state mapping stands (every other connector still imports with both forced on).
+- Authentication is proven before anything is listed: `GET /organizations` must return at least one object of type
+  `organization` with a Bugcrowd ID. A 401, a 403 (also Bugcrowd's answer to an address not on the token's allowlist),
+  or an answer without one (as a server answering a caller it does not know with empty lists would give) is an
+  AuthError: "Bugcrowd did not accept the API token, or this server's address is not on the token's allowlist. Create a
+  new API token (username:password) and save it on the connector." Nothing is then pulled, nothing closed, and Discover
+  marks nothing missing.
+- API, all through `base.get_json` to the configured server only (no redirect off the host), each request with exactly
+  `Authorization: Token <username>:<password>` and `Accept: application/vnd.bugcrowd+json` (no `Bugcrowd-Version`: the
+  token's pinned version applies, as Bugcrowd's versioning page now allows): `GET /organizations`, `GET /programs`
+  (Discover; check reuses its first page for the visible count; the sync's lookup by exact `attributes.code`, stopping at
+  the page that holds it), `GET /submissions` with `filter[program]=<code>`, `filter[duplicate]=false`,
+  `include=target`, `sort=submitted-asc` (oldest first, so a submission arriving mid-run lands after the pages already
+  read), plus `filter[target]=<name>` for a target-pinned record and `filter[blocked_by]=none` with Skip Blocked
+  Submissions. Paged by the connector's own `page[limit]` (100) / `page[offset]` up to `meta.total_hits`; `links.next`
+  and every other link in a response are never followed. Sources (accessed 2026-12-09): the Pro page above;
+  https://docs.bugcrowd.com/api/getting-started/ (Token scheme, 60 requests a minute per IP, IP allowlists),
+  https://docs.bugcrowd.com/api/headers/ (the required Accept header), https://docs.bugcrowd.com/api/usage/
+  (`page[limit]` 0-100, `page[offset]` at most 9,900 before API version 2025-04-23, `links.next`, `include`,
+  `filter[duplicate]`, `filter[blocked_by]`, relationship `meta.total_hits`), https://docs.bugcrowd.com/api/versioning/;
+  the removed OSS importer (6156006d0^: `filter[program]` with the code, `filter[target]` with the name, the submission
+  attributes). Bugcrowd's API reference, errors, pagination and rate-limit pages answered 404, so `GET /organizations`,
+  `meta.total_hits` on a root listing, the 401/403/429 bodies and `sort=submitted-asc` follow the JSON:API conventions
+  the readable pages describe and are not confirmed against a live server. Fixtures are doc-derived
+  (`unittests/scans/pro/bugcrowd/README.md`).
+- Each submission must be of the record's program (`relationships.program.data` = the program ID the lookup found)
+  and, for a target-pinned record, of that target (`relationships.target.data`, resolved by type and ID through
+  `included`, its `attributes.name` equal to the record's Target); a missing, null or malformed relationship fails the
+  record before the import ("Bugcrowd returned a submission of another program/target for ...").
+- Partial failure, as for every native connector: a page that fails, is not JSON, is not an object, lacks a `data`
+  list, holds a non-object item or a non-list / non-object `included`, has a `meta.total_hits` that is not a
+  non-negative integer (or a bool), or comes back empty before the total; an auth error; more than 10,000 submissions
+  ("...; the connector imports at most 10,000. Pin the record to a target or narrow the Submission States.") or 10,000
+  programs, counting the items actually returned as well as the total; a submission without a usable ID (type
+  `submission`, ID `[A-Za-z0-9][A-Za-z0-9-]{0,63}`, attributes an object); or a state the connector does not know
+  raises before the import, so nothing is closed. A 429 whose Retry-After is a finite 0-60 s is retried up to twice
+  inside the run's budget; otherwise RateLimited fails the record and defers the rest. Reports go through
+  `ReportBuffer`; the report keeps only the ID, the read attributes, the target name and the program code.
+- Findings (every vendor value validated before the importer runs): title as on Bugcrowd (whitespace collapsed, cut to
+  511 with "...", "Bugcrowd submission <id>" when empty); severity P1-P5 -> Critical/High/Medium/Low/Info from an
+  integer 1-5 only (a bool, a huge or another value is Info); description = the submission's description, then
+  Severity, State, Target, VRT, Bug URL and the tracker link
+  (`https://tracker.bugcrowd.com/<program code>/submissions/<id>`, built here, also in `references`); mitigation the
+  remediation advice; steps to reproduce the description, as the old importer; date from `submitted_at` only when a
+  string of at most 64 characters; text fields NUL-stripped, non-strings "", description and advice cut to 10,000
+  characters, the bug URL to 2,000; dynamic finding; `unique_id_from_tool` the submission ID. States as Pro's table;
+  DefectDojo itself closes a false positive or out-of-scope finding (mitigated, not verified; `finding/helper.py`),
+  as it did for the old importer. Triaging submissions and ones whose `duplicate` is true are left out; Submission
+  States leave the others out. A submission that leaves the list or turns Resolved, Not Reproducible or Out of Scope is
+  closed by the reimport; one that turns Informational or Not Applicable after it was imported open stays open (the OSS
+  reimporter only closes on mitigated, false positive, out of scope or risk accepted; owner question). Dedupe: the Pro
+  block in `settings.dist.py` gives "Bugcrowd - Connectors Import" `unique_id_from_tool` (hash fields
+  `unique_id_from_tool`).
+- Connectors saved before 3.6.0 (`pro_connectors` 0015 kept label, location and secret; options are empty): the edit
+  form asks for Submission States (never assumed) and a sync is refused until they are saved ("Choose the Submission
+  States on the connector's edit page before it can sync.", nothing sent); a location 0015 copied blank, or a move to
+  another host, needs the secret again (the framework's rule). Their records keep their Target, and Discover (which
+  lists programs only) keeps a target-pinned record present while its program is listed
+  (`key_2_pins_within_key_1`). The first native sync reimports into the record's existing "Bugcrowd API Import" test:
+  its keys are the same submission IDs, so a Pro line gives the retired scan type `unique_id_from_tool` and the old
+  findings continue; the ones no longer listed are mitigated.
+- Not built: Bug URL endpoints/locations (the old importer added the bug URL as an endpoint; here it is in the
+  description only), monetary rewards and external issues, the `Bugcrowd-Version` pin, and a separate Test Connection
+  button (Discover's token proof runs in Celery).
+- Tests: `unittests/pro/test_connectors_bugcrowd.py` (42) and the changed retired-keys check in
+  `unittests/pro/test_connectors_upstream.py`.
+
 ## Later connectors
 
 **Pro reference.** The rest of Pro's catalog (`registry.PRO_CATALOG`; setup per tool at
@@ -1876,9 +1975,9 @@ connectors.
 - **Pullable today through the OSS API importers** (engine OSS_API, `registry.SUPPORTED`): Black Duck (`blackduck`),
   Bugcrowd (`bugcrowd`), Cobalt.io (`cobalt`), Edgescan (`edgescan`), plus the fork-only Vulners (`vulners`). Open
   work: [Discovery for Bugcrowd and Edgescan](#discovery-for-bugcrowd-and-edgescan). Since the upstream 3.6.0 merge
-  (2026-12-08) this group no longer exists: SonarQube and Black Duck are native connectors again
-  ([Black Duck connector](#black-duck-connector)); Bugcrowd, Cobalt.io and Edgescan are not available until their
-  slices; Vulners is gone.
+  (2026-12-08) this group no longer exists: SonarQube, Black Duck and Bugcrowd are native connectors again
+  ([Black Duck connector](#black-duck-connector), [Bugcrowd connector](#bugcrowd-connector)); Cobalt.io and Edgescan
+  are not available until their slices; Vulners is gone.
 - **OSS already has a parser that mirrors Pro's connector** (its scan type, or a comment in the parser, says so;
   the fetcher only has to produce that parser's input): 42Crunch (`fortytwocrunch`), AccuKnox (`accuknox`), Action1
   (`action1`), Akto (`akto`), Automox (`automox`), Beagle Security (`beagle`), BigID (`bigid`), Bright Security
@@ -1939,11 +2038,13 @@ exactly like the target connectors'. ruff, check and makemigrations are clean.
 
 ### Discovery for Bugcrowd and Edgescan
 
-**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube and Black Duck are built (see [SonarQube connector](#sonarqube-connector) and [Black Duck connector](#black-duck-connector), "Built as (native, after upstream 3.6.0)"), the other three follow in later slices.
+**Retired with the upstream 3.6.0 merge (2026-12-08).** Upstream removed the OSS API importers (`dojo/tools/api_*`), `Tool_Configuration` and `Product_API_Scan_Configuration` this was built on; the fork does not re-add them. The Black Duck, Bugcrowd, Cobalt.io, Edgescan and SonarQube connectors are catalog entries again (not available in this edition) and Vulners, offered only for its OSS importer, is gone. Owner decision 2026-12-08: all five come back as native fetchers (`Engine.FETCH`), which need no guard (they complete or raise before the import); SonarQube, Black Duck and Bugcrowd are built (see [SonarQube connector](#sonarqube-connector), [Black Duck connector](#black-duck-connector) and [Bugcrowd connector](#bugcrowd-connector), "Built as (native, after upstream 3.6.0)"), the other two follow in later slices.
 
 **Pro reference.** Unmapped Records card: **Discover** button (`fa-magnifying-glass`), tooltip "Fetch assets from
 <Tool> that can be mapped to DefectDojo."; toasts "Discovery Started" / "Discovery Unsuccessful". Every Pro finding
 connector discovers its projects.
+
+**Bugcrowd: built natively (owner decision 2026-12-08, part 3).** Bugcrowd discovers its programs through the native fetcher ([Bugcrowd connector](#bugcrowd-connector)); the `registry._discover_bugcrowd` plan below, written for the removed OSS client, is history. Edgescan stays not available until its slice.
 
 **Current state.** `registry.SUPPORTED` sets `discover` for Black Duck, Cobalt.io and SonarQube only. Bugcrowd,
 Edgescan and Vulners records are added by key (`AddRecordForm`), and `upstream_records.html` shows a disabled

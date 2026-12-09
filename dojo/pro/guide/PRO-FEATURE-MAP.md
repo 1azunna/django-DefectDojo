@@ -817,7 +817,8 @@ RBAC switch-over (answers to the RBAC build plan, 2026-11-20):
   Cobalt.io and Edgescan are rebuilt one slice at a time as native fetchers (`Engine.FETCH`) under
   `dojo/pro/connectors/`, without re-adding the removed OSS API importers; SonarQube first. Vulners stays dropped.
   Existing connectors of these types become usable again when their slice lands. Built: SonarQube, Black Duck
-  (connectors-import.md "Black Duck connector"); Bugcrowd, Cobalt.io and Edgescan still not available.
+  (connectors-import.md "Black Duck connector"), Bugcrowd (connectors-import.md "Bugcrowd connector"); Cobalt.io and
+  Edgescan still not available.
 
 - **Ticket Routing (P9 9.5, IG:183): Jira projects with no project key stay unlisted.** Confirmed as built: a
   `JIRA_Project` row with an empty `project_key` routes nowhere, so Ticket Routing and its counts leave it out. No code

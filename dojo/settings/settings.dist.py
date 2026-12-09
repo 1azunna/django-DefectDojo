@@ -1843,6 +1843,7 @@ HASHCODE_FIELDS_PER_SCANNER.update({
     "Github Secrets Detection Report Scan": ["title", "file_path", "line"],
     "SonarQube - Connectors Import": ["unique_id_from_tool"],  # Pro: native SonarQube connector (owner decision 2026-12-08)
     "Black Duck - Connectors Import": ["unique_id_from_tool"],  # Pro: native Black Duck connector (owner decision 2026-12-08)
+    "Bugcrowd - Connectors Import": ["unique_id_from_tool"],  # Pro: native Bugcrowd connector (owner decision 2026-12-08)
 })
 HASHCODE_FIELDS_PER_SCANNER_SHIPPED = copy.deepcopy(HASHCODE_FIELDS_PER_SCANNER)
 
@@ -2313,6 +2314,10 @@ DEDUPLICATION_ALGORITHM_PER_PARSER.update({
     # Pro: tests a Black Duck connector imported before upstream 3.6.0 are reimported into the same test; their
     # unique_id_from_tool was the advisory name alone, so they are matched by title and severity
     "BlackDuck API": DEDUPE_ALGO_LEGACY,
+    "Bugcrowd - Connectors Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,  # Pro: native Bugcrowd connector
+    # Pro: tests a Bugcrowd connector imported before upstream 3.6.0 are reimported into the same test, matching by
+    # the submission ID both importers set as unique_id_from_tool
+    "Bugcrowd API Import": DEDUPE_ALGO_UNIQUE_ID_FROM_TOOL,
 })
 DEDUPLICATION_ALGORITHM_PER_PARSER_SHIPPED = copy.deepcopy(DEDUPLICATION_ALGORITHM_PER_PARSER)
 

@@ -1098,7 +1098,10 @@ def _run_fetch_sync(op: UpstreamOperation, connector: UpstreamConnector, spec: C
                         result = import_scan(
                             engagement=engagement, scan_file=scan_file, scan_type=subtype.scan_type,
                             test_title=title, user=user, auto_create_context=True,
-                            minimum_severity=min_sev, active=True, verified=True,
+                            minimum_severity=min_sev,
+                            # A parser that reads the vendor's status (Bugcrowd's states) keeps it on the first import
+                            active=None if spec.parser_sets_status else True,
+                            verified=None if spec.parser_sets_status else True,
                             **importer_kwargs,
                         )
                         outcome.reimport = False

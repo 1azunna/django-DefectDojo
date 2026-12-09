@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "id": "0a0b0c0d-0000-4000-8000-00000000f001",
+      "type": "organization",
+      "attributes": {
+        "name": "Example Org"
+      },
+      "links": {
+        "self": "/organizations/0a0b0c0d-0000-4000-8000-00000000f001"
+      }
+    }
+  ],
+  "links": {},
+  "meta": {
+    "count": 1,
+    "total_hits": 1
+  }
+}
